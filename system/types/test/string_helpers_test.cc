@@ -22,8 +22,11 @@
 #include <array>
 #include <memory>
 
+using namespace std::chrono_literals;
+
 namespace testing {
 
+using bluetooth::common::EpochMillisToString;
 using bluetooth::common::FromHexString;
 using bluetooth::common::Int64FromString;
 using bluetooth::common::StringFormatTime;
@@ -235,7 +238,7 @@ TEST(StringsTest, string_format_time_with_ms_test) {
   std::chrono::time_point<std::chrono::system_clock> time_point2 =
           std::chrono::system_clock::from_time_t(from_time2);
 
-  time_point2 += std::chrono::milliseconds(1);
+  time_point2 += 1ms;
 
   ASSERT_THAT(StringFormatTimeWithMilliseconds(format, time_point1, gmtime),
               StrEq("2009-02-13 23:31:30.000"));
@@ -252,6 +255,11 @@ static std::ostream& operator<<(std::ostream& os, const ExampleClass& /* obj */)
 TEST(StringsTest, example_class_to_string_test) {
   ExampleClass obj;
   ASSERT_THAT(ToString(obj), StrEq("ExampleClass"));
+}
+
+TEST(StringsTest, epoch_millis_to_string_test) {
+  std::string result = EpochMillisToString(1234567890123ULL);
+  ASSERT_THAT(result, testing::EndsWith(".123"));
 }
 
 }  // namespace testing

@@ -26,11 +26,6 @@
 #include "stack/include/bt_hdr.h"
 #include "test/common/mock_functions.h"
 
-bool avrcp_absolute_volume_is_enabled() {
-  inc_func_call_count(__func__);
-  return true;
-}
-
 bool avrcp_controller_cover_art_enabled() {
   inc_func_call_count(__func__);
   return true;
@@ -41,13 +36,23 @@ bool avrcp_controller_browsing_enabled() {
   return true;
 }
 
-uint16_t AVRC_Close(uint8_t /* handle */) {
+bool avrcp_controller_absolute_volume_enabled() {
   inc_func_call_count(__func__);
-  return 0;
+  return true;
 }
-uint16_t AVRC_CloseBrowse(uint8_t /* handle */) {
+
+bool avrcp_target_absolute_volume_enabled() {
   inc_func_call_count(__func__);
-  return 0;
+  return true;
+}
+
+AvctResult AVRC_Close(uint8_t /* handle */) {
+  inc_func_call_count(__func__);
+  return AvctResult::kSuccess;
+}
+AvctResult AVRC_CloseBrowse(uint8_t /* handle */) {
+  inc_func_call_count(__func__);
+  return AvctResult::kSuccess;
 }
 uint16_t AVRC_GetControlProfileVersion() {
   inc_func_call_count(__func__);
@@ -57,19 +62,19 @@ uint16_t AVRC_GetProfileVersion() {
   inc_func_call_count(__func__);
   return 0;
 }
-uint16_t AVRC_MsgReq(uint8_t /* handle */, uint8_t /* label */, uint8_t /* ctype */,
-                     BT_HDR* /* p_pkt */, bool /* is_new_avrcp */) {
+AvctResult AVRC_MsgReq(uint8_t /* handle */, uint8_t /* label */, uint8_t /* ctype */,
+                       BT_HDR* /* p_pkt */, bool /* vendor_header_present */) {
   inc_func_call_count(__func__);
-  return 0;
+  return AvctResult::kSuccess;
 }
-uint16_t AVRC_Open(uint8_t* /* p_handle */, tAVRC_CONN_CB* /* p_ccb */,
-                   const RawAddress& /* peer_addr */) {
+AvctResult AVRC_Open(uint8_t* /* p_handle */, tAVRC_CONN_CB* /* p_ccb */,
+                     const RawAddress& /* peer_addr */) {
   inc_func_call_count(__func__);
-  return 0;
+  return AvctResult::kSuccess;
 }
-uint16_t AVRC_OpenBrowse(uint8_t /* handle */, tAVCT_ROLE /* conn_role */) {
+AvctResult AVRC_OpenBrowse(uint8_t /* handle */, tAVCT_ROLE /* conn_role */) {
   inc_func_call_count(__func__);
-  return 0;
+  return AvctResult::kSuccess;
 }
 void AVRC_SaveControllerVersion(const RawAddress& /* bdaddr */, uint16_t /* version */) {
   inc_func_call_count(__func__);
@@ -79,13 +84,14 @@ void AVRC_UpdateCcb(RawAddress /* addr */, uint32_t /* company_id */) {
   inc_func_call_count(__func__);
 }
 
-uint16_t AVRC_PassCmd(uint8_t /* handle */, uint8_t /* label */, tAVRC_MSG_PASS* /* p_msg */) {
+AvctResult AVRC_PassThruCmd(uint8_t /* handle */, uint8_t /* label */,
+                            tAVRC_MSG_PASS_THRU* /* p_msg */) {
   inc_func_call_count(__func__);
-  return 0;
+  return AvctResult::kSuccess;
 }
-uint16_t AVRC_PassRsp(uint8_t /* handle */, uint8_t /* label */, tAVRC_MSG_PASS* /* p_msg */) {
+AvctResult AVRC_PassThruRsp(uint8_t /* handle */, uint8_t /* label */,
+                            tAVRC_MSG_PASS_THRU* /* p_msg */) {
   inc_func_call_count(__func__);
-  return 0;
+  return AvctResult::kSuccess;
 }
-void avrc_flush_cmd_q(uint8_t /* handle */) { inc_func_call_count(__func__); }
 void avrc_send_next_vendor_cmd(uint8_t /* handle */) { inc_func_call_count(__func__); }

@@ -66,7 +66,7 @@
 #define BTA_HH_VC_UNPLUG_EVT 14 /* virtually unplugged */
 #define BTA_HH_DATA_EVT 15
 #define BTA_HH_API_ERR_EVT 16     /* API error is caught */
-#define BTA_HH_UPDATE_SCPP_EVT 17 /* update scan paramter complete */
+#define BTA_HH_UPDATE_SCPP_EVT 17 /* update scan parameter complete */
 
 typedef uint16_t tBTA_HH_EVT;
 
@@ -208,12 +208,12 @@ typedef struct {
 
 /* callback event data for BTA_HH_OPEN_EVT */
 typedef struct {
-  AclLinkSpec link_spec;  /* HID device ACL link specification */
-  bthh_status_t status;   /* operation status         */
-  uint8_t handle;         /* device handle            */
-  bool scps_supported;    /* scan parameter service supported */
-  uint8_t sub_class;      /* Cod sub class */
-  uint16_t attr_mask;     /* attribute mask */
+  AclLinkSpec link_spec; /* HID device ACL link specification */
+  bthh_status_t status;  /* operation status         */
+  uint8_t handle;        /* device handle            */
+  bool scps_supported;   /* scan parameter service supported */
+  uint8_t sub_class;     /* Cod sub class */
+  uint16_t attr_mask;    /* attribute mask */
   uint8_t app_id;
 } tBTA_HH_CONN;
 
@@ -221,8 +221,8 @@ typedef tBTA_HH_CONN tBTA_HH_DEV_INFO;
 
 /* callback event data */
 typedef struct {
-  bthh_status_t status;  /* operation status         */
-  uint8_t handle;        /* device handle            */
+  bthh_status_t status; /* operation status         */
+  uint8_t handle;       /* device handle            */
 } tBTA_HH_CBDATA;
 
 enum {
@@ -264,8 +264,8 @@ typedef struct {
 
 /* handshake data */
 typedef struct {
-  bthh_status_t status;  /* handshake status */
-  uint8_t handle;        /* device handle    */
+  bthh_status_t status; /* handshake status */
+  uint8_t handle;       /* device handle    */
   union {
     tBTA_HH_PROTO_MODE proto_mode; /* GET_PROTO_EVT :protocol mode */
     BT_HDR* p_rpt_data;            /* GET_RPT_EVT   : report data  */

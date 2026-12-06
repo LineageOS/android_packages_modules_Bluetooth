@@ -20,6 +20,7 @@
 #include "le_audio_software_aidl.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/string_helpers.h>
 #include <com_android_bluetooth_flags.h>
 
@@ -28,9 +29,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "aidl/android/hardware/bluetooth/audio/ConfigurationFlags.h"
 #include "hal_version_manager.h"
 #include "le_audio_utils.h"
-#include "osi/include/properties.h"
 
 namespace bluetooth {
 namespace audio {
@@ -41,6 +42,7 @@ using ::aidl::android::hardware::bluetooth::audio::AudioConfiguration;
 using ::aidl::android::hardware::bluetooth::audio::AudioLocation;
 using ::aidl::android::hardware::bluetooth::audio::ChannelMode;
 using ::aidl::android::hardware::bluetooth::audio::CodecType;
+using ::aidl::android::hardware::bluetooth::audio::ConfigurationFlags;
 using ::aidl::android::hardware::bluetooth::audio::Lc3Configuration;
 using ::aidl::android::hardware::bluetooth::audio::LeAudioCodecConfiguration;
 using ::aidl::android::hardware::bluetooth::audio::LeAudioConfiguration;
@@ -64,12 +66,12 @@ static ChannelMode le_audio_channel_mode2audio_hal(uint8_t channels_count) {
 
 LeAudioTransport::LeAudioTransport(void (*flush)(void), StreamCallbacks stream_cb,
                                    PcmConfiguration pcm_config)
-    : flush_(std::move(flush)),
+    : flush_(flush),
       stream_cb_(std::move(stream_cb)),
       remote_delay_report_ms_(0),
       total_bytes_processed_(0),
       data_position_({}),
-      pcm_config_(std::move(pcm_config)),
+      pcm_config_(pcm_config),
       start_request_state_(BluetoothRequestState::IDLE),
       dsa_mode_(DsaMode::DISABLED),
       cached_source_metadata_({}) {}
@@ -89,13 +91,7 @@ BluetoothAudioCtrlAck LeAudioTransport::StartRequest(bool /*is_low_latency*/) {
     return BluetoothAudioCtrlAck::PENDING;
   }
 
-  if (com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    SetBluetoothRequestState(BluetoothRequest::RESUME,
-                             BluetoothRequestState::PENDING_BEFORE_REQUEST);
-  } else {
-    SetBluetoothRequestStateUnsafe(BluetoothRequest::RESUME,
-                                   BluetoothRequestState::PENDING_BEFORE_REQUEST);
-  }
+  SetBluetoothRequestState(BluetoothRequest::RESUME, BluetoothRequestState::PENDING_BEFORE_REQUEST);
 
   if (stream_cb_.on_resume_(true)) {
     std::lock_guard<std::mutex> guard(start_request_state_mutex_);
@@ -120,11 +116,7 @@ BluetoothAudioCtrlAck LeAudioTransport::StartRequest(bool /*is_low_latency*/) {
         return BluetoothAudioCtrlAck::FAILURE;
     }
   }
-  if (com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    SetBluetoothRequestState(BluetoothRequest::RESUME, BluetoothRequestState::IDLE);
-  } else {
-    SetBluetoothRequestStateUnsafe(BluetoothRequest::RESUME, BluetoothRequestState::IDLE);
-  }
+  SetBluetoothRequestState(BluetoothRequest::RESUME, BluetoothRequestState::IDLE);
 
   log::info("On resume failed.");
   return BluetoothAudioCtrlAck::FAILURE;
@@ -174,10 +166,13 @@ void LeAudioTransport::SetLatencyMode(LatencyMode latency_mode) {
       return;
   }
 
-  if (dsa_mode_ != prev_dsa_mode && cached_source_metadata_.tracks != nullptr &&
-      cached_source_metadata_.tracks != 0) {
+  if (dsa_mode_ != prev_dsa_mode && cached_source_metadata_.tracks != nullptr) {
     log::info(", latency mode changed, update source metadata");
-    stream_cb_.on_metadata_update_(cached_source_metadata_, dsa_mode_);
+    if (stream_cb_.on_metadata_update_) {
+      stream_cb_.on_metadata_update_(cached_source_metadata_, dsa_mode_);
+    } else {
+      log::warn("on_metadata_update_ is not set");
+    }
   }
 }
 
@@ -218,7 +213,11 @@ void LeAudioTransport::SourceMetadataChanged(const source_metadata_v7_t& source_
   cached_source_metadata_.track_count = track_count;
   cached_source_metadata_.tracks = tracks;
 
-  stream_cb_.on_metadata_update_(source_metadata, dsa_mode_);
+  if (stream_cb_.on_metadata_update_) {
+    stream_cb_.on_metadata_update_(source_metadata, dsa_mode_);
+  } else {
+    log::warn("on_metadata_update_ is not set");
+  }
 }
 
 void LeAudioTransport::SinkMetadataChanged(const sink_metadata_v7_t& sink_metadata) {
@@ -271,7 +270,7 @@ void LeAudioTransport::LeAudioSetBroadcastConfig(
     broadcast_config_.streamMap.push_back({
             .streamHandle = handle,
             .audioChannelAllocation = static_cast<int32_t>(location),
-            .leAudioCodecConfig = std::move(lc3_config),
+            .leAudioCodecConfig = lc3_config,
     });
   }
 }
@@ -312,10 +311,6 @@ BluetoothRequestState LeAudioTransport::GetBluetoothRequestState(BluetoothReques
   }
 }
 void LeAudioTransport::ClearBluetoothRequestState(BluetoothRequest request) {
-  if (!com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    ClearBluetoothRequestStateUnsafe(request);
-    return;
-  }
   switch (request) {
     case BluetoothRequest::RESUME: {
       std::lock_guard<std::mutex> guard(start_request_state_mutex_);
@@ -343,10 +338,6 @@ void LeAudioTransport::SetBluetoothRequestStateUnsafe(BluetoothRequest request,
 
 void LeAudioTransport::SetBluetoothRequestState(BluetoothRequest request,
                                                 BluetoothRequestState state) {
-  if (!com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    SetBluetoothRequestStateUnsafe(request, state);
-    return;
-  }
   switch (request) {
     case BluetoothRequest::RESUME: {
       std::lock_guard<std::mutex> guard(start_request_state_mutex_);
@@ -799,8 +790,8 @@ bluetooth::audio::le_audio::OffloadCapabilities get_offload_capabilities() {
 }
 
 static bool IsUsingCodecExtensibility() {
-  auto codec_ext_status =
-          osi_property_get_bool("bluetooth.core.le_audio.codec_extension_aidl.enabled", false);
+  auto codec_ext_status = bluetooth::os::GetSystemPropertyBool(
+          "bluetooth.core.le_audio.codec_extension_aidl.enabled", false);
 
   log::debug("Using codec extensibility AIDL: {}", codec_ext_status);
   return codec_ext_status;
@@ -860,10 +851,25 @@ AudioConfiguration stream_config_to_hal_audio_config(
             .isStreamActive = info.is_stream_active,
     };
 
+    if (offload_config.update_packet_sequence_number !=
+        ::bluetooth::le_audio::kUpdatePacketSequenceNumberUninitialized) {
+      if (!map_entry.flags.has_value()) {
+        map_entry.flags = ConfigurationFlags{.bitmask = 0};
+      }
+      map_entry.flags->bitmask |= ConfigurationFlags::ISO_PARAMETER_UPDATE;
+      if (offload_config.is_abr) {
+        map_entry.flags->bitmask |= ConfigurationFlags::ADAPTER_BIT_RATE;
+      }
+    }
+
     // Add the additional codec extensibility data fields
     if (IsUsingCodecExtensibility()) {
+      auto modified_codec_config = info.codec_config;
+      modified_codec_config.params.Add(
+              ::bluetooth::le_audio::codec_spec_conf::kLeAudioLtvTypeOctetsPerCodecFrame,
+              offload_config.octets_per_codec_frame);
       map_entry.aseConfiguration = GetAidlLeAudioAseConfigurationFromStackFormat(
-              info.codec_config, info.target_latency, info.target_phy, info.metadata);
+              modified_codec_config, info.target_latency, info.target_phy, info.metadata);
       map_entry.bluetoothDeviceAddress = aidl_device_address;
     }
 
@@ -875,6 +881,8 @@ AudioConfiguration stream_config_to_hal_audio_config(
     log::info("Non LC3 Codec config is used. Format: {}, Vendor: {}, Company: {}", id.coding_format,
               id.vendor_codec_id, id.vendor_company_id);
   }
+
+  ucast_config.updatePacketSequenceNumber = offload_config.update_packet_sequence_number;
   return AudioConfiguration(ucast_config);
 }
 

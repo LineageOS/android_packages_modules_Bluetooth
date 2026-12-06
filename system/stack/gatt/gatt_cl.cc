@@ -93,7 +93,7 @@ void gatt_act_discovery(tGATT_CLCB* p_clcb) {
 
   if (p_clcb->s_handle > p_clcb->e_handle || p_clcb->s_handle == 0) {
     log::debug("Completed GATT discovery of all handle ranges");
-    gatt_end_operation(p_clcb, GATT_SUCCESS, NULL);
+    gatt_end_operation(p_clcb, GATT_SUCCESS, nullptr);
     return;
   }
 
@@ -130,7 +130,7 @@ void gatt_act_discovery(tGATT_CLCB* p_clcb) {
   tGATT_STATUS st = attp_send_cl_msg(*p_clcb->p_tcb, p_clcb, op_code, &cl_req);
   if (st != GATT_SUCCESS && st != GATT_CMD_STARTED) {
     log::warn("Unable to send ATT message");
-    gatt_end_operation(p_clcb, GATT_ERROR, NULL);
+    gatt_end_operation(p_clcb, GATT_ERROR, nullptr);
   }
 }
 
@@ -216,7 +216,7 @@ void gatt_act_read(tGATT_CLCB* p_clcb, uint16_t offset) {
   }
 
   if (op_code == 0 || (rt != GATT_SUCCESS && rt != GATT_CMD_STARTED)) {
-    gatt_end_operation(p_clcb, rt, NULL);
+    gatt_end_operation(p_clcb, rt, nullptr);
   }
 }
 
@@ -239,7 +239,7 @@ void gatt_act_write(tGATT_CLCB* p_clcb, uint8_t sec_act) {
         if (rt != GATT_SUCCESS) {
           log::error("gatt_act_write() failed op_code=0x{:x} rt={}", op_code, rt);
         }
-        gatt_end_operation(p_clcb, rt, NULL);
+        gatt_end_operation(p_clcb, rt, nullptr);
       }
       return;
     }
@@ -254,7 +254,7 @@ void gatt_act_write(tGATT_CLCB* p_clcb, uint8_t sec_act) {
           if (rt != GATT_SUCCESS) {
             log::error("gatt_act_write() failed op_code=0x{:x} rt={}", GATT_REQ_WRITE, rt);
           }
-          gatt_end_operation(p_clcb, rt, NULL);
+          gatt_end_operation(p_clcb, rt, nullptr);
         }
 
       } else {
@@ -293,7 +293,7 @@ void gatt_send_queue_write_cancel(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, tGATT_EXEC
   rt = attp_send_cl_msg(tcb, p_clcb, GATT_REQ_EXEC_WRITE, &gatt_cl_msg);
 
   if (rt != GATT_SUCCESS && rt != GATT_CMD_STARTED) {
-    gatt_end_operation(p_clcb, rt, NULL);
+    gatt_end_operation(p_clcb, rt, nullptr);
   }
 }
 
@@ -314,7 +314,7 @@ static bool gatt_check_write_long_terminate(tGATT_TCB& tcb, tGATT_CLCB* p_clcb,
 
   log::verbose("");
   /* check the first write response status */
-  if (p_rsp_value != NULL) {
+  if (p_rsp_value != nullptr) {
     if (p_rsp_value->handle != p_attr->handle || p_rsp_value->len != p_clcb->counter ||
         memcmp(p_rsp_value->value, p_attr->value + p_attr->offset, p_rsp_value->len)) {
       /* data does not match    */
@@ -348,7 +348,7 @@ static void gatt_send_prepare_write(tGATT_TCB& tcb, tGATT_CLCB* p_clcb) {
 
   if (payload_size <= GATT_WRITE_LONG_HDR_SIZE) {
     log::error("too small mtu size {}, possibly due to disconnection", payload_size);
-    gatt_end_operation(p_clcb, GATT_ERROR, NULL);
+    gatt_end_operation(p_clcb, GATT_ERROR, nullptr);
     return;
   }
 
@@ -374,7 +374,7 @@ static void gatt_send_prepare_write(tGATT_TCB& tcb, tGATT_CLCB* p_clcb) {
   p_clcb->counter = to_send;
 
   if (rt != GATT_SUCCESS && rt != GATT_CMD_STARTED && rt != GATT_CONGESTED) {
-    gatt_end_operation(p_clcb, rt, NULL);
+    gatt_end_operation(p_clcb, rt, nullptr);
   }
 }
 
@@ -440,7 +440,7 @@ static void gatt_process_read_info_rsp(tGATT_TCB& /* tcb */, tGATT_CLCB* p_clcb,
 
   if (len < GATT_INFO_RSP_MIN_LEN) {
     log::error("invalid Info Response PDU received, discard.");
-    gatt_end_operation(p_clcb, GATT_INVALID_PDU, NULL);
+    gatt_end_operation(p_clcb, GATT_INVALID_PDU, nullptr);
     return;
   }
   /* unexpected response */
@@ -512,7 +512,7 @@ static void gatt_proc_disc_error_rsp(tGATT_TCB& /* tcb */, tGATT_CLCB* p_clcb, u
       break;
   }
 
-  gatt_end_operation(p_clcb, status, NULL);
+  gatt_end_operation(p_clcb, status, nullptr);
 }
 
 /*******************************************************************************
@@ -565,7 +565,7 @@ static void gatt_process_error_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint8_t /
                (reason == GATT_NOT_LONG)) {
       gatt_end_operation(p_clcb, GATT_SUCCESS, (void*)p_clcb->p_attr_buf);
     } else {
-      gatt_end_operation(p_clcb, static_cast<tGATT_STATUS>(reason), NULL);
+      gatt_end_operation(p_clcb, static_cast<tGATT_STATUS>(reason), nullptr);
     }
   }
 }
@@ -586,7 +586,7 @@ static void gatt_process_prep_write_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint
 
   tGATT_VALUE value = {
           .conn_id = p_clcb->conn_id,
-          .auth_req = GATT_AUTH_REQ_NONE,
+          .auth_req = tGATT_AUTH_REQ::NONE,
   };
 
   log::verbose("value resp op_code = {} len = {}", gatt_dbg_op_name(op_code), len);
@@ -676,9 +676,18 @@ static void gatt_process_notification(tGATT_TCB& tcb, uint16_t cid, uint8_t op_c
       return;
     }
 
+    // As per Core Specification 6.3, Vol 3, Part F, Section 3.4.7.4.
+    // ATT_MULTIPLE_HANDLE_VALUE_NTF can't be truncated:
+    // "The server shall not truncate a Handle Length Value Tuple."
+    value.maybe_truncated = false;
   } else {
-    // For single value, just use the passed in len minus opcode length (2)
+    // For single value, just use the passed in len minus handle length (2)
     value.len = len - 2;
+
+    uint16_t payload_size = gatt_tcb_get_payload_size(tcb, cid);
+    /* "len" is (packet_length - 1), because opcode was extracted earlier from p_data.
+     * So we use len + 1 to get packet length */
+    value.maybe_truncated = (len + 1 == payload_size);
   }
 
   // Verify the new calculated length
@@ -729,7 +738,7 @@ static void gatt_process_notification(tGATT_TCB& tcb, uint16_t cid, uint8_t op_c
 
   for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
     if (p_reg->in_use && p_reg->app_cb.p_cmpl_cb) {
-      conn_id = gatt_create_conn_id(tcb.tcb_idx, p_reg->gatt_if);
+      conn_id = gatt_create_conn_id(tcb.tcb_idx, p_reg->app_id);
       (*p_reg->app_cb.p_cmpl_cb)(conn_id, event, encrypt_status, &gatt_cl_complete);
     }
   }
@@ -761,6 +770,7 @@ static void gatt_process_notification(tGATT_TCB& tcb, uint16_t cid, uint8_t op_c
       log::error("Unexpected value.len (>GATT_MAX_ATTR_LEN), stop");
       return;
     }
+    // value.maybe_truncated is not reassigned, it stays false for all values.
     STREAM_TO_ARRAY(value.value, p, value.len);
     // Accounting
     rem_len -= value.len;
@@ -770,7 +780,7 @@ static void gatt_process_notification(tGATT_TCB& tcb, uint16_t cid, uint8_t op_c
 
     for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
       if (p_reg->in_use && p_reg->app_cb.p_cmpl_cb) {
-        conn_id = gatt_create_conn_id(tcb.tcb_idx, p_reg->gatt_if);
+        conn_id = gatt_create_conn_id(tcb.tcb_idx, p_reg->app_id);
         (*p_reg->app_cb.p_cmpl_cb)(conn_id, event, encrypt_status, &gatt_cl_complete);
       }
     }
@@ -803,7 +813,7 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
 
   if (len < GATT_READ_BY_TYPE_RSP_MIN_LEN) {
     log::error("Illegal ReadByType/ReadByGroupType Response length, discard");
-    gatt_end_operation(p_clcb, GATT_INVALID_PDU, NULL);
+    gatt_end_operation(p_clcb, GATT_INVALID_PDU, nullptr);
     return;
   }
 
@@ -815,12 +825,18 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
        or value_len > message total length -1 */
     log::error("Discard response op_code={} vale_len={} > (MTU-2={} or msg_len-1={})", op_code,
                value_len, payload_size - 2, len - 1);
-    gatt_end_operation(p_clcb, GATT_ERROR, NULL);
+    gatt_end_operation(p_clcb, GATT_ERROR, nullptr);
     return;
   }
 
   if (op_code == GATT_RSP_READ_BY_GRP_TYPE) {
     handle_len = 4;
+  }
+
+  if (value_len < handle_len) {
+    log::error("Illegal Gatt op Response value_len, discard");
+    gatt_end_operation(p_clcb, GATT_INVALID_PDU, nullptr);
+    return;
   }
 
   value_len -= handle_len; /* subtract the handle pairs bytes */
@@ -830,7 +846,7 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
     STREAM_TO_UINT16(handle, p);
 
     if (!GATT_HANDLE_IS_VALID(handle)) {
-      gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, NULL);
+      gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, nullptr);
       return;
     }
 
@@ -846,7 +862,7 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
       STREAM_TO_UINT16(handle, p);
 
       if (!GATT_HANDLE_IS_VALID(handle)) {
-        gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, NULL);
+        gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, nullptr);
         return;
       } else {
         record_value.group_value.e_handle = handle;
@@ -860,7 +876,7 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
       /* discover included service */
       if (value_len < 4) {
         log::error("Illegal Response length, must be at least 4.");
-        gatt_end_operation(p_clcb, GATT_INVALID_PDU, NULL);
+        gatt_end_operation(p_clcb, GATT_INVALID_PDU, nullptr);
         return;
       }
       STREAM_TO_UINT16(record_value.incl_service.s_handle, p);
@@ -868,7 +884,7 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
 
       if (!GATT_HANDLE_IS_VALID(record_value.incl_service.s_handle) ||
           !GATT_HANDLE_IS_VALID(record_value.incl_service.e_handle)) {
-        gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, NULL);
+        gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, nullptr);
         return;
       }
 
@@ -892,26 +908,25 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
       }
     } else if (p_clcb->operation == GATTC_OPTYPE_READ && p_clcb->op_subtype == GATT_READ_BY_TYPE) {
       /* read by type */
-      p_clcb->counter = len - 2;
+      if (com_android_bluetooth_flags_fix_gatt_read_by_type_cont()) {
+        p_clcb->counter = value_len;
+      } else {
+        p_clcb->counter = len - 2;
+      }
       p_clcb->s_handle = handle;
-
-      if (p_clcb->counter == (payload_size - 4)) {
-        /* IOP: Some devices can't handle Read Blob request. Apps for such devices send their MTU
-         * preference with the connect request. Expectation is that the stack would exchange MTU
-         * immediately on connection and thereby avoid using Read Blob request.
-         * However, the stack does not support exchanging MTU immediately on connection at present.
-         * As a workaround, GATT client instead just avoids sending Read Blob request when certain
-         * conditions are met. */
-        tGATT_TCB* p_tcb = p_clcb->p_tcb;
-        if (p_tcb->transport == BT_TRANSPORT_LE && p_tcb->att_lcid == L2CAP_ATT_CID &&
-            p_tcb->app_mtu_pref > GATT_DEF_BLE_MTU_SIZE &&
-            p_tcb->payload_size <= GATT_DEF_BLE_MTU_SIZE && p_clcb->uuid.Is16Bit() &&
-            p_clcb->uuid.As16Bit() == GATT_UUID_GAP_DEVICE_NAME) {
-          log::warn("Skipping Read Blob request for reading device name {}", p_tcb->peer_bda);
-          gatt_end_operation(p_clcb, GATT_SUCCESS, (void*)p);
-          return;
-        }
-
+      /*
+       * A value can be truncated if it reaches the MTU limit (payload_size - 4)
+       * OR the ATT protocol limit for Read By Type responses (253 bytes).
+       *
+       * Per Bluetooth Core Spec Vol 3, Part F, 3.4.4.2, the 'Length' field in
+       * ATT_READ_BY_TYPE_RSP is 1 octet, limiting each handle-value pair to
+       * 255 octets. Since each pair includes a 2-octet handle, the maximum
+       * attribute value is 255 - 2 = 253 octets.
+       */
+      bool is_truncated =
+              (p_clcb->counter == (payload_size - 4)) ||
+              (com_android_bluetooth_flags_fix_gatt_read_by_type_cont() && p_clcb->counter == 253);
+      if (is_truncated) {
         /* Continue reading rest of value */
         p_clcb->op_subtype = GATT_READ_BY_HANDLE;
         if (!p_clcb->p_attr_buf) {
@@ -931,18 +946,18 @@ static void gatt_process_read_by_type_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, ui
     {
       if (value_len < 3) {
         log::error("Illegal Response length, must be at least 3.");
-        gatt_end_operation(p_clcb, GATT_INVALID_PDU, NULL);
+        gatt_end_operation(p_clcb, GATT_INVALID_PDU, nullptr);
         return;
       }
       STREAM_TO_UINT8(record_value.dclr_value.char_prop, p);
       STREAM_TO_UINT16(record_value.dclr_value.val_handle, p);
       if (!GATT_HANDLE_IS_VALID(record_value.dclr_value.val_handle)) {
-        gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, NULL);
+        gatt_end_operation(p_clcb, GATT_INVALID_HANDLE, nullptr);
         return;
       }
       if (!gatt_parse_uuid_from_cmd(&record_value.dclr_value.char_uuid, (uint16_t)(value_len - 3),
                                     &p)) {
-        gatt_end_operation(p_clcb, GATT_SUCCESS, NULL);
+        gatt_end_operation(p_clcb, GATT_SUCCESS, nullptr);
         /* invalid format, and skip the result */
         return;
       }
@@ -1082,7 +1097,7 @@ static void gatt_process_read_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint8_t /*
  *
  ******************************************************************************/
 static void gatt_process_handle_rsp(tGATT_CLCB* p_clcb) {
-  gatt_end_operation(p_clcb, GATT_SUCCESS, NULL);
+  gatt_end_operation(p_clcb, GATT_SUCCESS, nullptr);
 }
 
 /*******************************************************************************
@@ -1137,7 +1152,7 @@ static void gatt_process_mtu_rsp(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint16_t le
     }
   }
 
-  gatt_end_operation(p_clcb, status, NULL);
+  gatt_end_operation(p_clcb, status, nullptr);
 }
 /*******************************************************************************
  *
@@ -1173,7 +1188,7 @@ bool gatt_cl_send_next_cmd_inq(tGATT_TCB& tcb) {
     }
 
     tGATT_CMD_Q& cmd = cl_cmd_q->front();
-    if (!cmd.to_send || cmd.p_cmd == NULL) {
+    if (!cmd.to_send || cmd.p_cmd == nullptr) {
       return false;
     }
 
@@ -1182,12 +1197,18 @@ bool gatt_cl_send_next_cmd_inq(tGATT_TCB& tcb) {
 
     if (att_ret != GATT_SUCCESS && att_ret != GATT_CONGESTED) {
       log::error("L2CAP sent error");
+      tGATT_CLCB* p_clcb = cmd.p_clcb;
       cl_cmd_q->pop_front();
+      if (com_android_bluetooth_flags_fix_gatt_cl_send_next_cmd_inq_l2cap_failure()) {
+        if (p_clcb != nullptr) {
+          gatt_end_operation(p_clcb, att_ret, nullptr);
+        }
+      }
       continue;
     }
 
     cmd.to_send = false;
-    cmd.p_cmd = NULL;
+    cmd.p_cmd = nullptr;
 
     if (cmd.op_code == GATT_CMD_WRITE || cmd.op_code == GATT_SIGN_CMD_WRITE) {
       /* dequeue the request if is write command or sign write */
@@ -1195,7 +1216,7 @@ bool gatt_cl_send_next_cmd_inq(tGATT_TCB& tcb) {
       tGATT_CLCB* p_clcb = gatt_cmd_dequeue(tcb, cmd.cid, &rsp_code);
 
       /* send command complete callback here */
-      gatt_end_operation(p_clcb, att_ret, NULL);
+      gatt_end_operation(p_clcb, att_ret, nullptr);
 
       /* if no ack needed, keep sending */
       if (att_ret == GATT_SUCCESS) {
@@ -1263,7 +1284,7 @@ void gatt_client_handle_server_rsp(tGATT_TCB& tcb, uint16_t cid, uint8_t op_code
    * op_code */
   if (len >= payload_size) {
     log::error("invalid response pkt size: {}, PDU size: {}", len + 1, payload_size);
-    gatt_end_operation(p_clcb, GATT_ERROR, NULL);
+    gatt_end_operation(p_clcb, GATT_ERROR, nullptr);
   } else {
     switch (op_code) {
       case GATT_RSP_ERROR:
@@ -1303,7 +1324,7 @@ void gatt_client_handle_server_rsp(tGATT_TCB& tcb, uint16_t cid, uint8_t op_code
         break;
 
       case GATT_RSP_EXEC_WRITE:
-        gatt_end_operation(p_clcb, p_clcb->status, NULL);
+        gatt_end_operation(p_clcb, p_clcb->status, nullptr);
         break;
 
       default:

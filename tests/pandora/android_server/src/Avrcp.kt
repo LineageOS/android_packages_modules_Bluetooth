@@ -23,25 +23,23 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import pandora.AVRCPGrpc.AVRCPImplBase
-import pandora.AvrcpProto.*
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class Avrcp(val context: Context) : AVRCPImplBase(), Closeable {
-    private val TAG = "PandoraAvrcp"
-
-    private val scope: CoroutineScope
+class Avrcp(private val context: Context) : AVRCPImplBase(), Closeable {
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
 
     private val bluetoothManager =
-        context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+            "BluetoothManager service not available"
+        }
     private val bluetoothAdapter = bluetoothManager.adapter
-
-    init {
-        // Init the CoroutineScope
-        scope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
-    }
 
     override fun close() {
         // Deinit the CoroutineScope
         scope.cancel()
+    }
+
+    private companion object {
+        const val TAG = "PandoraAvrcp"
     }
 }

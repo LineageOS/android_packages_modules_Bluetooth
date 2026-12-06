@@ -18,24 +18,22 @@ package com.android.bluetooth.avrcpcontroller;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import android.annotation.SuppressLint;
-
-import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 
 import com.google.common.testing.EqualsTester;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.time.Instant;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.TimeZone;
 
 /** Test cases for {@link BipAttachmentFormat}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BipAttachmentFormatTest {
 
-    private static Date makeDate(
+    private static Instant makeDate(
             int month, int day, int year, int hours, int min, int sec, TimeZone tz) {
         Calendar.Builder builder = new Calendar.Builder();
 
@@ -43,14 +41,13 @@ public class BipAttachmentFormatTest {
         builder.setDate(year, month - 1, day);
         builder.setTimeOfDay(hours, min, sec, 0);
         if (tz != null) builder.setTimeZone(tz);
-        return builder.build().getTime();
+        return builder.build().toInstant();
     }
 
-    private static Date makeDate(int month, int day, int year, int hours, int min, int sec) {
+    private static Instant makeDate(int month, int day, int year, int hours, int min, int sec) {
         return makeDate(month, day, year, hours, min, sec, null);
     }
 
-    @SuppressLint("UndefinedEquals")
     private static void testParse(
             String contentType,
             String charset,
@@ -58,9 +55,9 @@ public class BipAttachmentFormatTest {
             String size,
             String created,
             String modified,
-            Date expectedCreated,
+            Instant expectedCreated,
             boolean isCreatedUtc,
-            Date expectedModified,
+            Instant expectedModified,
             boolean isModifiedUtc) {
         int expectedSize = (size != null ? Integer.parseInt(size) : -1);
         BipAttachmentFormat attachment =
@@ -85,14 +82,13 @@ public class BipAttachmentFormatTest {
         }
     }
 
-    @SuppressLint("UndefinedEquals")
     private static void testCreate(
             String contentType,
             String charset,
             String name,
             int size,
-            Date created,
-            Date modified) {
+            Instant created,
+            Instant modified) {
         BipAttachmentFormat attachment =
                 new BipAttachmentFormat(contentType, charset, name, size, created, modified);
         assertThat(attachment.getContentType()).isEqualTo(contentType);
@@ -118,9 +114,8 @@ public class BipAttachmentFormatTest {
     @Test
     public void testParseAttachment() {
         TimeZone utc = TimeZone.getTimeZone("UTC");
-        utc.setRawOffset(0);
-        Date date = makeDate(1, 1, 1990, 12, 34, 56);
-        Date dateUtc = makeDate(1, 1, 1990, 12, 34, 56, utc);
+        Instant date = makeDate(1, 1, 1990, 12, 34, 56);
+        Instant dateUtc = makeDate(1, 1, 1990, 12, 34, 56, utc);
 
         // Well defined fields
         testParse(
@@ -262,9 +257,7 @@ public class BipAttachmentFormatTest {
 
     @Test
     public void testCreateAttachment() {
-        TimeZone utc = TimeZone.getTimeZone("UTC");
-        utc.setRawOffset(0);
-        Date date = makeDate(1, 1, 1990, 12, 34, 56);
+        Instant date = makeDate(1, 1, 1990, 12, 34, 56);
 
         // Create with normal, well defined fields
         testCreate("text/plain", "ISO-8859-1", "thisisatextfile.txt", 2048, date, date);
@@ -291,9 +284,6 @@ public class BipAttachmentFormatTest {
 
     @Test
     public void testParsedAttachmentToString() {
-        TimeZone utc = TimeZone.getTimeZone("UTC");
-        utc.setRawOffset(0);
-
         String expected =
                 "<attachment content-type=\"text/plain\" charset=\"ISO-8859-1\""
                         + " name=\"thisisatextfile.txt\" size=\"2048\""
@@ -369,8 +359,7 @@ public class BipAttachmentFormatTest {
     @Test
     public void testCreatedAttachmentToString() {
         TimeZone utc = TimeZone.getTimeZone("UTC");
-        utc.setRawOffset(0);
-        Date date = makeDate(1, 1, 1990, 12, 34, 56, utc);
+        Instant date = makeDate(1, 1, 1990, 12, 34, 56, utc);
 
         String expected =
                 "<attachment content-type=\"text/plain\" charset=\"ISO-8859-1\""
@@ -392,8 +381,7 @@ public class BipAttachmentFormatTest {
         String expectedRequiredOnly =
                 "<attachment content-type=\"text/plain\"" + " name=\"thisisatextfile.txt\" />";
 
-        // Create with objects, all fields. Now we Use UTC since all Date objects eventually become
-        // UTC anyway and this will be timezone agnostic
+        // Create with objects, all fields. Use UTC to be timezone agnostic.
         BipAttachmentFormat attachment =
                 new BipAttachmentFormat(
                         "text/plain", "ISO-8859-1", "thisisatextfile.txt", 2048, date, date);

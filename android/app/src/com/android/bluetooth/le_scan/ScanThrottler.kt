@@ -22,15 +22,17 @@ import android.util.Log
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.le_scan.ScanUtil.convertAllowanceToRemainingTime
+import com.android.bluetooth.le_scan.ScanUtil.convertRealTimeToAllowance
 import com.android.bluetooth.le_scan.ScanUtil.getScanAllowance
 import com.android.bluetooth.le_scan.ScanUtil.isDowngradedScanClient
 import com.android.bluetooth.le_scan.ScanUtil.isForceDowngradedScanClient
-import com.android.bluetooth.le_scan.ScanUtil.isOpportunisticScanClient
 import com.android.bluetooth.le_scan.ScanUtil.minScanMode
-import com.android.bluetooth.le_scan.ScanUtil.scanModeToString
+import com.android.bluetooth.le_scan.ScanUtil.priorityForScanMode
+import com.android.bluetooth.util.TimeProvider
 import com.android.internal.annotations.VisibleForTesting
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val TAG = ScanUtil.TAG_PREFIX + "ScanThrottler"
 
@@ -42,6 +44,7 @@ class ScanThrottler(
     private val scanManager: ScanManager,
     private val adapterService: AdapterService,
     private val handler: Handler,
+    private val timeProvider: TimeProvider,
 ) {
 
     // When scan mode is throttled using scan allowance, a delayed record usage job will
@@ -54,10 +57,8 @@ class ScanThrottler(
     // refill job and cancel any pending recording jobs.
     @VisibleForTesting val recordUsageRunnables = HashMap<ScanClient, Runnable>()
     @VisibleForTesting val refillRunnables = HashMap<Int, Runnable>()
-    @VisibleForTesting val backgroundUidThrottleRunnables = HashMap<Int, Runnable>()
-    @VisibleForTesting var pendingScreenOffThrottleTask: Runnable? = null
 
-    class ScanAllowanceLedger {
+    class ScanAllowanceLedger(var refillTimestamp: Long) {
         var spentScanAllowance = Duration.ZERO
     }
 
@@ -66,9 +67,8 @@ class ScanThrottler(
     }
 
     fun throttleScanMode(client: ScanClient, targetMode: Int, isScreenOn: Boolean): Boolean {
-
         var targetScanMode = targetMode
-        if (isOpportunisticScanClient(client)) {
+        if (client.isOpportunistic) {
             return false
         }
 
@@ -103,78 +103,29 @@ class ScanThrottler(
     }
 
     fun throttleScanModeScreenOff(client: ScanClient): Boolean {
-        val targetScanMode = client.scanModeApp
+        val targetScanMode = client.requestedScanMode
         if (throttleScanMode(client, targetScanMode, isScreenOn = false)) {
-            Log.d(
-                TAG,
-                "throttleScanModeScreenOff(): for $client from=${scanModeToString(targetScanMode)} " +
-                    "to=${scanModeToString(client.settings.scanMode)}",
-            )
+            val from = ScanMode(targetScanMode)
+            val to = ScanMode(client.adjustedScanMode)
+            Log.d(TAG, "throttleScanModeScreenOff(): for $client from=$from to=$to")
             return true
         }
         return false
     }
 
-    private fun <K> postDelayedTask(
-        key: K,
-        registry: MutableMap<K, Runnable>,
-        delay: Duration,
-        action: () -> Unit,
-    ) {
-        val task = Runnable {
-            registry.remove(key)
-            action()
-        }
-
-        registry[key] = task
-        handler.postDelayed(task, delay.inWholeMilliseconds)
-    }
-
-    fun throttleAllScanModeScreenOffDelayed(
-        clients: Set<ScanClient>,
-        callback: java.util.function.Consumer<Boolean>,
-    ) {
-        pendingScreenOffThrottleTask?.let { handler.removeCallbacks(it) }
-
-        val task = Runnable {
-            val updatedCount = clients.count { throttleScanModeScreenOff(it) }
-            callback.accept(updatedCount > 0)
-            pendingScreenOffThrottleTask = null
-        }
-
-        pendingScreenOffThrottleTask = task
-        handler.postDelayed(task, ScanUtil.DEFAULT_SCAN_THROTTLE_DELAY.inWholeMilliseconds)
-    }
-
     fun throttleScanModeScreenOn(client: ScanClient): Boolean {
-        // use the scan_allowance_throttling_enabled flag to gate the screen off delayed
-        // throttling
-        if (isScanAllowanceThrottlingEnabled()) {
-            // cancel any pending delayed screen off throttle job
-            pendingScreenOffThrottleTask?.let { handler.removeCallbacks(it) }
-            pendingScreenOffThrottleTask = null
-        }
-
-        val targetScanMode = client.scanModeApp
+        val targetScanMode = client.requestedScanMode
         if (throttleScanMode(client, targetScanMode, isScreenOn = true)) {
-            Log.d(
-                TAG,
-                "throttleScanModeScreenOn(): for $client from=${scanModeToString(targetScanMode)} " +
-                    "to=${scanModeToString(client.settings.scanMode)}",
-            )
+            val from = ScanMode(targetScanMode)
+            val to = ScanMode(client.adjustedScanMode)
+            Log.d(TAG, "throttleScanModeScreenOn(): for $client from=$from to=$to")
             return true
         }
         return false
     }
 
     fun throttleScanModeForegroundUid(client: ScanClient, uid: Int, isScreenOn: Boolean): Boolean {
-        // use the scan_allowance_throttling_enabled flag to gate the background uid delayed
-        // throttling
-        if (isScanAllowanceThrottlingEnabled()) {
-            // cancel any pending delayed background uid throttle job
-            backgroundUidThrottleRunnables.remove(uid)?.let { handler.removeCallbacks(it) }
-        }
-        var targetScanMode = client.scanModeApp
+        var targetScanMode = client.requestedScanMode
         if (isForceDowngradedScanClient(client)) {
             targetScanMode = minScanMode(ScanSettings.SCAN_MODE_LOW_POWER, targetScanMode)
         }
@@ -189,7 +140,7 @@ class ScanThrottler(
                 TAG,
                 "throttleScanModeForegroundUid(): for $client uid=$uid " +
                     "isForeground=${scanManager.isAppForeground(client)} " +
-                    "scanMode=${scanModeToString(client.settings.scanMode)}",
+                    "scanMode=${ScanMode(client.adjustedScanMode)}",
             )
             return true
         }
@@ -198,7 +149,7 @@ class ScanThrottler(
 
     fun throttleScanModeBackgroundUid(client: ScanClient, uid: Int, isScreenOn: Boolean): Boolean {
         // TODO(b/478349128): Implement Event Debouncing for background uid
-        var scanMode = client.settings.scanMode
+        var scanMode = client.adjustedScanMode
         val targetScanMode =
             if (isScreenOn) {
                 minScanMode(ScanSettings.SCAN_MODE_LOW_POWER, scanMode)
@@ -216,30 +167,19 @@ class ScanThrottler(
                 TAG,
                 "throttleScanModeBackgroundUid(): for $client uid=$uid " +
                     "isForeground=${scanManager.isAppForeground(client)} " +
-                    "scanMode=${scanModeToString(client.settings.scanMode)}",
+                    "scanMode=${ScanMode(client.adjustedScanMode)}",
             )
             return true
         }
         return false
     }
 
-    fun throttleAllScanModeBackgroundUidDelayed(
-        uid: Int,
-        isScreenOn: Boolean,
-        clients: Set<ScanClient>,
-        callback: java.util.function.Consumer<Boolean>,
-    ) =
-        postDelayedTask(uid, backgroundUidThrottleRunnables, ScanUtil.DEFAULT_SCAN_THROTTLE_DELAY) {
-            val updatedCount = clients.count { throttleScanModeBackgroundUid(it, uid, isScreenOn) }
-            callback.accept(updatedCount > 0)
-        }
-
     fun downgradeScanModeFromMaxDuty(client: ScanClient): Boolean {
         if (adapterService.scanDowngradeDuration == java.time.Duration.ZERO) {
             return false
         }
 
-        val updatedScanMode = minScanMode(client.settings.scanMode, ScanSettings.SCAN_MODE_BALANCED)
+        val updatedScanMode = minScanMode(client.adjustedScanMode, ScanSettings.SCAN_MODE_BALANCED)
 
         val isUpdated =
             if (isScanAllowanceThrottlingEnabled())
@@ -247,10 +187,8 @@ class ScanThrottler(
             else client.updateScanMode(updatedScanMode)
         if (isUpdated) {
             client.appScanStats.setScanDowngrade(client.scannerId, true)
-            Log.d(
-                TAG,
-                "downgradeScanModeFromMaxDuty(): for $client to=${scanModeToString(updatedScanMode)}",
-            )
+            val to = ScanMode(updatedScanMode)
+            Log.d(TAG, "downgradeScanModeFromMaxDuty(): for $client to=$to")
             return true
         }
 
@@ -271,23 +209,30 @@ class ScanThrottler(
     }
 
     fun applyAllowanceThrottling(client: ScanClient, targetScanMode: Int): Boolean {
+        if (client.isOpportunistic) {
+            return false
+        }
         val ledger = client.appScanStats.scanAllowanceLedger
         if (scanManager.hasPrivilegedPermission(client) || scanManager.isAppForegroundUi(client)) {
+            removeRecordUsageRunnable(client)
             return client.updateScanMode(targetScanMode)
         }
+        val remainingAllowance = getScanAllowance() - ledger.spentScanAllowance
         if (
-            targetScanMode != ScanSettings.SCAN_MODE_SCREEN_OFF &&
-                ledger.spentScanAllowance < getScanAllowance()
+            priorityForScanMode(targetScanMode) >
+                priorityForScanMode(ScanSettings.SCAN_MODE_LOW_POWER) &&
+                remainingAllowance > Duration.ZERO
         ) {
-            val remainingAllowance = getScanAllowance() - ledger.spentScanAllowance
             Log.d(
                 TAG,
                 "Apply scan mode $targetScanMode with available scan allowance $remainingAllowance",
             )
             return applyModeAndScheduleNextJob(client, targetScanMode, ledger, remainingAllowance)
         }
-        recordUsageRunnables.remove(client)?.let { handler.removeCallbacks(it) }
-        return client.updateScanMode(ScanSettings.SCAN_MODE_SCREEN_OFF)
+        val throttledMode = minScanMode(ScanSettings.SCAN_MODE_LOW_POWER, targetScanMode)
+        Log.d(TAG, "Apply scan mode to $throttledMode [allowance: $remainingAllowance]")
+        removeRecordUsageRunnable(client)
+        return client.updateScanMode(throttledMode)
     }
 
     private fun scheduleAllowanceRefill(
@@ -302,14 +247,14 @@ class ScanThrottler(
             return // skip if allowance is full
         }
         // Schedule the refill
-        postDelayedTask(client.appUid, refillRunnables, delay) {
+        val refillRunnable = Runnable {
+            refillRunnables.remove(client.appUid)
             refillAllowance(client, ledger)
-            scanManager.onScanAllowanceChanged()
+            scanManager.scanAllowanceRefilled(setOf(client.appUid))
         }
-        Log.d(
-            TAG,
-            "Scheduled allowance refill in $delay for app ${client.appUid} scanner ${client.scannerId}",
-        )
+        refillRunnables[client.appUid] = refillRunnable
+        handler.postDelayed(refillRunnable, delay.inWholeMilliseconds)
+        Log.d(TAG, "Scheduled allowance refill in $delay for ${client.toLogId()}")
     }
 
     private fun applyModeAndScheduleNextJob(
@@ -318,43 +263,86 @@ class ScanThrottler(
         ledger: ScanAllowanceLedger,
         allowance: Duration,
     ): Boolean {
-        val remainingTime = convertAllowanceToRemainingTime(allowance, targetScanMode)
+        val remainingTime = convertAllowanceToRemainingTime(client, allowance, targetScanMode)
+        client.startUseAllowanceTimestamp = timeProvider.elapsedRealtime()
 
         // Replace it if the next record usage job is pending
         recordUsageRunnables.remove(client)?.let { handler.removeCallbacks(it) }
-        postDelayedTask(client, recordUsageRunnables, remainingTime) {
+        val recordUsageRunnable = Runnable {
+            recordUsageRunnables.remove(client)
             recordUsage(client, ledger, allowance) // Lock in the time spent
-            scanManager.onScanAllowanceChanged()
+            scanManager.scanAllowanceConsumed(setOf(client.appUid))
             scheduleAllowanceRefill(
                 client,
                 ledger,
-                maxOf(ALLOWANCE_REFILL_WINDOW - remainingTime, Duration.ZERO),
+                maxOf(
+                    ALLOWANCE_REFILL_WINDOW -
+                        (timeProvider.elapsedRealtime() - ledger.refillTimestamp).milliseconds,
+                    Duration.ZERO,
+                ),
             )
         }
-        Log.d(
-            TAG,
-            "Scheduled the next allowance check in $remainingTime for app ${client.appUid} scanner ${client.scannerId}",
-        )
+        recordUsageRunnables[client] = recordUsageRunnable
+        handler.postDelayed(recordUsageRunnable, remainingTime.inWholeMilliseconds)
+        Log.d(TAG, "Scheduled the next allowance check in $remainingTime for ${client.toLogId()}")
         return client.updateScanMode(targetScanMode)
     }
 
     private fun recordUsage(client: ScanClient, ledger: ScanAllowanceLedger, allowance: Duration) {
         ledger.spentScanAllowance += allowance
+        val totalSpent = "Total spent: ${ledger.spentScanAllowance}"
+        Log.d(TAG, "Record Allowance Spent $allowance for ${client.toLogId()}, $totalSpent")
+    }
+
+    fun recordInflightAllowanceUsage(): Set<Int> =
+        recordUsageRunnables.keys
+            .groupBy { it.appUid }
+            .onEach { (uid, clients) -> recordInflightAllowanceUsage(uid, clients.toSet()) }
+            .keys
+
+    fun recordInflightAllowanceUsage(uid: Int): Boolean {
+        val clients = recordUsageRunnables.keys.filter { it.appUid == uid }.toSet()
+        return recordInflightAllowanceUsage(uid, clients)
+    }
+
+    fun recordInflightAllowanceUsage(uid: Int, clients: Set<ScanClient>): Boolean {
+        if (clients.isEmpty()) return false
+        val ledger = clients.iterator().next().appScanStats.scanAllowanceLedger
+        val inflightAllowanceUsage = getInflightAllowanceUsage(clients)
+        ledger.spentScanAllowance += inflightAllowanceUsage
         Log.d(
             TAG,
-            "Record Allowance Spent $allowance for app ${client.appUid} scanner ${client.scannerId}, " +
+            "Record Inflight Allowance Usage $inflightAllowanceUsage for app ${uid}, " +
                 "total spent: ${ledger.spentScanAllowance}",
         )
+        return true
     }
+
+    private fun getInflightAllowanceUsage(clients: Set<ScanClient>): Duration =
+        clients.maxOf { client ->
+            convertRealTimeToAllowance(
+                client,
+                client.startUseAllowanceTimestamp?.let { timeProvider.elapsedRealtime() - it }
+                    ?: 0L,
+                client.adjustedScanMode,
+            )
+        }
 
     private fun refillAllowance(client: ScanClient, ledger: ScanAllowanceLedger) {
         ledger.spentScanAllowance = Duration.ZERO
-        Log.d(TAG, "Scan Allowance Refilled for app ${client.appUid} scanner ${client.scannerId}")
+        ledger.refillTimestamp = timeProvider.elapsedRealtime()
+        Log.d(TAG, "Scan Allowance Refilled for ${client.toLogId()}")
     }
 
     fun removeRecordUsageRunnable(client: ScanClient) {
-        recordUsageRunnables.remove(client)?.let { handler.removeCallbacks(it) }
+        recordUsageRunnables.remove(client)?.let {
+            handler.removeCallbacks(it)
+            Log.d(TAG, "Remove record allowance usage job for ${client.toLogId()}")
+        }
+        client.startUseAllowanceTimestamp = null
     }
+
+    private fun ScanClient.toLogId() = "app $appUid with $scannerId"
 
     companion object {
         @VisibleForTesting val ALLOWANCE_REFILL_WINDOW = 1.hours

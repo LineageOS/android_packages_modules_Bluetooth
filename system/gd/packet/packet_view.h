@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <forward_list>
 #include <vector>
@@ -28,15 +29,17 @@ namespace packet {
 
 static const bool kLittleEndian = true;
 
-// Abstract base class that is subclassed to provide type-specifc accessors.
+// Abstract base class that is subclassed to provide type-specific accessors.
 // Holds a shared pointer to the underlying data.
 // The template parameter little_endian controls the generation of extract().
 template <bool little_endian>
 class PacketView {
 public:
-  explicit PacketView(std::forward_list<View> fragments);
-  explicit PacketView(std::shared_ptr<const std::vector<uint8_t>> packet);
+  explicit PacketView(const std::forward_list<View>& fragments);
+  explicit PacketView(const std::shared_ptr<const std::vector<uint8_t>>& packet);
   PacketView(const PacketView& PacketView) = default;
+  PacketView(PacketView&& PacketView) = default;
+  PacketView& operator=(PacketView&&) = default;
   PacketView<little_endian>() = delete;
   virtual ~PacketView() = default;
 
@@ -52,11 +55,12 @@ public:
   PacketView<false> GetBigEndianSubview(size_t begin, size_t end) const;
 
 protected:
-  void Append(PacketView to_add);
+  void Append(const PacketView& to_add);
+  void truncate_length(size_t max_length) const { length_ = std::min(max_length, length_); }
 
 private:
   std::forward_list<View> fragments_;
-  size_t length_;
+  mutable size_t length_;
 
   std::forward_list<View> GetSubviewList(size_t begin, size_t end) const;
 };

@@ -23,6 +23,9 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def getSdkVersion(self) -> int:
         ...
 
+    def getFullSdkVersion(self) -> int:
+        ...
+
     def registerVoiceCommandCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
         ...
 
@@ -42,7 +45,7 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def waitForAdapterState(self, state: int) -> bool:
         ...
 
-    def registerAdapterCallback(self) -> callback_handler_v2.CallbackHandlerV2:
+    def registerAdapterCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
         ...
 
     def unregisterAdapterCallback(self, callback_id: str) -> None:
@@ -54,7 +57,13 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def getBondState(self, address: str) -> int:
         ...
 
+    def getBondStatus(self, address: str, transport: int) -> dict[str, Any] | None:
+        ...
+
     def getAddress(self) -> str:
+        ...
+
+    def getIdentityAddress(self, address: str) -> str | None:
         ...
 
     def getName(self) -> str:
@@ -91,6 +100,9 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def disconnect(self, address: str) -> int:
         ...
 
+    def disconnectAcl(self, address: str, transport: int) -> int:
+        ...
+
     def getDeviceConnected(self, address: str, transport: int) -> bool:
         ...
 
@@ -104,6 +116,10 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
         ...
 
     def getDeviceUuids(self, address: str) -> list[str]:
+        ...
+
+    def startTakSession(self, address: str, key_list: list[int],
+                        uuid: str) -> callback_handler_v2.CallbackHandlerV2:
         ...
 
     def getBluetoothClass(self, address: str) -> int:
@@ -158,6 +174,9 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def stopInquiry(self) -> bool:
         ...
 
+    def isDiscovering(self) -> bool:
+        ...
+
     def setAlias(self, address: str, alias_name: str) -> None:
         ...
 
@@ -202,6 +221,12 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
         ...
 
     def setA2dpCodecConfig(self, address: str, codec_config: dict[str, Any]) -> None:
+        ...
+
+    def setA2dpOptionalCodecsEnabled(self, address: str, enabled: int) -> None:
+        ...
+
+    def getA2dpSupportedCodecTypes(self) -> list[dict[str, Any]]:
         ...
 
     # GATT Client
@@ -259,6 +284,14 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     ) -> int:
         ...
 
+    def gattReadDescriptor(
+        self,
+        cookie: str,
+        characteristic_handle: int,
+        descriptor_uuid: str,
+    ) -> bool:
+        ...
+
     def gattSubscribeCharacteristic(
         self,
         cookie: str,
@@ -276,6 +309,15 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def gattRequestSubrateMode(self, cookie: str, subrate_mode: int) -> int:
         ...
 
+    def gattBeginReliableWrite(self, cookie: str) -> bool:
+        ...
+
+    def gattExecuteReliableWrite(self, cookie: str) -> bool:
+        ...
+
+    def gattAbortReliableWrite(self, cookie: str) -> None:
+        ...
+
     # GATT Server
     def gattServerOpen(self) -> callback_handler_v2.CallbackHandlerV2:
         ...
@@ -284,6 +326,9 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
         ...
 
     def gattServerAddService(self, cookie: str, service: dict[str, Any]) -> bool:
+        ...
+
+    def gattServerRemoveService(self, cookie: str, uuid: str) -> bool:
         ...
 
     def gattServerGetServices(self, cookie: str) -> list[dict[str, Any]]:
@@ -370,56 +415,62 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
         secure: bool,
         psm: int,
         address_type: int = android_constants.AddressTypeStatus.RANDOM,
+        transport: int = android_constants.Transport.LE,
+        blocking: bool = True,
     ) -> str:
         ...
 
-    def l2capOpenServer(self, secure: bool, psm: int) -> int:
-        ...
-
-    def l2capWaitConnection(self, psm: int) -> str:
-        ...
-
-    def l2capCloseServer(self, psm: int) -> None:
-        ...
-
-    def l2capDisconnect(self, cookie: str) -> None:
-        ...
-
-    def l2capRead(self, cookie: str, bytes_to_read: int | None = None) -> str:
-        ...
-
-    def l2capWrite(self, cookie: str, data: str) -> None:
+    def l2capOpenServer(
+        self,
+        secure: bool,
+        psm: int,
+        transport: int = android_constants.Transport.LE,
+    ) -> list[Any]:
         ...
 
     # RFCOMM
-    def rfcommConnectWithUuid(self,
-                              address: str,
-                              secure: bool,
-                              uuid: str,
-                              blocking: bool = True) -> str:
+    def rfcommConnect(self, address: str, secure: bool, uuid: str, blocking: bool = True) -> str:
         ...
 
-    def rfcommWaitForConnectionComplete(self,
+    def socketWaitForConnectionComplete(self,
                                         cookie: str,
                                         timeout_milliseconds: int = 10_000) -> None:
         ...
 
-    def rfcommOpenServer(self, secure: bool, uuid: str) -> None:
+    def rfcommOpenServer(self, secure: bool, uuid: str) -> str:
         ...
 
-    def rfcommCloseServer(self, uuid: str) -> None:
+    # Unified Sockets
+    def socketAccept(self, server_cookie: str) -> str:
         ...
 
-    def rfcommWaitConnection(self, uuid: str) -> str:
+    def socketClose(self, cookie: str) -> None:
         ...
 
-    def rfcommDisconnect(self, cookie: str) -> None:
+    def socketRead(self, cookie: str, bytes_to_read: int | None = None) -> str:
         ...
 
-    def rfcommRead(self, cookie: str, bytes_to_read: int | None = None) -> str:
+    def socketWrite(self, cookie: str, data: str) -> None:
         ...
 
-    def rfcommWrite(self, cookie: str, data: str) -> None:
+    def socketAvailable(self, cookie: str) -> int:
+        ...
+
+    def socketIsConnected(self, cookie: str) -> bool:
+        ...
+
+    def socketConnectWithSettings(
+        self,
+        address: str,
+        address_type: int = android_constants.AddressTypeStatus.RANDOM,
+        settings: dict[str, Any] = ...,
+    ) -> str:
+        ...
+
+    def socketListenWithSettings(
+        self,
+        settings: dict[str, Any],
+    ) -> list[Any]:
         ...
 
     # Audio
@@ -511,7 +562,13 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def getMinVolume(self, stream_type: int) -> int:
         ...
 
-    def setParameters(self, parameters: str) -> None:
+    def setAudioParameters(self, parameters: str) -> None:
+        ...
+
+    def setAudioMode(self, mode: int) -> None:
+        ...
+
+    def getAudioMode(self) -> int:
         ...
 
     def getMicrophoneMuteState(self) -> bool:
@@ -553,6 +610,12 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def getHeadtrackerEnabled(self, role: int, device_type: int, address: str) -> bool:
         ...
 
+    def audioRegisterHeadTrackerCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
+        ...
+
+    def audioUnregisterHeadTrackerCallback(self, callback_id: str) -> None:
+        ...
+
     def getSupportedAudioDeviceTypes(self,
                                      direction: android_constants.AudioDeviceRole) -> list[int]:
         ...
@@ -561,13 +624,28 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
         ...
 
     # Telecom
-    def addCall(self, caller_name: str, caller_address: str, is_incoming: bool) -> str:
+    def addCall(self, caller_name: str, caller_address: str,
+                is_incoming: bool) -> callback_handler_v2.CallbackHandlerV2:
         ...
 
     def answerCall(self, cookie: str) -> None:
         ...
 
     def disconnectCall(self, cookie: str) -> None:
+        ...
+
+    def disconnectAllCalls(self) -> None:
+        ...
+
+    def requestCallEndpointSwitch(
+        self,
+        cookie: str,
+        endpoint_type: android_constants.CallEndpointType | None = None,
+        endpoint_identifier: str | None = None,
+    ) -> None:
+        ...
+
+    def getAvailableCallEndpoints(self) -> list[dict[str, Any]]:
         ...
 
     def registerTelecomCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
@@ -597,6 +675,35 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def notifyMmsSmsChange(self) -> None:
         ...
 
+    def setPhoneAccountEnabled(self, package_name: str, class_name: str, account_id: str,
+                               enabled: bool) -> None:
+        ...
+
+    def setUserSelectedOutgoingPhoneAccount(
+        self,
+        package_name: str | None = None,
+        class_name: str | None = None,
+        account_id: str | None = None,
+    ) -> None:
+        ...
+
+    def registerPhoneAccount(
+        self,
+        package_name: str,
+        class_name: str,
+        account_id: str,
+        account_label: str,
+    ) -> None:
+        ...
+
+    def unregisterPhoneAccount(
+        self,
+        package_name: str,
+        class_name: str,
+        account_id: str,
+    ) -> None:
+        ...
+
     # LE Audio
     def registerLeAudioCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
         ...
@@ -621,7 +728,7 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     ) -> callback_handler_v2.CallbackHandlerV2:
         ...
 
-    def unregisterHidDeviceApp(self, callback_id: str) -> None:
+    def unregisterHidDeviceApp(self) -> None:
         ...
 
     def getHidDeviceConnectedDevices(self) -> list[str]:
@@ -728,6 +835,19 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def getActiveDevices(self, profile: int) -> list[str]:
         ...
 
+    def getProfileConnectionState(self, profile: int, address: str) -> int:
+        ...
+
+    def getProfileConnectedDevices(self, profile: int) -> list[str]:
+        ...
+
+    def getProfileDevicesMatchingConnectionStates(self, profile: int,
+                                                  states: list[int]) -> list[str]:
+        ...
+
+    def waitForProfileReady(self, profile: int) -> None:
+        ...
+
     # Broadcast
     def startBroadcast(
         self,
@@ -779,7 +899,7 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
     def vcpGetConnectionState(self, address: str) -> int:
         ...
 
-    def registerVolumeControlCallback(self) -> callback_handler_v2.CallbackHandlerV2:
+    def registerVolumeControlCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
         ...
 
     def unregisterVolumeControlCallback(self, callback_id: str) -> None:
@@ -934,4 +1054,20 @@ class BluetoothSnippet(snippet_client_v2.SnippetClientV2):
         ...
 
     def setMediaControllerShuffleMode(self, cookie: str, shuffle_mode: int) -> None:
+        ...
+
+    # CSIP Set Coordinator
+    def registerCsipSetCoordinatorCallback(self,) -> callback_handler_v2.CallbackHandlerV2:
+        ...
+
+    def unregisterCsipSetCoordinatorCallback(self, callback_id: str) -> None:
+        ...
+
+    def getCsipGroupUuidMapByDevice(self, address: str) -> dict[int, str]:
+        ...
+
+    def getCsipAllGroupIds(self, uuid_str: str | None) -> list[int]:
+        ...
+
+    def setCsipConnectionPolicy(self, address: str, policy: int) -> bool:
         ...

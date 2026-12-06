@@ -17,15 +17,25 @@
 package com.android.bluetooth.gatt
 
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattConnectionSettings
+import android.bluetooth.BluetoothGattDatabase
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.IBluetoothGattCallback
+import android.bluetooth.IBluetoothGattDatabaseCallback
 import android.bluetooth.IBluetoothGattServerCallback
+import android.bluetooth.ILeConnectionCallback
+import android.companion.CompanionDeviceManager
 import android.content.AttributionSource
 import android.os.ParcelUuid
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.os.RemoteException
+import android.platform.test.annotations.EnableFlags
+import android.platform.test.flag.junit.SetFlagsRule
 import androidx.test.filters.SmallTest
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import java.util.UUID
 import java.util.function.Supplier
@@ -33,8 +43,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.eq
 import org.mockito.Mock
 import org.mockito.Mockito.doAnswer
+import org.mockito.Mockito.doThrow
 import org.mockito.Mockito.verify
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
@@ -43,19 +55,24 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [GattServiceBinder]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class GattServiceBinderTest {
+    @get:Rule val setFlagsRule = SetFlagsRule()
     @get:Rule val mockitoRule = MockitoRule()
 
     @Mock private lateinit var source: AttributionSource
     @Mock private lateinit var serverCallback: IBluetoothGattServerCallback
     @Mock private lateinit var callback: IBluetoothGattCallback
+    @Mock private lateinit var databaseCallback: IBluetoothGattDatabaseCallback
+    @Mock private lateinit var leConnectionCallback: ILeConnectionCallback
     @Mock private lateinit var service: GattService
     @Mock private lateinit var serverManager: GattServerManager
+    @Mock private lateinit var leConnectionManager: LeConnectionManager
 
     private val device = getTestDevice(109)
 
     private lateinit var binder: GattServiceBinder
+    private val SERVER_IF = 2
 
     @Before
     fun setUp() {
@@ -73,7 +90,51 @@ class GattServiceBinderTest {
             .fetchOnGattThread<Any>(any(), any())
         doReturn(true).whenever(service).isAvailable
         doReturn(serverManager).whenever(service).serverManager
+        doReturn(leConnectionManager).whenever(service).leConnectionManager
+        doReturn(mock<CompanionDeviceManager>()).whenever(service).companionDeviceManager
+
+        val serverMapMock = mock<ContextMap<IBluetoothGattServerCallback>>()
+        doReturn(serverMapMock).whenever(serverManager).serverMap
+        val serverAppMock = mock<ContextApp<IBluetoothGattServerCallback>>()
+        doReturn(serverAppMock).whenever(serverMapMock).getByCallbackId(any())
+        doReturn(SERVER_IF).whenever(serverAppMock).id
+
+        doReturn(GattServiceBinderTest::class.java.packageName).whenever(source).packageName
         binder = GattServiceBinder(service)
+    }
+
+    private fun createDefaultDb() =
+        BluetoothGattDatabase.Builder().addPrimaryService(UUID.randomUUID(), 1, 1).build()
+
+    @Test
+    @EnableFlags(Flags.FLAG_PRELOAD_GATT_DATABASE, Flags.FLAG_FIX_PRELOAD_BUGS)
+    fun preloadGattDatabase() {
+        val db = createDefaultDb()
+        binder.preloadGattDatabase(db, databaseCallback, source)
+        verify(service).preloadGattDatabase(db, databaseCallback, source)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PRELOAD_GATT_DATABASE, Flags.FLAG_FIX_PRELOAD_BUGS)
+    fun preloadGattDatabase_serviceNotAvailable_callsOnError() {
+        doReturn(false).whenever(service).isAvailable
+        val db = createDefaultDb()
+
+        binder.preloadGattDatabase(db, databaseCallback, source)
+
+        verify(databaseCallback).onError(eq(BluetoothGatt.GATT_FAILURE))
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PRELOAD_GATT_DATABASE, Flags.FLAG_FIX_PRELOAD_BUGS)
+    fun preloadGattDatabase_serviceNotAvailable_remoteException_doesNotCrash() {
+        doReturn(false).whenever(service).isAvailable
+        doThrow(RemoteException()).whenever(databaseCallback).onError(any())
+        val db = createDefaultDb()
+
+        binder.preloadGattDatabase(db, databaseCallback, source)
+
+        verify(databaseCallback).onError(eq(BluetoothGatt.GATT_FAILURE))
     }
 
     @Test
@@ -86,12 +147,12 @@ class GattServiceBinderTest {
 
     @Test
     fun registerClient() {
-        val uuid = UUID.randomUUID()
         val eattSupport = true
         val transport = BluetoothDevice.TRANSPORT_LE
 
-        binder.registerClient(ParcelUuid(uuid), callback, eattSupport, transport, source)
-        verify(service).registerClient(uuid, callback, eattSupport, transport, source)
+        binder.registerClient(callback, leConnectionCallback, eattSupport, transport, source)
+        verify(service)
+            .registerClient(callback, leConnectionCallback, eattSupport, transport, source)
     }
 
     @Test
@@ -112,22 +173,24 @@ class GattServiceBinderTest {
         binder.clientConnect(
             callback,
             device,
-            addressType,
-            isDirect,
-            transport,
-            opportunistic,
-            isAutomaticMtuEnabled,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+            ),
             source,
         )
         verify(service)
             .clientConnect(
                 callback,
                 device,
-                addressType,
-                isDirect,
-                transport,
-                opportunistic,
-                isAutomaticMtuEnabled,
+                BluetoothGattConnectionSettings.InnerParcel(
+                    isDirect,
+                    transport,
+                    opportunistic,
+                    isAutomaticMtuEnabled,
+                ),
                 source,
             )
     }
@@ -139,19 +202,20 @@ class GattServiceBinderTest {
     }
 
     @Test
-    fun clientSetPreferredPhy() {
+    fun setPreferredPhy() {
         val txPhy = 2
         val rxPhy = 1
         val phyOptions = 3
 
-        binder.clientSetPreferredPhy(callback, device, txPhy, rxPhy, phyOptions, source)
-        verify(service).clientSetPreferredPhy(callback, device, txPhy, rxPhy, phyOptions)
+        binder.setPreferredPhy(leConnectionCallback, device, txPhy, rxPhy, phyOptions, source)
+        verify(leConnectionManager)
+            .setPreferredPhy(leConnectionCallback, device, txPhy, rxPhy, phyOptions)
     }
 
     @Test
-    fun clientReadPhy() {
-        binder.clientReadPhy(callback, device, source)
-        verify(service).clientReadPhy(callback, device)
+    fun readPhy() {
+        binder.readPhy(leConnectionCallback, device, source)
+        verify(leConnectionManager).readPhy(leConnectionCallback, device)
     }
 
     @Test
@@ -258,8 +322,8 @@ class GattServiceBinderTest {
 
     @Test
     fun readRemoteRssi() {
-        binder.readRemoteRssi(callback, device, source)
-        verify(service).readRemoteRssi(callback, device)
+        binder.readRemoteRssi(leConnectionCallback, device, source)
+        verify(leConnectionManager).readRemoteRssi(leConnectionCallback, device)
     }
 
     @Test
@@ -274,8 +338,9 @@ class GattServiceBinderTest {
     fun connectionParameterUpdate() {
         val connectionPriority = 2
 
-        binder.connectionParameterUpdate(callback, device, connectionPriority, source)
-        verify(service).connectionParameterUpdate(callback, device, connectionPriority)
+        binder.connectionParameterUpdate(leConnectionCallback, device, connectionPriority, source)
+        verify(leConnectionManager)
+            .connectionParameterUpdate(leConnectionCallback, device, connectionPriority)
     }
 
     @Test
@@ -288,7 +353,7 @@ class GattServiceBinderTest {
         val maxConnectionEventLen = 8
 
         binder.leConnectionUpdate(
-            callback,
+            leConnectionCallback,
             device,
             minConnectionInterval,
             maxConnectionInterval,
@@ -298,9 +363,9 @@ class GattServiceBinderTest {
             maxConnectionEventLen,
             source,
         )
-        verify(service)
+        verify(leConnectionManager)
             .leConnectionUpdate(
-                callback,
+                leConnectionCallback,
                 device,
                 minConnectionInterval,
                 maxConnectionInterval,
@@ -316,9 +381,10 @@ class GattServiceBinderTest {
         val testDevice = getTestDevice(5)
         val subrateMode = 0
 
-        binder.subrateModeRequest(callback, testDevice, subrateMode, source)
+        binder.subrateModeRequest(leConnectionCallback, testDevice, subrateMode, source)
 
-        verify(service).subrateModeRequest(callback, testDevice, subrateMode)
+        verify(leConnectionManager)
+            .subrateModeRequest(leConnectionCallback, testDevice, subrateMode)
     }
 
     @Test
@@ -326,8 +392,9 @@ class GattServiceBinderTest {
         val eattSupport = true
         val transport = BluetoothDevice.TRANSPORT_LE
 
-        binder.registerServer(serverCallback, eattSupport, transport, source)
-        verify(serverManager).registerServer(serverCallback, eattSupport, transport, source)
+        binder.registerServer(serverCallback, leConnectionCallback, eattSupport, transport, source)
+        verify(serverManager)
+            .registerServer(serverCallback, leConnectionCallback, eattSupport, transport, source)
     }
 
     @Test
@@ -351,23 +418,6 @@ class GattServiceBinderTest {
     fun serverDisconnect() {
         binder.serverDisconnect(serverCallback, device, source)
         verify(serverManager).serverDisconnect(serverCallback, device)
-    }
-
-    @Test
-    fun serverSetPreferredPhy() {
-        val txPhy = 2
-        val rxPhy = 1
-        val phyOptions = 3
-
-        binder.serverSetPreferredPhy(serverCallback, device, txPhy, rxPhy, phyOptions, source)
-        verify(serverManager)
-            .serverSetPreferredPhy(serverCallback, device, txPhy, rxPhy, phyOptions)
-    }
-
-    @Test
-    fun serverReadPhy() {
-        binder.serverReadPhy(serverCallback, device, source)
-        verify(serverManager).serverReadPhy(serverCallback, device)
     }
 
     @Test
@@ -414,12 +464,6 @@ class GattServiceBinderTest {
 
         binder.sendNotification(serverCallback, device, handle, confirm, value, source)
         verify(serverManager).sendNotification(serverCallback, device, handle, confirm, value)
-    }
-
-    @Test
-    fun disconnectAll() {
-        binder.disconnectAll(source)
-        verify(service).disconnectAll(source)
     }
 
     @Test

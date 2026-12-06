@@ -21,8 +21,8 @@ import android.bluetooth.le.AdvertisingSetParameters
 import android.bluetooth.le.PeriodicAdvertisingParameters
 import android.content.AttributionSource
 import android.os.Binder
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import org.junit.Rule
@@ -34,7 +34,7 @@ import org.mockito.Mockito.verify
 
 /** Test cases for [AdvertiserMap]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class AdvertiserMapTest {
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -48,7 +48,8 @@ class AdvertiserMapTest {
         advertiserMap.addAppAdvertiseStats(uid, APP_NAME, id, source)
 
         val stats = advertiserMap.getAppAdvertiseStatsById(id)
-        assertThat(stats.mAppName).isEqualTo(APP_NAME)
+        assertThat(stats).isNotNull()
+        assertThat(stats!!.mAppName).isEqualTo(APP_NAME)
     }
 
     @Test
@@ -59,7 +60,8 @@ class AdvertiserMapTest {
         advertiserMap.addAppAdvertiseStats(uid, APP_NAME, id, source)
 
         val stats = advertiserMap.getAppAdvertiseStatsById(id)
-        assertThat(stats.mAppName).isEqualTo(APP_NAME)
+        assertThat(stats).isNotNull()
+        assertThat(stats!!.mAppName).isEqualTo(APP_NAME)
 
         advertiserMap.clear()
         assertThat(advertiserMap.getAppAdvertiseStatsById(id)).isNull()

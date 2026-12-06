@@ -18,10 +18,12 @@
 #include "devices.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <log/log.h>
 
+#include "audio_context_type_manager.h"
 #include "bta/mock/bta_gatt_api_mock.h"
 #include "btif_storage_mock.h"
 #include "btm_api_mock.h"
@@ -104,7 +106,7 @@ static RawAddress GetTestAddress(uint8_t index) {
   return RawAddress(bytes);
 }
 
-::testing::MockFunction<tGATT_STATUS(tGATT_IF gatt_if, const RawAddress& bd_addr,
+::testing::MockFunction<tGATT_STATUS(AppId app_id, const RawAddress& bd_addr,
                                      tGATT_SUBRATE_MODE subrate_mode, uint16_t subrate_max,
                                      uint16_t subrate_min, uint16_t cont_num)>
         leConnectionUpdateSubrateConfigMock;
@@ -115,10 +117,19 @@ protected:
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
     com_android_bluetooth_flags_reset_flags();
     set_com_android_bluetooth_flags_leaudio_fix_allocation_in_codec_config(true);
+    set_com_android_bluetooth_flags_leaudio_game_handling_fixes(true);
+    set_com_android_bluetooth_flags_core_ipu_support(true);
+    bluetooth::os::SetSystemProperty("bluetooth.le_audio.ipu.enabled", "true");
     devices_ = new LeAudioDevices();
     bluetooth::manager::SetMockBtmInterface(&btm_interface);
     set_mock_btm_client_interface(&mock_btm_client_interface);
     bluetooth::storage::SetMockBtifStorageInterface(&mock_btif_storage_);
+    bluetooth::hci::testing::mock_controller_ =
+            std::make_unique<NiceMock<bluetooth::hci::testing::MockController>>();
+    ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+            .WillByDefault(Return(false));
+    ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+            .WillByDefault(Return(false));
   }
 
   void TearDown() override {
@@ -126,12 +137,41 @@ protected:
     reset_mock_btm_client_interface();
     bluetooth::storage::SetMockBtifStorageInterface(nullptr);
     delete devices_;
+    bluetooth::hci::testing::mock_controller_.reset();
+    bluetooth::os::SetSystemProperty("bluetooth.le_audio.ipu.enabled", "");
+#ifdef UNIT_TESTS
+    LeAudioDeviceGroup::ClearIsIpuEnabledCacheForTest();
+#endif
   }
 
   LeAudioDevices* devices_ = nullptr;
   bluetooth::manager::MockBtmInterface btm_interface;
   MockBtmClientInterface mock_btm_client_interface;
   bluetooth::storage::MockBtifStorageInterface mock_btif_storage_;
+};
+
+class LeAudioDeviceGroupTest : public LeAudioDevicesTest {
+protected:
+  void SetUp() override {
+    LeAudioDevicesTest::SetUp();
+    AudioContextTypeManager::Cleanup();
+  }
+
+  void TearDown() override {
+    AudioContextTypeManager::Cleanup();
+    LeAudioDevicesTest::TearDown();
+  }
+
+  std::shared_ptr<LeAudioDevice> AddDeviceWithGameSupport(LeAudioDeviceGroup* group,
+                                                          const RawAddress& addr) {
+    auto device = std::make_shared<LeAudioDevice>(addr, DeviceConnectState::CONNECTED);
+    types::BidirectionalPair<types::AudioContexts> contexts = {
+            types::AudioContexts(types::LeAudioContextType::GAME), types::AudioContexts()};
+    device->SetSupportedContexts(contexts);
+    device->SetAvailableContexts(contexts);
+    group->AddNode(device);
+    return device;
+  }
 };
 
 TEST_F(LeAudioDevicesTest, test_add) {
@@ -222,29 +262,250 @@ TEST_F(LeAudioDevicesTest, test_find_by_conn_id_failed) {
   ASSERT_EQ(nullptr, devices_->FindByConnId(0x0006));
 }
 
-// TODO: will remove when Flags.leaudioAllowlistRefactor() publish
-TEST_F(LeAudioDevicesTest, test_get_device_model_name_success) {
+TEST_F(LeAudioDevicesTest, test_get_phy_bitmask) {
+  // Enable the flag
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+
   RawAddress test_address_0 = GetTestAddress(0);
   devices_->Add(test_address_0, DeviceConnectState::CONNECTING_BY_USER);
   std::shared_ptr<LeAudioDevice> device = devices_->GetByAddress(test_address_0);
   ASSERT_NE(nullptr, device);
-  device->model_name_ = "Test";
-  ON_CALL(mock_btif_storage_, GetRemoteDeviceProperty(_, _))
-          .WillByDefault(Return(BT_STATUS_SUCCESS));
-  device->GetDeviceModelName();
-  ASSERT_EQ("", device->model_name_);
+
+  bluetooth::hci::testing::mock_controller_ =
+          std::make_unique<NiceMock<bluetooth::hci::testing::MockController>>();
+
+  // 1. HDT supported by both controller and peer
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, IsLeHdtSupported())
+          .WillByDefault(Return(true));
+  ON_CALL(mock_btm_client_interface, BTM_IsPhyHDTSupported(test_address_0, BT_TRANSPORT_LE))
+          .WillByDefault(Return(true));
+  ON_CALL(mock_btm_client_interface, BTM_IsPhy2mSupported(test_address_0, BT_TRANSPORT_LE))
+          .WillByDefault(Return(true));
+
+  uint8_t mask = device->GetPhyBitmask();
+  EXPECT_TRUE(mask & bluetooth::hci::kIsoCigPhyHdt);
+  EXPECT_TRUE(mask & bluetooth::hci::kIsoCigPhy2M);
+
+  // 2. HDT not supported by peer
+  ON_CALL(mock_btm_client_interface, BTM_IsPhyHDTSupported(test_address_0, BT_TRANSPORT_LE))
+          .WillByDefault(Return(false));
+  mask = device->GetPhyBitmask();
+  EXPECT_FALSE(mask & bluetooth::hci::kIsoCigPhyHdt);
+  EXPECT_TRUE(mask & bluetooth::hci::kIsoCigPhy2M);
+
+  // 3. HDT not supported by controller
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, IsLeHdtSupported())
+          .WillByDefault(Return(false));
+  ON_CALL(mock_btm_client_interface, BTM_IsPhyHDTSupported(test_address_0, BT_TRANSPORT_LE))
+          .WillByDefault(Return(true));
+  mask = device->GetPhyBitmask();
+  EXPECT_FALSE(mask & bluetooth::hci::kIsoCigPhyHdt);
+  EXPECT_TRUE(mask & bluetooth::hci::kIsoCigPhy2M);
+
+  bluetooth::hci::testing::mock_controller_.reset();
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
 }
 
-// TODO: will remove when Flags.leaudioAllowlistRefactor() publish
-TEST_F(LeAudioDevicesTest, test_get_device_model_name_failed) {
+TEST_F(LeAudioDevicesTest, test_get_preferred_single_phy_for_qos_config) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+  set_com_android_bluetooth_flags_leaudio_use_aidl_qos_and_phy_parameters(true);
+
   RawAddress test_address_0 = GetTestAddress(0);
   devices_->Add(test_address_0, DeviceConnectState::CONNECTING_BY_USER);
   std::shared_ptr<LeAudioDevice> device = devices_->GetByAddress(test_address_0);
   ASSERT_NE(nullptr, device);
-  device->model_name_ = "Test";
-  ON_CALL(mock_btif_storage_, GetRemoteDeviceProperty(_, _)).WillByDefault(Return(BT_STATUS_FAIL));
-  device->GetDeviceModelName();
-  ASSERT_EQ("Test", device->model_name_);
+
+  bluetooth::hci::testing::mock_controller_ =
+          std::make_unique<NiceMock<bluetooth::hci::testing::MockController>>();
+
+  // Setup: Controller supports all PHYs (HDT, 2M, Coded)
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, IsLeHdtSupported())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsBle2mPhy())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsBleCodedPhy())
+          .WillByDefault(Return(true));
+
+  // Setup: Peer supports HDT, 2M
+  ON_CALL(mock_btm_client_interface, BTM_IsPhyHDTSupported(test_address_0, BT_TRANSPORT_LE))
+          .WillByDefault(Return(true));
+  ON_CALL(mock_btm_client_interface, BTM_IsPhy2mSupported(test_address_0, BT_TRANSPORT_LE))
+          .WillByDefault(Return(true));
+
+  // Case 1: Preferred phy is HDT | 2M | 1M | Coded.
+  // Supported bitmask will include: HDT, 2M, 1M (controller supports Coded, but peer doesn't).
+  // Best choice among (HDT, 2M, 1M) is HDT.
+  uint8_t preferred_all = bluetooth::hci::kIsoCigPhyHdt | bluetooth::hci::kIsoCigPhy2M |
+                          bluetooth::hci::kIsoCigPhy1M | bluetooth::hci::kIsoCigPhyC;
+  EXPECT_EQ(device->GetPreferredSinglePhy(preferred_all), bluetooth::hci::kIsoCigPhyHdt);
+
+  // Case 2: Preferred phy does not include HDT (e.g. 2M | 1M).
+  // Best choice among (2M, 1M) is 2M.
+  uint8_t preferred_2m_1m = bluetooth::hci::kIsoCigPhy2M | bluetooth::hci::kIsoCigPhy1M;
+  EXPECT_EQ(device->GetPreferredSinglePhy(preferred_2m_1m), bluetooth::hci::kIsoCigPhy2M);
+
+  // Case 3: Preferred phy is only 1M.
+  // Best choice is 1M.
+  uint8_t preferred_1m = bluetooth::hci::kIsoCigPhy1M;
+  EXPECT_EQ(device->GetPreferredSinglePhy(preferred_1m), bluetooth::hci::kIsoCigPhy1M);
+
+  // Case 4: Preferred phy is only Coded.
+  // Coded is not supported by peer so GetPreferredPhyBitmask falls back to full supported (HDT | 2M
+  // | 1M). Best choice of full supported is HDT.
+  uint8_t preferred_coded = bluetooth::hci::kIsoCigPhyC;
+  EXPECT_EQ(device->GetPreferredSinglePhy(preferred_coded), bluetooth::hci::kIsoCigPhyHdt);
+
+  bluetooth::hci::testing::mock_controller_.reset();
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
+  set_com_android_bluetooth_flags_leaudio_use_aidl_qos_and_phy_parameters(false);
+}
+
+TEST_F(LeAudioDevicesTest, test_ipu_capability_supported) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(true)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  LeAudioDevice device(GetTestAddress(0), DeviceConnectState::CONNECTING_BY_USER);
+  ASSERT_TRUE(device.IsIsoParameterUpdateSupported());
+}
+
+TEST_F(LeAudioDevicesTest, test_ipu_capability_controller_unsupported) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(false));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(true)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  LeAudioDevice device(GetTestAddress(0), DeviceConnectState::CONNECTING_BY_USER);
+  ASSERT_FALSE(device.IsIsoParameterUpdateSupported());
+}
+
+TEST_F(LeAudioDevicesTest, test_ipu_capability_peer_unsupported) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(false)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  LeAudioDevice device(GetTestAddress(0), DeviceConnectState::CONNECTING_BY_USER);
+  ASSERT_FALSE(device.IsIsoParameterUpdateSupported());
+}
+
+TEST_F(LeAudioDevicesTest, test_ipu_capability_flag_disabled) {
+  set_com_android_bluetooth_flags_core_ipu_support(false);  // Flag OFF
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(true)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  auto device = std::make_shared<LeAudioDevice>(GetTestAddress(0), DeviceConnectState::CONNECTED);
+
+  LeAudioDeviceGroup group(0);
+  group.AddNode(device);
+
+  // Getter on group should check the flag
+  ASSERT_FALSE(group.IsIsoParameterUpdateSupported());
+}
+
+TEST_F(LeAudioDevicesTest, test_ipu_capability_property_disabled) {
+  bluetooth::os::SetSystemProperty("bluetooth.le_audio.ipu.enabled", "false");  // Property OFF
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(true)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  auto device = std::make_shared<LeAudioDevice>(GetTestAddress(0), DeviceConnectState::CONNECTED);
+
+  LeAudioDeviceGroup group(0);
+  group.AddNode(device);
+
+  ASSERT_FALSE(group.IsIsoParameterUpdateSupported());
+}
+
+TEST_F(LeAudioDevicesTest, test_ipu_group_logic) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+
+  auto device1 = std::make_shared<LeAudioDevice>(GetTestAddress(0),
+                                                 DeviceConnectState::CONNECTING_BY_USER);
+  auto device2 = std::make_shared<LeAudioDevice>(GetTestAddress(1),
+                                                 DeviceConnectState::CONNECTING_BY_USER);
+
+  std::optional<bool> device1_supports;
+  std::optional<bool> device2_supports;
+
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Invoke([&](const RawAddress& peer_addr) {
+            if (peer_addr == device1->address_) {
+              return device1_supports;
+            }
+            if (peer_addr == device2->address_) {
+              return device2_supports;
+            }
+            return std::optional<bool>(false);
+          }));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Invoke([&](const RawAddress& peer_addr) {
+            if (peer_addr == device1->address_) {
+              return device1_supports;
+            }
+            if (peer_addr == device2->address_) {
+              return device2_supports;
+            }
+            return std::optional<bool>(false);
+          }));
+
+  LeAudioDeviceGroup group(0);
+  // CSIP size is 2 (add both nodes)
+  group.AddNode(device1);
+  group.AddNode(device2);
+
+  // Initially both are disconnected -> group should NOT support
+  ASSERT_FALSE(group.IsIsoParameterUpdateSupported());
+
+  // Scenario 1: Only device1 connects (supports IPU) -> group should support
+  device1_supports = true;
+  device1->SetConnectionState(DeviceConnectState::CONNECTED);
+  ASSERT_TRUE(group.IsIsoParameterUpdateSupported());
+
+  // Scenario 2: device2 connects, but features not read yet -> group should NOT support (ALL logic)
+  device2_supports = std::nullopt;
+  device2->SetConnectionState(DeviceConnectState::CONNECTED);
+  ASSERT_FALSE(group.IsIsoParameterUpdateSupported());
+
+  // Scenario 3: device2 features read completes and supports IPU -> group should support
+  device2_supports = true;
+  ASSERT_TRUE(group.IsIsoParameterUpdateSupported());
+
+  // Scenario 4: device1 disconnects -> group should still support (only device2 is connected and
+  // supports)
+  device1->SetConnectionState(DeviceConnectState::DISCONNECTED);
+  ASSERT_TRUE(group.IsIsoParameterUpdateSupported());
+
+  // Scenario 5: Both disconnect -> group should NOT support
+  device2->SetConnectionState(DeviceConnectState::DISCONNECTED);
+  ASSERT_FALSE(group.IsIsoParameterUpdateSupported());
 }
 
 /* TODO: Add FindByCisConnHdl test cases (ASE) */
@@ -524,9 +785,19 @@ class LeAudioAseConfigurationTest : public Test, public ::testing::WithParamInte
 protected:
   uint16_t codec_coding_format_ = 0x0000;
 
+  static void SetUpTestSuite() {
+    auto codec_location = ::bluetooth::le_audio::types::CodecLocation::HOST;
+    bluetooth::le_audio::AudioSetConfigurationProvider::Initialize(codec_location);
+  }
+
+  static void TearDownTestSuite() {
+    ::bluetooth::le_audio::AudioSetConfigurationProvider::Cleanup();
+  }
+
   void SetUp() override {
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
     codec_coding_format_ = GetParam();
+    set_com_android_bluetooth_flags_leaudio_game_handling_fixes(true);
 
     group_ = new LeAudioDeviceGroup(group_id_);
     desired_group_size_ = -1;
@@ -538,7 +809,6 @@ protected:
             std::make_unique<NiceMock<bluetooth::hci::testing::MockController>>();
 
     auto codec_location = ::bluetooth::le_audio::types::CodecLocation::HOST;
-    bluetooth::le_audio::AudioSetConfigurationProvider::Initialize(codec_location);
     MockCsisClient::SetMockInstanceForTesting(&mock_csis_client_module_);
     ON_CALL(mock_csis_client_module_, Get()).WillByDefault(Return(&mock_csis_client_module_));
     ON_CALL(mock_csis_client_module_, IsCsisClientRunning()).WillByDefault(Return(true));
@@ -752,7 +1022,6 @@ protected:
     devices_.clear();
     addresses_.clear();
     delete group_;
-    ::bluetooth::le_audio::AudioSetConfigurationProvider::Cleanup();
 
     if (mock_codec_manager_) {
       ::testing::Mock::VerifyAndClearExpectations(mock_codec_manager_);
@@ -1066,6 +1335,17 @@ protected:
         }
       }
 
+      /* In case of configuration #ase is same as the one we expected to be
+       * activated verify, ASEs are actually active */
+      uint8_t configuration_directions =
+              (audio_set_conf->confs.sink.size() ? kLeAudioDirectionSink : 0) |
+              (audio_set_conf->confs.source.size() ? kLeAudioDirectionSource : 0);
+
+      if (!interesting_configuration ||
+          (expected_configuration_directions != configuration_directions)) {
+        continue;
+      }
+
       /* Set preferred codec*/
       if (preferred_codec_config) {
         group_->SetPreferredAudioSetConfiguration(*preferred_codec_config, *preferred_codec_config);
@@ -1077,32 +1357,26 @@ protected:
               .sink = AudioContexts(context_type), .source = AudioContexts(context_type)};
       auto configuration_result = group_->Configure(context_type, group_audio_locations);
 
-      /* In case of configuration #ase is same as the one we expected to be
-       * activated verify, ASEs are actually active */
-      uint8_t configuration_directions =
-              (audio_set_conf->confs.sink.size() ? kLeAudioDirectionSink : 0) |
-              (audio_set_conf->confs.source.size() ? kLeAudioDirectionSource : 0);
-
-      if (interesting_configuration &&
-          (expected_configuration_directions == configuration_directions)) {
-        ASSERT_TRUE(configuration_result);
-        ASSERT_EQ(group_->GetPreferredConfiguration(context_type) != nullptr,
-                  should_use_preferred_codec);
-        ASSERT_EQ(group_->IsUsingPreferredAudioSetConfiguration(context_type),
-                  should_use_preferred_codec);
-        bool matching_conf = true;
-        /* Check if each of the devices has activated ASEs as expected */
-        for (int i = 0; i < data_size; i++) {
-          matching_conf &= TestGroupAseConfigurationVerdict(data[i], configuration_directions);
-        }
-
-        if (matching_conf) {
-          num_of_matching_configurations++;
-        }
+      ASSERT_TRUE(configuration_result);
+      ASSERT_EQ(group_->IsUsingPreferredAudioSetConfiguration(context_type),
+                should_use_preferred_codec);
+      bool matching_conf = true;
+      /* Check if each of the devices has activated ASEs as expected */
+      for (int i = 0; i < data_size; i++) {
+        matching_conf &= TestGroupAseConfigurationVerdict(data[i], configuration_directions);
       }
+
+      if (matching_conf) {
+        num_of_matching_configurations++;
+      }
+
       group_->Deactivate();
 
       TestAsesInactive();
+
+      if (is_expected_to_match_config && num_of_matching_configurations > 0) {
+        break;  // Stop evaluating other configurations once we found a match
+      }
     }
 
     if (is_expected_to_match_config) {
@@ -2448,7 +2722,9 @@ TEST_P(LeAudioAseConfigurationTest, test_reactivation_conversational) {
    * the same CIS ID can be used. This would lead to only activating group
    * without reconfiguring CIG.
    */
-  group_->Activate(LeAudioContextType::CONVERSATIONAL, audio_contexts, ccid_lists);
+  BidirectionalPair<bool> directions_allowed_to_activate = {.sink = true, .source = true};
+  tws_headset->ActivateConfiguredAses(LeAudioContextType::CONVERSATIONAL, audio_contexts,
+                                      ccid_lists, directions_allowed_to_activate);
 
   TestActiveAses();
   auto& cises = this->group_->cig.GetCises();
@@ -2586,6 +2862,52 @@ TEST_P(LeAudioAseConfigurationTest, test_config_support) {
   ASSERT_TRUE(right->IsAudioSetConfigurationSupported(test_config));
 }
 
+TEST_P(LeAudioAseConfigurationTest, ConfigureAses_WithActiveSdu) {
+  auto* device = AddTestDevice(1, 0);
+  auto const* configuration = getSpecificConfiguration(
+          "One-TwoChan-SnkAse-Lc3_48_4_High_Reliability", LeAudioContextType::MEDIA);
+  ASSERT_NE(nullptr, configuration);
+
+  BidirectionalPair<AudioLocations> group_audio_locations = {.sink = kChannelAllocationStereo,
+                                                             .source = kChannelAllocationStereo};
+
+  uint8_t number_of_active_ases = 0;
+  BidirectionalPair<std::vector<uint8_t>> ccid_lists = {{}, {}};
+  BidirectionalPair<AudioContexts> audio_contexts = {AudioContexts(), AudioContexts()};
+
+  types::BidirectionalPair<uint16_t> active_sdu = {.sink = 100, .source = 0};
+
+  // Build PACs for device
+  PublishedAudioCapabilitiesBuilder snk_pac_builder;
+  snk_pac_builder.Reset();
+  for (const auto& entry : (*configuration).confs.sink) {
+    snk_pac_builder.Add(entry.codec, 3);
+  }
+  device->snk_pacs_ = snk_pac_builder.Get();
+
+  bool result = device->ConfigureAses(configuration, group_->Size(), kLeAudioDirectionSink,
+                                      LeAudioContextType::MEDIA, &number_of_active_ases,
+                                      group_audio_locations.get(kLeAudioDirectionSink),
+                                      audio_contexts.get(kLeAudioDirectionSink),
+                                      ccid_lists.get(kLeAudioDirectionSink), false, active_sdu);
+
+  ASSERT_TRUE(result);
+  ASSERT_EQ(number_of_active_ases, 1);
+
+  auto* ase = device->GetFirstActiveAseByDirection(kLeAudioDirectionSink);
+  ASSERT_NE(nullptr, ase);
+  EXPECT_EQ(ase->qos_config.max_sdu_size, 100);
+
+  if (utils::IsCodecUsingLtvFormat(ase->codec_config.id)) {
+    auto octets = ase->codec_config.params.Find(
+            bluetooth::le_audio::codec_spec_conf::kLeAudioLtvTypeOctetsPerCodecFrame);
+    ASSERT_TRUE(octets.has_value());
+    ASSERT_EQ(octets.value().size(), 2u);
+    uint16_t octets_val = octets.value()[0] | (octets.value()[1] << 8);
+    EXPECT_EQ(octets_val, 100);
+  }
+}
+
 TEST_P(LeAudioAseConfigurationTest, test_vendor_codec_configure_incomplete_group) {
   // A group of two earbuds
   LeAudioDevice* left = AddTestDevice({{2, codec_spec_conf::kLeAudioLocationFrontLeft}},
@@ -2710,9 +3032,9 @@ protected:
     bluetooth::manager::SetMockBtmInterface(&btm_interface_);
 
     test::mock::stack_le_connection::leConnectionUpdateSubrateConfig.body =
-            [](tGATT_IF gatt_if, const RawAddress& bd_addr, tGATT_SUBRATE_MODE subrate_mode,
+            [](AppId app_id, const RawAddress& bd_addr, tGATT_SUBRATE_MODE subrate_mode,
                uint16_t subrate_max, uint16_t subrate_min, uint16_t cont_num) {
-              return leConnectionUpdateSubrateConfigMock.Call(gatt_if, bd_addr, subrate_mode,
+              return leConnectionUpdateSubrateConfigMock.Call(app_id, bd_addr, subrate_mode,
                                                               subrate_max, subrate_min, cont_num);
             };
     ON_CALL(leConnectionUpdateSubrateConfigMock, Call(_, _, _, _, _, _))
@@ -2752,23 +3074,21 @@ TEST_F(LeAudioDeviceSubrateTest, startConnSubrateControllerNotSupport) {
 }
 
 TEST_F(LeAudioDeviceSubrateTest, startConnSubrateMgrRegisterFail) {
-  set_com_android_bluetooth_flags_le_subrate_manager(true);
   ON_CALL(mock_stack_l2cap_interface_, L2CA_GetBleConnInterval(_))
           .WillByDefault(Return(LeConnectionParameters::GetMinConnIntervalLeIsoAggressive()));
   ON_CALL(leConnectionUpdateSubrateConfigMock, Call(_, _, _, _, _, _))
           .WillByDefault(Return(GATT_ERROR));
   EXPECT_CALL(mock_stack_l2cap_interface_,
               L2CA_LockBleConnParamsForLeAudioSubrate(device_->address_, true))
-              .Times(1);
+          .Times(1);
   EXPECT_CALL(mock_stack_l2cap_interface_,
               L2CA_LockBleConnParamsForLeAudioSubrate(device_->address_, false))
-              .Times(1);
+          .Times(1);
   device_->StartConnSubrate();
   ASSERT_EQ(device_->GetSubrateState(), SubrateState::DISABLED);
 }
 
 TEST_F(LeAudioDeviceSubrateTest, startConnSubrateMgerRegisterFailAfterConnParamsUpdateComplete) {
-  set_com_android_bluetooth_flags_le_subrate_manager(true);
   device_->SetSubrateState(SubrateState::PENDING_ENABLING_CONN_UPDATE_COMPLETE);
   ON_CALL(mock_stack_l2cap_interface_, L2CA_GetBleConnInterval(_))
           .WillByDefault(Return(LeConnectionParameters::GetMinConnIntervalLeIsoAggressive()));
@@ -2776,16 +3096,15 @@ TEST_F(LeAudioDeviceSubrateTest, startConnSubrateMgerRegisterFailAfterConnParams
           .WillByDefault(Return(GATT_ERROR));
   EXPECT_CALL(mock_stack_l2cap_interface_,
               L2CA_LockBleConnParamsForLeAudioSubrate(device_->address_, true))
-              .Times(1);
+          .Times(1);
   EXPECT_CALL(mock_stack_l2cap_interface_,
               L2CA_LockBleConnParamsForLeAudioSubrate(device_->address_, false))
-              .Times(1);
+          .Times(1);
   device_->StartConnSubrate();
   ASSERT_EQ(device_->GetSubrateState(), SubrateState::DISABLED);
 }
 
 TEST_F(LeAudioDeviceSubrateTest, startConnSubrateMgrRegisterSuccess) {
-  set_com_android_bluetooth_flags_le_subrate_manager(true);
   ON_CALL(mock_stack_l2cap_interface_, L2CA_GetBleConnInterval(_))
           .WillByDefault(Return(LeConnectionParameters::GetMinConnIntervalLeIsoAggressive()));
   ON_CALL(leConnectionUpdateSubrateConfigMock, Call(_, _, _, _, _, _))
@@ -2861,9 +3180,254 @@ TEST_F(LeAudioDeviceSubrateTest, onSubrateChangedSuccess) {
   ASSERT_EQ(device_->GetSubrateState(), SubrateState::ENABLED);
 }
 
+TEST_F(LeAudioDeviceGroupTest, test_RemoveCisFromStreamIfNeeded_Normal) {
+  LeAudioDeviceGroup* group = new LeAudioDeviceGroup(1);
+  auto device = std::make_shared<LeAudioDevice>(RawAddress::kAny, DeviceConnectState::CONNECTED);
+
+  // Add an active ASE to device
+  struct ase test_ase(0x0000, 0x0000, types::kLeAudioDirectionSink, 1);
+  test_ase.active = true;
+  test_ase.cis_conn_hdl = 0x0060;
+  test_ase.codec_config.channel_count_per_iso_stream = 1;
+  device->ases_.push_back(test_ase);
+
+  group->AddNode(device);
+
+  auto direction = types::kLeAudioDirectionSink;
+  auto& params = group->stream_conf.stream_params.get(direction);
+  params.num_of_devices = 1;
+  params.num_of_channels = 1;
+  params.audio_channel_allocation = 0x01;  // Left
+
+  stream_map_info info(0x0060, 0x01, true);
+  params.stream_config.stream_map.push_back(info);
+
+  // Call RemoveCisFromStreamIfNeeded
+  group->RemoveCisFromStreamIfNeeded(device.get(), 0x0060);
+
+  // Verify allocation is cleared
+  EXPECT_EQ(params.audio_channel_allocation, 0u);
+  EXPECT_EQ(params.num_of_devices, 0);
+  EXPECT_EQ(params.num_of_channels, 0);
+
+  delete group;
+}
+
+TEST_F(LeAudioDeviceGroupTest, test_CleanupFlow_ResetsAllocation) {
+  LeAudioDeviceGroup* group = new LeAudioDeviceGroup(1);
+  auto device = std::make_shared<LeAudioDevice>(RawAddress::kAny, DeviceConnectState::CONNECTED);
+  group->AddNode(device);
+
+  auto direction = types::kLeAudioDirectionSink;
+  auto& params = group->stream_conf.stream_params.get(direction);
+  params.num_of_devices = 1;
+  params.num_of_channels = 1;
+  params.audio_channel_allocation = 0x01;  // Left
+
+  stream_map_info info(0x0060, 0x01, true);
+  params.stream_config.stream_map.push_back(info);
+
+  // Simulate timeout handling calling ClearSinksFromConfiguration
+  group->ClearSinksFromConfiguration();
+
+  // Verify allocation is cleared because of our fix in clear()!
+  EXPECT_EQ(params.audio_channel_allocation, 0u);
+
+  // Now simulate RemoveCisFromStreamIfNeeded being called after map is cleared
+  group->RemoveCisFromStreamIfNeeded(device.get(), 0x0060);
+
+  // Should still be 0
+  EXPECT_EQ(params.audio_channel_allocation, 0u);
+
+  delete group;
+}
+
+TEST_F(LeAudioDeviceGroupTest, test_TWS_OneEarbudDisconnects) {
+  LeAudioDeviceGroup* group = new LeAudioDeviceGroup(1);
+  auto device_left =
+          std::make_shared<LeAudioDevice>(GetTestAddress(0), DeviceConnectState::CONNECTED);
+  auto device_right =
+          std::make_shared<LeAudioDevice>(GetTestAddress(1), DeviceConnectState::CONNECTED);
+
+  // Add active ASEs to devices
+  struct ase ase_l(0x0000, 0x0000, types::kLeAudioDirectionSink, 1);
+  ase_l.active = true;
+  ase_l.cis_conn_hdl = 0x0060;
+  ase_l.codec_config.channel_count_per_iso_stream = 1;
+  device_left->ases_.push_back(ase_l);
+
+  struct ase ase_r(0x0000, 0x0000, types::kLeAudioDirectionSink, 2);
+  ase_r.active = true;
+  ase_r.cis_conn_hdl = 0x0061;
+  ase_r.codec_config.channel_count_per_iso_stream = 1;
+  device_right->ases_.push_back(ase_r);
+
+  group->AddNode(device_left);
+  group->AddNode(device_right);
+
+  auto direction = types::kLeAudioDirectionSink;
+  auto& params = group->stream_conf.stream_params.get(direction);
+  params.num_of_devices = 2;
+  params.num_of_channels = 2;
+  params.audio_channel_allocation = 0x03;  // Left + Right
+
+  stream_map_info info_l(0x0060, 0x01, true);
+  stream_map_info info_r(0x0061, 0x02, true);
+  params.stream_config.stream_map.push_back(info_l);
+  params.stream_config.stream_map.push_back(info_r);
+
+  // Disconnect Right earbud (Handle 0x0061)
+  group->RemoveCisFromStreamIfNeeded(device_right.get(), 0x0061);
+
+  // Verify allocation is updated to just Left (0x01)
+  EXPECT_EQ(params.audio_channel_allocation, 0x01u);
+  EXPECT_EQ(params.num_of_devices, 1);
+  EXPECT_EQ(params.num_of_channels, 1);
+
+  delete group;
+}
+
+TEST_F(LeAudioDeviceGroupTest, test_TWS_TimeoutAndReconnectSingle) {
+  LeAudioDeviceGroup* group = new LeAudioDeviceGroup(1);
+  auto device_left =
+          std::make_shared<LeAudioDevice>(GetTestAddress(0), DeviceConnectState::CONNECTED);
+  group->AddNode(device_left);
+
+  auto direction = types::kLeAudioDirectionSink;
+  auto& params = group->stream_conf.stream_params.get(direction);
+
+  // Simulate previous state was Stereo (0x03) and was cleared by timeout
+  params.audio_channel_allocation = 0x03;
+  params.num_of_channels = 2;
+  params.num_of_devices = 2;
+
+  // Call ClearSinksFromConfiguration (simulating timeout cleanup)
+  group->ClearSinksFromConfiguration();
+
+  // Verify it is 0 now because of our fix!
+  ASSERT_EQ(params.audio_channel_allocation, 0u);
+
+  // Now simulate reconnection of ONLY Left earbud
+  struct ase ase_l(0x0000, 0x0000, types::kLeAudioDirectionSink, 1);
+  ase_l.active = true;
+  ase_l.cis_conn_hdl = 0x0060;
+  ase_l.codec_config.channel_count_per_iso_stream = 1;
+  // Set allocation in codec_config to 0x01 (Left)
+  ase_l.codec_config.params.Add(codec_spec_conf::kLeAudioLtvTypeAudioChannelAllocation,
+                                (uint32_t)0x01);
+
+  // Simulation of AddCisToStreamConfiguration:
+  params.num_of_devices++;
+  params.num_of_channels += ase_l.codec_config.channel_count_per_iso_stream;
+  auto ase_audio_channel_allocation = ase_l.codec_config.GetAudioChannelAllocation();
+  params.audio_channel_allocation |= ase_audio_channel_allocation;
+
+  stream_map_info info(0x0060, ase_audio_channel_allocation, true);
+  params.stream_config.stream_map.push_back(info);
+
+  // Verify allocation is ONLY Left (0x01), NOT Stereo (0x03)!
+  EXPECT_EQ(params.audio_channel_allocation, 0x01u);
+
+  delete group;
+}
+
 INSTANTIATE_TEST_CASE_P(Test, LeAudioAseConfigurationTest,
                         ::testing::Values(kLeAudioCodingFormatLC3,
                                           kLeAudioCodingFormatVendorSpecific));
+
+TEST_F(LeAudioDeviceGroupTest, GetAudioContexts_GameBackground_IpuSupported) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(true)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  LeAudioDeviceGroup group(1);
+  auto device = AddDeviceWithGameSupport(&group, GetTestAddress(0));
+
+  ASSERT_TRUE(group.IsIsoParameterUpdateSupported());
+
+  auto manager = AudioContextTypeManager::Get();
+
+  // Assert initial state: GAME context should not be active initially
+  auto [initial_config_context, initial_remote_contexts] =
+          manager->GetAudioContextsForTheGroup(&group);
+  EXPECT_EQ(initial_config_context, LeAudioContextType::UNSPECIFIED);
+  EXPECT_FALSE(initial_remote_contexts.sink.test(LeAudioContextType::GAME));
+
+  manager->SetInGame(true, true);  // in_game=true, is_background=true
+
+  auto [config_context, remote_contexts] = manager->GetAudioContextsForTheGroup(&group);
+
+  EXPECT_EQ(config_context, LeAudioContextType::UNSPECIFIED);
+  EXPECT_FALSE(remote_contexts.sink.test(LeAudioContextType::GAME));
+  EXPECT_FALSE(remote_contexts.source.test(LeAudioContextType::GAME));
+}
+
+TEST_F(LeAudioDeviceGroupTest, GetAudioContexts_GameBackground_IpuNotSupported) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(false));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(false));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(false)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(false)));
+
+  LeAudioDeviceGroup group(1);
+  auto device = AddDeviceWithGameSupport(&group, GetTestAddress(0));
+
+  ASSERT_FALSE(group.IsIsoParameterUpdateSupported());
+
+  auto manager = AudioContextTypeManager::Get();
+
+  // Assert initial state: GAME context should not be active initially
+  auto [initial_config_context, initial_remote_contexts] =
+          manager->GetAudioContextsForTheGroup(&group);
+  EXPECT_EQ(initial_config_context, LeAudioContextType::UNSPECIFIED);
+  EXPECT_FALSE(initial_remote_contexts.sink.test(LeAudioContextType::GAME));
+
+  manager->SetInGame(true, true);  // in_game=true, is_background=true
+
+  auto [config_context, remote_contexts] = manager->GetAudioContextsForTheGroup(&group);
+
+  EXPECT_EQ(config_context, LeAudioContextType::GAME);
+  EXPECT_TRUE(remote_contexts.sink.test(LeAudioContextType::GAME));
+}
+
+TEST_F(LeAudioDeviceGroupTest, GetAudioContexts_GameForeground_IpuSupported) {
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisParameterUpdate())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, SupportsCisTransportLatencyChange())
+          .WillByDefault(Return(true));
+  ON_CALL(btm_interface, AclPeerSupportsCisParameterUpdate)
+          .WillByDefault(Return(std::optional<bool>(true)));
+  ON_CALL(btm_interface, AclPeerSupportsCisTransportLatencyChange)
+          .WillByDefault(Return(std::optional<bool>(true)));
+
+  LeAudioDeviceGroup group(1);
+  auto device = AddDeviceWithGameSupport(&group, GetTestAddress(0));
+
+  ASSERT_TRUE(group.IsIsoParameterUpdateSupported());
+
+  auto manager = AudioContextTypeManager::Get();
+
+  // Assert initial state: GAME context should not be active initially
+  auto [initial_config_context, initial_remote_contexts] =
+          manager->GetAudioContextsForTheGroup(&group);
+  EXPECT_EQ(initial_config_context, LeAudioContextType::UNSPECIFIED);
+  EXPECT_FALSE(initial_remote_contexts.sink.test(LeAudioContextType::GAME));
+
+  manager->SetInGame(true, false);  // in_game=true, is_background=false
+
+  auto [config_context, remote_contexts] = manager->GetAudioContextsForTheGroup(&group);
+
+  EXPECT_EQ(config_context, LeAudioContextType::GAME);
+  EXPECT_TRUE(remote_contexts.sink.test(LeAudioContextType::GAME));
+}
 
 }  // namespace
 }  // namespace internal

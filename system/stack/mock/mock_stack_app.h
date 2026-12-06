@@ -46,39 +46,29 @@ namespace mock {
 namespace stack_app {
 
 // Name: appRegister
-// Params: const Uuid& app_uuid128, std::string name, stack::tGATT_CBACK* p_cb_info,
-// bool eatt_support Return: tGATT_IF
+// Params: std::string name, stack::AppCallbacks* p_cb_info, bool eatt_support
+// Return: AppId
 struct appRegister {
-  static tGATT_IF return_value;
-  std::function<tGATT_IF(const Uuid& app_uuid128, const std::string& name,
-                         const stack::tGATT_CBACK* p_cb_info, bool eatt_support)>
-          body{[](const Uuid& /* app_uuid128 */, const std::string& /* name */,
-                  const stack::tGATT_CBACK* /* p_cb_info */,
+  static AppId return_value;
+  std::function<AppId(const std::string& name, const stack::AppCallbacks* p_cb_info,
+                      bool eatt_support)>
+          body{[](const std::string& /* name */, const stack::AppCallbacks* /* p_cb_info */,
                   bool /* eatt_support */) { return return_value; }};
-  tGATT_IF operator()(const Uuid& app_uuid128, const std::string& name,
-                      const stack::tGATT_CBACK* p_cb_info, bool eatt_support) {
-    return body(app_uuid128, name, p_cb_info, eatt_support);
+  AppId operator()(const std::string& name, const stack::AppCallbacks* p_cb_info,
+                   bool eatt_support) {
+    return body(name, p_cb_info, eatt_support);
   }
 };
 extern struct appRegister appRegister;
 
 // Name: appDeregister
-// Params: tGATT_IF gatt_if
+// Params: AppId app_id
 // Return: void
 struct appDeregister {
-  std::function<void(tGATT_IF gatt_if)> body{[](tGATT_IF /* gatt_if */) {}};
-  void operator()(tGATT_IF gatt_if) { body(gatt_if); }
+  std::function<void(AppId app_id)> body{[](AppId /* app_id */) {}};
+  void operator()(AppId app_id) { body(app_id); }
 };
 extern struct appDeregister appDeregister;
-
-// Name: appStartIf
-// Params: tGATT_IF gatt_if
-// Return: void
-struct appStartIf {
-  std::function<void(tGATT_IF gatt_if)> body{[](tGATT_IF /* gatt_if */) {}};
-  void operator()(tGATT_IF gatt_if) { body(gatt_if); }
-};
-extern struct appStartIf appStartIf;
 
 }  // namespace stack_app
 }  // namespace mock

@@ -64,6 +64,10 @@ message UserStorage {
   reserved 2;  // previously current_connection_number
   repeated string active_a2dp_devices = 3;
   repeated string active_hfp_devices = 4;
+  bool is_tethering_on = 5;
+  map<string /* broadcast name */, int64 /* expiration timestamp */>
+      auracast_blocklisted_broadcast_names = 6;
+  repeated string active_le_audio_devices = 7;
 }
 
 message Device {
@@ -81,6 +85,17 @@ message Device {
 
   optional bool microphone_preferred_for_calls = 9;
   uint32 key_missing_count = 10;
+  CarKitInfo car_kit_info = 11;
+}
+
+message CarKitInfo {
+  string manufacturer_name = 1;
+  string model_name = 2;
+  string model_year = 3;
+  string head_unit_manufacturer_name = 4;
+  string head_unit_model_name = 5;
+  string head_unit_build = 6;
+  string head_unit_software_version = 7;
 }
 
 enum Policy {
@@ -110,6 +125,7 @@ message ProfileConnectionPolicies {
   Policy sap = 18;
   Policy vcp = 19;
   Policy mcp_client = 20;
+  Policy ccp_client = 21;
 }
 
 message AccessPermission {

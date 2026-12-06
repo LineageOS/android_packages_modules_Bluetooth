@@ -16,6 +16,8 @@
 
 #include "ase_manager.h"
 
+#include <com_android_bluetooth_flags.h>
+
 #ifdef __BIONIC__
 #include <sys/system_properties.h>
 #else
@@ -24,6 +26,7 @@
 
 #include <base/test/bind_test_util.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -35,7 +38,6 @@
 #include "ase_state_machine.h"
 #include "bta/le_audio/common/mock_iso_app_proxy.h"
 #include "bta/le_audio/le_audio_utils.h"
-#include "osi/include/properties.h"
 #include "stack/include/btm_iso_api.h"
 #include "stack/mock/mock_stack_btm_dev.h"
 #include "stack/mock/mock_stack_btm_iso.h"
@@ -95,19 +97,16 @@ public:
   MOCK_METHOD((void), OnAsesRegistered, (std::set<uint8_t> sink_ases, std::set<uint8_t> source_ases), (override));
   MOCK_METHOD((void), OnAllSinkAsesInIdle, (const RawAddress& pseudo_addr), (override));
   MOCK_METHOD((void), OnAllSourceAsesInIdle, (const RawAddress& pseudo_addr), (override));
-  MOCK_METHOD((std::map<uint8_t, std::variant<ascs::AseStateCodecConfiguration,
-                                 std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>),
+  MOCK_METHOD((std::map<uint8_t, std::variant<std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>,
+                                              std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>),
               OnCodecConfigRequest,
               (const RawAddress& pseudo_address, const std::vector<ascs::AseCodecConfigurationReq>& requests), (override));
-  MOCK_METHOD(
-          (std::map<uint8_t,
-                    std::variant<ascs::DataPathConfiguration,
-                                 std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>),
-          OnSetQosParameters,
-          (const RawAddress& pseudo_address,
-           (std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
-                                         ascs::AseStateQosConfiguration>>)),
-          (override));
+  MOCK_METHOD((std::map<uint8_t, std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>),
+              OnSetQosParameters,
+              (const RawAddress& pseudo_address,
+               (std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
+                                             ascs::AseStateQosConfiguration>>)),
+              (override));
   MOCK_METHOD(
           (std::map<uint8_t,
                     std::variant<std::vector<uint8_t>,
@@ -149,6 +148,9 @@ public:
 class AseManagerTest : public ::testing::Test {
 public:
   void SetUp(void) override {
+    com_android_bluetooth_flags_reset_flags();
+    set_com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement(true);
+
     main_thread_start_up();
     post_on_bt_main([]() { log::info("Main thread started up"); });
 
@@ -180,7 +182,7 @@ public:
     ASSERT_NE(mock_iso_manager_, nullptr);
 
     // Mock the security record
-    AclHandleToMockBtmDevice = {};
+    AclHandleToMockBtmDevice.clear();
   }
 
   void SetSystemPropertyForTest(const char* key, const char* value) {
@@ -195,9 +197,7 @@ public:
 #endif
 
     if (current_value.empty()) {
-      char osi_buf[PROPERTY_VALUE_MAX] = {};
-      osi_property_get(key, osi_buf, "");
-      current_value = osi_buf;
+      current_value = bluetooth::os::GetSystemProperty(key).value_or("");
     }
 
     if (property_backup_.find(key) == property_backup_.end()) {
@@ -209,7 +209,7 @@ public:
 #else
     android::base::SetProperty(key, value);
 #endif
-    osi_property_set(key, value);
+    bluetooth::os::SetSystemProperty(key, value);
   }
 
   void RecoverSystemPropertyFromTest() {
@@ -219,7 +219,7 @@ public:
 #else
       android::base::SetProperty(key, val);
 #endif
-      osi_property_set(key.c_str(), val.c_str());
+      bluetooth::os::SetSystemProperty(key, val);
     }
     property_backup_.clear();
   }
@@ -357,11 +357,14 @@ public:
 
     // Simulate BAP accepting the AseManager request for codec configuration
     EXPECT_CALL(mock_ase_manager_cb_, OnCodecConfigRequest(address, _))
-            .WillOnce(Return(std::map<uint8_t, std::variant<ascs::AseStateCodecConfiguration,
-                                                            std::pair<ascs::AseCtpResponseCode,
-                                                                      ascs::AseCtpResponseReason>>>{
-                    {ase_id,
-                     GetAseCodecConfiguredStateFromRequest(codec_req.codec_configuration)}}));
+            .WillOnce(Return(
+                    std::map<uint8_t, std::variant<std::pair<ascs::AseStateCodecConfiguration,
+                                                             ascs::DataPathConfiguration>,
+                                                   std::pair<ascs::AseCtpResponseCode,
+                                                             ascs::AseCtpResponseReason>>>{
+                            {ase_id, std::make_pair(GetAseCodecConfiguredStateFromRequest(
+                                                            codec_req.codec_configuration),
+                                                    ascs::DataPathConfiguration{})}}));
 
     // Expect success response sent via ASCSs control point
     EXPECT_CALL(*mock_ascs_, AseCtpRequestResponse(address, _)).Times(1);
@@ -404,13 +407,11 @@ public:
     // Simulate BAP accepting the AseManager request for QoS configuration
     // Generate unique data path configuration
     EXPECT_CALL(mock_ase_manager_cb_, OnSetQosParameters(address, _))
-            .WillOnce(Return(std::map<uint8_t, std::variant<ascs::DataPathConfiguration,
-                                                            std::pair<ascs::AseCtpResponseCode,
-                                                                      ascs::AseCtpResponseReason>>>{
-                    {ase_id, ascs::DataPathConfiguration{
-                                     .dataPathId = address.address[5],
-                                     .dataPathConfig = {cig_id, cis_id},
-                             }}}));
+            .WillOnce(Return(
+                    std::map<uint8_t,
+                             std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>{
+                            {ase_id, std::make_pair(ascs::AseCtpResponseCode::SUCCESS,
+                                                    ascs::AseCtpResponseReason::NO_REASON)}}));
 
     // Expect success response sent via ASCSs control point
     EXPECT_CALL(*mock_ascs_, AseCtpRequestResponse(address, _)).Times(1);
@@ -437,9 +438,15 @@ public:
 
   void TestEnable(uint8_t ase_id, const RawAddress& address, bool confirm = true,
                   Ascs::AseCtpResponse* out_response = nullptr) {
+    TestEnableWithContext(ase_id, address, le_audio::types::LeAudioContextType::MEDIA, confirm,
+                          out_response);
+  }
+
+  void TestEnableWithContext(uint8_t ase_id, const RawAddress& address,
+                             le_audio::types::LeAudioContextType context, bool confirm = true,
+                             Ascs::AseCtpResponse* out_response = nullptr) {
     le_audio::types::LeAudioLtvMap ltv;
-    ltv.Add(le_audio::types::kLeAudioMetadataTypeStreamingAudioContext,
-            (uint16_t)le_audio::types::LeAudioContextType::MEDIA);
+    ltv.Add(le_audio::types::kLeAudioMetadataTypeStreamingAudioContext, (uint16_t)context);
 
     ascs::AseEnableReq enable_req = {.ase_id = ase_id, .metadata = ltv.RawPacket()};
     Ascs::AseCtpRequest request = {
@@ -502,7 +509,9 @@ public:
     // In this test, the mock BTM device table is populated just before the
     // CIS request event. This is because the ACL handle is not available
     // when the device connection is simulated earlier in the test.
-    AclHandleToMockBtmDevice[cis_request_evt.acl_conn_hdl] = BtmDevice{.ble.pseudo_addr = address};
+    AclHandleToMockBtmDevice.erase(cis_request_evt.acl_conn_hdl);
+    AclHandleToMockBtmDevice.emplace(cis_request_evt.acl_conn_hdl,
+                                     BtmDevice{.ble.pseudo_addr = address});
 
     cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisRequest,
                                               &cis_request_evt);
@@ -589,7 +598,9 @@ public:
     // In this test, the mock BTM device table is populated just before the
     // CIS request event. This is because the ACL handle is not available
     // when the device connection is simulated earlier in the test.
-    AclHandleToMockBtmDevice[cis_request_evt.acl_conn_hdl] = BtmDevice{.ble.pseudo_addr = address};
+    AclHandleToMockBtmDevice.erase(cis_request_evt.acl_conn_hdl);
+    AclHandleToMockBtmDevice.emplace(cis_request_evt.acl_conn_hdl,
+                                     BtmDevice{.ble.pseudo_addr = address});
 
     cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisRequest,
                                               &cis_request_evt);
@@ -1366,6 +1377,34 @@ TEST_F(AseManagerTest, OnAseStopTriggeredByDisableAndStopReady) {
   sync_main_handler();
 }
 
+TEST_F(AseManagerTest, TestEnableContextPropagation) {
+  TestInitialize();
+
+  uint8_t ase_id = 1;
+  le_audio::types::LeAudioContextType context = le_audio::types::LeAudioContextType::GAME;
+  uint32_t expected_context = static_cast<uint32_t>(context);
+
+  // Simulate device connection and ASE registration
+  ascs_callbacks_->OnDeviceConnected(test_address1_);
+  ascs_callbacks_->OnAscsRegistered({ase_id}, {});
+
+  // Go through the state machine to ENABLING
+  TestConfigureCodec(ase_id, test_address1_);
+  uint8_t cig_id = 0x03;
+  uint8_t cis_id = 0x04;
+  TestConfigureQos(ase_id, test_address1_, cig_id, cis_id);
+
+  // Enable with specific context
+  TestEnableWithContext(ase_id, test_address1_, context);
+
+  // Expect the OnAseStreamStarted to carry the context from the ENABLE metadata
+  EXPECT_CALL(mock_ase_manager_cb_, OnAseStreamStarted(test_address1_, ase_id, expected_context));
+
+  // Trigger streaming
+  uint16_t cis_conn_hdl = 0x02;
+  TestEstablishCis(ase_id, test_address1_, cig_id, cis_id, cis_conn_hdl);
+}
+
 TEST_F(AseManagerTest, OnAseStreamStartedCallback) {
   TestInitialize();
 
@@ -1386,12 +1425,63 @@ TEST_F(AseManagerTest, OnAseStreamStartedCallback) {
   // Proceed to ENABLING using
   TestEnable(ase_id, test_address1_);
 
-  // Expect the callback to be called
-  EXPECT_CALL(mock_ase_manager_cb_, OnAseStreamStarted(test_address1_, ase_id, _));
+  // Expect the callback to be called with the correct context (parsed from TestEnable's metadata)
+  uint32_t expected_context = static_cast<uint32_t>(le_audio::types::LeAudioContextType::MEDIA);
+  EXPECT_CALL(mock_ase_manager_cb_, OnAseStreamStarted(test_address1_, ase_id, expected_context));
 
   // Proceed to STREAMING using
   uint16_t cis_conn_hdl = 0x02;
   TestEstablishCis(ase_id, test_address1_, cig_id, cis_id, cis_conn_hdl);
+}
+
+TEST_F(AseManagerTest, OnAseMetadataUpdatedCallback) {
+  TestInitialize();
+
+  uint8_t ase_id = 1;
+  uint32_t initial_context = static_cast<uint32_t>(le_audio::types::LeAudioContextType::MEDIA);
+  uint32_t updated_context =
+          static_cast<uint32_t>(le_audio::types::LeAudioContextType::CONVERSATIONAL);
+
+  // Simulate device connection and ASE registration
+  ascs_callbacks_->OnDeviceConnected(test_address1_);
+  ascs_callbacks_->OnAscsRegistered({ase_id}, {});
+
+  // Go to STREAMING state
+  TestConfigureCodec(ase_id, test_address1_);
+  uint8_t cig_id = 0x03;
+  uint8_t cis_id = 0x04;
+  TestConfigureQos(ase_id, test_address1_, cig_id, cis_id);
+  TestEnable(ase_id, test_address1_);
+  EXPECT_CALL(mock_ase_manager_cb_, OnAseStreamStarted(test_address1_, ase_id, initial_context));
+  uint16_t cis_conn_hdl = 0x02;
+  TestEstablishCis(ase_id, test_address1_, cig_id, cis_id, cis_conn_hdl);
+
+  // Now update metadata while in STREAMING state
+  le_audio::types::LeAudioLtvMap ltv;
+  ltv.Add(le_audio::types::kLeAudioMetadataTypeStreamingAudioContext, (uint16_t)updated_context);
+
+  ascs::AseUpdateMetadataReq update_req = {.ase_id = ase_id, .metadata = ltv.RawPacket()};
+  Ascs::AseCtpRequest request = {
+          .opcode = ascs::AseCtpOpcode::UPDATE_METADATA,
+          .request_params = std::vector<ascs::AseUpdateMetadataReq>{update_req},
+  };
+
+  EXPECT_CALL(mock_ase_manager_cb_, OnAseMetadataUpdated(test_address1_, ase_id, updated_context));
+  EXPECT_CALL(mock_ase_manager_cb_, OnUpdateMetadata(test_address1_, _))
+          .WillOnce([](const RawAddress&, std::map<uint8_t, std::vector<uint8_t>> params) {
+            std::map<uint8_t,
+                     std::variant<std::vector<uint8_t>,
+                                  std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+                    results;
+            for (auto const& [ase_id, metadata] : params) {
+              results[ase_id] = metadata;
+            }
+            return results;
+          });
+  EXPECT_CALL(*mock_ascs_, AseCtpRequestResponse(test_address1_, _)).Times(1);
+
+  ascs_callbacks_->OnAseControlPointRequest(test_address1_, request);
+  sync_main_handler();
 }
 
 TEST_F(AseManagerTest, OnAseStreamStoppedCallback) {
@@ -1574,10 +1664,14 @@ TEST_F(AseManagerTest, ConfigureCodecAndVerifyTargetLatency) {
   };
 
   EXPECT_CALL(mock_ase_manager_cb_, OnCodecConfigRequest(test_address1_, _))
-          .WillOnce(Return(std::map<uint8_t, std::variant<ascs::AseStateCodecConfiguration,
-                                                          std::pair<ascs::AseCtpResponseCode,
-                                                                    ascs::AseCtpResponseReason>>>{
-                  {ase_id, GetAseCodecConfiguredStateFromRequest(codec_req.codec_configuration)}}));
+          .WillOnce(
+                  Return(std::map<uint8_t, std::variant<std::pair<ascs::AseStateCodecConfiguration,
+                                                                  ascs::DataPathConfiguration>,
+                                                        std::pair<ascs::AseCtpResponseCode,
+                                                                  ascs::AseCtpResponseReason>>>{
+                          {ase_id, std::make_pair(GetAseCodecConfiguredStateFromRequest(
+                                                          codec_req.codec_configuration),
+                                                  ascs::DataPathConfiguration{})}}));
   EXPECT_CALL(*mock_ascs_, AseCtpRequestResponse(test_address1_, _)).Times(1);
   ascs_callbacks_->OnAseControlPointRequest(test_address1_, codec_config_request);
   sync_main_handler();
@@ -1608,8 +1702,9 @@ TEST_F(AseManagerTest, ConfigureCodecAndVerifyTargetLatency) {
   cis_request_evt.cig_id = cig_id;
   cis_request_evt.cis_id = cis_id;
 
-  AclHandleToMockBtmDevice[cis_request_evt.acl_conn_hdl] =
-          BtmDevice{.ble.pseudo_addr = test_address1_};
+  AclHandleToMockBtmDevice.erase(cis_request_evt.acl_conn_hdl);
+  AclHandleToMockBtmDevice.emplace(cis_request_evt.acl_conn_hdl,
+                                   BtmDevice{.ble.pseudo_addr = test_address1_});
 
   cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisRequest,
                                             &cis_request_evt);
@@ -1633,6 +1728,250 @@ TEST_F(AseManagerTest, ConfigureCodecAndVerifyTargetLatency) {
   sync_main_handler();
 
   ASSERT_EQ(sm->GetStateId(), AscsAseStateMachine::StateId::STREAMING);
+}
+
+TEST_F(AseManagerTest, SecondAseIsoSetupWhenCisAlreadyEstablished) {
+  TestInitialize(1, 1);
+
+  uint8_t sink_ase_id = 1;
+  uint8_t source_ase_id = 2;
+  uint8_t target_latency = 10;
+
+  // Simulate device connection and ASE registration
+  ascs_callbacks_->OnDeviceConnected(test_address1_);
+  ascs_callbacks_->OnAscsRegistered({sink_ase_id}, {source_ase_id});
+
+  // Configure codec for both SINK and SOURCE
+  ascs::AseCodecConfigurationReq sink_codec_req = {
+          .ase_id = sink_ase_id,
+          .codec_configuration = {
+                  .target_latency = target_latency,
+                  .target_phy = 2,
+                  .codec_id = le_audio::types::LeAudioCodecIdLc3,
+                  .codec_spec_conf = {0x02, sink_ase_id, test_address1_.address[5]},
+          }};
+  ascs::AseCodecConfigurationReq source_codec_req = {
+          .ase_id = source_ase_id,
+          .codec_configuration = {
+                  .target_latency = target_latency,
+                  .target_phy = 2,
+                  .codec_id = le_audio::types::LeAudioCodecIdLc3,
+                  .codec_spec_conf = {0x02, source_ase_id, test_address1_.address[5]},
+          }};
+  Ascs::AseCtpRequest codec_config_request = {
+          .opcode = ascs::AseCtpOpcode::CONFIG_CODEC,
+          .request_params =
+                  std::vector<ascs::AseCodecConfigurationReq>{sink_codec_req, source_codec_req},
+  };
+
+  EXPECT_CALL(mock_ase_manager_cb_, OnCodecConfigRequest(test_address1_, _))
+          .WillOnce(
+                  Return(std::map<uint8_t, std::variant<std::pair<ascs::AseStateCodecConfiguration,
+                                                                  ascs::DataPathConfiguration>,
+                                                        std::pair<ascs::AseCtpResponseCode,
+                                                                  ascs::AseCtpResponseReason>>>{
+                          {sink_ase_id, std::make_pair(GetAseCodecConfiguredStateFromRequest(
+                                                               sink_codec_req.codec_configuration),
+                                                       ascs::DataPathConfiguration{})},
+                          {source_ase_id,
+                           std::make_pair(GetAseCodecConfiguredStateFromRequest(
+                                                  source_codec_req.codec_configuration),
+                                          ascs::DataPathConfiguration{})}}));
+  EXPECT_CALL(*mock_ascs_, AseCtpRequestResponse(test_address1_, _)).Times(1);
+  ascs_callbacks_->OnAseControlPointRequest(test_address1_, codec_config_request);
+  sync_main_handler();
+  testing::Mock::VerifyAndClearExpectations(mock_ascs_.get());
+  testing::Mock::VerifyAndClearExpectations(&mock_ase_manager_cb_);
+
+  auto& sink_sm = mock_iso_state_machines_by_device_and_ase_id_.at(test_address1_).at(sink_ase_id);
+  auto& source_sm =
+          mock_iso_state_machines_by_device_and_ase_id_.at(test_address1_).at(source_ase_id);
+  ASSERT_EQ(sink_sm->GetStateId(), AscsAseStateMachine::StateId::CODEC_CONFIGURED);
+  ASSERT_EQ(source_sm->GetStateId(), AscsAseStateMachine::StateId::CODEC_CONFIGURED);
+
+  // Proceed to QOS_CONFIGURED
+  uint8_t cig_id = 0x03;
+  uint8_t cis_id = 0x04;
+  // Configure both to use the same CIG/CIS (simulating bidirectional CIS or sharing the connection
+  // handle)
+  TestConfigureQos(sink_ase_id, test_address1_, cig_id, cis_id);
+  TestConfigureQos(source_ase_id, test_address1_, cig_id, cis_id);
+
+  // Enable Sink
+  TestEnable(sink_ase_id, test_address1_);
+
+  // Establish CIS for Sink
+  uint16_t cis_conn_hdl = 0x02;
+  EXPECT_CALL(*mock_iso_app_proxy_, AcceptIncomingCisConnection(_)).Times(1);
+
+  hci::iso_manager::cis_request_evt cis_request_evt;
+  cis_request_evt.acl_conn_hdl = GetMockedAclHandleForAddress(test_address1_);
+  cis_request_evt.cis_conn_hdl = cis_conn_hdl;
+  cis_request_evt.cig_id = cig_id;
+  cis_request_evt.cis_id = cis_id;
+
+  AclHandleToMockBtmDevice.erase(cis_request_evt.acl_conn_hdl);
+  AclHandleToMockBtmDevice.emplace(cis_request_evt.acl_conn_hdl,
+                                   BtmDevice{.ble.pseudo_addr = test_address1_});
+
+  cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisRequest,
+                                            &cis_request_evt);
+  testing::Mock::VerifyAndClearExpectations(mock_iso_app_proxy_);
+
+  EXPECT_CALL(legacy_hci_mock_, ConfigureDataPath(_, _, _)).Times(1);
+  EXPECT_CALL(mock_ase_manager_cb_,
+              OnDecodingIsoChannelParametersUpdated(_, _, sink_ase_id, cis_conn_hdl, _, _,
+                                                    target_latency, _))
+          .Times(1);
+
+  // Inject CIS established event
+  ON_CALL(*mock_iso_app_proxy_, HasCisConnected(cis_conn_hdl)).WillByDefault(Return(true));
+  hci::iso_manager::cis_establish_cmpl_evt cis_establish_evt;
+  cis_establish_evt.status = 0x00;
+  cis_establish_evt.cis_conn_hdl = cis_conn_hdl;
+  cis_establish_evt.cig_id = cig_id;
+  cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisEstablishCmpl,
+                                            &cis_establish_evt);
+  sync_main_handler();
+  testing::Mock::VerifyAndClearExpectations(&mock_ase_manager_cb_);
+  testing::Mock::VerifyAndClearExpectations(&legacy_hci_mock_);
+
+  // Now enable Source ASE. The CIS is already established.
+  // We expect the immediate setup because CIS is active.
+  EXPECT_CALL(legacy_hci_mock_, ConfigureDataPath(_, _, _)).Times(1);
+  // Verify OnEncodingIsoChannelParametersUpdated expectation using the correct mock format (8 args)
+  EXPECT_CALL(mock_ase_manager_cb_,
+              OnEncodingIsoChannelParametersUpdated(cis_conn_hdl, test_address1_, _, _, _,
+                                                    target_latency, _))
+          .Times(1);
+
+  TestEnable(source_ase_id, test_address1_);
+  sync_main_handler();
+
+  testing::Mock::VerifyAndClearExpectations(&mock_ase_manager_cb_);
+  testing::Mock::VerifyAndClearExpectations(&legacy_hci_mock_);
+}
+
+TEST_F(AseManagerTest, OnSetupIsoDataPathTriggersReceiverStartReadyWhenDecodingSessionReady) {
+  TestInitialize();
+
+  uint8_t sink_ase_id = 0x01;
+  uint8_t cig_id = 0x01;
+  uint8_t cis_id = 0x01;
+  uint16_t cis_conn_hdl = 0x02;
+
+  TestConfigureCodec(sink_ase_id, test_address1_);
+  TestConfigureQos(sink_ase_id, test_address1_, cig_id, cis_id);
+  TestEnable(sink_ase_id, test_address1_);
+
+  // Simulate CIS Request first to assign cis_conn_hdl to state machine
+  EXPECT_CALL(*mock_iso_app_proxy_, AcceptIncomingCisConnection(_)).Times(1);
+
+  hci::iso_manager::cis_request_evt cis_request_evt = {};
+  cis_request_evt.acl_conn_hdl = GetMockedAclHandleForAddress(test_address1_);
+  cis_request_evt.cis_conn_hdl = cis_conn_hdl;
+  cis_request_evt.cig_id = cig_id;
+  cis_request_evt.cis_id = cis_id;
+
+  AclHandleToMockBtmDevice.erase(cis_request_evt.acl_conn_hdl);
+  AclHandleToMockBtmDevice.emplace(cis_request_evt.acl_conn_hdl,
+                                   BtmDevice{.ble.pseudo_addr = test_address1_});
+
+  cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisRequest,
+                                            &cis_request_evt);
+  testing::Mock::VerifyAndClearExpectations(mock_iso_app_proxy_);
+
+  EXPECT_CALL(legacy_hci_mock_, ConfigureDataPath(_, _, _)).Times(1);
+
+  // Simulate DecodingSession NOT ready when CIS Establish Event arrives
+  EXPECT_CALL(mock_ase_manager_cb_, IsDecodingSessionReady()).WillRepeatedly(Return(false));
+  EXPECT_CALL(mock_ase_manager_cb_,
+              OnDecodingIsoChannelParametersUpdated(_, _, sink_ase_id, cis_conn_hdl, _, _, _, _))
+          .Times(1);
+
+  hci::iso_manager::cis_establish_cmpl_evt cis_establish_evt = {};
+  cis_establish_evt.status = 0x00;
+  cis_establish_evt.cis_conn_hdl = cis_conn_hdl;
+  cis_establish_evt.cig_id = cig_id;
+  cis_establish_evt.max_pdu_c_to_p = 100;
+  cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisEstablishCmpl,
+                                            &cis_establish_evt);
+  sync_main_handler();
+
+  // Verify SM is still in ENABLING state
+  auto& sm = mock_iso_state_machines_by_device_and_ase_id_.at(test_address1_).at(sink_ase_id);
+  ASSERT_EQ(sm->GetStateId(), AscsAseStateMachine::StateId::ENABLING);
+
+  // Now DecodingSession becomes ready
+  EXPECT_CALL(mock_ase_manager_cb_, IsDecodingSessionReady()).WillRepeatedly(Return(true));
+  EXPECT_CALL(mock_ase_manager_cb_, OnAseStreamStarted(test_address1_, sink_ase_id, _)).Times(1);
+
+  // OnSetupIsoDataPath completes with HCI_SUCCESS
+  cig_callbacks_to_ase_manager_->OnSetupIsoDataPath(0x00, cis_conn_hdl, cig_id);
+  sync_main_handler();
+
+  // Verify SM transitioned to STREAMING
+  ASSERT_EQ(sm->GetStateId(), AscsAseStateMachine::StateId::STREAMING);
+}
+
+TEST_F(AseManagerTest, OnSetupIsoDataPathFailureTriggersRelease) {
+  TestInitialize();
+
+  uint8_t sink_ase_id = 0x01;
+  uint8_t cig_id = 0x01;
+  uint8_t cis_id = 0x01;
+  uint16_t cis_conn_hdl = 0x02;
+
+  TestConfigureCodec(sink_ase_id, test_address1_);
+  TestConfigureQos(sink_ase_id, test_address1_, cig_id, cis_id);
+  TestEnable(sink_ase_id, test_address1_);
+
+  // Simulate CIS Request first to assign cis_conn_hdl to state machine
+  EXPECT_CALL(*mock_iso_app_proxy_, AcceptIncomingCisConnection(_)).Times(1);
+
+  hci::iso_manager::cis_request_evt cis_request_evt = {};
+  cis_request_evt.acl_conn_hdl = GetMockedAclHandleForAddress(test_address1_);
+  cis_request_evt.cis_conn_hdl = cis_conn_hdl;
+  cis_request_evt.cig_id = cig_id;
+  cis_request_evt.cis_id = cis_id;
+
+  AclHandleToMockBtmDevice.erase(cis_request_evt.acl_conn_hdl);
+  AclHandleToMockBtmDevice.emplace(cis_request_evt.acl_conn_hdl,
+                                   BtmDevice{.ble.pseudo_addr = test_address1_});
+
+  cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisRequest,
+                                            &cis_request_evt);
+  testing::Mock::VerifyAndClearExpectations(mock_iso_app_proxy_);
+
+  EXPECT_CALL(legacy_hci_mock_, ConfigureDataPath(_, _, _)).Times(1);
+
+  EXPECT_CALL(mock_ase_manager_cb_,
+              OnDecodingIsoChannelParametersUpdated(_, _, sink_ase_id, cis_conn_hdl, _, _, _, _))
+          .Times(1);
+
+  hci::iso_manager::cis_establish_cmpl_evt cis_establish_evt = {};
+  cis_establish_evt.status = 0x00;  // Success for CIS establish
+  cis_establish_evt.cis_conn_hdl = cis_conn_hdl;
+  cis_establish_evt.cig_id = cig_id;
+  cis_establish_evt.max_pdu_c_to_p = 100;
+  cig_callbacks_to_ase_manager_->OnCisEvent(hci::iso_manager::kIsoEventCisEstablishCmpl,
+                                            &cis_establish_evt);
+  sync_main_handler();
+
+  // Verify SM is in ENABLING state
+  auto& sm = mock_iso_state_machines_by_device_and_ase_id_.at(test_address1_).at(sink_ase_id);
+  ASSERT_EQ(sm->GetStateId(), AscsAseStateMachine::StateId::ENABLING);
+
+  // Expect no stream start callback because setup failed
+  EXPECT_CALL(mock_ase_manager_cb_, OnAseStreamStarted(_, _, _)).Times(0);
+
+  // OnSetupIsoDataPath completes with an error (e.g. 0x0C COMMAND_DISALLOWED)
+  cig_callbacks_to_ase_manager_->OnSetupIsoDataPath(0x0C, cis_conn_hdl, cig_id);
+  sync_main_handler();
+  sync_main_handler();
+
+  // Verify SM transitioned to IDLE (because use_caching is false)
+  ASSERT_EQ(sm->GetStateId(), AscsAseStateMachine::StateId::IDLE);
 }
 
 }  // namespace bluetooth::le_audio::test

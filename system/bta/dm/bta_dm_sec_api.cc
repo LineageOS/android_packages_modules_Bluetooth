@@ -32,12 +32,12 @@
 #include <future>
 
 #include "bta/dm/bta_dm_sec_int.h"
-#include "stack/btm/btm_sec.h"
 #include "stack/include/bt_device_type.h"
-#include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_sec_api.h"
 #include "stack/include/btm_status.h"
 #include "stack/include/main_thread.h"
+
+using namespace std::chrono_literals;
 
 using namespace bluetooth;
 
@@ -115,7 +115,7 @@ void BTA_DmAddDevice(const RawAddress& bd_addr, const DEV_CLASS& dev_class,
                      const PairingType& pairing_type, const LinkKey& link_key, uint8_t key_type,
                      uint8_t pin_length) {
   get_security_client_interface().BTM_SecAddDevice(bd_addr, dev_class, pairing_type, link_key,
-                                                       key_type, pin_length);
+                                                   key_type, pin_length);
 }
 
 /** This function removes a device from the security database list of peer
@@ -175,7 +175,7 @@ void BTA_DmAddBleDevice(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type,
             promise.set_value();
           },
           bd_addr, addr_type, dev_type, std::move(promise)));
-  if (future.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout) {
+  if (future.wait_for(100ms) == std::future_status::timeout) {
     log::warn("Timed out waiting to add {}", bd_addr);
   }
 }
@@ -275,14 +275,14 @@ void BTA_DmSetEncryption(const RawAddress& bd_addr, tBT_TRANSPORT transport,
  * Description      This procedure registeres in requested a callback for
  *                  verification by CSIP potential set member.
  *
- * Parameters       p_cback     - callback to member verificator
+ * Parameters       cback     - callback to member verificator
  *
  * Returns          void
  *
  ******************************************************************************/
-void BTA_DmSirkSecCbRegister(tBTA_DM_SEC_CBACK* p_cback) {
+void BTA_DmSirkSecCbRegister(const tBTA_DM_SEC_CBACK& cback) {
   log::debug("");
-  bta_dm_ble_sirk_sec_cb_register(p_cback);
+  bta_dm_ble_sirk_sec_cb_register(cback);
 }
 
 /*******************************************************************************
@@ -310,12 +310,28 @@ void BTA_DmSirkConfirmDeviceReply(const RawAddress& bd_addr, bool accept) {
  * Description      This procedure registers in requested a callback for
  *                  authentication complete event.
  *
- * Parameters       p_cback     - callback to be called
+ * Parameters       cback     - callback to be called
  *
  * Returns          void
  *
  ******************************************************************************/
-void BTA_DmBleAuthCmplCbRegister(tBTA_DM_SEC_CBACK* p_cback) {
+void BTA_DmBleAuthCmplCbRegister(const tBTA_DM_SEC_CBACK& cback) {
   log::debug("");
-  bta_dm_ble_auth_cmpl_cb_register(p_cback);
+  bta_dm_ble_auth_cmpl_cb_register(cback);
+}
+
+/*******************************************************************************
+ *
+ * Function         BTA_DmBleStartTak
+ *
+ * Description      Start TAK (Transient Application Key) session for the device.
+ *
+ * Parameters       bd_addr: remote device address.
+ *                  key: TAK key.
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+void BTA_DmBleStartTak(const RawAddress& bd_addr, const Tak& key) {
+  bta_dm_ble_start_tak(bd_addr, key);
 }

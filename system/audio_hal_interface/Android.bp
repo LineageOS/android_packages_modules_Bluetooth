@@ -31,6 +31,7 @@ cc_library_static {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics",
+        "libbluetooth_sysprop",
         "libbluetooth_types",
         "libbt-common",
         "libosi",
@@ -46,7 +47,6 @@ cc_library_static {
                 "aidl/a2dp/a2dp_aidl_transport.cc",
                 "aidl/a2dp/a2dp_encoding_aidl.cc",
                 "aidl/a2dp/a2dp_encoding_aidl_utils.cc",
-                "aidl/a2dp/a2dp_provider_info.cc",
                 "aidl/a2dp/bluetooth_audio_port_impl.cc",
                 "aidl/a2dp/client_interface_aidl.cc",
                 "aidl/a2dp/codec_status_aidl.cc",
@@ -66,6 +66,7 @@ cc_library_static {
                 "hidl/hearing_aid_software_encoding_hidl.cc",
                 "hidl/le_audio_software_hidl.cc",
                 "le_audio_peripheral.cc",
+                "le_audio_peripheral_impl.cc",
                 "le_audio_software.cc",
             ],
         },
@@ -111,7 +112,6 @@ cc_test {
         "packages/modules/Bluetooth/system/gd",
     ],
     sanitize: {
-        cfi: true,
         scs: true,
         address: true,
         all_undefined: true,
@@ -125,8 +125,6 @@ cc_test {
         ":TestMockAudioHalInterface",
         "aidl/a2dp/a2dp_aidl_transport.cc",
         "aidl/a2dp/a2dp_encoding_aidl_utils.cc",
-        "aidl/a2dp/a2dp_provider_info.cc",
-        "aidl/a2dp/a2dp_provider_info_unittest.cc",
         "test/a2dp_encoding_aidl_utils_unittest.cc",
         "test/a2dp_transport_unittest.cc",
     ],
@@ -150,11 +148,11 @@ cc_test {
         "bluetooth_flags_c_lib_for_test",
         "libbase",
         "libbluetooth_log",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libflagtest",
         "libfmq",
         "libgmock",
@@ -173,6 +171,7 @@ cc_defaults {
     defaults: [
         "aconfig_lib_cc_shared_link.defaults",
         "bluetooth_cflags",
+        "bluetooth_tidy",
         "latest_android_hardware_audio_common_ndk_static",
         "latest_android_hardware_bluetooth_audio_ndk_static",
         "latest_android_media_audio_common_types_ndk_static",
@@ -200,18 +199,10 @@ cc_defaults {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common", // needed for MessageLoopThread
-        "libbt-jni-thread",
-        "libbt-sbc-decoder",
-        "libbt-sbc-encoder",
-        "libbt-stack",
-        "libbtcore",
-        "libbtdevice",
-        "libbte",
-        "libbtif",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libcutils",
         "libevent",
         "libg722codec",
@@ -224,7 +215,6 @@ cc_defaults {
         "libopus",
         "libosi",
         "libprotobuf-cpp-lite",
-        "libudrv-uipc",
         "libutils",
     ],
     include_dirs: [
@@ -258,7 +248,6 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libbinder_ndk",
         "libcutils",
         "libfmq",
@@ -270,6 +259,7 @@ cc_test {
         "android.hardware.common-V2-ndk",
         "android.hardware.common.fmq-V1-ndk",
         "bluetooth_flags_c_lib_for_test",
+        "libbase",
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_types",
@@ -301,15 +291,48 @@ cc_test {
         "packages/modules/Bluetooth/system/bta",
     ],
     srcs: [
-        ":TestCommonMockFunctions",
         ":TestMockAudioHalInterface",
-        ":TestMockCodecManager",
-        ":TestMockOsi",
         "aidl/le_audio_software_aidl.cc",
         "aidl/le_audio_utils.cc",
         "hidl/le_audio_software_hidl.cc",
         "le_audio_software.cc",
         "le_audio_software_unittest.cc",
+    ],
+    static_libs: [
+        "bluetooth_flags_c_lib_for_test",
+        "libbluetooth_log",
+        "libbt-bta-mock",
+        "libcutils",
+        "libgmock",
+        "libgtest",
+        "server_configurable_flags",
+    ],
+    header_libs: ["libbluetooth_headers"],
+    cflags: [
+        "-DBUILDCFG",
+    ],
+}
+
+// Bluetooth Audio client interface library unit tests
+cc_test {
+    name: "bluetooth-test-audio-hal-le-audio-peripheral",
+    test_suites: ["general-tests"],
+    host_supported: true,
+    defaults: [
+        "libbt_audio_hal_interface_test_defaults",
+        "mts_defaults",
+    ],
+    include_dirs: [
+        "packages/modules/Bluetooth/system/audio_hal_interface",
+        "packages/modules/Bluetooth/system/bta",
+    ],
+    srcs: [
+        ":TestCommonMockFunctions",
+        ":TestMockAudioHalInterface",
+        "aidl/le_audio_software_aidl.cc",
+        "aidl/le_audio_utils.cc",
+        "le_audio_peripheral.cc",
+        "le_audio_peripheral_unittest.cc",
     ],
     static_libs: [
         "bluetooth_flags_c_lib_for_test",
@@ -322,6 +345,7 @@ cc_test {
     header_libs: ["libbluetooth_headers"],
     cflags: [
         "-DBUILDCFG",
+        "-DUNIT_TESTS",
     ],
 }
 
@@ -342,6 +366,44 @@ cc_test {
     srcs: [
         "hfp_client_interface.cc",
         "hfp_client_interface_unittest.cc",
+    ],
+    static_libs: [
+        "bluetooth_flags_c_lib_for_test",
+        "libbt-bta-mock",
+        "server_configurable_flags",
+    ],
+    header_libs: ["libbluetooth_headers"],
+    cflags: [
+        "-DBUILDCFG",
+    ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+    },
+}
+
+// HFP AIDL transport library unit tests
+cc_test {
+    name: "bluetooth-test-audio-hal-hfp-transport",
+    test_suites: ["general-tests"],
+    host_supported: true,
+    defaults: [
+        "libbt_audio_hal_interface_test_defaults",
+        "mts_defaults",
+    ],
+    include_dirs: [
+        "packages/modules/Bluetooth/system/audio_hal_interface",
+        "packages/modules/Bluetooth/system/audio_hal_interface/aidl",
+        "packages/modules/Bluetooth/system/bta",
+    ],
+    srcs: [
+        ":TestCommonMockFunctions",
+        ":TestMockAudioHalInterface",
+        "aidl/hfp_client_interface_aidl.cc",
+        "test/hfp_transport_unittest.cc",
     ],
     static_libs: [
         "bluetooth_flags_c_lib_for_test",

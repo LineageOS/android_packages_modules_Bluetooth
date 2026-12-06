@@ -44,8 +44,6 @@ struct btif_av_clear_remote_suspend_flag btif_av_clear_remote_suspend_flag;
 struct btif_av_find_by_handle btif_av_find_by_handle;
 struct btif_av_get_audio_delay btif_av_get_audio_delay;
 struct btif_av_get_peer_sep btif_av_get_peer_sep;
-struct btif_av_is_a2dp_offload_enabled btif_av_is_a2dp_offload_enabled;
-struct btif_av_is_a2dp_offload_running btif_av_is_a2dp_offload_running;
 struct btif_av_is_connected btif_av_is_connected;
 struct btif_av_is_connected_addr btif_av_is_connected_addr;
 struct btif_av_is_peer_edr btif_av_is_peer_edr;
@@ -67,6 +65,7 @@ struct btif_av_sink_execute_service btif_av_sink_execute_service;
 struct btif_av_source_active_peer btif_av_source_active_peer;
 struct btif_av_source_execute_service btif_av_source_execute_service;
 struct btif_av_src_sink_coexist_enabled btif_av_src_sink_coexist_enabled;
+struct btif_av_stream_is_starting btif_av_stream_is_starting;
 struct btif_av_stream_ready btif_av_stream_ready;
 struct btif_av_stream_start btif_av_stream_start;
 struct btif_av_stream_start_offload btif_av_stream_start_offload;
@@ -87,9 +86,7 @@ namespace btif_av {
 
 const RawAddress& btif_av_find_by_handle::return_value = RawAddress::kEmpty;
 uint16_t btif_av_get_audio_delay::return_value = 0;
-uint8_t btif_av_get_peer_sep::return_value = 0;
-bool btif_av_is_a2dp_offload_enabled::return_value = false;
-bool btif_av_is_a2dp_offload_running::return_value = false;
+tAVDT_TSEP btif_av_get_peer_sep::return_value = AVDT_TSEP_INVALID;
 bool btif_av_is_connected::return_value = false;
 bool btif_av_is_connected_addr::return_value = false;
 bool btif_av_is_peer_edr::return_value = false;
@@ -107,6 +104,7 @@ BtStatus btif_av_sink_execute_service::return_value = BtifStatus();
 RawAddress btif_av_source_active_peer::return_value;
 BtStatus btif_av_source_execute_service::return_value = BtifStatus();
 bool btif_av_src_sink_coexist_enabled::return_value = false;
+bool btif_av_stream_is_starting::return_value = false;
 bool btif_av_stream_ready::return_value = false;
 bool btif_av_stream_started_ready::return_value = false;
 
@@ -131,17 +129,9 @@ uint16_t btif_av_get_audio_delay(const A2dpType local_a2dp_type) {
   inc_func_call_count(__func__);
   return test::mock::btif_av::btif_av_get_audio_delay(local_a2dp_type);
 }
-uint8_t btif_av_get_peer_sep(const A2dpType local_a2dp_type) {
+tAVDT_TSEP btif_av_get_peer_sep(const A2dpType local_a2dp_type) {
   inc_func_call_count(__func__);
   return test::mock::btif_av::btif_av_get_peer_sep(local_a2dp_type);
-}
-bool btif_av_is_a2dp_offload_enabled() {
-  inc_func_call_count(__func__);
-  return test::mock::btif_av::btif_av_is_a2dp_offload_enabled();
-}
-bool btif_av_is_a2dp_offload_running() {
-  inc_func_call_count(__func__);
-  return test::mock::btif_av::btif_av_is_a2dp_offload_running();
 }
 bool btif_av_is_connected(const A2dpType local_a2dp_type) {
   inc_func_call_count(__func__);
@@ -233,6 +223,10 @@ bool btif_av_src_sink_coexist_enabled(void) {
   inc_func_call_count(__func__);
   return test::mock::btif_av::btif_av_src_sink_coexist_enabled();
 }
+bool btif_av_stream_is_starting(const A2dpType local_a2dp_type) {
+  inc_func_call_count(__func__);
+  return test::mock::btif_av::btif_av_stream_is_starting(local_a2dp_type);
+}
 bool btif_av_stream_ready(const A2dpType local_a2dp_type) {
   inc_func_call_count(__func__);
   return test::mock::btif_av::btif_av_stream_ready(local_a2dp_type);
@@ -281,10 +275,10 @@ std::string btav_a2dp_codec_info_t::ToString() const {
                  name, bluetooth::a2dp::CodecIdToString(codec_id), codec_capabilities.ToString(),
                  lossless);
 
-  std::format_to(out, "  media_codec_capabilites: [\n    ");
+  std::format_to(out, "  media_codec_capabilities: [\n    ");
 
   for (size_t i = 0; i < AVDT_CODEC_SIZE; ++i) {
-    std::format_to(out, "0x{:02x}", static_cast<unsigned int>(media_codec_capabilites[i]));
+    std::format_to(out, "0x{:02x}", static_cast<unsigned int>(media_codec_capabilities[i]));
     if (i < AVDT_CODEC_SIZE - 1) {
       std::format_to(out, ", ");
       if ((i + 1) % 8 == 0) {

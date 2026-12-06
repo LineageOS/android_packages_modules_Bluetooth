@@ -34,7 +34,7 @@ bool btm_dev_authenticated(const BtmDevice* p_device);
 bool btm_dev_encrypted(const BtmDevice* p_device);
 bool btm_dev_16_digit_authenticated(const BtmDevice* p_device);
 
-bool access_secure_service_from_temp_bond(const BtmDevice* p_device, bool locally_initiated,
+bool access_secure_service_from_temp_bond(const BtmDevice* p_device, bool outgoing,
                                           uint16_t security_req);
 
 bool BTM_CanReadDiscoverableCharacteristics(const RawAddress& bd_addr);
@@ -46,6 +46,3 @@ void BTM_update_version_info(const RawAddress& bd_addr,
                              const remote_version_info& remote_version_info);
 
 const char* btm_pair_state_descr(tBTM_PAIRING_STATE state);
-
-bool is_autonomous_repairing_supported();
-void set_autonomous_repairing_supported(bool platform_support_autonomous_repairing_initiation);

@@ -17,12 +17,16 @@
 #include <base/functional/callback.h>
 #include <base/location.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <fuzzer/FuzzedDataProvider.h>
 
 #include <cstdint>
 #include <string>
 
 #include "bt_status.h"
+#include "btif_status.h"
+#include "mock_btif_config.h"
+#include "osi/fake/fake_osi.h"
 #include "osi/include/allocator.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_uuid16.h"
@@ -31,10 +35,10 @@
 #include "stack/include/stack_le_connection.h"
 #include "stack/mock/mock_stack_acl.h"
 #include "stack/mock/mock_stack_btm_dev.h"
+#include "stack/mock/mock_stack_btm_interface.h"
 #include "stack/mock/mock_stack_l2cap_ble.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
-#include "test/fake/fake_osi.h"
-#include "test/mock/mock_btif_config.h"
+#include "stack/mock/mock_stack_security_client_interface.h"
 
 using bluetooth::Uuid;
 using ::testing::NiceMock;
@@ -42,27 +46,15 @@ using ::testing::Unused;
 
 using namespace bluetooth;
 
-BtStatus do_in_main_thread(base::OnceCallback<void()>) {
-  // this is not properly mocked, so we use abort to catch if this is used in
-  // any test cases
-  abort();
+BtStatus do_in_main_thread(base::OnceCallback<void()> cb) {
+  std::move(cb).Run();
+  return BtifStatus();
 }
 BtStatus do_in_main_thread_delayed(base::OnceCallback<void()>, std::chrono::microseconds) {
   // this is not properly mocked, so we use abort to catch if this is used in
   // any test cases
   abort();
 }
-
-namespace bluetooth {
-namespace os {
-bool GetSystemPropertyBool(const std::string& property, bool default_value) {
-  return default_value;
-}
-uint32_t GetSystemPropertyUint32(const std::string& property, uint32_t default_value) {
-  return default_value;
-}
-}  // namespace os
-}  // namespace bluetooth
 
 constexpr RawAddress kDummyAddr("11:22:33:44:55:66");
 constexpr uint16_t kMaxPacketSize = 1024;
@@ -79,9 +71,12 @@ BtmDevice btm_device;
 
 class FakeBtStack {
   NiceMock<bluetooth::testing::stack::l2cap::Mock> mock_l2cap_interface;
+  NiceMock<MockSecurityClientInterface> mock_security_client_interface;
+  NiceMock<MockBtmClientInterface> mock_btm_client_interface;
 
 public:
   FakeBtStack() {
+    os::SetSystemProperty("bluetooth.gatt.over_bredr.enabled", "false");
     test::mock::stack_btm_dev::btm_find_dev.body = [](const RawAddress&) { return &btm_device; };
     test::mock::stack_btm_dev::btm_get_dev.body = [](const RawAddress&) { return &btm_device; };
 
@@ -127,7 +122,10 @@ public:
     ON_CALL(mock_l2cap_interface, L2CA_SetLeGattTimeout).WillByDefault([](Unused, Unused) {
       return true;
     });
+
     bluetooth::testing::stack::l2cap::set_interface(&mock_l2cap_interface);
+    set_security_client_interface(mock_security_client_interface);
+    set_mock_btm_client_interface(&mock_btm_client_interface);
   }
 
   ~FakeBtStack() {
@@ -137,6 +135,8 @@ public:
     test::mock::stack_l2cap_ble::L2CA_GetBleConnRole = {};
 
     bluetooth::testing::stack::l2cap::reset_interface();
+    reset_mock_security_client_interface();
+    reset_mock_btm_client_interface();
   }
 };
 
@@ -149,7 +149,7 @@ public:
 }  // namespace
 
 static uint16_t s_ConnId;
-static tGATT_IF s_AppIf;
+static AppId s_AppIf;
 
 static void GattInit() {
   s_ConnId = 0;
@@ -157,13 +157,8 @@ static void GattInit() {
 
   gatt_init();
 
-  /* Fill our internal UUID with a fixed pattern 0x82 */
-  std::array<uint8_t, Uuid::kNumBytes128> tmp;
-  tmp.fill(0x82);
-  Uuid app_uuid = Uuid::From128BitBE(tmp);
-
-  stack::tGATT_CBACK gap_cback = {
-          .p_conn_cb = [](tGATT_IF, const RawAddress&, uint16_t conn_id, bool connected,
+  stack::AppCallbacks gap_cback = {
+          .p_conn_cb = [](AppId, const RawAddress&, uint16_t conn_id, bool connected,
                           tGATT_DISCONN_REASON, tBT_TRANSPORT) { s_ConnId = conn_id; },
           .p_cmpl_cb = [](uint16_t, tGATTC_OPTYPE, tGATT_STATUS, tGATT_CL_COMPLETE*) {},
           .p_disc_res_cb = nullptr,
@@ -176,8 +171,7 @@ static void GattInit() {
           .p_subrate_chg_cb = nullptr,
   };
 
-  s_AppIf = stack::appRegister(app_uuid, "Gap", &gap_cback, false);
-  stack::appStartIf(s_AppIf);
+  s_AppIf = stack::appRegister("Gap", &gap_cback, false);
 }
 
 static void ServerInit() {
@@ -192,7 +186,7 @@ static void ServerInit() {
 
   Uuid svc_uuid = Uuid::From16Bit(UUID_SERVCLASS_GAP_SERVER);
   Uuid name_uuid = Uuid::From16Bit(GATT_UUID_GAP_DEVICE_NAME);
-  Uuid icon_uuid = Uuid::From16Bit(GATT_UUID_GAP_ICON);
+  Uuid appearance_uuid = Uuid::From16Bit(GATT_UUID_GAP_APPEARANCE);
   Uuid addr_res_uuid = Uuid::From16Bit(GATT_UUID_GAP_CENTRAL_ADDR_RESOL);
 
   btgatt_db_element_t service[] = {{
@@ -203,7 +197,7 @@ static void ServerInit() {
                                     .type = BTGATT_DB_CHARACTERISTIC,
                                     .properties = GATT_CHAR_PROP_BIT_READ,
                                     .permissions = GATT_PERM_READ_IF_ENCRYPTED_OR_DISCOVERABLE},
-                                   {.uuid = icon_uuid,
+                                   {.uuid = appearance_uuid,
                                     .type = BTGATT_DB_CHARACTERISTIC,
                                     .properties = GATT_CHAR_PROP_BIT_READ,
                                     .permissions = GATT_PERM_READ},

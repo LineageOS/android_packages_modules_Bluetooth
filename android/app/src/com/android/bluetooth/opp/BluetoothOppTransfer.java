@@ -56,6 +56,7 @@ import android.util.Log;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.obex.BluetoothObexTransport;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.obex.ObexTransport;
@@ -131,7 +132,7 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
                                         mSessionHandler,
                                         BluetoothOppObexSession.MSG_CONNECT_TIMEOUT);
                     }
-                } catch (Exception e) {
+                } catch (RuntimeException e) {
                     Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
                 }
             } else if (action.equals(BluetoothDevice.ACTION_SDP_RECORD)) {
@@ -293,7 +294,7 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
                         mBatch.mStatus = Constants.BATCH_STATUS_FAILED;
                         markBatchFailed(info2.mStatus);
                         tickShareStatus(mCurrentShare);
-                    } catch (Exception e) {
+                    } catch (RuntimeException e) {
                         Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
                     }
                 }
@@ -368,8 +369,17 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
                         mContext.getContentResolver(), contentUri, updateValues, null, null);
     }
 
+    // TODO(b/501276061): Remove this SuppressLint when removing the flag.
     @SuppressLint("WaitNotInLoop")
     private void markBatchFailed(int failReason) {
+        if (Flags.fixOppBatchCancelIssues()) {
+            Log.d(TAG, "Mark all ShareInfo in the batch as failed with reason: " + failReason);
+            if (mBatch != null) {
+                mBatch.cancelBatch();
+            }
+            return;
+        }
+
         synchronized (this) {
             try {
                 wait(1000);
@@ -495,11 +505,24 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
             }
         }
         // Prevent concurrent access
+        HandlerThread threadToJoin = null;
         synchronized (this) {
             if (mHandlerThread != null) {
                 mHandlerThread.quit();
                 mHandlerThread.interrupt();
+                if (Flags.fixOppBatchCancelIssues() && (Thread.currentThread() != mHandlerThread)) {
+                    threadToJoin = mHandlerThread;
+                }
                 mHandlerThread = null;
+            }
+        }
+
+        if (Flags.fixOppBatchCancelIssues() && threadToJoin != null) {
+            try {
+                Log.v(TAG, "waiting for handler thread to terminate");
+                threadToJoin.join();
+            } catch (InterruptedException e) {
+                Log.v(TAG, "Interrupted waiting for handler thread to join");
             }
         }
     }
@@ -574,6 +597,18 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
     /** Set transfer confirmed status. It should only be called for inbound transfer */
     @SuppressWarnings("SynchronizeOnNonFinalField")
     public void confirmStatusChanged() {
+        if (Flags.oppFixStuckNotification()) {
+            if (mCurrentShare.mConfirm == BluetoothShare.USER_CONFIRMATION_DENIED
+                    || mCurrentShare.mConfirm == BluetoothShare.USER_CONFIRMATION_TIMEOUT) {
+                Log.d(
+                        TAG,
+                        "Confirmation denied or timed out: "
+                                + mCurrentShare.mConfirm
+                                + ". Stopping.");
+                stop();
+                return;
+            }
+        }
         /* unblock server session */
         final Thread notifyThread =
                 new Thread("Server Unblock thread") {
@@ -825,7 +860,11 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
         Log.v(TAG, "Transfer on Batch canceled");
 
         this.stop();
-        mBatch.mStatus = Constants.BATCH_STATUS_FINISHED;
+        if (Flags.fixOppBatchCancelIssues()) {
+            mBatch.mStatus = Constants.BATCH_STATUS_FAILED;
+        } else {
+            mBatch.mStatus = Constants.BATCH_STATUS_FINISHED;
+        }
     }
 
     private void cleanUp() {
@@ -835,7 +874,7 @@ public class BluetoothOppTransfer implements BluetoothOppBatch.BluetoothOppBatch
                     mContext.unregisterReceiver(mBluetoothReceiver);
                     mBluetoothReceiver = null;
                 }
-            } catch (Exception e) {
+            } catch (RuntimeException e) {
                 Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
             }
         }

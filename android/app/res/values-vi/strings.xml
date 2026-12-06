@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"Tệp chưa được gửi tới \"<xliff:g id="RECIPIENT">%1$s</xliff:g>\"."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"Tệp: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"Đóng"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"Chia sẻ qua Bluetooth OBEX"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"Dịch vụ pin"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"Dịch vụ BassClient"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"OK"</string>
     <string name="unknown_file" msgid="3719981572107052685">"Tệp không xác định"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"Không có ứng dụng nào để xử lý loại tệp này. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"Âm thanh năng lượng thấp"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"Kết nối một thiết bị Âm thanh năng lượng thấp để bắt đầu nghe"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"Nghe luồng âm thanh <xliff:g id="STREAM_NAME">%1$s</xliff:g> trên <xliff:g id="DEVICE_NAME">%2$s</xliff:g>"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"Mở luồng âm thanh hiện có"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"Chọn một luồng âm thanh để nghe trên <xliff:g id="DEVICE_NAME">%1$s</xliff:g>"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"Kết nối"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"Không kết nối được với luồng âm thanh <xliff:g id="STREAM_NAME">%1$s</xliff:g> trên <xliff:g id="DEVICE_NAME">%2$s</xliff:g> của bạn."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"Luồng âm thanh bị ngắt kết nối do cường độ tín hiệu kém"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"Luồng âm thanh có thể không ổn định do cường độ tín hiệu kém"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"Ở gần"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"Luồng không xác định"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"thiết bị"</string>
 </resources>

@@ -16,24 +16,28 @@
 
 package com.android.bluetooth.le_audio
 
+import android.Manifest
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothLeAudioPeripheral
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.IBluetoothLeAudioPeripheralCallback
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.RemoteCallbackList
 import android.os.SystemProperties
 import android.util.Log
-import com.android.bluetooth.Utils
+import com.android.bluetooth.Util
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.profile.ProfileService
-import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.jvm.JvmOverloads
+
+private const val TAG = "LeAudioPeripheralService"
 
 /**
  * Provides Bluetooth LE Audio Peripheral services to the system.
@@ -65,13 +69,13 @@ constructor(
     var leAudioPeripheralNativeIsInitialized = false
 
     init {
-        Log.d(TAG, "init()")
+        Log.v(TAG, "init()")
         nativeInterface =
             injectedNativeInterface
                 ?: LeAudioPeripheralNativeInterface(
                     LeAudioPeripheralNativeCallback(adapterService, this)
                 )
-        policyManager = PeripheralPolicyManager(this, nativeInterface, handler)
+        policyManager = PeripheralPolicyManager(this, nativeInterface, handler, adapterService)
         audioProxy = AudioProxy(this, handler, adapterService, policyManager)
         policyManager.setAudioProxy(audioProxy)
         audioProxy.init()
@@ -79,16 +83,14 @@ constructor(
     }
 
     override fun cleanup() {
-        Log.d(TAG, "cleanup()")
+        Log.v(TAG, "cleanup()")
         handler.removeCallbacksAndMessages(null)
         audioProxy.cleanup()
         policyManager.cleanup()
         nativeInterface.cleanup()
     }
 
-    override fun initBinder(): IProfileServiceBinder {
-        return LeAudioPeripheralServiceBinder(this)
-    }
+    override fun initBinder() = LeAudioPeripheralServiceBinder(this)
 
     fun post(consumer: (LeAudioPeripheralService) -> Unit) {
         handler.post {
@@ -101,7 +103,7 @@ constructor(
     }
 
     fun <T> syncPost(function: (LeAudioPeripheralService) -> T, defaultValue: T): T {
-        Utils.enforceMainLooperIsNotUsed()
+        Util.enforceMainLooperIsNotUsed()
 
         val task = FutureTask {
             if (!isAvailable) {
@@ -127,19 +129,46 @@ constructor(
     }
 
     fun getConnectedDevices(): List<BluetoothDevice> {
-        return emptyList()
+        if (!Flags.leaudioPeripheralApiImplImprovement()) {
+            return emptyList()
+        }
+
+        return policyManager.peerStreams.keys.toList()
     }
 
     fun getDevicesMatchingConnectionStates(states: IntArray): List<BluetoothDevice> {
-        return emptyList()
+        if (!Flags.leaudioPeripheralApiImplImprovement()) {
+            return emptyList()
+        }
+
+        return adapterService.bondedDevices.filter { states.contains(getConnectionState(it)) }
     }
 
     fun getConnectionState(device: BluetoothDevice): Int {
-        return BluetoothProfile.STATE_DISCONNECTED
+        if (!Flags.leaudioPeripheralApiImplImprovement()) {
+            return BluetoothProfile.STATE_DISCONNECTED
+        }
+
+        return if (policyManager.peerStreams.containsKey(device)) {
+            BluetoothProfile.STATE_CONNECTED
+        } else {
+            BluetoothProfile.STATE_DISCONNECTED
+        }
     }
 
     fun registerCallback(callback: IBluetoothLeAudioPeripheralCallback) {
         leAudioPeripheralCallbacks.register(callback)
+        if (!Flags.leaudioPeripheralApiImplImprovement()) {
+            return
+        }
+        // Send initial state to the newly registered callback for all connected devices
+        for (device in getConnectedDevices()) {
+            try {
+                callback.onStreamTypesChanged(device, policyManager.getActiveStreamTypes(device))
+            } catch (e: Exception) {
+                Log.e(TAG, "Error calling onStreamTypesChanged for new callback", e)
+            }
+        }
     }
 
     fun unregisterCallback(callback: IBluetoothLeAudioPeripheralCallback) {
@@ -154,11 +183,47 @@ constructor(
         return policyManager.getEnabledStreamTypes(device)
     }
 
+    fun notifyStreamTypesChanged(device: BluetoothDevice, streamTypes: Int) {
+        Log.d(TAG, "notifyStreamTypesChanged for device $device, streamTypes: $streamTypes")
+        val count = leAudioPeripheralCallbacks.beginBroadcast()
+        try {
+            for (index in 0 until count) {
+                try {
+                    leAudioPeripheralCallbacks
+                        .getBroadcastItem(index)
+                        .onStreamTypesChanged(device, streamTypes)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error calling onStreamTypesChanged", e)
+                }
+            }
+        } finally {
+            leAudioPeripheralCallbacks.finishBroadcast()
+        }
+    }
+
     fun handleNativeEventNativeInitialized() {
         leAudioPeripheralNativeIsInitialized = true
     }
 
+    private fun broadcastConnectionState(device: BluetoothDevice, fromState: Int, toState: Int) {
+        val intent = Intent(BluetoothLeAudioPeripheral.ACTION_CONNECTION_STATE_CHANGED)
+        intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+        intent.putExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, fromState)
+        intent.putExtra(BluetoothProfile.EXTRA_STATE, toState)
+        intent.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT)
+        adapterService.sendBroadcastMultiplePermissions(
+            intent,
+            arrayOf(
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_PRIVILEGED,
+            ),
+            Util.getTempBroadcastOptions(),
+        )
+    }
+
     fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
+        val previousState = getConnectionState(device)
+
         when (state) {
             LeAudioPeripheralNativeCallback.CONNECTION_STATE_CONNECTED -> {
                 policyManager.handleDeviceConnected(device)
@@ -168,6 +233,15 @@ constructor(
                 policyManager.handleDeviceDisconnected(device)
             }
         }
+
+        val newState = getConnectionState(device)
+        if (previousState != newState) {
+            broadcastConnectionState(device, previousState, newState)
+        }
+    }
+
+    fun onDeviceRemoved(device: BluetoothDevice) {
+        policyManager.handleDeviceRemoved(device)
     }
 
     fun updateActiveSinkDevice(newDevice: BluetoothDevice?, previousDevice: BluetoothDevice?) {
@@ -199,8 +273,48 @@ constructor(
     }
 
     fun onStreamStopped(device: BluetoothDevice, streamId: Int) {
-        policyManager.onStreamStopped(device, streamId)
+        if (!Flags.leaudioPeripheralApiImplImprovement()) {
+            policyManager.onStreamStopped(device, streamId)
+            audioProxy.onStreamStopped(device, streamId)
+            return
+        }
+
         audioProxy.onStreamStopped(device, streamId)
+        policyManager.onStreamStopped(device, streamId)
+    }
+
+    /**
+     * Callback invoked when available audio contexts change for a bonded device.
+     *
+     * @param device the remote device
+     * @param sinkContextType the available sink audio context type bitmask
+     * @param sourceContextType the available source audio context type bitmask
+     */
+    fun onRestoreAvailableAudioContexts(
+        device: BluetoothDevice,
+        sinkContextType: Int,
+        sourceContextType: Int,
+    ) {
+        if (!Flags.leaudioPeripheralApiImplImprovement()) {
+            return
+        }
+
+        if (sinkContextType != sourceContextType) {
+            Log.w(
+                TAG,
+                "Inconsistent Sink and Source allowed audio contexts: $sinkContextType vs $sourceContextType",
+            )
+        }
+
+        Log.v(
+            TAG,
+            "onRestoreAvailableAudioContexts, device: $device, sink_context: $sinkContextType, source_context: $sourceContextType",
+        )
+
+        policyManager.initStreamTypesEnabled(
+            device,
+            PeripheralPolicyManager.contextToStreamType(sinkContextType),
+        )
     }
 
     fun setAudioProxyForTesting(proxy: AudioProxy) {
@@ -212,8 +326,6 @@ constructor(
     }
 
     companion object {
-        private val TAG = LeAudioPeripheralService::class.java.simpleName
-
         @JvmStatic
         fun isEnabled(): Boolean {
             val isTmapCtEnabled =

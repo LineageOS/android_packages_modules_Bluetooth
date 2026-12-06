@@ -24,11 +24,12 @@
 namespace bluetooth::le_audio {
 namespace has {
 
-void HasClient::Initialize(bluetooth::has::HasClientCallbacks*, base::OnceClosure) {
-  inc_func_call_count(__func__);
-}
+void HasClient::Initialize(bluetooth::has::HasClientCallbacks*) { inc_func_call_count(__func__); }
 void HasClient::CleanUp() { inc_func_call_count(__func__); }
-void HasClient::DebugDump(int) { inc_func_call_count(__func__); }
+std::string HasClient::ToString() {
+  inc_func_call_count(__func__);
+  return "";
+}
 bool HasClient::IsHasClientRunning() {
   inc_func_call_count(__func__);
   return false;

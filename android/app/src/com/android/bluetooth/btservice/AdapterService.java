@@ -18,7 +18,6 @@
 package com.android.bluetooth.btservice;
 
 import static android.Manifest.permission.BLUETOOTH_CONNECT;
-import static android.Manifest.permission.BLUETOOTH_PRIVILEGED;
 import static android.Manifest.permission.BLUETOOTH_SCAN;
 import static android.bluetooth.BluetoothAdapter.SCAN_MODE_CONNECTABLE;
 import static android.bluetooth.BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE;
@@ -27,21 +26,17 @@ import static android.bluetooth.BluetoothAdapter.nameForState;
 import static android.bluetooth.BluetoothDevice.BATTERY_LEVEL_UNKNOWN;
 import static android.bluetooth.BluetoothDevice.BOND_BONDED;
 import static android.bluetooth.BluetoothDevice.BOND_BONDING;
-import static android.bluetooth.BluetoothDevice.TRANSPORT_AUTO;
 import static android.bluetooth.BluetoothDevice.TRANSPORT_LE;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_ALLOWED;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_FORBIDDEN;
-import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_UNKNOWN;
-import static android.bluetooth.BluetoothProfile.STATE_CONNECTED;
-import static android.bluetooth.BluetoothProfile.STATE_CONNECTING;
 import static android.bluetooth.BluetoothProfile.getProfileName;
 import static android.bluetooth.BluetoothUtils.RemoteExceptionIgnoringConsumer;
 import static android.bluetooth.BluetoothUtils.logRemoteException;
 import static android.bluetooth.IBluetoothLeAudio.LE_AUDIO_GROUP_ID_INVALID;
 
-import static com.android.bluetooth.Util.isPackageNameAccurate;
-import static com.android.bluetooth.Utils.callbackToApp;
-import static com.android.bluetooth.Utils.isDualModeAudioEnabled;
+import static com.android.bluetooth.PermissionUtil.isPackageNameAccurate;
+import static com.android.bluetooth.Util.callbackToApp;
+import static com.android.bluetooth.Util.isDualModeAudioEnabled;
 
 import static java.util.Objects.requireNonNull;
 import static java.util.Objects.requireNonNullElse;
@@ -51,7 +46,6 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.RequiresPermission;
 import android.app.AppOpsManager;
-import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.app.admin.DevicePolicyManager;
@@ -60,7 +54,6 @@ import android.bluetooth.BluetoothActivityEnergyInfo;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothAdapter.ActiveDeviceProfile;
 import android.bluetooth.BluetoothAdapter.ActiveDeviceUse;
-import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothDevice.BluetoothAddress;
 import android.bluetooth.BluetoothFrameworkInitializer;
@@ -81,16 +74,20 @@ import android.bluetooth.BondStatus;
 import android.bluetooth.BufferConstraints;
 import android.bluetooth.EncryptionStatus;
 import android.bluetooth.GattOffloadCapabilities;
+import android.bluetooth.IAdapterSuspendCallbacks;
 import android.bluetooth.IBluetoothCallback;
 import android.bluetooth.IBluetoothConnectionCallback;
+import android.bluetooth.IBluetoothManager;
 import android.bluetooth.IBluetoothMetadataListener;
 import android.bluetooth.IBluetoothOobDataCallback;
 import android.bluetooth.IBluetoothPreferredAudioProfilesCallback;
 import android.bluetooth.IBluetoothProfileCallback;
 import android.bluetooth.IBluetoothQualityReportReadyCallback;
+import android.bluetooth.IBluetoothTakCallback;
 import android.bluetooth.IncomingRfcommSocketInfo;
 import android.bluetooth.OobData;
 import android.bluetooth.State;
+import android.bluetooth.TakStatus;
 import android.bluetooth.UidTraffic;
 import android.companion.CompanionDeviceManager;
 import android.content.AttributionSource;
@@ -99,7 +96,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.hardware.devicestate.DeviceStateManager;
 import android.net.MacAddress;
-import android.os.AsyncTask;
 import android.os.BatteryStatsManager;
 import android.os.Binder;
 import android.os.Build;
@@ -124,69 +120,44 @@ import android.util.Log;
 import android.util.Pair;
 import android.util.SparseArray;
 
+import com.android.bluetooth.BluetoothDeviceEventLogger;
 import com.android.bluetooth.BluetoothEventLogger;
 import com.android.bluetooth.BluetoothStatsLog;
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.R;
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
-import com.android.bluetooth.a2dp.A2dpService;
-import com.android.bluetooth.a2dpsink.A2dpSinkService;
-import com.android.bluetooth.avrcp.AvrcpTargetService;
-import com.android.bluetooth.avrcpcontroller.AvrcpControllerService;
-import com.android.bluetooth.bas.BatteryService;
-import com.android.bluetooth.bass_client.BassClientService;
+import com.android.bluetooth.btservice.DeviceProperties.TakSession;
 import com.android.bluetooth.btservice.InteropUtil.InteropFeature;
-import com.android.bluetooth.btservice.RemoteDevices.DeviceProperties;
 import com.android.bluetooth.btservice.bluetoothkeystore.BluetoothKeystoreNativeInterface;
 import com.android.bluetooth.btservice.bluetoothkeystore.BluetoothKeystoreService;
-import com.android.bluetooth.csip.CsipSetCoordinatorService;
+import com.android.bluetooth.call_audio.sink.CallAudioServer;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.gatt.AdvertiseManagerNativeInterface;
 import com.android.bluetooth.gatt.DistanceMeasurementNativeInterface;
 import com.android.bluetooth.gatt.GattNativeInterface;
 import com.android.bluetooth.gatt.GattService;
-import com.android.bluetooth.hap.HapClientService;
-import com.android.bluetooth.hearingaid.HearingAidService;
-import com.android.bluetooth.hfp.HeadsetService;
-import com.android.bluetooth.hfpclient.HeadsetClientService;
-import com.android.bluetooth.hid.HidDeviceService;
-import com.android.bluetooth.hid.HidHostService;
-import com.android.bluetooth.le_audio.LeAudioBroadcast;
-import com.android.bluetooth.le_audio.LeAudioPeripheralService;
 import com.android.bluetooth.le_audio.LeAudioService;
-import com.android.bluetooth.le_audio.LeAudioTmapService;
+import com.android.bluetooth.le_audio.LeAudioUtils;
+import com.android.bluetooth.le_scan.PeriodicAdvertisingSyncNativeInterface;
 import com.android.bluetooth.le_scan.PeriodicScanNativeInterface;
-import com.android.bluetooth.le_scan.ScanController;
 import com.android.bluetooth.le_scan.ScanNativeInterface;
 import com.android.bluetooth.le_scan.ScanUtil;
-import com.android.bluetooth.map.BluetoothMapService;
-import com.android.bluetooth.mapclient.MapClientService;
-import com.android.bluetooth.mcp.McpClientService;
-import com.android.bluetooth.mcp.McpService;
 import com.android.bluetooth.media_audio.sink.MediaAudioServer;
 import com.android.bluetooth.metrics.MetricsLogger;
 import com.android.bluetooth.notification.NotificationHelperService;
-import com.android.bluetooth.opp.BluetoothOppService;
-import com.android.bluetooth.pan.PanService;
-import com.android.bluetooth.pbap.BluetoothPbapService;
-import com.android.bluetooth.pbapclient.PbapClientService;
 import com.android.bluetooth.profile.ConnectableProfile;
 import com.android.bluetooth.profile.ProfileService;
-import com.android.bluetooth.sap.SapService;
 import com.android.bluetooth.sdp.SdpManager;
 import com.android.bluetooth.sdp.SdpManagerNativeInterface;
 import com.android.bluetooth.storage.BluetoothStorageManager;
-import com.android.bluetooth.tbs.TbsService;
 import com.android.bluetooth.telephony.BluetoothInCallService;
 import com.android.bluetooth.util.DeviceConfigUtils;
 import com.android.bluetooth.util.Text;
-import com.android.bluetooth.vap.VapServerService;
-import com.android.bluetooth.vc.VolumeControlService;
-import com.android.bluetooth.vcp.VcpRendererService;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.modules.utils.BackgroundThread;
 import com.android.modules.utils.BytesMatcher;
+import com.android.modules.utils.build.SdkLevel;
 
 import libcore.util.SneakyThrow;
 
@@ -220,14 +191,13 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 public class AdapterService extends Service {
     private static final String TAG = Util.BT_PREFIX + AdapterService.class.getSimpleName();
 
-    private static final int MESSAGE_PROFILE_SERVICE_STATE_CHANGED = 1;
-    private static final int MESSAGE_PROFILE_SERVICE_REGISTERED = 2;
-    private static final int MESSAGE_PROFILE_SERVICE_UNREGISTERED = 3;
+    @VisibleForTesting static final int MESSAGE_PROFILE_SERVICE_STATE_CHANGED = 1;
+    @VisibleForTesting static final int MESSAGE_PROFILE_SERVICE_REGISTERED = 2;
+    @VisibleForTesting static final int MESSAGE_PROFILE_SERVICE_UNREGISTERED = 3;
     private static final int MESSAGE_PREFERRED_AUDIO_PROFILES_AUDIO_FRAMEWORK_TIMEOUT = 4;
 
     private static final int CONTROLLER_ENERGY_UPDATE_TIMEOUT_MILLIS = 100;
@@ -236,29 +206,18 @@ public class AdapterService extends Service {
     private static final Duration GENERATE_LOCAL_OOB_DATA_TIMEOUT = Duration.ofSeconds(2);
     private static final Duration PREFERRED_AUDIO_PROFILE_CHANGE_TIMEOUT = Duration.ofSeconds(10);
 
-    static final String PHONEBOOK_ACCESS_PERMISSION_PREFERENCE_FILE = "phonebook_access_permission";
-    static final String MESSAGE_ACCESS_PERMISSION_PREFERENCE_FILE = "message_access_permission";
-    static final String SIM_ACCESS_PERMISSION_PREFERENCE_FILE = "sim_access_permission";
-
-    static final String LE_AUDIO_ALLOW_LIST_EXTEND = "persist.bluetooth.leaudio.allow_list_extend";
+    private static final String LE_AUDIO_ALLOW_LIST_EXTEND =
+            "persist.bluetooth.leaudio.allow_list_extend";
 
     // The Bluetooth Device Name can be up to 248 bytes (see [Vol 2] Part C, Section 4.3.5).
-    static final int BLUETOOTH_NAME_MAX_LENGTH_BYTES = 248;
+    private static final int BLUETOOTH_NAME_MAX_LENGTH_BYTES = 248;
 
     private static AdapterService sAdapterService;
 
     private final Object mEnergyInfoLock = new Object();
     private final SparseArray<UidTraffic> mUidTraffic = new SparseArray<>();
 
-    private final Map<Integer, ProfileService> mStartedProfiles = new HashMap<>();
-    private final List<ProfileService> mRegisteredProfiles = new ArrayList<>();
-    private final List<ProfileService> mRunningProfiles = new ArrayList<>();
-
-    private final Map<String, DiscoveringPackageInfo> mDiscoveringPackages = new HashMap<>();
-
-    // Used to broadcast discovered devices to new packages starting discovery.
-    @GuardedBy("mDiscoveringPackages")
-    private final Set<BluetoothDevice> mDiscoveredDevices = new HashSet<>();
+    private final ProfileManager mProfileManager = new ProfileManager();
 
     private final Map<BluetoothDevice, RemoteCallbackList<IBluetoothMetadataListener>>
             mMetadataListeners = new HashMap<>();
@@ -284,6 +243,9 @@ public class AdapterService extends Service {
     private final BluetoothEventLogger mScanModeChanges =
             new BluetoothEventLogger(10, "Scan Mode Changes");
 
+    private final BluetoothDeviceEventLogger mBondingLogger =
+            new BluetoothDeviceEventLogger(30, "Bonding Events");
+
     private final DeviceConfigListener mDeviceConfigListener = new DeviceConfigListener();
 
     private final BluetoothHciVendorSpecificDispatcher mBluetoothHciVendorSpecificDispatcher =
@@ -298,31 +260,39 @@ public class AdapterService extends Service {
                 }
             };
 
-    private final Looper mLooper;
-    private final AdapterState mAdapterState;
-    private final AdapterServiceHandler mHandler;
-    private final AdapterNativeInterface mNativeInterface;
-    private final BluetoothKeystoreService mBluetoothKeystoreService;
+    @NonNull private final Looper mLooper;
+    @NonNull private final AdapterServiceHandler mHandler;
+    @NonNull private final AdapterState mAdapterState;
+    @NonNull private final AdapterNativeInterface mNativeInterface;
+    @NonNull private final BluetoothKeystoreService mBluetoothKeystoreService;
+
+    @NonNull
     private final BluetoothQualityReportNativeInterface mBluetoothQualityReportNativeInterface;
+
+    @NonNull
     private final BluetoothHciVendorSpecificNativeInterface
             mBluetoothHciVendorSpecificNativeInterface;
-    private final ScanNativeInterface mScanNativeInterface;
-    private final PeriodicScanNativeInterface mPeriodicScanNativeInterface;
-    private final GattNativeInterface mGattNativeInterface;
-    private final AdvertiseManagerNativeInterface mAdvertiseManagerNativeInterface;
-    private final DistanceMeasurementNativeInterface mDistanceMeasurementNativeInterface;
-    private final SdpManagerNativeInterface mSdpManagerNativeInterface;
-    private final SilenceDeviceManager mSilenceDeviceManager;
-    private final BluetoothStorageManager mStorage;
 
-    /**
-     * Predicate that tests if the given {@link BluetoothDevice} is well-known to be used for
-     * physical location.
-     */
-    private final Predicate<BluetoothDevice> mLocationDenylistPredicate;
+    @NonNull private final SilenceDeviceManager mSilenceDeviceManager;
+    @NonNull private final BluetoothStorageManager mStorage;
+
+    // These are `null` in production; strictly used for injecting mocks during unit testing
+
+    @Nullable final ScanNativeInterface mScanNativeInterface;
+    @Nullable final PeriodicScanNativeInterface mLegacyPeriodicScanNativeInterface;
+    @Nullable final PeriodicAdvertisingSyncNativeInterface mPaSyncNativeInterface;
+    @Nullable final GattNativeInterface mGattNativeInterface;
+    @Nullable final AdvertiseManagerNativeInterface mAdvertiseManagerNativeInterface;
+    @Nullable final DistanceMeasurementNativeInterface mDistanceMeasurementNativeInterface;
+    @Nullable private final SdpManagerNativeInterface mSdpManagerNativeInterface;
+
+    // End of injected mocks
 
     // Only available on devices that have any of the various media or audio sink profile roles
     private Optional<MediaAudioServer> mMediaAudioServer = Optional.empty();
+
+    // Only available on devices that have any of the various call audio sink profile roles
+    private Optional<CallAudioServer> mCallAudioServer = Optional.empty();
 
     private boolean mIsMediaProfileConnected;
 
@@ -354,7 +324,13 @@ public class AdapterService extends Service {
     private BluetoothAdapter mAdapter;
     private AdapterProperties mAdapterProperties;
     private BondStateMachine mBondStateMachine;
+    private final Object mDeviceDiscoveryLock = new Object();
+
+    @GuardedBy("mDeviceDiscoveryLock")
+    private DeviceDiscovery mDeviceDiscovery;
+
     private RemoteDevices mRemoteDevices;
+    private ServiceDiscovery mServiceDiscovery;
     private Optional<AdapterSuspend> mAdapterSuspend = Optional.empty();
     private DisplayListener mDisplayListener;
 
@@ -375,14 +351,12 @@ public class AdapterService extends Service {
     // Phone Policy is not used on all devices and can be empty
     private Optional<PhonePolicy> mPhonePolicy = Optional.empty();
 
+    private final ProfilePolicyManager mProfilePolicyManager = new ProfilePolicyManager(this);
     private ActiveDeviceManager mActiveDeviceManager;
     private CompanionManager mCompanionManager;
     private AppOpsManager mAppOps;
 
     private BluetoothSocketManagerBinder mBluetoothSocketManagerBinder;
-
-    private GattService mGattService;
-    private ScanController mScanController;
 
     private volatile boolean mTestModeEnabled = false;
 
@@ -393,16 +367,18 @@ public class AdapterService extends Service {
 
     private volatile int mScanMode;
 
+    private String mLocalName; // Set when SystemServer bind to the AdapterService
+    private String mHciInstanceName; // Set when SystemServer bind to the AdapterService
+
     private boolean mSuspend = false;
     private boolean mScanModeChangedDuringSuspend;
-    private String mLocalName; // Set when SystemServer bind to the AdapterService
     private String mScanModeChangedDuringSuspendFrom;
     private int mScanModeAfterSuspend;
 
     private final Map<BluetoothDevice, Integer> mDisconnectReasons = new ConcurrentHashMap<>();
 
     // Report ID definition
-    public enum BqrQualityReportId {
+    private enum BqrQualityReportId {
         QUALITY_REPORT_ID_MONITOR_MODE(0x01),
         QUALITY_REPORT_ID_APPROACH_LSTO(0x02),
         QUALITY_REPORT_ID_A2DP_AUDIO_CHOPPY(0x03),
@@ -419,16 +395,17 @@ public class AdapterService extends Service {
             mValue = value;
         }
 
-        public int getValue() {
+        int getValue() {
             return mValue;
         }
     }
 
-    // Keep a constructor for ActivityThread.handleCreateService
-    AdapterService() {
+    // Keep a public constructor for ActivityThread.handleCreateService
+    public AdapterService() {
         this(
                 Looper.getMainLooper(),
                 new AdapterNativeInterface(),
+                null,
                 null,
                 null,
                 null,
@@ -449,7 +426,8 @@ public class AdapterService extends Service {
             BluetoothQualityReportNativeInterface bluetoothQualityReportNativeInterface,
             BluetoothHciVendorSpecificNativeInterface bluetoothHciVendorSpecificNativeInterface,
             ScanNativeInterface scanNativeInterface,
-            PeriodicScanNativeInterface periodicScanNativeInterface,
+            PeriodicScanNativeInterface legacyPeriodicScanNativeInterface,
+            PeriodicAdvertisingSyncNativeInterface paSyncNativeInterface,
             GattNativeInterface gattNativeInterface,
             AdvertiseManagerNativeInterface advertiseManagerNativeInterface,
             DistanceMeasurementNativeInterface distanceMeasurementNativeInterface,
@@ -461,7 +439,8 @@ public class AdapterService extends Service {
                 bluetoothQualityReportNativeInterface,
                 bluetoothHciVendorSpecificNativeInterface,
                 scanNativeInterface,
-                periodicScanNativeInterface,
+                legacyPeriodicScanNativeInterface,
+                paSyncNativeInterface,
                 gattNativeInterface,
                 advertiseManagerNativeInterface,
                 distanceMeasurementNativeInterface,
@@ -476,7 +455,8 @@ public class AdapterService extends Service {
             BluetoothQualityReportNativeInterface bluetoothQualityReportNativeInterface,
             BluetoothHciVendorSpecificNativeInterface bluetoothHciVendorSpecificNativeInterface,
             ScanNativeInterface scanNativeInterface,
-            PeriodicScanNativeInterface periodicScanNativeInterface,
+            PeriodicScanNativeInterface legacyPeriodicScanNativeInterface,
+            PeriodicAdvertisingSyncNativeInterface paSyncNativeInterface,
             GattNativeInterface gattNativeInterface,
             AdvertiseManagerNativeInterface advertiseManagerNativeInterface,
             DistanceMeasurementNativeInterface distanceMeasurementNativeInterface,
@@ -498,31 +478,18 @@ public class AdapterService extends Service {
                                 new BluetoothHciVendorSpecificNativeInterface(
                                         mBluetoothHciVendorSpecificDispatcher));
         mScanNativeInterface = scanNativeInterface;
-        mPeriodicScanNativeInterface = periodicScanNativeInterface;
+        mLegacyPeriodicScanNativeInterface = legacyPeriodicScanNativeInterface;
+        mPaSyncNativeInterface = paSyncNativeInterface;
         mGattNativeInterface = gattNativeInterface;
         mAdvertiseManagerNativeInterface = advertiseManagerNativeInterface;
         mDistanceMeasurementNativeInterface = distanceMeasurementNativeInterface;
         mSdpManagerNativeInterface = sdpManagerNativeInterface;
         mSilenceDeviceManager = new SilenceDeviceManager(this, mLooper);
         mStorage = new BluetoothStorageManager(this);
-        mLocationDenylistPredicate =
-                (device) -> {
-                    final MacAddress parsedAddress = MacAddress.fromString(device.getAddress());
-                    if (getLocationDenylistMac().test(parsedAddress.toByteArray())) {
-                        Log.v(TAG, "Skipping device matching denylist: " + device);
-                        return true;
-                    }
-                    final String name = getRemoteName(device);
-                    if (getLocationDenylistName().test(name)) {
-                        Log.v(TAG, "Skipping name matching denylist: " + name);
-                        return true;
-                    }
-                    return false;
-                };
     }
 
     <T> T syncPost(Supplier<T> supplier, T defaultValue) {
-        Utils.enforceMainLooperIsNotUsed();
+        Util.enforceMainLooperIsNotUsed();
 
         final FutureTask<T> task =
                 new FutureTask<>(
@@ -592,12 +559,12 @@ public class AdapterService extends Service {
                 case MESSAGE_PROFILE_SERVICE_REGISTERED -> {
                     var profile = (ProfileService) msg.obj;
                     Log.v(TAG, header + "MESSAGE_PROFILE_SERVICE_REGISTERED for " + profile);
-                    registerProfileService(profile);
+                    mProfileManager.register(profile);
                 }
                 case MESSAGE_PROFILE_SERVICE_UNREGISTERED -> {
                     var profile = (ProfileService) msg.obj;
                     Log.v(TAG, header + "MESSAGE_PROFILE_SERVICE_UNREGISTERED for " + profile);
-                    unregisterProfileService(profile);
+                    mProfileManager.unregister(profile);
                 }
                 case MESSAGE_PREFERRED_AUDIO_PROFILES_AUDIO_FRAMEWORK_TIMEOUT -> {
                     Log.e(TAG, header + "MESSAGE_PREFERRED_PROFILE_CHANGE_AUDIO_FRAMEWORK_TIMEOUT");
@@ -621,69 +588,57 @@ public class AdapterService extends Service {
             }
         }
 
-        private void registerProfileService(ProfileService profile) {
-            if (mRegisteredProfiles.contains(profile)) {
-                Log.e(TAG, profile + " already registered.");
-                return;
-            }
-            mRegisteredProfiles.add(profile);
-        }
-
-        private void unregisterProfileService(ProfileService profile) {
-            if (!mRegisteredProfiles.contains(profile)) {
-                Log.e(TAG, profile + " not registered (UNREGISTER).");
-                return;
-            }
-            mRegisteredProfiles.remove(profile);
-        }
-
         private void processProfileServiceStateChanged(ProfileService profile, int state) {
             switch (state) {
                 case State.ON -> {
-                    if (!mRegisteredProfiles.contains(profile)) {
+                    if (!mProfileManager.isRegistered(profile)) {
                         Log.e(TAG, profile + " not registered (STATE_ON).");
                         return;
                     }
-                    if (mRunningProfiles.contains(profile)) {
+                    if (mProfileManager.isRunning(profile)) {
                         Log.e(TAG, profile + " already running.");
                         return;
                     }
-                    mRunningProfiles.add(profile);
+                    mProfileManager.addRunning(profile);
                     // TODO(b/228875190): GATT is assumed supported. GATT starting triggers hardware
                     // initialization. Configuring a device without GATT causes start up failures.
+                    if (!Flags.onlyStartScanDuringBleOn()
+                            && profile.getProfileId() == BluetoothProfile.GATT
+                            && mProfileManager.runningCount() == 1) {
+                        mAdapterState.sendMessage(AdapterState.BLE_STARTED);
+                    }
                     if (!(profile.getProfileId() == BluetoothProfile.GATT
                                     && !Flags.onlyStartScanDuringBleOn())
-                            && mRegisteredProfiles.size() == Config.getSupportedProfiles().length
-                            && mRegisteredProfiles.size() == mRunningProfiles.size()) {
+                            && mProfileManager.areAllSupportedProfilesRegisteredAndRunning()) {
                         setScanMode(SCAN_MODE_CONNECTABLE, "processProfileServiceStateChanged");
                         refreshBondedDeviceUuids();
                         mNativeInterface.getAdapterProperty(
                                 AbstractionLayer.BT_PROPERTY_DYNAMIC_AUDIO_BUFFER);
-                        mAdapterState.sendMessage(AdapterState.BREDR_STARTED);
+                        mAdapterState.dispatchMessage(AdapterState.BREDR_STARTED);
                         mCompanionManager.loadCompanionInfo();
                     }
                 }
                 case State.OFF -> {
-                    if (!mRegisteredProfiles.contains(profile)) {
+                    if (!mProfileManager.isRegistered(profile)) {
                         Log.e(TAG, profile + " not registered (STATE_OFF).");
                         return;
                     }
-                    if (!mRunningProfiles.contains(profile)) {
+                    if (!mProfileManager.isRunning(profile)) {
                         Log.e(TAG, profile + " not running.");
                         return;
                     }
-                    mRunningProfiles.remove(profile);
+                    mProfileManager.removeRunning(profile);
 
                     if (Flags.onlyStartScanDuringBleOn()) {
-                        if (mRunningProfiles.size() == 0) {
+                        if (mProfileManager.runningCount() == 0) {
                             mAdapterState.sendMessage(AdapterState.BREDR_STOPPED);
                         }
                     } else {
                         // TODO(b/228875190): GATT is assumed supported. GATT is expected to be the
                         // only profile available in the "BLE ON" state. If only GATT is left, send
                         // BREDR_STOPPED. If GATT is stopped, deinitialize the hardware.
-                        if (mRunningProfiles.size() == 1
-                                && mRunningProfiles.get(0).getProfileId()
+                        if (mProfileManager.runningCount() == 1
+                                && mProfileManager.runningFirst().getProfileId()
                                         == BluetoothProfile.GATT) {
                             mAdapterState.sendMessage(AdapterState.BREDR_STOPPED);
                         }
@@ -719,6 +674,7 @@ public class AdapterService extends Service {
         mCompanionDeviceManager = requireNonNull(getSystemService(CompanionDeviceManager.class));
 
         mRemoteDevices = new RemoteDevices(this, mLooper);
+        mServiceDiscovery = new ServiceDiscovery(this, mRemoteDevices, mLooper);
         mAdapterProperties = new AdapterProperties(this, mRemoteDevices, mLooper);
 
         // Media Audio Server is enabled when any of the various sink media or audio profiles are
@@ -729,13 +685,22 @@ public class AdapterService extends Service {
             mMediaAudioServer = Optional.of(new MediaAudioServer(this));
         }
 
+        // Call Audio Server is enabled when any of the various sink call audio profiles are
+        // enabled. It allows protocols to register and contribute to our outward ConnectionService,
+        // which in turn allows InCallService clients to interact with Bluetooth calls as if it was
+        // any other Telecom supporting calling application
+        if (Flags.callAudioServer() && CallAudioServer.isEnabled()) {
+            mCallAudioServer = Optional.of(new CallAudioServer(this));
+        }
+
         setAdapterService(this);
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         Log.d(TAG, "onBind()");
-        mLocalName = intent.getStringExtra(BluetoothAdapter.EXTRA_LOCAL_NAME);
+        mLocalName = intent.getStringExtra(IBluetoothManager.EXTRA_LOCAL_NAME);
+        mHciInstanceName = intent.getStringExtra(IBluetoothManager.EXTRA_LOCAL_HCI_INSTANCE_NAME);
         return mAdapterBinder;
     }
 
@@ -752,6 +717,14 @@ public class AdapterService extends Service {
 
     public RemoteDevices getRemoteDevices() {
         return mRemoteDevices;
+    }
+
+    ServiceDiscovery getServiceDiscovery() {
+        return mServiceDiscovery;
+    }
+
+    public BluetoothStorageManager getStorage() {
+        return mStorage;
     }
 
     public Optional<SdpManagerNativeInterface> getSdpManagerNativeInterface() {
@@ -794,24 +767,40 @@ public class AdapterService extends Service {
         return mAdapterProperties;
     }
 
+    public ProfileManager getProfileManager() {
+        return mProfileManager;
+    }
+
     Map<BluetoothDevice, RemoteCallbackList<IBluetoothMetadataListener>> getMetadataListeners() {
         return mMetadataListeners;
+    }
+
+    BluetoothDeviceEventLogger getBondingLogger() {
+        return mBondingLogger;
     }
 
     public Optional<MediaAudioServer> getMediaAudioServer() {
         return mMediaAudioServer;
     }
 
-    Optional<PhonePolicy> getPhonePolicy() {
-        return mPhonePolicy;
+    public Optional<CallAudioServer> getCallAudioServer() {
+        return mCallAudioServer;
     }
 
-    BondStateMachine getBondStateMachine() {
-        return mBondStateMachine;
+    ActiveDeviceManager getActiveDeviceManager() {
+        return mActiveDeviceManager;
+    }
+
+    BatteryStatsManager getBatteryStatsManager() {
+        return mBatteryStatsManager;
     }
 
     CompanionDeviceManager getCompanionDeviceManager() {
         return mCompanionDeviceManager;
+    }
+
+    UserManager getUserManager() {
+        return mUserManager;
     }
 
     BluetoothSocketManagerBinder getBluetoothSocketManagerBinder() {
@@ -848,147 +837,6 @@ public class AdapterService extends Service {
         return mDisplayListener;
     }
 
-    public Optional<A2dpService> getA2dpService() {
-        return getStartedProfile(BluetoothProfile.A2DP, A2dpService.class);
-    }
-
-    public Optional<A2dpSinkService> getA2dpSinkService() {
-        return getStartedProfile(BluetoothProfile.A2DP_SINK, A2dpSinkService.class);
-    }
-
-    public Optional<AvrcpTargetService> getAvrcpTargetService() {
-        return getStartedProfile(BluetoothProfile.AVRCP, AvrcpTargetService.class);
-    }
-
-    public Optional<AvrcpControllerService> getAvrcpControllerService() {
-        return getStartedProfile(BluetoothProfile.AVRCP_CONTROLLER, AvrcpControllerService.class);
-    }
-
-    public Optional<BassClientService> getBassClientService() {
-        return getStartedProfile(
-                BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT, BassClientService.class);
-    }
-
-    public Optional<BatteryService> getBatteryService() {
-        return getStartedProfile(BluetoothProfile.BATTERY, BatteryService.class);
-    }
-
-    public Optional<CsipSetCoordinatorService> getCsipSetCoordinatorService() {
-        return getStartedProfile(
-                BluetoothProfile.CSIP_SET_COORDINATOR, CsipSetCoordinatorService.class);
-    }
-
-    public Optional<HapClientService> getHapClientService() {
-        return getStartedProfile(BluetoothProfile.HAP_CLIENT, HapClientService.class);
-    }
-
-    public Optional<HeadsetService> getHeadsetService() {
-        return getStartedProfile(BluetoothProfile.HEADSET, HeadsetService.class);
-    }
-
-    public Optional<HeadsetClientService> getHeadsetClientService() {
-        return getStartedProfile(BluetoothProfile.HEADSET_CLIENT, HeadsetClientService.class);
-    }
-
-    public Optional<HearingAidService> getHearingAidService() {
-        return getStartedProfile(BluetoothProfile.HEARING_AID, HearingAidService.class);
-    }
-
-    public Optional<HidDeviceService> getHidDeviceService() {
-        return getStartedProfile(BluetoothProfile.HID_DEVICE, HidDeviceService.class);
-    }
-
-    public Optional<HidHostService> getHidHostService() {
-        return getStartedProfile(BluetoothProfile.HID_HOST, HidHostService.class);
-    }
-
-    public Optional<GattService> getGattService() {
-        return getStartedProfile(BluetoothProfile.GATT, GattService.class);
-    }
-
-    public Optional<LeAudioService> getLeAudioService() {
-        return getStartedProfile(BluetoothProfile.LE_AUDIO, LeAudioService.class);
-    }
-
-    public Optional<TbsService> getTbsService() {
-        return getStartedProfile(BluetoothProfile.LE_CALL_CONTROL, TbsService.class);
-    }
-
-    public Optional<BluetoothMapService> getMapService() {
-        return getStartedProfile(BluetoothProfile.MAP, BluetoothMapService.class)
-                .filter(ProfileService::isAvailable);
-    }
-
-    public Optional<MapClientService> getMapClientService() {
-        return getStartedProfile(BluetoothProfile.MAP_CLIENT, MapClientService.class)
-                .filter(ProfileService::isAvailable);
-    }
-
-    public Optional<McpService> getMcpService() {
-        return getStartedProfile(BluetoothProfile.MCP_SERVER, McpService.class);
-    }
-
-    public Optional<BluetoothOppService> getOppService() {
-        return getStartedProfile(BluetoothProfile.OPP, BluetoothOppService.class);
-    }
-
-    public Optional<PanService> getPanService() {
-        return getStartedProfile(BluetoothProfile.PAN, PanService.class);
-    }
-
-    public Optional<BluetoothPbapService> getPbapService() {
-        return getStartedProfile(BluetoothProfile.PBAP, BluetoothPbapService.class);
-    }
-
-    public Optional<PbapClientService> getPbapClientService() {
-        return getStartedProfile(BluetoothProfile.PBAP_CLIENT, PbapClientService.class)
-                .filter(ProfileService::isAvailable);
-    }
-
-    public Optional<SapService> getSapService() {
-        return getStartedProfile(BluetoothProfile.SAP, SapService.class)
-                .filter(ProfileService::isAvailable);
-    }
-
-    public Optional<VolumeControlService> getVolumeControlService() {
-        return getStartedProfile(BluetoothProfile.VOLUME_CONTROL, VolumeControlService.class);
-    }
-
-    public Optional<VapServerService> getVapServerService() {
-        return getStartedProfile(BluetoothProfile.VAP_SERVER, VapServerService.class);
-    }
-
-    public Optional<LeAudioPeripheralService> getLeAudioPeripheralService() {
-        return getStartedProfile(
-                BluetoothProfile.LE_AUDIO_PERIPHERAL, LeAudioPeripheralService.class);
-    }
-
-    public Optional<McpClientService> getMcpClientService() {
-        return getStartedProfile(BluetoothProfile.MCP_CLIENT, McpClientService.class);
-    }
-
-    public Optional<VcpRendererService> getVcpRendererService() {
-        return getStartedProfile(BluetoothProfile.VCP_RENDERER, VcpRendererService.class);
-    }
-
-    public Optional<ConnectableProfile> getStartedConnectableProfile(int id) {
-        return getStartedProfile(id, ConnectableProfile.class);
-    }
-
-    private Stream<ConnectableProfile> getStartedConnectableProfiles() {
-        return mStartedProfiles.values().stream()
-                .filter(ConnectableProfile.class::isInstance)
-                .map(ConnectableProfile.class::cast);
-    }
-
-    private <T extends ProfileService> Optional<T> getStartedProfile(int id, Class<T> profile) {
-        return getStartedProfile(id).filter(profile::isInstance).map(profile::cast);
-    }
-
-    private Optional<ProfileService> getStartedProfile(int id) {
-        return Optional.ofNullable(mStartedProfiles.get(id));
-    }
-
     Optional<String> getCallingPackageName(String address) {
         CallerInfo info = mBondAttemptCallerInfo.get(address);
         if (info == null) {
@@ -997,36 +845,32 @@ public class AdapterService extends Service {
         return Optional.of(info.callerPackageName());
     }
 
-    /**
-     * Initialize AdapterService with necessary configuration parameters and progress AdapterService
-     * state from OFF to BLE ON.
-     *
-     * @param quietMode Enables or disables quiet mode
-     * @param hciInstanceName The hci instance name used to bind to the hardware
-     */
-    synchronized void offToBleOn(boolean quietMode, String hciInstanceName) {
+    /** Initialize AdapterService and progress state from OFF to BLE_ON. */
+    synchronized void offToBleOn() {
         // Enforce the user restriction for disallowing Bluetooth if it was set.
         if (mUserManager.hasUserRestrictionForUser(
                 UserManager.DISALLOW_BLUETOOTH, UserHandle.SYSTEM)) {
             Log.d(TAG, "offToBleOn(): Called when Bluetooth was disallowed");
             return;
         }
-        mQuietMode = quietMode;
         // The call to init must be done on the main thread
-        mHandler.post(() -> init(hciInstanceName));
-        Log.i(TAG, "offToBleOn(quietMode=" + quietMode + ", instance=" + hciInstanceName + ")");
+        mHandler.post(this::init);
+        Log.i(TAG, "offToBleOn()");
 
         mAdapterState.sendMessage(AdapterState.BLE_TURN_ON);
     }
 
     void onToBleOn() {
-        Log.d(TAG, "onToBleOn(): Called with mRunningProfiles.size()=" + mRunningProfiles.size());
+        Log.d(
+                TAG,
+                "onToBleOn(): Called with number of running profiles="
+                        + mProfileManager.runningCount());
         mAdapterState.sendMessage(AdapterState.USER_TURN_OFF);
     }
 
     @VisibleForTesting
-    void init(String hciInstanceName) {
-        Log.d(TAG, "init(instance=" + hciInstanceName + ")");
+    void init() {
+        Log.d(TAG, "init()");
 
         factoryResetIfNeeded();
         mStorage.initialize();
@@ -1036,7 +880,11 @@ public class AdapterService extends Service {
 
         MetricsLogger.getInstance().init(this, mRemoteDevices);
 
-        clearDiscoveryData();
+        synchronized (mDeviceDiscoveryLock) {
+            if (mDeviceDiscovery != null) {
+                mDeviceDiscovery.resetDiscoveryState();
+            }
+        }
         mAdapter = requireNonNull(getSystemService(BluetoothManager.class).getAdapter());
         boolean isCommonCriteriaMode =
                 requireNonNull(getSystemService(DevicePolicyManager.class))
@@ -1048,11 +896,6 @@ public class AdapterService extends Service {
         // Start tracking Binder latency for the bluetooth process.
         BluetoothFrameworkInitializer.initializeBinderCallsStats(getApplicationContext());
 
-        // Android TV doesn't show consent dialogs for just works and encryption only le pairing
-        boolean isAtvDevice =
-                getApplicationContext()
-                        .getPackageManager()
-                        .hasSystemFeature(PackageManager.FEATURE_LEANBACK_ONLY);
         if (Util.isInstrumentationTestMode()) {
             Log.w(TAG, "This Bluetooth App is instrumented. ** Skip loading the native **");
         } else {
@@ -1065,8 +908,7 @@ public class AdapterService extends Service {
                 mUserManager.isGuestUser(),
                 isCommonCriteriaMode,
                 configCompareResult,
-                isAtvDevice,
-                hciInstanceName);
+                mHciInstanceName);
         mNativeAvailable = true;
         // Load the name and address
         mNativeInterface.getAdapterProperty(AbstractionLayer.BT_PROPERTY_BDADDR);
@@ -1102,7 +944,7 @@ public class AdapterService extends Service {
 
         mBluetoothSocketManagerBinder = new BluetoothSocketManagerBinder(this);
 
-        if (Flags.adapterSuspendMgmt()) {
+        if (BluetoothUtils.isAdapterSuspendSupported()) {
             var disconnectAcl =
                     SystemProperties.getBoolean(
                             AdapterSuspend.BLUETOOTH_SUSPEND_DISCONNECT_ACL, false);
@@ -1115,39 +957,20 @@ public class AdapterService extends Service {
             var pauseAdvertisement =
                     SystemProperties.getBoolean(
                             AdapterSuspend.BLUETOOTH_SUSPEND_PAUSE_ADVERTISEMENT, false);
-            if (disconnectAcl || scanModeNone || stopLeScan || pauseAdvertisement) {
-                mAdapterSuspend =
-                        Optional.of(
-                                new AdapterSuspend(
-                                        this,
-                                        mLooper,
-                                        getSystemService(DeviceStateManager.class),
-                                        disconnectAcl,
-                                        scanModeNone,
-                                        stopLeScan,
-                                        pauseAdvertisement));
-            }
+            mAdapterSuspend =
+                    Optional.of(
+                            new AdapterSuspend(
+                                    this,
+                                    mLooper,
+                                    getSystemService(DeviceStateManager.class),
+                                    disconnectAcl,
+                                    scanModeNone,
+                                    stopLeScan,
+                                    pauseAdvertisement));
         }
 
         invalidateBluetoothCaches();
-        if (Flags.leaudioAllowlistRefactor()) {
-            cacheLeAudioAllowlistDevicesFromProp();
-        }
-
-        // First call to getSharedPreferences will result in a file read into
-        // memory cache. Call it here asynchronously to avoid potential ANR
-        // in the future
-        new AsyncTask<Void, Void, Void>() {
-            @Override
-            protected Void doInBackground(Void... params) {
-                getSharedPreferences(
-                        PHONEBOOK_ACCESS_PERMISSION_PREFERENCE_FILE, Context.MODE_PRIVATE);
-                getSharedPreferences(
-                        MESSAGE_ACCESS_PERMISSION_PREFERENCE_FILE, Context.MODE_PRIVATE);
-                getSharedPreferences(SIM_ACCESS_PERMISSION_PREFERENCE_FILE, Context.MODE_PRIVATE);
-                return null;
-            }
-        }.execute();
+        cacheLeAudioAllowlistDevicesFromProp();
 
         try {
             int systemUiUid =
@@ -1157,7 +980,7 @@ public class AdapterService extends Service {
                             .getPackageUid(
                                     "com.android.systemui", PackageManager.MATCH_SYSTEM_ONLY);
 
-            Utils.setSystemUiUid(systemUiUid);
+            Util.setSystemUiUid(systemUiUid);
         } catch (PackageManager.NameNotFoundException e) {
             // Some platforms, such as wearables do not have a system ui.
             Log.w(TAG, "Unable to resolve SystemUI's UID.", e);
@@ -1178,37 +1001,19 @@ public class AdapterService extends Service {
         Log.i(TAG, "factoryResetIfNeeded(): Completed");
     }
 
-    // Clears both the discovery packages and discovered devices list.
-    void clearDiscoveryData() {
-        synchronized (mDiscoveringPackages) {
-            mDiscoveringPackages.clear();
+    boolean isNativeAvailable() {
+        return mNativeAvailable;
+    }
 
-            if (Flags.sendDiscoveredDevToNewPkgs()) {
-                mDiscoveredDevices.clear();
-            }
+    DeviceDiscovery getDeviceDiscovery() {
+        synchronized (mDeviceDiscoveryLock) {
+            return mDeviceDiscovery;
         }
     }
 
-    /**
-     * Returns true if device discovery is in progress.
-     *
-     * <p>This is true if either of the following conditions is met:
-     *
-     * <ul>
-     *   <li>The Java layer has initiated discovery (mDiscoveringPackages is not empty).
-     *   <li>The native layer has initiated discovery (isNativeDiscovering() is true).
-     * </ul>
-     *
-     * @return true if discovery is in progress, false otherwise.
-     */
     boolean isDiscovering() {
-        boolean isNativeDiscovering = mAdapterProperties.isNativeDiscovering();
-        if (!Flags.ignoreRedundantDiscoveryIfSameState()) {
-            return isNativeDiscovering;
-        }
-
-        synchronized (mDiscoveringPackages) {
-            return isNativeDiscovering || !mDiscoveringPackages.isEmpty();
+        synchronized (mDeviceDiscoveryLock) {
+            return mDeviceDiscovery != null && mDeviceDiscovery.isDiscovering();
         }
     }
 
@@ -1258,10 +1063,17 @@ public class AdapterService extends Service {
         // calling cleanup but this may not be necessary at all
         // We should figure out why this is needed later
         mRemoteDevices.reset();
+        if (mServiceDiscovery != null) {
+            mServiceDiscovery.cleanup();
+        }
         mAdapterProperties.init();
 
         Log.d(TAG, "bleOnProcessStart(): Make Bond State Machine");
         mBondStateMachine = new BondStateMachine(this, mLooper, mAdapterProperties, mRemoteDevices);
+        synchronized (mDeviceDiscoveryLock) {
+            mDeviceDiscovery = new DeviceDiscovery(this, mLooper, mNativeInterface);
+            mDeviceDiscovery.start();
+        }
 
         mNativeInterface.getCallbacks().init(mBondStateMachine, mRemoteDevices);
 
@@ -1293,27 +1105,24 @@ public class AdapterService extends Service {
         Instant start = Instant.now();
         var header = "startScanController(): ";
         Log.i(TAG, header + "Starting…");
-        mScanController =
-                new ScanController(
-                        this,
-                        mScanNativeInterface,
-                        mPeriodicScanNativeInterface,
-                        mBatteryStatsManager,
-                        mCompanionDeviceManager);
+        mProfileManager.startScanController(this);
         mNativeInterface.enable(mLocalName);
         Instant end = Instant.now();
         Log.i(TAG, header + "Completed in " + Duration.between(start, end).toMillis() + "ms");
+
+        if (Flags.onlyStartScanDuringBleOn()) {
+            mAdapterState.sendMessage(AdapterState.BLE_STARTED);
+        }
     }
 
     private void startGattProfileService() {
         Instant start = Instant.now();
         var header = "startGattProfileService(): ";
         Log.i(TAG, header + "Starting…");
-        constructProfile(BluetoothProfile.GATT);
-        mStartedProfiles.put(BluetoothProfile.GATT, mGattService);
-        addProfile(mGattService);
-        mGattService.setAvailable(true);
-        onProfileServiceStateChanged(mGattService, State.ON);
+        final var gatt = mProfileManager.startProfile(this, BluetoothProfile.GATT);
+        addProfile(gatt);
+        gatt.setAvailable(true);
+        onProfileServiceStateChanged(gatt, State.ON);
         Instant end = Instant.now();
         Log.i(TAG, header + "Completed in " + Duration.between(start, end).toMillis() + "ms");
     }
@@ -1359,64 +1168,6 @@ public class AdapterService extends Service {
         }
     }
 
-    /**
-     * Constructs a {@link ProfileService} instance for the given profile ID.
-     *
-     * <p><b>Note:</b> This method assumes that any dependencies required by the profile being
-     * constructed have already been initialized. This relies on the strict startup order defined in
-     * {@code Config.PROFILE_SERVICES_AND_FLAGS}.
-     */
-    private ProfileService constructProfile(int id) {
-        return switch (id) {
-            case BluetoothProfile.GATT -> {
-                mGattService =
-                        new GattService(
-                                this,
-                                mGattNativeInterface,
-                                mAdvertiseManagerNativeInterface,
-                                mDistanceMeasurementNativeInterface,
-                                mCompanionDeviceManager);
-                yield mGattService;
-            }
-            case BluetoothProfile.A2DP ->
-                    new A2dpService(this, mStorage, mActiveDeviceManager, mCompanionDeviceManager);
-            case BluetoothProfile.A2DP_SINK -> new A2dpSinkService(this);
-            case BluetoothProfile.AVRCP_CONTROLLER -> new AvrcpControllerService(this);
-            case BluetoothProfile.AVRCP -> new AvrcpTargetService(this, mStorage, mUserManager);
-            case BluetoothProfile.BATTERY -> new BatteryService(this);
-            case BluetoothProfile.CSIP_SET_COORDINATOR -> new CsipSetCoordinatorService(this);
-            case BluetoothProfile.HAP_CLIENT -> new HapClientService(this, mActiveDeviceManager);
-            case BluetoothProfile.HEADSET_CLIENT -> new HeadsetClientService(this);
-            case BluetoothProfile.HEADSET ->
-                    new HeadsetService(this, mStorage, mActiveDeviceManager);
-            case BluetoothProfile.HEARING_AID -> new HearingAidService(this, mActiveDeviceManager);
-            case BluetoothProfile.HID_DEVICE -> new HidDeviceService(this);
-            case BluetoothProfile.HID_HOST -> new HidHostService(this);
-            case BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT ->
-                    new BassClientService(this, mScanController);
-            case BluetoothProfile.LE_AUDIO_BROADCAST -> new LeAudioBroadcast(this);
-            case BluetoothProfile.LE_AUDIO ->
-                    new LeAudioService(this, mStorage, mActiveDeviceManager, mScanController);
-            case BluetoothProfile.LE_CALL_CONTROL -> new TbsService(this, mGattService);
-            case BluetoothProfile.MAP_CLIENT -> new MapClientService(this);
-            case BluetoothProfile.MAP -> new BluetoothMapService(this);
-            case BluetoothProfile.MCP_SERVER -> new McpService(this);
-            case BluetoothProfile.OPP -> new BluetoothOppService(this);
-            case BluetoothProfile.PAN -> new PanService(this, mUserManager);
-            case BluetoothProfile.PBAP_CLIENT -> new PbapClientService(this);
-            case BluetoothProfile.PBAP ->
-                    new BluetoothPbapService(this, getSystemService(NotificationManager.class));
-            case BluetoothProfile.SAP -> new SapService(this);
-            case BluetoothProfile.VAP_SERVER -> new VapServerService(this);
-            case BluetoothProfile.VOLUME_CONTROL -> new VolumeControlService(this);
-            case BluetoothProfile.LE_AUDIO_PERIPHERAL -> new LeAudioPeripheralService(this);
-            case BluetoothProfile.TMAP_SERVER -> new LeAudioTmapService(this);
-            case BluetoothProfile.MCP_CLIENT -> new McpClientService(this);
-            case BluetoothProfile.VCP_RENDERER -> new VcpRendererService(this);
-            default -> throw new IllegalArgumentException(getProfileName(id));
-        };
-    }
-
     @VisibleForTesting
     void setProfileServiceState(int profileId, int state) {
         Instant start = Instant.now();
@@ -1424,18 +1175,17 @@ public class AdapterService extends Service {
         var header = "setProfileServiceState(" + profile + ", " + nameForState(state) + "): ";
 
         if (state == State.ON) {
-            if (mStartedProfiles.containsKey(profileId)) {
+            if (mProfileManager.isStarted(profileId)) {
                 Log.wtf(TAG, header + "Profile is already started");
                 return;
             }
             Log.i(TAG, header + "Starting profile…");
-            final var profileService = constructProfile(profileId);
-            mStartedProfiles.put(profileId, profileService);
+            final var profileService = mProfileManager.startProfile(this, profileId);
             addProfile(profileService);
             profileService.setAvailable(true);
             onProfileServiceStateChanged(profileService, State.ON);
         } else if (state == State.OFF) {
-            ProfileService profileService = mStartedProfiles.remove(profileId);
+            ProfileService profileService = mProfileManager.removeStarted(profileId);
             if (profileService == null) {
                 Log.wtf(TAG, header + "Profile is already stopped");
                 return;
@@ -1499,14 +1249,12 @@ public class AdapterService extends Service {
         var header = "stopScanController(): ";
         Log.i(TAG, header + "Stopping…");
         setScanMode(SCAN_MODE_NONE, "stopScanController");
-        final var scanController = getBluetoothScanController();
-        if (scanController != null) {
-            mScanController = null;
-            scanController.cleanup();
-        }
+        mProfileManager.stopScanController();
         mNativeInterface.disable();
         Instant end = Instant.now();
         Log.i(TAG, header + "Completed in " + Duration.between(start, end).toMillis() + "ms");
+
+        mAdapterState.sendMessage(AdapterState.BLE_STOPPED);
     }
 
     private void stopGattProfileService() {
@@ -1514,16 +1262,13 @@ public class AdapterService extends Service {
         var header = "stopGattProfileService(): ";
         Log.i(TAG, header + "Stopping…");
         setScanMode(SCAN_MODE_NONE, "stopGattProfileService");
-
-        mStartedProfiles.remove(BluetoothProfile.GATT);
-        final var gattService = mGattService;
-        if (gattService != null) {
-            mGattService = null;
-            gattService.setAvailable(false);
-            onProfileServiceStateChanged(gattService, State.OFF);
-            removeProfile(gattService);
-            gattService.cleanup();
-            gattService.getBinder().ifPresent(ProfileService.IProfileServiceBinder::cleanup);
+        final var gatt = mProfileManager.removeStarted(BluetoothProfile.GATT);
+        if (gatt != null) {
+            gatt.setAvailable(false);
+            onProfileServiceStateChanged(gatt, State.OFF);
+            removeProfile(gatt);
+            gatt.cleanup();
+            gatt.getBinder().ifPresent(ProfileService.IProfileServiceBinder::cleanup);
         }
         Instant end = Instant.now();
         Log.i(TAG, header + "Completed in " + Duration.between(start, end).toMillis() + "ms");
@@ -1547,8 +1292,8 @@ public class AdapterService extends Service {
             // TODO(b/228875190): GATT is assumed supported. If we support no profiles then just
             // move on to BREDR_STOPPED
             if (supportedProfiles.length == 1
-                    && mRunningProfiles.size() == 1
-                    && mRunningProfiles.get(0).getProfileId() == BluetoothProfile.GATT) {
+                    && mProfileManager.runningCount() == 1
+                    && mProfileManager.runningFirst().getProfileId() == BluetoothProfile.GATT) {
                 Log.d(
                         TAG,
                         "stopProfileServices(): No profiles services to stop or already stopped.");
@@ -1592,14 +1337,28 @@ public class AdapterService extends Service {
         mMediaAudioServer.ifPresent(MediaAudioServer::cleanup);
         mMediaAudioServer = Optional.empty();
 
+        mCallAudioServer.ifPresent(CallAudioServer::cleanup);
+        mCallAudioServer = Optional.empty();
+
         mAdapterState.doQuit();
 
         if (mBondStateMachine != null) {
             mBondStateMachine.doQuit();
         }
 
+        synchronized (mDeviceDiscoveryLock) {
+            if (mDeviceDiscovery != null) {
+                mDeviceDiscovery.cleanup();
+                mDeviceDiscovery = null;
+            }
+        }
+
         if (mRemoteDevices != null) {
             mRemoteDevices.reset();
+        }
+
+        if (mServiceDiscovery != null) {
+            mServiceDiscovery.cleanup();
         }
 
         mSdpManager.ifPresent(SdpManager::cleanup);
@@ -1682,7 +1441,6 @@ public class AdapterService extends Service {
             long socketConnectionTimeMillis,
             long timeoutMillis,
             int appUid) {
-
         int metricId = 0;
         if (device != null) {
             metricId = getMetricId(device);
@@ -1729,7 +1487,6 @@ public class AdapterService extends Service {
             long socketCreationLatencyNanos,
             long socketConnectionTimeNanos,
             int appUid) {
-
         int metricId = getMetricId(device);
         long currentTime = System.nanoTime();
         long endToEndLatencyMillis = (currentTime - socketCreationTimeNanos) / 1000000;
@@ -1760,17 +1517,6 @@ public class AdapterService extends Service {
         return mSdpManager.isPresent();
     }
 
-    void stateChangeCallback(int status) {
-        if (status == AbstractionLayer.BT_STATE_OFF) {
-            Log.d(TAG, "stateChangeCallback: disableNative() completed");
-            mAdapterState.sendMessage(AdapterState.BLE_STOPPED);
-        } else if (status == AbstractionLayer.BT_STATE_ON) {
-            mAdapterState.sendMessage(AdapterState.BLE_STARTED);
-        } else {
-            Log.e(TAG, "Incorrect status " + status + " in stateChangeCallback");
-        }
-    }
-
     void updateLeAudioProfileServiceState() {
         Set<Integer> nonSupportedProfiles = new HashSet<>();
 
@@ -1797,7 +1543,7 @@ public class AdapterService extends Service {
         // Disable the non-supported profiles service
         for (int profileId : nonSupportedProfiles) {
             Config.setProfileEnabled(profileId, false);
-            if (mStartedProfiles.containsKey(profileId)) {
+            if (mProfileManager.isStarted(profileId)) {
                 setProfileServiceState(profileId, State.OFF);
             }
         }
@@ -1903,46 +1649,6 @@ public class AdapterService extends Service {
         return BluetoothStatusCodes.SUCCESS;
     }
 
-    void switchBufferSizeCallback(boolean isLowLatencyBufferSize) {
-        List<BluetoothDevice> activeDevices = getActiveDevices(BluetoothProfile.A2DP);
-        int size = activeDevices.size();
-        if (size != 1) {
-            Log.e(TAG, "Cannot switch buffer size. The number of A2DP active devices is " + size);
-            return;
-        }
-
-        // Send intent to fastpair
-        Intent switchBufferSizeIntent = new Intent(BluetoothDevice.ACTION_SWITCH_BUFFER_SIZE);
-        switchBufferSizeIntent.setClassName(
-                getString(com.android.bluetooth.R.string.peripheral_link_package),
-                getString(com.android.bluetooth.R.string.peripheral_link_package)
-                        + getString(com.android.bluetooth.R.string.peripheral_link_service));
-        switchBufferSizeIntent.putExtra(BluetoothDevice.EXTRA_DEVICE, activeDevices.get(0));
-        switchBufferSizeIntent.putExtra(
-                BluetoothDevice.EXTRA_LOW_LATENCY_BUFFER_SIZE, isLowLatencyBufferSize);
-        sendBroadcastMultiplePermissions(
-                switchBufferSizeIntent,
-                new String[] {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED},
-                null);
-    }
-
-    void switchCodecCallback(boolean isLowLatencyBufferSize) {
-        if (Flags.a2dpHandleSaReconfigInNative()) {
-            throw new IllegalStateException("Reconfig is in native");
-        }
-        List<BluetoothDevice> activeDevices = getActiveDevices(BluetoothProfile.A2DP);
-        int size = activeDevices.size();
-        if (size != 1) {
-            Log.e(TAG, "Cannot switch buffer size. The number of A2DP active devices is " + size);
-            return;
-        }
-        getA2dpService()
-                .ifPresent(
-                        a2dp ->
-                                a2dp.switchCodecByBufferSize(
-                                        activeDevices.get(0), isLowLatencyBufferSize));
-    }
-
     /**
      * Checks whether the remote device is a dual mode audio sink device (supports both classic and
      * LE Audio sink roles.
@@ -1951,7 +1657,7 @@ public class AdapterService extends Service {
      * @return {@code true} if it's a dual mode audio device, {@code false} otherwise
      */
     public boolean isDualModeAudioSinkDevice(BluetoothDevice device) {
-        final var leAudio = getLeAudioService();
+        final var leAudio = mProfileManager.getLeAudio();
         if (leAudio.isEmpty() || leAudio.get().getGroupId(device) == LE_AUDIO_GROUP_ID_INVALID) {
             return false;
         }
@@ -1969,46 +1675,6 @@ public class AdapterService extends Service {
     }
 
     /**
-     * Checks whether the local and remote device support a connection for duplex audio (input and
-     * output) over HFP or LE Audio.
-     *
-     * @param leAudio the instance of LeAudioService
-     * @param groupDevices the devices in the CSIP group
-     * @return {@code true} if duplex is supported on the remote device, {@code false} otherwise
-     */
-    private boolean isDuplexAudioSupported(
-            LeAudioService leAudio, List<BluetoothDevice> groupDevices) {
-        for (BluetoothDevice device : groupDevices) {
-            if (isProfileSupported(device, BluetoothProfile.HEADSET)
-                    || (isProfileSupported(device, BluetoothProfile.LE_AUDIO)
-                            && leAudio.isLeAudioDuplexSupported(device))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Checks whether the local and remote device support a connection for output only audio over
-     * A2DP or LE Audio.
-     *
-     * @param leAudio the instance of LeAudioService
-     * @param groupDevices the devices in the CSIP group
-     * @return {@code true} if output only is supported, {@code false} otherwise
-     */
-    private boolean isOutputOnlyAudioSupported(
-            LeAudioService leAudio, List<BluetoothDevice> groupDevices) {
-        for (BluetoothDevice device : groupDevices) {
-            if (isProfileSupported(device, BluetoothProfile.A2DP)
-                    || (isProfileSupported(device, BluetoothProfile.LE_AUDIO)
-                            && leAudio.isLeAudioOutputSupported(device))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
      * Verifies whether the profile is supported by the local bluetooth adapter by checking a
      * bitmask of its supported profiles
      *
@@ -2016,74 +1682,8 @@ public class AdapterService extends Service {
      * @param id is the profile id we are checking for support
      * @return true if the profile is supported by both the local and remote device, false otherwise
      */
-    boolean isProfileSupported(BluetoothDevice device, int id) {
+    public boolean isProfileSupported(BluetoothDevice device, int id) {
         return ConnectableProfile.isSupported(this, device, id);
-    }
-
-    /**
-     * Checks if the connection policy of all profiles are unknown for the given device
-     *
-     * @param device is the device for which we are checking if the connection policy of all
-     *     profiles are unknown
-     * @return false if one of profile is enabled or disabled, true otherwise
-     */
-    boolean isAllProfilesUnknown(BluetoothDevice device) {
-        return !getStartedConnectableProfiles()
-                .anyMatch(p -> p.getConnectionPolicy(device) != CONNECTION_POLICY_UNKNOWN);
-    }
-
-    /**
-     * Connects only available profiles (those with {@link
-     * BluetoothProfile#CONNECTION_POLICY_ALLOWED})
-     *
-     * @param device is the device with which we are connecting the profiles
-     * @return {@link BluetoothStatusCodes#SUCCESS}
-     */
-    private int connectEnabledProfiles(BluetoothDevice device) {
-        connectEnabledProfile(BluetoothProfile.CSIP_SET_COORDINATOR, device);
-        // Order matters, some devices do not accept A2DP connection before HFP connection
-        connectEnabledProfile(BluetoothProfile.HEADSET, device);
-        connectEnabledProfile(BluetoothProfile.HEADSET_CLIENT, device);
-        connectEnabledProfile(BluetoothProfile.A2DP, device);
-        connectEnabledProfile(BluetoothProfile.A2DP_SINK, device);
-        connectEnabledProfile(BluetoothProfile.MAP_CLIENT, device);
-        connectEnabledProfile(BluetoothProfile.HID_HOST, device);
-        connectEnabledProfile(BluetoothProfile.PAN, device);
-        connectEnabledProfile(BluetoothProfile.PBAP_CLIENT, device);
-        connectEnabledProfile(BluetoothProfile.HEARING_AID, device);
-        connectEnabledProfile(BluetoothProfile.HAP_CLIENT, device);
-        connectEnabledProfile(BluetoothProfile.VOLUME_CONTROL, device);
-        connectEnabledProfile(BluetoothProfile.LE_AUDIO, device);
-        connectEnabledProfile(BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT, device);
-        connectEnabledProfile(BluetoothProfile.BATTERY, device);
-        connectEnabledProfile(BluetoothProfile.MCP_CLIENT, device);
-        return BluetoothStatusCodes.SUCCESS;
-    }
-
-    private void connectEnabledProfile(int id, BluetoothDevice device) {
-        getStartedConnectableProfile(id)
-                .filter(profile -> isProfileSupported(device, id))
-                .filter(prof -> prof.getConnectionPolicy(device) > CONNECTION_POLICY_FORBIDDEN)
-                .ifPresent(
-                        profile -> {
-                            Log.i(TAG, "connectEnabledProfile(" + profile + ")");
-                            profile.connect(device);
-                        });
-    }
-
-    /**
-     * Verifies that all bluetooth profile services are running
-     *
-     * @return true if all bluetooth profile services running, false otherwise
-     */
-    private boolean profileServicesRunning() {
-        if (mRegisteredProfiles.size() == Config.getSupportedProfiles().length
-                && mRegisteredProfiles.size() == mRunningProfiles.size()) {
-            return true;
-        }
-
-        Log.e(TAG, "profileServicesRunning(): One or more supported services not running");
-        return false;
     }
 
     @BluetoothAdapter.RfcommListenerResult
@@ -2287,6 +1887,18 @@ public class AdapterService extends Service {
     }
 
     public int getProfileConnectionPolicy(BluetoothDevice device, int profile) {
+        var leAudioService = mProfileManager.getLeAudio();
+        boolean isLeAudioSuppressed =
+                leAudioService.isPresent() && leAudioService.get().isLeAudioSuppressed(device);
+
+        if (isLeAudioSuppressed) {
+            if (Util.isLeAudioRelatedProfile(profile)) {
+                return BluetoothProfile.CONNECTION_POLICY_FORBIDDEN;
+            }
+            if (Util.isClassicAudioFallbackProfile(profile)) {
+                return BluetoothProfile.CONNECTION_POLICY_ALLOWED;
+            }
+        }
         return mStorage.getProfileConnectionPolicy(device, profile);
     }
 
@@ -2327,6 +1939,113 @@ public class AdapterService extends Service {
         return status;
     }
 
+    /**
+     * Set CarKit Remote Device Identification (RDI) manufacturer name for the given device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setCarManufacturerName(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setManufacturerName(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
+    /**
+     * Set CarKit Remote Device Identification (RDI) model name for the given device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setCarModelName(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setModelName(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
+    /**
+     * Set CarKit Remote Device Identification (RDI) model year for the given device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setCarModelYear(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setModelYear(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
+    /**
+     * Set CarKit Remote Device Identification (RDI) head unit manufacturer name for the given
+     * device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setHeadUnitManufacturerName(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setHeadUnitManufacturerName(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
+    /**
+     * Set CarKit Remote Device Identification (RDI) head unit model name for the given device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setHeadUnitModelName(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setHeadUnitModelName(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
+    /**
+     * Set CarKit Remote Device Identification (RDI) head unit build for the given device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setHeadUnitBuild(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setHeadUnitBuild(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
+    /**
+     * Set CarKit Remote Device Identification (RDI) head unit software version for the given
+     * device.
+     *
+     * @return true if information is set successfully
+     */
+    public boolean setHeadUnitSoftwareVersion(BluetoothDevice device, String value) {
+        mStorage.setCarKitInfo(
+                device,
+                info -> {
+                    info.setHeadUnitSoftwareVersion(value);
+                    return kotlin.Unit.INSTANCE;
+                });
+        return true;
+    }
+
     private void logManufacturerInfo(BluetoothDevice device, int key, byte[] bytesValue) {
         String callingApp = getPackageManager().getNameForUid(Binder.getCallingUid());
         String manufacturerName = "";
@@ -2335,13 +2054,13 @@ public class AdapterService extends Service {
         String softwareVersion = "";
         switch (key) {
             case BluetoothDevice.METADATA_MANUFACTURER_NAME ->
-                    manufacturerName = Utils.byteArrayToUtf8String(bytesValue);
+                    manufacturerName = Util.byteArrayToUtf8String(bytesValue);
             case BluetoothDevice.METADATA_MODEL_NAME ->
-                    modelName = Utils.byteArrayToUtf8String(bytesValue);
+                    modelName = Util.byteArrayToUtf8String(bytesValue);
             case BluetoothDevice.METADATA_HARDWARE_VERSION ->
-                    hardwareVersion = Utils.byteArrayToUtf8String(bytesValue);
+                    hardwareVersion = Util.byteArrayToUtf8String(bytesValue);
             case BluetoothDevice.METADATA_SOFTWARE_VERSION ->
-                    softwareVersion = Utils.byteArrayToUtf8String(bytesValue);
+                    softwareVersion = Util.byteArrayToUtf8String(bytesValue);
             default -> {
                 // Do not log anything if metadata doesn't fall into above categories
                 return;
@@ -2380,12 +2099,16 @@ public class AdapterService extends Service {
                 () ->
                         mAdapterProperties.updateOnProfileConnectionChanged(
                                 device, profile, state, prevState));
-        if (Flags.leHidConnectionPolicySuspend()) {
-            mAdapterSuspend.ifPresent(
-                    adapterSuspend ->
-                            adapterSuspend.profileConnectionStateChanged(
-                                    profile, device, prevState, state));
-        }
+        mAdapterSuspend.ifPresent(
+                adapterSuspend ->
+                        adapterSuspend.profileConnectionStateChanged(
+                                profile, device, prevState, state));
+    }
+
+    /** Forward SCO audio state changes. */
+    public void onScoAudioStateChanged(BluetoothDevice device, int prevState, int state) {
+        mAdapterSuspend.ifPresent(
+                adapterSuspend -> adapterSuspend.hfpAudioStateChanged(device, prevState, state));
     }
 
     /**
@@ -2396,7 +2119,7 @@ public class AdapterService extends Service {
      * @return a Bundle containing the preferred audio profiles for the device
      */
     public Bundle getPreferredAudioProfiles(BluetoothDevice device) {
-        final var leAudio = getLeAudioService();
+        final var leAudio = mProfileManager.getLeAudio();
         if (!isDualModeAudioEnabled() || leAudio.isEmpty() || !isDualModeAudioSinkDevice(device)) {
             return Bundle.EMPTY;
         }
@@ -2419,7 +2142,7 @@ public class AdapterService extends Service {
         if (storedBundle.isEmpty()) {
             Bundle defaultPreferencesBundle = new Bundle();
             boolean useDefaultPreferences = false;
-            if (isOutputOnlyAudioSupported(leAudio.get(), groupDevices)) {
+            if (LeAudioUtils.isOutputOnlyAudioSupported(this, leAudio.get(), groupDevices)) {
                 // Gets the default output only audio profile or defaults to LE_AUDIO if not present
                 int outputOnlyDefault =
                         BluetoothProperties.getDefaultOutputOnlyAudioProfile()
@@ -2432,7 +2155,7 @@ public class AdapterService extends Service {
                         BluetoothAdapter.AUDIO_MODE_OUTPUT_ONLY, outputOnlyDefault);
                 useDefaultPreferences = true;
             }
-            if (isDuplexAudioSupported(leAudio.get(), groupDevices)) {
+            if (LeAudioUtils.isDuplexAudioSupported(this, leAudio.get(), groupDevices)) {
                 // Gets the default duplex audio profile or defaults to LE_AUDIO if not present
                 int duplexDefault =
                         BluetoothProperties.getDefaultDuplexAudioProfile()
@@ -2466,7 +2189,7 @@ public class AdapterService extends Service {
             Log.e(TAG, "setPreferredAudioProfiles called while sysprop is disabled");
             return BluetoothStatusCodes.FEATURE_NOT_SUPPORTED;
         }
-        final var leAudio = getLeAudioService();
+        final var leAudio = mProfileManager.getLeAudio();
         if (leAudio.isEmpty()) {
             Log.e(TAG, "setPreferredAudioProfiles: LEA service is not up");
             return BluetoothStatusCodes.ERROR_PROFILE_NOT_CONNECTED;
@@ -2485,7 +2208,7 @@ public class AdapterService extends Service {
         // Copies relevant keys & values from modeToProfile bundle
         Bundle strippedPreferences = new Bundle();
         if (modeToProfileBundle.containsKey(BluetoothAdapter.AUDIO_MODE_OUTPUT_ONLY)
-                && isOutputOnlyAudioSupported(leAudio.get(), groupDevices)) {
+                && LeAudioUtils.isOutputOnlyAudioSupported(this, leAudio.get(), groupDevices)) {
             int outputOnlyProfile =
                     modeToProfileBundle.getInt(BluetoothAdapter.AUDIO_MODE_OUTPUT_ONLY);
             if (outputOnlyProfile != BluetoothProfile.A2DP
@@ -2496,7 +2219,7 @@ public class AdapterService extends Service {
             strippedPreferences.putInt(BluetoothAdapter.AUDIO_MODE_OUTPUT_ONLY, outputOnlyProfile);
         }
         if (modeToProfileBundle.containsKey(BluetoothAdapter.AUDIO_MODE_DUPLEX)
-                && isDuplexAudioSupported(leAudio.get(), groupDevices)) {
+                && LeAudioUtils.isDuplexAudioSupported(this, leAudio.get(), groupDevices)) {
             int duplexProfile = modeToProfileBundle.getInt(BluetoothAdapter.AUDIO_MODE_DUPLEX);
             if (duplexProfile != BluetoothProfile.HEADSET
                     && duplexProfile != BluetoothProfile.LE_AUDIO) {
@@ -2581,7 +2304,7 @@ public class AdapterService extends Service {
 
         int numRequestsToAudioFw = 0;
 
-        final var leAudio = getLeAudioService();
+        final var leAudio = mProfileManager.getLeAudio();
         if (leAudio.isEmpty()) {
             return;
         }
@@ -2601,7 +2324,7 @@ public class AdapterService extends Service {
         }
 
         synchronized (mCsipGroupsPendingAudioProfileChanges) {
-            final var a2dp = getA2dpService();
+            final var a2dp = mProfileManager.getA2dp();
             if (previousOutput != newOutput) {
                 if (newOutput == BluetoothProfile.A2DP
                         && a2dp.isPresent()
@@ -2619,7 +2342,7 @@ public class AdapterService extends Service {
             }
 
             if (previousDuplex != newDuplex) {
-                final var headset = getHeadsetService();
+                final var headset = mProfileManager.getHeadset();
                 if (newDuplex == BluetoothProfile.HEADSET
                         && headset.isPresent()
                         && headset.get().getActiveDevice() != null
@@ -2689,7 +2412,7 @@ public class AdapterService extends Service {
      * @return whether the Bluetooth stack acknowledged the change successfully
      */
     int notifyActiveDeviceChangeApplied(BluetoothDevice device) {
-        final var leAudio = getLeAudioService();
+        final var leAudio = mProfileManager.getLeAudio();
         if (leAudio.isEmpty()) {
             Log.e(TAG, "LE Audio profile not enabled");
             return BluetoothStatusCodes.ERROR_PROFILE_NOT_CONNECTED;
@@ -2791,6 +2514,10 @@ public class AdapterService extends Service {
         mNativeInterface.disconnectAllAcls();
     }
 
+    String getLocalAddress() {
+        return mAdapterProperties.getAddress();
+    }
+
     void setName(String name) {
         String newName = Text.truncateUtf8String(name, BLUETOOTH_NAME_MAX_LENGTH_BYTES);
         if (newName.equals(mLocalName)) {
@@ -2810,96 +2537,56 @@ public class AdapterService extends Service {
 
     boolean startDiscovery(AttributionSource source) {
         UserHandle callingUser = Binder.getCallingUserHandle();
-        Log.d(TAG, "startDiscovery");
         String callingPackage = source.getPackageName();
         mAppOps.checkPackage(Binder.getCallingUid(), callingPackage);
-        boolean isQApp = Util.checkCallerTargetSdk(this, source, Build.VERSION_CODES.Q);
+        boolean isQApp = PermissionUtil.callerTargetSdk(this, source, Build.VERSION_CODES.Q);
         boolean hasDisavowedLocation =
-                Util.hasDisavowedLocationForScan(this, source, mTestModeEnabled);
+                PermissionUtil.hasDisavowedLocationForScan(this, source, mTestModeEnabled);
         String permission = null;
         if (getState() != State.ON) {
             return false;
         }
-        if (Util.checkCallerHasNetworkSettingsPermission(this)) {
+        if (PermissionUtil.callerHasNetworkSettings(this)) {
             permission = android.Manifest.permission.NETWORK_SETTINGS;
-        } else if (Util.checkCallerHasNetworkSetupWizardPermission(this)) {
+        } else if (PermissionUtil.callerHasNetworkSetupWizard(this)) {
             permission = android.Manifest.permission.NETWORK_SETUP_WIZARD;
         } else if (!hasDisavowedLocation) {
             if (isQApp) {
-                if (!Util.checkCallerHasFineLocation(this, source, callingUser)) {
+                if (!PermissionUtil.callerHasFineLocation(this, source, callingUser)) {
                     return false;
                 }
                 permission = android.Manifest.permission.ACCESS_FINE_LOCATION;
             } else {
-                if (!Util.checkCallerHasCoarseLocation(this, source, callingUser)) {
+                if (!PermissionUtil.callerHasCoarseLocation(this, source, callingUser)) {
                     return false;
                 }
                 permission = android.Manifest.permission.ACCESS_COARSE_LOCATION;
             }
         }
 
-        synchronized (mDiscoveringPackages) {
-            boolean discovering = isDiscovering();
-            DiscoveringPackageInfo pkgInfo =
-                    new DiscoveringPackageInfo(permission, hasDisavowedLocation);
-            DiscoveringPackageInfo oldPkgInfo = mDiscoveringPackages.put(callingPackage, pkgInfo);
-
-            if (Flags.ignoreRedundantDiscoveryIfSameState() && discovering) {
-                // If discovery is already running, broadcast the ACTION_DISCOVERY_STARTED intent.
-                Log.d(TAG, "startDiscovery: discovery is already running");
-                if (oldPkgInfo != null) {
-                    Log.e(TAG, "startDiscovery: discovery already started by the same package");
-                    return false;
-                }
-
-                Intent intent = new Intent(BluetoothAdapter.ACTION_DISCOVERY_STARTED);
-                intent.setPackage(callingPackage);
-                sendBroadcast(intent, BLUETOOTH_SCAN, Util.getTempBroadcastBundle());
-
-                // Now start sending all the discovered devices to the new discovering package.
-                if (Flags.sendDiscoveredDevToNewPkgs()) {
-                    for (BluetoothDevice device : mDiscoveredDevices) {
-                        DeviceProperties deviceProp = mRemoteDevices.getDeviceProperties(device);
-                        if (deviceProp == null) {
-                            continue;
-                        }
-                        Intent discoveryResIntent = prepareDiscoveryResultIntent(deviceProp);
-                        sendDiscoveryResult(callingPackage, pkgInfo, device, discoveryResIntent);
-                    }
-                }
-                return true;
+        DiscoveringPackageInfo pkgInfo =
+                new DiscoveringPackageInfo(permission, hasDisavowedLocation);
+        synchronized (mDeviceDiscoveryLock) {
+            if (mDeviceDiscovery == null) {
+                Log.w(TAG, "Discovery SM is not initialized, skipping start discovery request.");
+                return false;
             }
+            return mDeviceDiscovery.startDiscovery(source, pkgInfo);
         }
-
-        return mNativeInterface.startDiscovery();
     }
 
     public boolean cancelDiscovery(AttributionSource source) {
-        String callingPackage = source.getPackageName();
         if (getState() != State.ON) {
             return false;
         }
 
-        if (Flags.ignoreRedundantDiscoveryIfSameState()) {
-            synchronized (mDiscoveringPackages) {
-                // If there are no discovering packages, we can't cancel discovery.
-                if (mDiscoveringPackages.isEmpty()) {
-                    return false;
-                }
-
-                // Remove the package from the list of discovering packages, if it was there.
-                if (mDiscoveringPackages.remove(callingPackage) == null) {
-                    return false;
-                }
-
-                // If there are still discovering packages, we can't cancel discovery.
-                if (!mDiscoveringPackages.isEmpty()) {
-                    return true;
-                }
+        synchronized (mDeviceDiscoveryLock) {
+            if (mDeviceDiscovery == null) {
+                Log.w(TAG, "Discovery SM is not initialized, skipping cancel discovery request.");
+                return false;
             }
+            return mDeviceDiscovery.cancelDiscovery(source);
         }
-
-        return mNativeInterface.cancelDiscovery();
     }
 
     /**
@@ -3014,11 +2701,23 @@ public class AdapterService extends Service {
     private record CallerInfo(String callerPackageName, UserHandle user) {}
 
     boolean createBond(
-            BluetoothDevice device,
+            @NonNull BluetoothDevice device,
             int transport,
-            OobData remoteP192Data,
-            OobData remoteP256Data,
-            String callingPackage) {
+            @Nullable OobData remoteP192Data,
+            @Nullable OobData remoteP256Data,
+            @NonNull String callingPackage) {
+        final int callingUid = Binder.getCallingUid();
+        mBondingLogger.logi(
+                TAG,
+                device,
+                "createBond: transport="
+                        + Util.transportToString(transport)
+                        + ", app="
+                        + callingPackage
+                        + " uid="
+                        + callingUid
+                        + " pid="
+                        + Binder.getCallingPid());
         DeviceProperties deviceProp = mRemoteDevices.getDeviceProperties(device);
         int bondState = deviceProp != null ? deviceProp.getBondState() : BluetoothDevice.BOND_NONE;
 
@@ -3067,7 +2766,7 @@ public class AdapterService extends Service {
             return false;
         }
 
-        if (!isPackageNameAccurate(this, callingPackage, Binder.getCallingUid())) {
+        if (!isPackageNameAccurate(this, callingPackage, callingUid)) {
             return false;
         }
 
@@ -3085,7 +2784,10 @@ public class AdapterService extends Service {
     }
 
     void sendCreateBondMessage(
-            BluetoothDevice device, int transport, OobData remoteP192Data, OobData remoteP256Data) {
+            @NonNull BluetoothDevice device,
+            int transport,
+            @Nullable OobData remoteP192Data,
+            @Nullable OobData remoteP256Data) {
         Message msg = mBondStateMachine.obtainMessage(BondStateMachine.MESSAGE_CREATE_BOND);
         msg.obj = device;
         msg.arg1 = transport;
@@ -3115,6 +2817,16 @@ public class AdapterService extends Service {
     }
 
     boolean removeBond(BluetoothDevice device) {
+        final int callingUid = Binder.getCallingUid();
+        mBondingLogger.logi(
+                TAG,
+                device,
+                "removeBond: from app="
+                        + Util.appNameOrUnknown(this, callingUid)
+                        + " uid="
+                        + callingUid
+                        + " pid="
+                        + Binder.getCallingPid());
         String header = "removeBond(" + device + "): ";
         DeviceProperties deviceProp = mRemoteDevices.getDeviceProperties(device);
         if (deviceProp == null) {
@@ -3122,22 +2834,17 @@ public class AdapterService extends Service {
             return false;
         }
         final int bondState = deviceProp.getBondState();
-        if (bondState == BluetoothDevice.BOND_NONE
-                || (bondState == BluetoothDevice.BOND_BONDING
-                        && !Flags.cancelPairingWhileRemoveBond())) {
+        if (bondState == BluetoothDevice.BOND_NONE) {
             Log.w(TAG, header + "FAIL. Device bond state is " + bondState);
             return false;
         }
         deviceProp.setBondingInitiatedLocally(false);
 
         Set<BluetoothDevice> devices = new HashSet<BluetoothDevice>(List.of(device));
-        Optional<CsipSetCoordinatorService> csipSetCoordinatorService =
-                getCsipSetCoordinatorService();
-        if (csipSetCoordinatorService.isPresent()) {
+        final var csipSetCoordinator = mProfileManager.getCsipSetCoordinator();
+        if (csipSetCoordinator.isPresent()) {
             List<BluetoothDevice> groupDevices =
-                    csipSetCoordinatorService
-                            .get()
-                            .getGroupDevicesOrdered(device, BluetoothUuid.CAP);
+                    csipSetCoordinator.get().getGroupDevicesOrdered(device, BluetoothUuid.CAP);
             if (!groupDevices.isEmpty()) {
                 Log.i(TAG, header + "Group devices found: " + groupDevices);
                 devices.addAll(groupDevices);
@@ -3146,7 +2853,8 @@ public class AdapterService extends Service {
 
         for (BluetoothDevice dev : devices) {
             mBondAttemptCallerInfo.remove(dev.getAddress());
-            getStartedConnectableProfiles()
+            mProfileManager
+                    .getStartedConnectables()
                     .filter(p -> p.getConnectionPolicy(dev) == CONNECTION_POLICY_ALLOWED)
                     .forEach(
                             p -> {
@@ -3223,26 +2931,22 @@ public class AdapterService extends Service {
     }
 
     public boolean isQuietModeEnabled() {
-        Log.d(TAG, "isQuietModeEnabled(): Enabled = " + mQuietMode);
+        Log.v(TAG, "isQuietModeEnabled(): Enabled = " + mQuietMode);
         return mQuietMode;
     }
 
     private void refreshBondedDeviceUuids() {
         Log.d(TAG, "refreshBondedDeviceUuids() - Retrieving UUIDs for bonded devices");
         for (BluetoothDevice device : getBondedDevices()) {
-            mRemoteDevices.triggerUuidNotification(device);
+            mServiceDiscovery.triggerUuidNotification(device);
         }
     }
 
-    // TODO (b/462533972): Make it private once flag broadcast_uuids_from_main_looper is shipped.
-    public void serviceDiscoveryNotificationToBondStateMachine(BluetoothDevice device) {
-        if (Flags.broadcastUuidsFromMainLooper()) {
-            mBondStateMachine.dispatchMessage(BondStateMachine.MESSAGE_UUID_UPDATE, device);
-        } else {
-            Message msg =
-                    mBondStateMachine.obtainMessage(BondStateMachine.MESSAGE_UUID_UPDATE, device);
-            mBondStateMachine.sendMessage(msg);
+    private void serviceDiscoveryNotificationToBondStateMachine(BluetoothDevice device) {
+        if (Flags.pairingDecoupled()) {
+            return;
         }
+        mBondStateMachine.dispatchMessage(BondStateMachine.MESSAGE_UUID_UPDATE, device);
     }
 
     /**
@@ -3416,7 +3120,8 @@ public class AdapterService extends Service {
      * @param device device Remote device to connect
      */
     public void notifyDirectLeGattClientConnect(int clientIf, BluetoothDevice device) {
-        getLeAudioService()
+        mProfileManager
+                .getLeAudio()
                 .ifPresent(
                         leAudio -> addGattClientToControlAutoActiveMode(leAudio, clientIf, device));
     }
@@ -3498,7 +3203,8 @@ public class AdapterService extends Service {
      * @param device Remote device to which connection attempt failed
      */
     public void notifyGattClientConnectFailed(int clientIf, BluetoothDevice device) {
-        getLeAudioService()
+        mProfileManager
+                .getLeAudio()
                 .ifPresent(
                         leAudio ->
                                 removeGattClientFromControlAutoActiveMode(
@@ -3512,7 +3218,8 @@ public class AdapterService extends Service {
      * @param device Remote device which is disconnecting or is disconnected
      */
     public void notifyGattClientDisconnect(int clientIf, BluetoothDevice device) {
-        getLeAudioService()
+        mProfileManager
+                .getLeAudio()
                 .ifPresent(
                         leAudio ->
                                 removeGattClientFromControlAutoActiveMode(
@@ -3640,7 +3347,7 @@ public class AdapterService extends Service {
      *     {@code false} otherwise
      */
     public boolean isAllSupportedClassicAudioProfilesActive(BluetoothDevice leAudioDevice) {
-        final var leAudio = getLeAudioService();
+        final var leAudio = mProfileManager.getLeAudio();
         if (leAudio.isEmpty()) {
             return false;
         }
@@ -3648,14 +3355,14 @@ public class AdapterService extends Service {
         boolean a2dpSupported = isProfileSupported(leAudioDevice, BluetoothProfile.A2DP);
 
         final List<BluetoothDevice> groupDevices = leAudio.get().getGroupDevices(leAudioDevice);
-        final var headset = getHeadsetService();
+        final var headset = mProfileManager.getHeadset();
         if (hfpSupported && headset.isPresent()) {
             BluetoothDevice activeHfpDevice = headset.get().getActiveDevice();
             if (activeHfpDevice == null || !groupDevices.contains(activeHfpDevice)) {
                 return false;
             }
         }
-        final var a2dp = getA2dpService();
+        final var a2dp = mProfileManager.getA2dp();
         if (a2dpSupported && a2dp.isPresent()) {
             BluetoothDevice activeA2dpDevice = a2dp.get().getActiveDevice();
             if (activeA2dpDevice == null || !groupDevices.contains(activeA2dpDevice)) {
@@ -3678,7 +3385,7 @@ public class AdapterService extends Service {
 
         switch (profile) {
             case BluetoothProfile.HEADSET -> {
-                final var headset = getHeadsetService();
+                final var headset = mProfileManager.getHeadset();
                 if (!headset.isPresent()) {
                     Log.e(TAG, "getActiveDevices: HeadsetService is null");
                     break;
@@ -3690,7 +3397,7 @@ public class AdapterService extends Service {
                 Log.i(TAG, "getActiveDevices: Headset device: " + device);
             }
             case BluetoothProfile.A2DP -> {
-                final var a2dp = getA2dpService();
+                final var a2dp = mProfileManager.getA2dp();
                 if (!a2dp.isPresent()) {
                     Log.e(TAG, "getActiveDevices: A2dpService is null");
                     break;
@@ -3702,7 +3409,7 @@ public class AdapterService extends Service {
                 Log.i(TAG, "getActiveDevices: A2dp device: " + device);
             }
             case BluetoothProfile.HEARING_AID -> {
-                final var hearingAid = getHearingAidService();
+                final var hearingAid = mProfileManager.getHearingAid();
                 if (!hearingAid.isPresent()) {
                     Log.e(TAG, "getActiveDevices: HearingAidService is null");
                     break;
@@ -3715,7 +3422,7 @@ public class AdapterService extends Service {
                                 + (" Right[" + activeDevices.get(1) + "]"));
             }
             case BluetoothProfile.LE_AUDIO -> {
-                final var leAudio = getLeAudioService();
+                final var leAudio = mProfileManager.getLeAudio();
                 if (!leAudio.isPresent()) {
                     Log.e(TAG, "getActiveDevices: LeAudioService is null");
                     break;
@@ -3728,7 +3435,7 @@ public class AdapterService extends Service {
                                 + (" member_1[" + activeDevices.get(1) + "]"));
             }
             case BluetoothProfile.LE_AUDIO_PERIPHERAL -> {
-                final var leAudioPeripheral = getLeAudioPeripheralService();
+                final var leAudioPeripheral = mProfileManager.getLeAudioPeripheral();
                 if (!leAudioPeripheral.isPresent()) {
                     Log.e(TAG, "getActiveDevices: LeAudioPeripheralService is null");
                     break;
@@ -3751,7 +3458,7 @@ public class AdapterService extends Service {
      *     if an error occurred
      */
     public int connectAllEnabledProfiles(BluetoothDevice device) {
-        if (!profileServicesRunning()) {
+        if (!mProfileManager.areAllSupportedProfilesRegisteredAndRunning()) {
             Log.e(TAG, "connectAllEnabledProfiles: Not all profile services running");
             return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED;
         }
@@ -3759,78 +3466,12 @@ public class AdapterService extends Service {
         device = requireNonNullElse(mRemoteDevices.getDevice(device.getAddress()), device);
 
         // Checks if any profiles are enabled or disabled and if so, only connect enabled profiles
-        if (!isAllProfilesUnknown(device)) {
-            return connectEnabledProfiles(device);
+        if (!mProfileManager.areAllConnectionPoliciesUnknown(device)) {
+            return mProfileManager.connectAllEnabled(this, device);
         }
 
-        connectAllSupportedProfiles(device);
-
+        mProfileManager.connectAllSupported(this, device);
         return BluetoothStatusCodes.SUCCESS;
-    }
-
-    /** All profile toggles are disabled, so connects all supported profiles */
-    private void connectAllSupportedProfiles(BluetoothDevice device) {
-        int numProfilesConnected = 0;
-
-        // Order matters, some devices do not accept A2DP connection before HFP connection
-        if (connectIfProfileSupported(BluetoothProfile.HEADSET, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.HEADSET_CLIENT, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.A2DP, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.A2DP_SINK, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.MAP_CLIENT, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.HID_HOST, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.PAN, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.PBAP_CLIENT, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.HAP_CLIENT, device)) {
-            numProfilesConnected++;
-        } else if (connectIfProfileSupported(BluetoothProfile.HEARING_AID, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.VOLUME_CONTROL, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.CSIP_SET_COORDINATOR, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.LE_AUDIO, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.BATTERY, device)) {
-            numProfilesConnected++;
-        }
-        if (connectIfProfileSupported(BluetoothProfile.MCP_CLIENT, device)) {
-            numProfilesConnected++;
-        }
-
-        Log.i(TAG, "connectAllSupportedProfiles: # of Profiles Connected: " + numProfilesConnected);
-    }
-
-    private boolean connectIfProfileSupported(int id, BluetoothDevice device) {
-        return getStartedConnectableProfile(id)
-                .filter(profile -> isProfileSupported(device, id))
-                .map(
-                        profile -> {
-                            Log.i(TAG, "connectIfProfileSupported: Connecting " + profile);
-                            profile.setConnectionPolicy(device, CONNECTION_POLICY_ALLOWED);
-                            return true;
-                        })
-                .orElse(false);
     }
 
     /**
@@ -3849,30 +3490,12 @@ public class AdapterService extends Service {
             return BluetoothStatusCodes.SUCCESS;
         }
 
-        if (!profileServicesRunning()) {
+        if (!mProfileManager.areAllSupportedProfilesRegisteredAndRunning()) {
             Log.e(TAG, "disconnectAllEnabledProfiles: Not all profile services bound");
             return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED;
         }
-        disconnectEnabledProfile(BluetoothProfile.HEADSET, device);
-        disconnectEnabledProfile(BluetoothProfile.HEADSET_CLIENT, device);
-        disconnectEnabledA2dpProfile(device);
-        disconnectEnabledProfile(BluetoothProfile.A2DP_SINK, device);
-        disconnectEnabledProfile(BluetoothProfile.MAP_CLIENT, device);
-        disconnectEnabledProfile(BluetoothProfile.MAP, device);
-        disconnectHidDevice(device);
-        disconnectEnabledProfile(BluetoothProfile.HID_HOST, device);
-        disconnectEnabledProfile(BluetoothProfile.PAN, device);
-        disconnectEnabledProfile(BluetoothProfile.PBAP_CLIENT, device);
-        disconnectEnabledProfile(BluetoothProfile.PBAP, device);
-        disconnectEnabledProfile(BluetoothProfile.HEARING_AID, device);
-        disconnectEnabledProfile(BluetoothProfile.HAP_CLIENT, device);
-        disconnectEnabledProfile(BluetoothProfile.VOLUME_CONTROL, device);
-        disconnectEnabledProfile(BluetoothProfile.SAP, device);
-        disconnectEnabledProfile(BluetoothProfile.CSIP_SET_COORDINATOR, device);
-        disconnectEnabledProfile(BluetoothProfile.LE_AUDIO, device);
-        disconnectEnabledProfile(BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT, device);
-        disconnectEnabledProfile(BluetoothProfile.BATTERY, device);
-        disconnectEnabledProfile(BluetoothProfile.MCP_CLIENT, device);
+
+        mProfileManager.disconnectAllEnabled(this, device);
         return BluetoothStatusCodes.SUCCESS;
     }
 
@@ -3880,91 +3503,17 @@ public class AdapterService extends Service {
      * Disconnects all ACL connections between the local and remote device
      *
      * @param device is the remote device with which to disconnect
+     * @param transport the transport to disconnect
      * @param reason is the reason for the disconnection
      * @return SUCCESS if successful, ERROR_UNKNOWN otherwise
      */
-    public int disconnectAllAcl(BluetoothDevice device, int reason) {
+    public int disconnectAcl(BluetoothDevice device, int transport, int reason) {
         if (reason != BluetoothStatusCodes.SUCCESS) {
             setDeviceDisconnectReason(device, reason);
         }
-        return mNativeInterface.disconnectAcl(device, TRANSPORT_AUTO)
+        return mNativeInterface.disconnectAcl(device, transport)
                 ? BluetoothStatusCodes.SUCCESS
                 : BluetoothStatusCodes.ERROR_UNKNOWN;
-    }
-
-    private void disconnectEnabledProfile(int id, BluetoothDevice device) {
-        getStartedConnectableProfile(id)
-                .filter(
-                        profile -> {
-                            final int state = profile.getConnectionState(device);
-                            return state == STATE_CONNECTED || state == STATE_CONNECTING;
-                        })
-                .ifPresent(
-                        profile -> {
-                            Log.i(TAG, "Disconnecting " + profile);
-                            profile.disconnect(device);
-                        });
-    }
-
-    // HidDevice as a weird situation of being 'connectable' without implementing the whole feature
-    // of other connectable profiles such as connectionPolicy.
-    private void disconnectHidDevice(BluetoothDevice device) {
-        getHidDeviceService()
-                .filter(
-                        profile -> {
-                            final int state = profile.getConnectionState(device);
-                            return state == STATE_CONNECTED || state == STATE_CONNECTING;
-                        })
-                .ifPresent(
-                        profile -> {
-                            Log.i(TAG, "Disconnecting " + profile);
-                            profile.disconnect(device);
-                        });
-    }
-
-    /**
-     * Disconnect enabled A2DP profile.
-     *
-     * <p>This function takes into account interop checks.
-     *
-     * @param device is the remote device with which to disconnect this profile
-     */
-    private void disconnectEnabledA2dpProfile(BluetoothDevice device) {
-        getStartedConnectableProfile(BluetoothProfile.A2DP)
-                .filter(
-                        profile -> {
-                            final int state = profile.getConnectionState(device);
-                            return state == STATE_CONNECTED || state == STATE_CONNECTING;
-                        })
-                .ifPresent(
-                        profile -> {
-                            if (shouldDelayA2dpDisconnection(device)) {
-                                final var headset = getHeadsetService();
-                                if (headset.isPresent()
-                                        && (headset.get().isInCall()
-                                                || headset.get().isRinging())) {
-                                    Log.i(TAG, "Post a delayed message to disconnect A2DP profile");
-                                    mHandler.postDelayed(
-                                            () -> {
-                                                Log.i(TAG, "Disconnecting " + profile);
-                                                profile.disconnect(device);
-                                            },
-                                            400);
-                                    return;
-                                }
-                            }
-                            Log.i(TAG, "Disconnecting " + profile);
-                            profile.disconnect(device);
-                        });
-    }
-
-    /** Check if A2DP disconnection should be delayed for interop device. */
-    private boolean shouldDelayA2dpDisconnection(BluetoothDevice device) {
-        Objects.requireNonNull(device, "device must not be null");
-        boolean matched =
-                interopMatchDevice(
-                        InteropUtil.InteropFeature.INTEROP_A2DP_DELAY_DISCONNECT, device);
-        return matched;
     }
 
     /**
@@ -3979,6 +3528,10 @@ public class AdapterService extends Service {
 
     public int getRemoteClass(BluetoothDevice device) {
         return mRemoteDevices.getBluetoothClass(device);
+    }
+
+    public int getRemoteLeAppearance(BluetoothDevice device) {
+        return mRemoteDevices.getLeAppearance(device);
     }
 
     /**
@@ -4016,7 +3569,7 @@ public class AdapterService extends Service {
                                             .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__FAIL,
                             source.getUid());
 
-            if (Utils.isAutonomousRepairingSupported()
+            if (SdkLevel.isAtLeastC()
                     && getBondState(device) == BluetoothDevice.BOND_BONDING
                     && isBondLost(device)
                     && !accepted) {
@@ -4073,9 +3626,6 @@ public class AdapterService extends Service {
      * @return true, if the LE high data throughput phy feature is supported
      */
     public boolean isLeHighDataThroughputPhySupported() {
-        if (!Flags.leaudioOverHdtPhyApi()) {
-            return false;
-        }
         return mAdapterProperties.isLeHighDataThroughputPhySupported();
     }
 
@@ -4118,6 +3668,15 @@ public class AdapterService extends Service {
      */
     public boolean isLeChannelSoundingSupported() {
         return mAdapterProperties.isLeChannelSoundingSupported();
+    }
+
+    /**
+     * Check if the LE RSSI distance measurement feature is supported.
+     *
+     * @return true, if the LE RSSI distance measurement is supported
+     */
+    public boolean isLeRssiDistanceMeasurementSupported() {
+        return mAdapterProperties.isLeRssiDistanceMeasurementSupported();
     }
 
     /**
@@ -4192,7 +3751,38 @@ public class AdapterService extends Service {
         mSystemServerCallbacks.unregister(callback);
     }
 
-    void bleOnToOn() {
+    public boolean isAdapterSuspendSupported() {
+        return mAdapterSuspend.isPresent();
+    }
+
+    /**
+     * Registers a callback for adapter suspend and resume notifications.
+     *
+     * @param callbacks the suspend callbacks binder object to register
+     * @return true if the callback was registered successfully, false otherwise
+     */
+    public boolean registerForAdapterSuspendCallbacks(IAdapterSuspendCallbacks callbacks) {
+        if (!isAdapterSuspendSupported()) {
+            return false;
+        }
+        return mAdapterSuspend.get().registerForAdapterSuspendCallbacks(callbacks);
+    }
+
+    /**
+     * Unregisters a previously registered callback for adapter suspend notifications.
+     *
+     * @param callbacks the suspend callbacks binder object to unregister
+     * @return true if the callback was unregistered successfully, false otherwise
+     */
+    public boolean unregisterForAdapterSuspendCallbacks(IAdapterSuspendCallbacks callbacks) {
+        if (!isAdapterSuspendSupported()) {
+            return false;
+        }
+        return mAdapterSuspend.get().unregisterForAdapterSuspendCallbacks(callbacks);
+    }
+
+    void bleOnToOn(boolean quietMode) {
+        mQuietMode = quietMode;
         mAdapterState.sendMessage(AdapterState.USER_TURN_ON);
     }
 
@@ -4212,9 +3802,16 @@ public class AdapterService extends Service {
             recursivelyDeleteDirectory(innerFile, true);
         }
 
-        if (deleteDirectory) {
+        // The log directory is created and managed by system/core/rootdir/init.rc, we don't want
+        // Bluetooth to change the log directory access permissions by deleting it
+        //     mkdir /data/misc/bluetooth/logs 0770 bluetooth bluetooth
+        boolean isLogDir = "/data/misc/bluetooth/logs".equals(file.getPath());
+
+        if (deleteDirectory && !isLogDir) {
             Log.i(TAG, "Deleting empty directory: " + file.getPath());
             file.delete();
+        } else if (isLogDir) {
+            Log.i(TAG, "Preserved empty log directory: " + file.getPath());
         }
     }
 
@@ -4323,28 +3920,22 @@ public class AdapterService extends Service {
     }
 
     IBinder getBluetoothGatt() {
-        final var gattService = mGattService;
-        return gattService == null ? null : gattService.getBinder().orElse(null);
+        return getProfileManager().getGatt().flatMap(ProfileService::getBinder).orElse(null);
     }
 
     IBinder getBluetoothScan() {
-        final var scanController = getBluetoothScanController();
+        final var scanController = mProfileManager.getScanController();
         return scanController == null ? null : scanController.getBinder();
     }
 
     @Nullable
-    public ScanController getBluetoothScanController() {
-        return mScanController;
-    }
-
-    @Nullable
     IBinder getBluetoothAdvertise() {
-        return mGattService == null ? null : mGattService.getBluetoothAdvertise();
+        return getProfileManager().getGatt().map(GattService::getBluetoothAdvertise).orElse(null);
     }
 
     @Nullable
     IBinder getDistanceMeasurement() {
-        return mGattService == null ? null : mGattService.getDistanceMeasurement();
+        return getProfileManager().getGatt().map(GattService::getDistanceMeasurement).orElse(null);
     }
 
     void getProfile(int id, IBluetoothProfileCallback callback) {
@@ -4357,23 +3948,29 @@ public class AdapterService extends Service {
             id = BluetoothProfile.LE_AUDIO;
         }
 
-        getStartedProfile(id)
+        mProfileManager
+                .findStarted(id)
                 .flatMap(ProfileService::getBinder)
                 .ifPresent(binder -> callbackToApp(() -> callback.getProfileReply(binder)));
     }
 
     private boolean isMediaProfileConnected() {
-        if (getA2dpService().map(a2dp -> a2dp.getConnectedDevices().size() > 0).orElse(false)) {
+        if (mProfileManager
+                .getA2dp()
+                .map(a2dp -> a2dp.getConnectedDevices().size() > 0)
+                .orElse(false)) {
             Log.d(TAG, "isMediaProfileConnected. A2dp is connected");
             return true;
         }
-        if (getHearingAidService()
+        if (mProfileManager
+                .getHearingAid()
                 .map(hearingAid -> hearingAid.getConnectedDevices().size() > 0)
                 .orElse(false)) {
             Log.d(TAG, "isMediaProfileConnected. HearingAid is connected");
             return true;
         }
-        if (getLeAudioService()
+        if (mProfileManager
+                .getLeAudio()
                 .map(leAudio -> leAudio.getConnectedDevices().size() > 0)
                 .orElse(false)) {
             Log.d(TAG, "isMediaProfileConnected. LeAudio is connected");
@@ -4382,9 +3979,9 @@ public class AdapterService extends Service {
         Log.d(
                 TAG,
                 "isMediaProfileConnected: no Media connected."
-                        + (" A2dp=" + getA2dpService())
-                        + (" HearingAid=" + getHearingAidService())
-                        + (" LeAudio=" + getLeAudioService()));
+                        + (" A2dp=" + mProfileManager.getA2dp())
+                        + (" HearingAid=" + mProfileManager.getHearingAid())
+                        + (" LeAudio=" + mProfileManager.getLeAudio()));
         return false;
     }
 
@@ -4392,25 +3989,25 @@ public class AdapterService extends Service {
         List<BluetoothDevice> connectedDevices = new ArrayList<>();
         switch (profile) {
             case BluetoothProfile.A2DP -> {
-                final var a2dp = getA2dpService();
+                final var a2dp = mProfileManager.getA2dp();
                 if (a2dp.isPresent()) {
                     connectedDevices = a2dp.get().getConnectedDevices();
                 }
             }
             case BluetoothProfile.HEARING_AID -> {
-                final var hearingAid = getHearingAidService();
+                final var hearingAid = mProfileManager.getHearingAid();
                 if (hearingAid.isPresent()) {
                     connectedDevices = hearingAid.get().getConnectedDevices();
                 }
             }
             case BluetoothProfile.LE_AUDIO -> {
-                final var leAudio = getLeAudioService();
+                final var leAudio = mProfileManager.getLeAudio();
                 if (leAudio.isPresent()) {
                     connectedDevices = leAudio.get().getConnectedDevices();
                 }
             }
             case BluetoothProfile.HID_HOST -> {
-                final var hh = getHidHostService();
+                final var hh = mProfileManager.getHidHost();
                 if (hh.isPresent()) {
                     connectedDevices = hh.get().getConnectedDevices();
                 }
@@ -4425,14 +4022,16 @@ public class AdapterService extends Service {
      * for a given {@code transport}.
      */
     public void notifyAclDisconnected(BluetoothDevice device, int transport) {
-        if (Flags.leHidConnectionPolicySuspend()) {
-            mAdapterSuspend.ifPresent(
-                    adapterSuspend -> adapterSuspend.aclDisconnected(device, transport));
-        }
-        getMapService().ifPresent(profile -> profile.aclDisconnected(device));
-        getMapClientService().ifPresent(profile -> profile.aclDisconnected(device, transport));
-        getSapService().ifPresent(profile -> profile.aclDisconnected(device));
-        getPbapClientService().ifPresent(profile -> profile.aclDisconnected(device, transport));
+        mAdapterSuspend.ifPresent(
+                adapterSuspend -> adapterSuspend.aclDisconnected(device, transport));
+        mProfileManager.getMap().ifPresent(profile -> profile.aclDisconnected(device));
+        mProfileManager
+                .getMapClient()
+                .ifPresent(profile -> profile.aclDisconnected(device, transport));
+        mProfileManager.getSap().ifPresent(profile -> profile.aclDisconnected(device));
+        mProfileManager
+                .getPbapClient()
+                .ifPresent(profile -> profile.aclDisconnected(device, transport));
     }
 
     /**
@@ -4440,9 +4039,9 @@ public class AdapterService extends Service {
      * BluetoothProfile}.
      */
     public void notifyProfileConnectionStateChangeToScan(int profile, int fromState, int toState) {
-        final var scanController = getBluetoothScanController();
+        final var scanController = mProfileManager.getScanController();
         if (scanController == null) return;
-        scanController.doOnScanThread(
+        scanController.post(
                 () ->
                         scanController.notifyProfileConnectionStateChange(
                                 profile, fromState, toState));
@@ -4456,17 +4055,13 @@ public class AdapterService extends Service {
      */
     public void handleProfileConnectionStateChange(
             int profile, BluetoothDevice device, int fromState, int toState) {
+        mProfilePolicyManager.handleProfileConnectionStateChange(
+                profile, device, fromState, toState);
+
         mPhonePolicy.ifPresent(
                 policy ->
                         policy.profileConnectionStateChanged(profile, device, fromState, toState));
-        if (!Flags.leHidConnectionPolicySuspend()) {
-            // When leHidConnectionPolicySuspend is true, the function call below is done by
-            // updateProfileConnectionAdapterProperties, so it can be safely removed.
-            mAdapterSuspend.ifPresent(
-                    adapterSuspend ->
-                            adapterSuspend.profileConnectionStateChanged(
-                                    profile, device, fromState, toState));
-        }
+
         boolean mediaConnected = isMediaProfileConnected();
         if (mIsMediaProfileConnected != mediaConnected) {
             mIsMediaProfileConnected = mediaConnected;
@@ -4480,7 +4075,14 @@ public class AdapterService extends Service {
 
     /** Handle Bluetooth app state when active device changes for a given {@code profile}. */
     public void handleActiveDeviceChange(int profile, BluetoothDevice device) {
-        if (!Flags.admCentralizeActiveDeviceHandling()) {
+        /* mActiveDeviceManager.profileActiveDeviceChanged for devices that are becoming active,
+         * it is called in ActiveDeviceManager, when onAudioDevicesAdded callback arrives.
+         * However, handleActiveDeviceChange() can be called from services when device is becoming
+         * inactive, before AudioManager is informed about this change. This should be addressed
+         * in b/498482529, making mActiveDeviceManager.profileActiveDeviceChanged() call here
+         * obsolete.
+         */
+        if (!Flags.admCentralizeActiveDeviceHandling() || Objects.equals(device, null)) {
             mActiveDeviceManager.profileActiveDeviceChanged(profile, device);
         }
         mSilenceDeviceManager.profileActiveDeviceChanged(profile, device);
@@ -4490,27 +4092,39 @@ public class AdapterService extends Service {
     /** Notify MAP and Pbap when a new sdp search record is found. */
     public void sendSdpSearchRecord(
             BluetoothDevice device, int status, Parcelable record, ParcelUuid uuid) {
-        getMapService().ifPresent(profile -> profile.receiveSdpSearchRecord(status, record, uuid));
-        getMapClientService()
+        mProfileManager
+                .getMap()
+                .ifPresent(profile -> profile.receiveSdpSearchRecord(status, record, uuid));
+        mProfileManager
+                .getMapClient()
                 .ifPresent(profile -> profile.receiveSdpSearchRecord(device, status, record, uuid));
-        getPbapClientService()
+        mProfileManager
+                .getPbapClient()
                 .ifPresent(profile -> profile.receiveSdpSearchRecord(device, status, record, uuid));
     }
 
     /** Handle Bluetooth profiles when bond state changes with a {@link BluetoothDevice} */
-    public void handleBondStateChanged(BluetoothDevice device, int fromState, int toState) {
-        handleBondStateChange(BluetoothProfile.HEADSET, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.A2DP, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.LE_AUDIO, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.HEARING_AID, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.HAP_CLIENT, device, fromState, toState);
+    public void handleBondStateChanged(
+            BluetoothDevice device, int fromState, int toState, int transport) {
+        handleBondStateChange(BluetoothProfile.HEADSET, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.A2DP, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.LE_AUDIO, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.HEARING_AID, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.HAP_CLIENT, device, fromState, toState, transport);
         handleBondStateChange(
-                BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.BATTERY, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.VOLUME_CONTROL, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.PBAP, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.CSIP_SET_COORDINATOR, device, fromState, toState);
-        handleBondStateChange(BluetoothProfile.MCP_CLIENT, device, fromState, toState);
+                BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT,
+                device,
+                fromState,
+                toState,
+                transport);
+        handleBondStateChange(BluetoothProfile.BATTERY, device, fromState, toState, transport);
+        handleBondStateChange(
+                BluetoothProfile.VOLUME_CONTROL, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.PBAP, device, fromState, toState, transport);
+        handleBondStateChange(
+                BluetoothProfile.CSIP_SET_COORDINATOR, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.MCP_CLIENT, device, fromState, toState, transport);
+        handleBondStateChange(BluetoothProfile.CCP_CLIENT, device, fromState, toState, transport);
 
         mStorage.onBondStateChanged(device, fromState, toState);
 
@@ -4523,10 +4137,15 @@ public class AdapterService extends Service {
         }
     }
 
-    private void handleBondStateChange(int id, BluetoothDevice device, int fromState, int toState) {
-        getStartedConnectableProfile(id)
+    private void handleBondStateChange(
+            int id, BluetoothDevice device, int fromState, int toState, int transport) {
+        mProfileManager
+                .findStartedConnectable(id)
                 .filter(ConnectableProfile::isAvailable)
-                .ifPresent(profile -> profile.handleBondStateChanged(device, fromState, toState));
+                .ifPresent(
+                        profile ->
+                                profile.handleBondStateChanged(
+                                        device, fromState, toState, transport));
     }
 
     static int convertScanModeToHal(int mode) {
@@ -4574,7 +4193,7 @@ public class AdapterService extends Service {
         return true;
     }
 
-    void energyInfoCallbackInternal(
+    void energyInfoCallback(
             int status,
             int ctrlState,
             long txTime,
@@ -4582,6 +4201,14 @@ public class AdapterService extends Service {
             long idleTime,
             long energyUsed,
             UidTraffic[] data) {
+        Log.v(
+                TAG,
+                ("energyInfoCallback(): status = " + status + " txTime = " + txTime)
+                        + (" rxTime = " + rxTime + " idleTime = " + idleTime)
+                        + (" energyUsed = " + energyUsed)
+                        + (" ctrlState = " + Util.formatSimple("0x%08x", ctrlState))
+                        + (" traffic = " + Arrays.toString(data)));
+
         // Energy is product of mA, V and ms. If the chipset doesn't
         // report it, we have to compute it from time
         if (energyUsed == 0) {
@@ -4639,33 +4266,15 @@ public class AdapterService extends Service {
         }
     }
 
-    void energyInfoCallback(
-            int status,
-            int ctrlState,
-            long txTime,
-            long rxTime,
-            long idleTime,
-            long energyUsed,
-            UidTraffic[] data) {
-        energyInfoCallbackInternal(status, ctrlState, txTime, rxTime, idleTime, energyUsed, data);
-        Log.v(
-                TAG,
-                "energyInfoCallback()"
-                        + (" status = " + status)
-                        + (" txTime = " + txTime)
-                        + (" rxTime = " + rxTime)
-                        + (" idleTime = " + idleTime)
-                        + (" energyUsed = " + energyUsed)
-                        + (" ctrlState = " + Utils.formatSimple("0x%08x", ctrlState))
-                        + (" traffic = " + Arrays.toString(data)));
-    }
-
     /** Update metadata change to registered listeners */
-    public void onMetadataChanged(BluetoothDevice device, int key, byte[] value) {
+    public void onMetadataChanged(@NonNull BluetoothDevice device, int key, @NonNull byte[] value) {
+        requireNonNull(device);
+        requireNonNull(value);
         mHandler.post(() -> onMetadataChangedInternal(device, key, value));
     }
 
-    private void onMetadataChangedInternal(BluetoothDevice device, int key, byte[] value) {
+    private void onMetadataChangedInternal(
+            @NonNull BluetoothDevice device, int key, @NonNull byte[] value) {
         String info = "onMetadataChangedInternal(" + device + ", " + key + ")";
 
         // pass just interesting metadata to native, to reduce spam
@@ -4725,7 +4334,7 @@ public class AdapterService extends Service {
 
         if ("set-test-mode".equals(args[0])) {
             final var testModeEnabled = "enabled".equalsIgnoreCase(args[1]);
-            final var scanController = getBluetoothScanController();
+            final var scanController = mProfileManager.getScanController();
             if (scanController != null) {
                 scanController.setTestModeEnabled(testModeEnabled);
             }
@@ -4748,6 +4357,12 @@ public class AdapterService extends Service {
         writer.println("ScanMode: " + scanModeName(getScanMode()));
         StringBuilder sb = new StringBuilder();
         mScanModeChanges.dump(sb);
+        synchronized (mDeviceDiscoveryLock) {
+            if (mDeviceDiscovery != null) {
+                mDeviceDiscovery.dump(sb);
+            }
+        }
+        mBondingLogger.dump(sb);
         writer.println(sb);
 
         writer.println("Enabled Profile Services:");
@@ -4772,10 +4387,7 @@ public class AdapterService extends Service {
         mStorage.dump(stringBuilder);
         stringBuilder.append("\n");
 
-        for (ProfileService profile : mRegisteredProfiles) {
-            profile.dump(stringBuilder);
-            stringBuilder.append("\n");
-        }
+        mProfileManager.dump(stringBuilder);
 
         if (Flags.mediaAudioServer()) {
             if (mMediaAudioServer.isPresent()) {
@@ -4786,9 +4398,18 @@ public class AdapterService extends Service {
             }
         }
 
-        final var scanController = getBluetoothScanController();
+        if (Flags.callAudioServer()) {
+            if (mCallAudioServer.isPresent()) {
+                mCallAudioServer.get().dump(stringBuilder);
+                stringBuilder.append("\n");
+            } else {
+                stringBuilder.append("\nCallAudioServer:\n    Disabled\n\n");
+            }
+        }
+
+        final var scanController = mProfileManager.getScanController();
         if (scanController != null) {
-            scanController.forceRunSyncOnScanThread(() -> scanController.dump(stringBuilder));
+            scanController.postSync(() -> scanController.dump(stringBuilder));
         }
 
         writer.write(stringBuilder.toString());
@@ -4861,12 +4482,6 @@ public class AdapterService extends Service {
 
     @GuardedBy("mDeviceConfigLock")
     private String mLeAudioAllowList;
-
-    public @NonNull Predicate<String> getLocationDenylistName() {
-        synchronized (mDeviceConfigLock) {
-            return mLocationDenylistName;
-        }
-    }
 
     public @NonNull Predicate<byte[]> getLocationDenylistMac() {
         synchronized (mDeviceConfigLock) {
@@ -5041,15 +4656,7 @@ public class AdapterService extends Service {
                     BluetoothProperties.le_audio_allow_list(leAudioAllowlistFromDeviceConfig);
                 }
 
-                if (Flags.leaudioAllowlistRefactor()) {
-                    cacheLeAudioAllowlistDevicesFromProp();
-                } else {
-                    List<String> leAudioAllowlistProp = BluetoothProperties.le_audio_allow_list();
-                    if (leAudioAllowlistProp != null && !leAudioAllowlistProp.isEmpty()) {
-                        mLeAudioAllowDevices.clear();
-                        mLeAudioAllowDevices.addAll(leAudioAllowlistProp);
-                    }
-                }
+                cacheLeAudioAllowlistDevicesFromProp();
             }
         }
     }
@@ -5079,7 +4686,7 @@ public class AdapterService extends Service {
         if (device == null) {
             return new byte[0];
         }
-        return mNativeInterface.obfuscateAddress(Util.getByteAddress(device));
+        return mNativeInterface.obfuscateAddress(device);
     }
 
     /**
@@ -5124,7 +4731,7 @@ public class AdapterService extends Service {
         if (device == null) {
             return 0;
         }
-        return mNativeInterface.getMetricId(Util.getByteAddress(device));
+        return mNativeInterface.getMetricId(device);
     }
 
     public CompanionManager getCompanionManager() {
@@ -5138,7 +4745,7 @@ public class AdapterService extends Service {
      * @return int status of the remote support for audio policy feature
      */
     int isRequestAudioPolicyAsSinkSupported(BluetoothDevice device) {
-        var headsetClient = getHeadsetClientService();
+        var headsetClient = mProfileManager.getHeadsetClient();
         if (headsetClient.isEmpty()) {
             Log.e(TAG, "No audio transport connected");
             return BluetoothStatusCodes.FEATURE_NOT_CONFIGURED;
@@ -5159,7 +4766,7 @@ public class AdapterService extends Service {
             return BluetoothStatusCodes.ERROR_DEVICE_NOT_BONDED;
         }
 
-        var headsetClient = getHeadsetClientService();
+        var headsetClient = mProfileManager.getHeadsetClient();
         if (headsetClient.isEmpty()) {
             Log.e(TAG, "HeadsetClient not connected");
             return BluetoothStatusCodes.ERROR_PROFILE_NOT_CONNECTED;
@@ -5187,7 +4794,7 @@ public class AdapterService extends Service {
             return null;
         }
 
-        if (getHeadsetClientService().isEmpty()) {
+        if (mProfileManager.getHeadsetClient().isEmpty()) {
             Log.e(TAG, "HeadsetClient not connected");
             return null;
         } else {
@@ -5203,7 +4810,7 @@ public class AdapterService extends Service {
      * @return boolean true if audio low latency is successfully allowed or disallowed
      */
     public boolean allowLowLatencyAudio(boolean allowed, BluetoothDevice device) {
-        return mNativeInterface.allowLowLatencyAudio(allowed, Util.getByteAddress(device));
+        return mNativeInterface.allowLowLatencyAudio(allowed, device);
     }
 
     /**
@@ -5259,7 +4866,6 @@ public class AdapterService extends Service {
         if (deviceProp == null
                 || deviceProp.getModelName() == null
                 || !mLeAudioAllowDevices.contains(deviceProp.getModelName())) {
-
             return false;
         }
 
@@ -5296,7 +4902,8 @@ public class AdapterService extends Service {
         for (int i = 0; i < uuids.length; i++) {
             Log.d(TAG, "sendUuidsInternal: index=" + i + " uuid=" + uuids[i]);
         }
-        mPhonePolicy.ifPresent(policy -> policy.onUuidsDiscovered(device, uuids));
+        mProfilePolicyManager.initProfileConnectionPolicies(device, uuids);
+        mPhonePolicy.ifPresent(policy -> policy.autoConnectAllowedProfiles(device));
     }
 
     /** Get the number of the supported offloaded LE COC sockets. */
@@ -5399,41 +5006,23 @@ public class AdapterService extends Service {
     }
 
     /**
-     * Populate the (ACTION_FOUND) intent with the discovering packages and send the broadcast.
-     *
-     * @param deviceProp the device properties
+     * @return true if the given device is well-known to be used for physical location.
      */
-    public void discoveryResultHandler(DeviceProperties deviceProp) {
-        if (deviceProp == null) {
-            Log.e(TAG, "discoveryResultHandler: Invalid arguments");
-            return;
-        }
-
-        synchronized (mDiscoveringPackages) {
-            if (mDiscoveringPackages.isEmpty()) {
-                Log.e(
-                        TAG,
-                        "discoveryResultHandler: deviceFoundCallback was triggered, but no"
-                                + " discovering packages found!");
-                return;
-            }
-        }
-
-        BluetoothDevice device = deviceProp.getDevice();
-        Intent intent = prepareDiscoveryResultIntent(deviceProp);
-
-        synchronized (mDiscoveringPackages) {
-            // Populate the intent with the discovering packages and send the broadcast.
-            for (Map.Entry<String, DiscoveringPackageInfo> pkgEntry :
-                    mDiscoveringPackages.entrySet()) {
-                sendDiscoveryResult(pkgEntry.getKey(), pkgEntry.getValue(), device, intent);
+    boolean isDeviceUsedForPhysicalLocation(BluetoothDevice device) {
+        synchronized (mDeviceConfigLock) {
+            final MacAddress parsedAddress = MacAddress.fromString(device.getAddress());
+            if (mLocationDenylistMac.test(parsedAddress.toByteArray())) {
+                Log.v(TAG, "Device address match denylist: " + device);
+                return true;
             }
 
-            if (Flags.sendDiscoveredDevToNewPkgs()) {
-                // Cache the new discovered device to the discovered device list.
-                mDiscoveredDevices.add(device);
+            final String name = getRemoteName(device);
+            if (name != null && mLocationDenylistName.test(name)) {
+                Log.v(TAG, "Device name match denylist: " + name);
+                return true;
             }
         }
+        return false;
     }
 
     public BondStatus getBondStatus(BluetoothDevice device, int transport) {
@@ -5446,70 +5035,64 @@ public class AdapterService extends Service {
     }
 
     /**
-     * Prepare the ACTION_FOUND intent to be sent to required packages.
+     * Starts a Transient Application Key (TAK) session with the remote device.
      *
-     * @param deviceProp the discovered device properties to be used in the intent
-     * @return the prepared intent
+     * @param device the remote device to start the TAK session with
+     * @param key the 128-bit Transient Application Key
+     * @param uuid an application-specific UUID to identify this TAK session
+     * @param callback the callback to receive session state updates
+     * @return {@link BluetoothStatusCodes#SUCCESS} if the process was initiated successfully.
+     *     Returns a {@link BluetoothStatusCodes} error code starting with ERROR_TAK_UNAVAILABLE_ on
+     *     failure to initiate. Subsequent success or failure of the encryption process is delivered
+     *     via the TAK callback.
      */
-    private static Intent prepareDiscoveryResultIntent(@NonNull DeviceProperties deviceProp) {
-        BluetoothDevice device = deviceProp.getDevice();
-
-        Intent intent = new Intent(BluetoothDevice.ACTION_FOUND);
-        intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device);
-        intent.putExtra(
-                BluetoothDevice.EXTRA_CLASS, new BluetoothClass(deviceProp.getBluetoothClass()));
-        intent.putExtra(BluetoothDevice.EXTRA_RSSI, deviceProp.getRssi());
-        intent.putExtra(BluetoothDevice.EXTRA_NAME, deviceProp.getName());
-        intent.putExtra(
-                BluetoothDevice.EXTRA_IS_COORDINATED_SET_MEMBER,
-                deviceProp.isCoordinatedSetMember());
-
-        int discoveryResultType = deviceProp.getDiscoveryResultType();
-        if (discoveryResultType != BluetoothDevice.DEVICE_TYPE_UNKNOWN) {
-            intent.putExtra(BluetoothDevice.EXTRA_DISCOVERY_RESULT_TYPE, discoveryResultType);
-
-            if ((discoveryResultType & BluetoothDevice.DEVICE_TYPE_CLASSIC) != 0) {
-                ParcelUuid[] uuids = deviceProp.getUuidsFromExtendedInquiryResponse();
-                intent.putExtra(BluetoothDevice.EXTRA_UUID, uuids);
-            }
-
-            if ((discoveryResultType & BluetoothDevice.DEVICE_TYPE_LE) != 0) {
-                ParcelUuid[] uuids = deviceProp.getUuidsFromLeAdvertisingData();
-                intent.putExtra(BluetoothDevice.EXTRA_UUID_LE, uuids);
-            }
+    public int startTakSession(
+            BluetoothDevice device, byte[] key, ParcelUuid uuid, IBluetoothTakCallback callback) {
+        DeviceProperties prop = mRemoteDevices.getDeviceProperties(device);
+        if (prop == null || prop.getConnectionHandle(TRANSPORT_LE) == BluetoothDevice.ERROR) {
+            return BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_NOT_CONNECTED;
         }
 
-        return intent;
+        int bondState = prop.getBondState();
+        if (bondState == BluetoothDevice.BOND_BONDED) {
+            return BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_BONDED;
+        }
+        if (bondState == BluetoothDevice.BOND_BONDING) {
+            return BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_PAIRING_IN_PROGRESS;
+        }
+        if (prop.getLeTakSession() != null) {
+            if (prop.getLeTakSession().getTakStatus().getState()
+                    == BluetoothDevice.TAK_STATE_ENCRYPTED) {
+                return BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_COMPLETE;
+            }
+            return BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_STARTED;
+        }
+
+        TakStatus initialStatus =
+                new TakStatus(uuid, BluetoothDevice.TAK_STATE_NONE, BluetoothStatusCodes.SUCCESS);
+        prop.setLeTakSession(new TakSession(initialStatus, callback));
+
+        if (!mNativeInterface.startTakSession(device, key)) {
+            prop.setLeTakSession(null);
+            return BluetoothStatusCodes.ERROR_TAK_ENCRYPTION_FAILED;
+        }
+
+        return BluetoothStatusCodes.SUCCESS;
     }
 
     /**
-     * Send the discovery result intent to the specific package.
+     * Get the status of the TAK session.
      *
-     * @param pkgName the package name of the discovering package
-     * @param pkgInfo the package information of the discovering package
-     * @param discoveredDevice the discovered device to be sent in the intent
-     * @param intent the intent to be sent
+     * @param device the remote device to get the status for
+     * @return the status including the UUID, tak state, and status code
      */
-    private void sendDiscoveryResult(
-            @NonNull String pkgName,
-            @NonNull DiscoveringPackageInfo pkgInfo,
-            @NonNull BluetoothDevice discoveredDevice,
-            @NonNull Intent intent) {
-        if (pkgInfo.getHasDisavowedLocation()) {
-            if (mLocationDenylistPredicate.test(discoveredDevice)) {
-                return;
-            }
+    public TakStatus getTakStatus(BluetoothDevice device) {
+        DeviceProperties prop = mRemoteDevices.getDeviceProperties(device);
+        if (prop == null) {
+            return null;
         }
 
-        intent.setPackage(pkgName);
-        intent.setAction(BluetoothDevice.ACTION_FOUND);
-        if (pkgInfo.getPermission() != null) {
-            sendBroadcastMultiplePermissions(
-                    intent,
-                    new String[] {BLUETOOTH_SCAN, pkgInfo.getPermission()},
-                    Util.getTempBroadcastOptions());
-        } else {
-            sendBroadcast(intent, BLUETOOTH_SCAN, Util.getTempBroadcastBundle());
-        }
+        TakSession session = prop.getLeTakSession();
+        return (session != null) ? session.getTakStatus() : null;
     }
 }

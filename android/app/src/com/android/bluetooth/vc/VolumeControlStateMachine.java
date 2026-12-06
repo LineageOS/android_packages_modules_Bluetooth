@@ -32,6 +32,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.util.Log;
 
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.profile.ProfileService;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.util.State;
@@ -154,7 +155,7 @@ class VolumeControlStateMachine extends StateMachine {
                             processConnectionEvent(event.valueInt1);
                         }
                         default -> {
-                            Log.d(TAG, "Disconnected: forwarding stack event: " + event);
+                            Log.v(TAG, "Disconnected: forwarding stack event: " + event);
                             mService.handleStackEvent(event);
                         }
                     }
@@ -169,6 +170,20 @@ class VolumeControlStateMachine extends StateMachine {
         // in Disconnected state
         private void processConnectionEvent(int state) {
             switch (state) {
+                case STATE_DISCONNECTED -> {
+                    if (Flags.vcpHandleRedundantDisconnects()) {
+                        Log.w(TAG, "Ignore VolumeControl DISCONNECTED event: " + mDevice);
+                    } else {
+                        Log.e(TAG, "Incorrect state: " + state + " device: " + mDevice);
+                    }
+                }
+                case STATE_DISCONNECTING -> {
+                    if (Flags.vcpHandleRedundantDisconnects()) {
+                        Log.w(TAG, "Ignore VolumeControl DISCONNECTING event: " + mDevice);
+                    } else {
+                        Log.e(TAG, "Incorrect state: " + state + " device: " + mDevice);
+                    }
+                }
                 case STATE_CONNECTING -> {
                     if (mService.okToConnect(mDevice)) {
                         Log.i(
@@ -269,7 +284,7 @@ class VolumeControlStateMachine extends StateMachine {
                             deferMessage(message);
                         }
                         default -> {
-                            Log.d(TAG, "Connecting: forwarding stack event: " + event);
+                            Log.v(TAG, "Connecting: forwarding stack event: " + event);
                             mService.handleStackEvent(event);
                         }
                     }
@@ -378,7 +393,7 @@ class VolumeControlStateMachine extends StateMachine {
                             processConnectionEvent(event.valueInt1);
                         }
                         default -> {
-                            Log.d(TAG, "Disconnecting: forwarding stack event: " + event);
+                            Log.v(TAG, "Disconnecting: forwarding stack event: " + event);
                             mService.handleStackEvent(event);
                         }
                     }
@@ -409,7 +424,7 @@ class VolumeControlStateMachine extends StateMachine {
                 }
                 case STATE_CONNECTING -> {
                     if (mService.okToConnect(mDevice)) {
-                        Log.i(TAG, "Disconnecting interrupted: try to reconnect: " + mDevice);
+                        Log.d(TAG, "Disconnecting interrupted: try to reconnect: " + mDevice);
                         transitionTo(mConnecting);
                     } else {
                         // Reject the connection and stay in Disconnecting state
@@ -478,7 +493,7 @@ class VolumeControlStateMachine extends StateMachine {
                             processConnectionEvent(event.valueInt1);
                         }
                         default -> {
-                            Log.d(TAG, "Connected: forwarding stack event: " + event);
+                            Log.v(TAG, "Connected: forwarding stack event: " + event);
                             mService.handleStackEvent(event);
                         }
                     }
@@ -494,11 +509,11 @@ class VolumeControlStateMachine extends StateMachine {
         private void processConnectionEvent(int state) {
             switch (state) {
                 case STATE_DISCONNECTED -> {
-                    Log.i(TAG, "Disconnected from " + mDevice);
+                    Log.d(TAG, "Disconnected from " + mDevice);
                     transitionTo(mDisconnected);
                 }
                 case STATE_DISCONNECTING -> {
-                    Log.i(TAG, "Disconnecting from " + mDevice);
+                    Log.d(TAG, "Disconnecting from " + mDevice);
                     transitionTo(mDisconnecting);
                 }
                 default ->

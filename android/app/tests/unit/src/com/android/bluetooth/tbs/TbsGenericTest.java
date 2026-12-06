@@ -16,6 +16,7 @@ package com.android.bluetooth.tbs;
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 import static com.android.bluetooth.telephony.BluetoothInCallService.Capability;
 import static com.android.bluetooth.telephony.BluetoothInCallService.Result;
 
@@ -39,11 +40,11 @@ import android.bluetooth.BluetoothLeCall;
 import android.media.AudioManager;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.le_audio.LeAudioService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -59,12 +60,11 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 
 /** Test cases for {@link TbsGeneric}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class TbsGenericTest {
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
@@ -120,7 +120,7 @@ public class TbsGenericTest {
         doReturn(true).when(mTbsGatt).clearFriendlyName();
 
         mockGetSystemService(mAdapterService, AudioManager.class, mAudioManager);
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
+        mockProfiles(mAdapterService, mLeAudioService);
 
         mTbsGeneric = new TbsGeneric(mAdapterService, mTbsGatt);
     }
@@ -148,6 +148,31 @@ public class TbsGenericTest {
         verify(mCallback).onBearerRegistered(ccidCaptor.capture());
 
         return ccidCaptor.getValue();
+    }
+
+    private Integer prepareSingleCall(Integer ccid, UUID callUuid, int state) {
+        List<BluetoothLeCall> tbsCalls = new ArrayList<>();
+        tbsCalls.add(new BluetoothLeCall(callUuid, "tel:987654321", "aFriendlyCaller", state, 0));
+        mTbsGeneric.currentCallsList(ccid, tbsCalls);
+
+        ArgumentCaptor<Map> currentCallsCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(mTbsGatt).setCallState(currentCallsCaptor.capture());
+        Map<Integer, TbsCall> capturedCurrentCalls = currentCallsCaptor.getValue();
+        assertThat(capturedCurrentCalls).hasSize(1);
+        Integer callIndex = capturedCurrentCalls.entrySet().iterator().next().getKey();
+        reset(mTbsGatt);
+        return callIndex;
+    }
+
+    private void sendCallControlPointRequest(int opcode, int callIndex) {
+        byte args[] = new byte[1];
+        args[0] = (byte) (callIndex & 0xFF);
+        mTbsGattCallback.getValue().onCallControlPointRequest(mDevice, opcode, args);
+    }
+
+    private void verifyCallControlPointResult(int opcode, int callIndex, int result) {
+        verify(mTbsGatt)
+                .setCallControlPointResult(eq(mDevice), eq(opcode), eq(callIndex), eq(result));
     }
 
     @Test
@@ -358,28 +383,9 @@ public class TbsGenericTest {
 
         // Prepare the incoming call
         UUID callUuid = UUID.randomUUID();
-        List<BluetoothLeCall> tbsCalls = new ArrayList<>();
-        tbsCalls.add(
-                new BluetoothLeCall(
-                        callUuid,
-                        "tel:987654321",
-                        "aFriendlyCaller",
-                        BluetoothLeCall.STATE_INCOMING,
-                        0));
-        mTbsGeneric.currentCallsList(ccid, tbsCalls);
+        Integer callIndex = prepareSingleCall(ccid, callUuid, BluetoothLeCall.STATE_INCOMING);
 
-        ArgumentCaptor<Map> currentCallsCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(mTbsGatt).setCallState(currentCallsCaptor.capture());
-        Map<Integer, TbsCall> capturedCurrentCalls = currentCallsCaptor.getValue();
-        assertThat(capturedCurrentCalls).hasSize(1);
-        Integer callIndex = capturedCurrentCalls.entrySet().iterator().next().getKey();
-        reset(mTbsGatt);
-
-        byte args[] = new byte[1];
-        args[0] = (byte) (callIndex & 0xFF);
-        mTbsGattCallback
-                .getValue()
-                .onCallControlPointRequest(mDevice, TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT, args);
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT, callIndex);
 
         ArgumentCaptor<Integer> requestIdCaptor = ArgumentCaptor.forClass(Integer.class);
         ArgumentCaptor<UUID> callUuidCaptor = ArgumentCaptor.forClass(UUID.class);
@@ -393,12 +399,8 @@ public class TbsGenericTest {
         mTbsGeneric.callStateChanged(ccid, callUuid, BluetoothLeCall.STATE_ACTIVE);
 
         // ..and verify if GTBS control point is updated to notifier the peer about the result
-        verify(mTbsGatt)
-                .setCallControlPointResult(
-                        eq(mDevice),
-                        eq(TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT),
-                        eq(callIndex),
-                        eq(Result.SUCCESS));
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT, callIndex, Result.SUCCESS);
     }
 
     @Test
@@ -406,31 +408,11 @@ public class TbsGenericTest {
         Integer ccid = prepareTestBearer();
         reset(mTbsGatt);
 
-        // Prepare the incoming call
+        // Prepare the active call
         UUID callUuid = UUID.randomUUID();
-        List<BluetoothLeCall> tbsCalls = new ArrayList<>();
-        tbsCalls.add(
-                new BluetoothLeCall(
-                        callUuid,
-                        "tel:987654321",
-                        "aFriendlyCaller",
-                        BluetoothLeCall.STATE_ACTIVE,
-                        0));
-        mTbsGeneric.currentCallsList(ccid, tbsCalls);
+        Integer callIndex = prepareSingleCall(ccid, callUuid, BluetoothLeCall.STATE_ACTIVE);
 
-        ArgumentCaptor<Map> currentCallsCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(mTbsGatt).setCallState(currentCallsCaptor.capture());
-        Map<Integer, TbsCall> capturedCurrentCalls = currentCallsCaptor.getValue();
-        assertThat(capturedCurrentCalls).hasSize(1);
-        Integer callIndex = capturedCurrentCalls.entrySet().iterator().next().getKey();
-        reset(mTbsGatt);
-
-        byte args[] = new byte[1];
-        args[0] = (byte) (callIndex & 0xFF);
-        mTbsGattCallback
-                .getValue()
-                .onCallControlPointRequest(
-                        mDevice, TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE, args);
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE, callIndex);
 
         ArgumentCaptor<Integer> requestIdCaptor = ArgumentCaptor.forClass(Integer.class);
         ArgumentCaptor<UUID> callUuidCaptor = ArgumentCaptor.forClass(UUID.class);
@@ -442,12 +424,8 @@ public class TbsGenericTest {
         mTbsGeneric.callRemoved(ccid, callUuid, 0x01);
 
         // ..and verify if GTBS control point is updated to notifier the peer about the result
-        verify(mTbsGatt)
-                .setCallControlPointResult(
-                        eq(mDevice),
-                        eq(TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE),
-                        eq(callIndex),
-                        eq(Result.SUCCESS));
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE, callIndex, Result.SUCCESS);
     }
 
     @Test
@@ -455,31 +433,11 @@ public class TbsGenericTest {
         Integer ccid = prepareTestBearer();
         reset(mTbsGatt);
 
-        // Prepare the incoming call
+        // Prepare the active call
         UUID callUuid = UUID.randomUUID();
-        List<BluetoothLeCall> tbsCalls = new ArrayList<>();
-        tbsCalls.add(
-                new BluetoothLeCall(
-                        callUuid,
-                        "tel:987654321",
-                        "aFriendlyCaller",
-                        BluetoothLeCall.STATE_ACTIVE,
-                        0));
-        mTbsGeneric.currentCallsList(ccid, tbsCalls);
+        Integer callIndex = prepareSingleCall(ccid, callUuid, BluetoothLeCall.STATE_ACTIVE);
 
-        ArgumentCaptor<Map> currentCallsCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(mTbsGatt).setCallState(currentCallsCaptor.capture());
-        Map<Integer, TbsCall> capturedCurrentCalls = currentCallsCaptor.getValue();
-        assertThat(capturedCurrentCalls).hasSize(1);
-        Integer callIndex = capturedCurrentCalls.entrySet().iterator().next().getKey();
-        reset(mTbsGatt);
-
-        byte args[] = new byte[1];
-        args[0] = (byte) (callIndex & 0xFF);
-        mTbsGattCallback
-                .getValue()
-                .onCallControlPointRequest(
-                        mDevice, TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_HOLD, args);
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_HOLD, callIndex);
 
         ArgumentCaptor<Integer> requestIdCaptor = ArgumentCaptor.forClass(Integer.class);
         ArgumentCaptor<UUID> callUuidCaptor = ArgumentCaptor.forClass(UUID.class);
@@ -491,12 +449,26 @@ public class TbsGenericTest {
         mTbsGeneric.callStateChanged(ccid, callUuid, BluetoothLeCall.STATE_LOCALLY_HELD);
 
         // ..and verify if GTBS control point is updated to notifier the peer about the result
-        verify(mTbsGatt)
-                .setCallControlPointResult(
-                        eq(mDevice),
-                        eq(TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_HOLD),
-                        eq(callIndex),
-                        eq(Result.SUCCESS));
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_HOLD, callIndex, Result.SUCCESS);
+    }
+
+    @Test
+    public void testCallHoldIncoming() {
+        Integer ccid = prepareTestBearer();
+        reset(mTbsGatt);
+
+        // Prepare the incoming call
+        Integer callIndex =
+                prepareSingleCall(ccid, UUID.randomUUID(), BluetoothLeCall.STATE_INCOMING);
+
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_HOLD, callIndex);
+
+        verify(mCallback, never()).onHoldCall(anyInt(), any());
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_HOLD,
+                0,
+                TbsGatt.CALL_CONTROL_POINT_RESULT_OPERATION_NOT_POSSIBLE);
     }
 
     @Test
@@ -504,31 +476,11 @@ public class TbsGenericTest {
         Integer ccid = prepareTestBearer();
         reset(mTbsGatt);
 
-        // Prepare the incoming call
+        // Prepare the held call
         UUID callUuid = UUID.randomUUID();
-        List<BluetoothLeCall> tbsCalls = new ArrayList<>();
-        tbsCalls.add(
-                new BluetoothLeCall(
-                        callUuid,
-                        "tel:987654321",
-                        "aFriendlyCaller",
-                        BluetoothLeCall.STATE_LOCALLY_HELD,
-                        0));
-        mTbsGeneric.currentCallsList(ccid, tbsCalls);
+        Integer callIndex = prepareSingleCall(ccid, callUuid, BluetoothLeCall.STATE_LOCALLY_HELD);
 
-        ArgumentCaptor<Map> currentCallsCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(mTbsGatt).setCallState(currentCallsCaptor.capture());
-        Map<Integer, TbsCall> capturedCurrentCalls = currentCallsCaptor.getValue();
-        assertThat(capturedCurrentCalls).hasSize(1);
-        Integer callIndex = capturedCurrentCalls.entrySet().iterator().next().getKey();
-        reset(mTbsGatt);
-
-        byte args[] = new byte[1];
-        args[0] = (byte) (callIndex & 0xFF);
-        mTbsGattCallback
-                .getValue()
-                .onCallControlPointRequest(
-                        mDevice, TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_RETRIEVE, args);
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_RETRIEVE, callIndex);
 
         ArgumentCaptor<Integer> requestIdCaptor = ArgumentCaptor.forClass(Integer.class);
         ArgumentCaptor<UUID> callUuidCaptor = ArgumentCaptor.forClass(UUID.class);
@@ -540,12 +492,8 @@ public class TbsGenericTest {
         mTbsGeneric.callStateChanged(ccid, callUuid, BluetoothLeCall.STATE_ACTIVE);
 
         // ..and verify if GTBS control point is updated to notifier the peer about the result
-        verify(mTbsGatt)
-                .setCallControlPointResult(
-                        eq(mDevice),
-                        eq(TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_RETRIEVE),
-                        eq(callIndex),
-                        eq(Result.SUCCESS));
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_LOCAL_RETRIEVE, callIndex, Result.SUCCESS);
     }
 
     @Test
@@ -655,22 +603,7 @@ public class TbsGenericTest {
 
         // Prepare the incoming call
         UUID callUuid = UUID.randomUUID();
-        List<BluetoothLeCall> tbsCalls = new ArrayList<>();
-        tbsCalls.add(
-                new BluetoothLeCall(
-                        callUuid,
-                        "tel:987654321",
-                        "aFriendlyCaller",
-                        BluetoothLeCall.STATE_INCOMING,
-                        0));
-        mTbsGeneric.currentCallsList(ccid, tbsCalls);
-
-        ArgumentCaptor<Map> currentCallsCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(mTbsGatt).setCallState(currentCallsCaptor.capture());
-        Map<Integer, TbsCall> capturedCurrentCalls = currentCallsCaptor.getValue();
-        assertThat(capturedCurrentCalls.size()).isEqualTo(1);
-        Integer callIndex = capturedCurrentCalls.entrySet().iterator().next().getKey();
-        reset(mTbsGatt);
+        Integer callIndex = prepareSingleCall(ccid, callUuid, BluetoothLeCall.STATE_INCOMING);
 
         doReturn(new HashSet<>(Arrays.asList(mDevice)))
                 .when(mLeAudioService)
@@ -679,46 +612,27 @@ public class TbsGenericTest {
         doReturn(false).when(mLeAudioService).isPrimaryDevice(mDevice);
 
         // Verify call accept
-        byte args[] = new byte[1];
-        args[0] = (byte) (callIndex & 0xFF);
-        mTbsGattCallback
-                .getValue()
-                .onCallControlPointRequest(mDevice, TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT, args);
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT, callIndex);
 
         // Active device should not be changed
         verify(mAdapterService, never())
                 .setActiveDevice(mDevice, BluetoothAdapter.ACTIVE_DEVICE_AUDIO);
 
         // Verify if GTBS control point is updated to notify the peer about the result
-        verify(mTbsGatt)
-                .setCallControlPointResult(
-                        eq(mDevice),
-                        eq(TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT),
-                        eq(0),
-                        eq(TbsGatt.CALL_CONTROL_POINT_RESULT_OPERATION_NOT_POSSIBLE));
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_ACCEPT,
+                0,
+                TbsGatt.CALL_CONTROL_POINT_RESULT_OPERATION_NOT_POSSIBLE);
 
         // Verify call terminate
-        tbsCalls.clear();
-        tbsCalls.add(
-                new BluetoothLeCall(
-                        callUuid,
-                        "tel:987654321",
-                        "aFriendlyCaller",
-                        BluetoothLeCall.STATE_ACTIVE,
-                        0));
-        mTbsGeneric.currentCallsList(ccid, tbsCalls);
+        prepareSingleCall(ccid, callUuid, BluetoothLeCall.STATE_ACTIVE);
 
-        mTbsGattCallback
-                .getValue()
-                .onCallControlPointRequest(
-                        mDevice, TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE, args);
+        sendCallControlPointRequest(TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE, callIndex);
 
         // Verify if GTBS control point is updated to notify the peer about the result
-        verify(mTbsGatt)
-                .setCallControlPointResult(
-                        eq(mDevice),
-                        eq(TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE),
-                        eq(0),
-                        eq(TbsGatt.CALL_CONTROL_POINT_RESULT_OPERATION_NOT_POSSIBLE));
+        verifyCallControlPointResult(
+                TbsGatt.CALL_CONTROL_POINT_OPCODE_TERMINATE,
+                0,
+                TbsGatt.CALL_CONTROL_POINT_RESULT_OPERATION_NOT_POSSIBLE);
     }
 }

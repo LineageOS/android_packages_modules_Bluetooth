@@ -32,7 +32,7 @@ use self::services::register_builtin_services;
 use super::callbacks::RawGattDatastore;
 use super::channel::AttTransport;
 use super::ids::{AdvertiserId, AttHandle, TransportIndex};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use log::info;
 
 pub use indication_handler::IndicationError;
@@ -68,12 +68,12 @@ impl GattModule {
         info!("connected on tcb_idx {tcb_idx:?}");
         self.isolation_manager.lock().unwrap().on_le_connect(tcb_idx, advertiser_id);
 
-        let Some(server_id) = self.isolation_manager.lock().unwrap().get_server_id(tcb_idx) else {
+        let Some(app_id) = self.isolation_manager.lock().unwrap().get_server_id(tcb_idx) else {
             bail!("non-isolated servers are not yet supported (b/274945531)")
         };
-        let database = self.databases.get(&server_id);
+        let database = self.databases.get(&app_id);
         let Some(database) = database else {
-            bail!("got connection to {server_id:?} but this server does not exist!");
+            bail!("got connection to {app_id:?} but this server does not exist!");
         };
 
         let transport = self.transport.clone();
@@ -101,49 +101,51 @@ impl GattModule {
     /// Register a new GATT service on a given server
     pub fn register_gatt_service(
         &mut self,
-        server_id: ServerId,
+        app_id: ServerId,
         service: GattServiceWithHandle,
         datastore: impl RawGattDatastore + 'static,
     ) -> Result<()> {
         self.databases
-            .get(&server_id)
-            .ok_or_else(|| anyhow!("server {server_id:?} not opened"))?
+            .get(&app_id)
+            .ok_or_else(|| anyhow!("server {app_id:?} not opened"))?
             .add_service_with_handles(service, Rc::new(datastore))
     }
 
     /// Unregister an existing GATT service on a given server
     pub fn unregister_gatt_service(
         &mut self,
-        server_id: ServerId,
+        app_id: ServerId,
         service_handle: AttHandle,
     ) -> Result<()> {
         self.databases
-            .get(&server_id)
-            .ok_or_else(|| anyhow!("server {server_id:?} not opened"))?
+            .get(&app_id)
+            .ok_or_else(|| anyhow!("server {app_id:?} not opened"))?
             .remove_service_at_handle(service_handle)
     }
 
     /// Open a GATT server
-    pub fn open_gatt_server(&mut self, server_id: ServerId) -> Result<()> {
+    pub fn open_gatt_server(&mut self, app_id: ServerId) -> Result<()> {
         let mut db = GattDatabase::new();
         register_builtin_services(&mut db)?;
-        let old = self.databases.insert(server_id, db.into());
+        let old = self.databases.insert(app_id, db.into());
         if old.is_some() {
-            bail!("GATT server {server_id:?} already exists but was re-opened, clobbering old value...")
+            bail!(
+                "GATT server {app_id:?} already exists but was re-opened, clobbering old value..."
+            )
         }
         Ok(())
     }
 
     /// Close a GATT server
-    pub fn close_gatt_server(&mut self, server_id: ServerId) -> Result<()> {
-        let old = self.databases.remove(&server_id);
+    pub fn close_gatt_server(&mut self, app_id: ServerId) -> Result<()> {
+        let old = self.databases.remove(&app_id);
         if old.is_none() {
-            bail!("GATT server {server_id:?} did not exist")
+            bail!("GATT server {app_id:?} did not exist")
         };
 
         if true {
             // Disable to always use private gatt for debugging
-            self.isolation_manager.lock().unwrap().clear_server(server_id);
+            self.isolation_manager.lock().unwrap().clear_server(app_id);
         }
 
         Ok(())
@@ -172,8 +174,8 @@ mod tests {
     use crate::gatt::mocks::mock_datastore::{MockDatastore, MockDatastoreEvents};
     use crate::gatt::mocks::mock_transport::MockAttTransport;
     use crate::gatt::server::gatt_database::{
-        AttPermissions, GattCharacteristicWithHandle, GattDescriptorWithHandle,
-        GattServiceWithHandle, CHARACTERISTIC_UUID, PRIMARY_SERVICE_DECLARATION_UUID,
+        AttPermissions, CHARACTERISTIC_UUID, GattCharacteristicWithHandle,
+        GattDescriptorWithHandle, GattServiceWithHandle, PRIMARY_SERVICE_DECLARATION_UUID,
     };
     use crate::gatt::server::isolation_manager::IsolationManager;
     use crate::gatt::server::services::gap::{DEVICE_NAME_PREFIX, DEVICE_NAME_UUID};
@@ -185,8 +187,8 @@ mod tests {
     use crate::packets::att::{self, AttErrorCode};
     use crate::utils::task::block_on_locally;
 
-    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::task::spawn_local;
 
     const TCB_IDX: TransportIndex = TransportIndex(1);
@@ -208,8 +210,8 @@ mod tests {
     const DATA: [u8; 4] = [1, 2, 3, 4];
     const ANOTHER_DATA: [u8; 4] = [5, 6, 7, 8];
 
-    fn start_gatt_module(
-    ) -> (gatt::server::GattModule, UnboundedReceiver<(TransportIndex, att::Att)>) {
+    fn start_gatt_module()
+    -> (gatt::server::GattModule, UnboundedReceiver<(TransportIndex, att::Att)>) {
         let (transport, transport_rx) = MockAttTransport::new();
         let arbiter = IsolationManager::new();
         let gatt = GattModule::new(Rc::new(transport), Arc::new(Mutex::new(arbiter)));
@@ -319,16 +321,16 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let tx = if let MockDatastoreEvents::Read(
-                TCB_IDX,
-                CHARACTERISTIC_HANDLE,
-                AttributeBackingType::Characteristic,
-                tx,
-            ) = data_rx.recv().await.unwrap()
-            {
-                tx
-            } else {
-                unreachable!()
+            let tx = match data_rx.recv().await.unwrap() {
+                MockDatastoreEvents::Read(
+                    TCB_IDX,
+                    CHARACTERISTIC_HANDLE,
+                    AttributeBackingType::Characteristic,
+                    tx,
+                ) => tx,
+                _ => {
+                    unreachable!()
+                }
             };
             tx.send(Ok(DATA.to_vec())).unwrap();
             let (tcb_idx, resp) = transport_rx.recv().await.unwrap();
@@ -352,17 +354,17 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let (tx, written_data) = if let MockDatastoreEvents::Write(
-                TCB_IDX,
-                CHARACTERISTIC_HANDLE,
-                AttributeBackingType::Characteristic,
-                written_data,
-                tx,
-            ) = data_rx.recv().await.unwrap()
-            {
-                (tx, written_data)
-            } else {
-                unreachable!()
+            let (tx, written_data) = match data_rx.recv().await.unwrap() {
+                MockDatastoreEvents::Write(
+                    TCB_IDX,
+                    CHARACTERISTIC_HANDLE,
+                    AttributeBackingType::Characteristic,
+                    written_data,
+                    tx,
+                ) => (tx, written_data),
+                _ => {
+                    unreachable!()
+                }
             };
             tx.send(Ok(())).unwrap();
             let (tcb_idx, resp) = transport_rx.recv().await.unwrap();
@@ -446,17 +448,17 @@ mod tests {
                     .try_into()
                     .unwrap(),
             );
-            let (tx, written_data) = if let MockDatastoreEvents::Write(
-                TCB_IDX,
-                DESCRIPTOR_HANDLE,
-                AttributeBackingType::Descriptor,
-                written_data,
-                tx,
-            ) = data_rx.recv().await.unwrap()
-            {
-                (tx, written_data)
-            } else {
-                unreachable!()
+            let (tx, written_data) = match data_rx.recv().await.unwrap() {
+                MockDatastoreEvents::Write(
+                    TCB_IDX,
+                    DESCRIPTOR_HANDLE,
+                    AttributeBackingType::Descriptor,
+                    written_data,
+                    tx,
+                ) => (tx, written_data),
+                _ => {
+                    unreachable!()
+                }
             };
             tx.send(Ok(())).unwrap();
             let (tcb_idx, resp) = transport_rx.recv().await.unwrap();

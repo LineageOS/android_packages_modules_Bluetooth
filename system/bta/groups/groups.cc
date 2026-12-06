@@ -56,7 +56,7 @@ public:
   void Remove(const RawAddress& addr) { devices_.erase(addr); }
   bool Contains(const RawAddress& addr) const { return devices_.count(addr) != 0; }
 
-  void ForEachDevice(std::function<void(const RawAddress&)> cb) const {
+  void ForEachDevice(const std::function<void(const RawAddress&)>& cb) const {
     for (auto const& addr : devices_) {
       cb(addr);
     }
@@ -248,7 +248,7 @@ public:
   }
 
   void AddCallbacks(DeviceGroupsCallbacks* callbacks) {
-    callbacks_.push_back(std::move(callbacks));
+    callbacks_.push_back(callbacks);
 
     /* Notify new user about known groups */
     for (const auto& [id, g] : groups_) {

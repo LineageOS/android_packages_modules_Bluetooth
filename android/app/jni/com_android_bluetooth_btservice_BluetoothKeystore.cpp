@@ -17,6 +17,7 @@
 #define LOG_TAG "BluetoothKeystoreServiceJni"
 
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
 #include <jni.h>
 
 #include <cstring>
@@ -25,23 +26,70 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <utility>
 
 #include "btif/include/btif_common.h"
 #include "com_android_bluetooth.h"
 #include "gd/os/parameter_provider.h"
 #include "hardware/bluetooth.h"
 #include "hardware/bt_keystore.h"
-#include "main/shim/config.h"
 
 using bluetooth::bluetooth_keystore::BluetoothKeystoreInterface;
 
 namespace android {
 
+static jmethodID method_setEncryptKeyOrRemoveKeyCallback;
+static jmethodID method_getKeyCallback;
+
+static std::shared_timed_mutex interface_mutex;
+
+static jobject mCallbacksObj = nullptr;
+static std::shared_timed_mutex callbacks_mutex;
+
 const int CONFIG_COMPARE_ALL_PASS = 0b11;
 
-static void setEncryptKeyOrRemoveKeyCallback(const std::string prefixString,
-                                             const std::string decryptedString);
-static std::string getKeyCallback(const std::string prefixString);
+static void setEncryptKeyOrRemoveKeyCallback(const std::string& prefixString,
+                                             const std::string& decryptedString) {
+  log::info("");
+
+  std::shared_lock<std::shared_timed_mutex> lock(callbacks_mutex);
+  CallbackEnv sCallbackEnv(__func__);
+  if (!sCallbackEnv.valid() || mCallbacksObj == nullptr) {
+    return;
+  }
+
+  jstring j_prefixString = sCallbackEnv->NewStringUTF(prefixString.c_str());
+  jstring j_decryptedString = sCallbackEnv->NewStringUTF(decryptedString.c_str());
+
+  sCallbackEnv->CallVoidMethod(mCallbacksObj, method_setEncryptKeyOrRemoveKeyCallback,
+                               j_prefixString, j_decryptedString);
+}
+
+static std::string getKeyCallback(const std::string& prefixString) {
+  log::info("");
+
+  std::shared_lock<std::shared_timed_mutex> lock(callbacks_mutex);
+  CallbackEnv sCallbackEnv(__func__);
+  if (!sCallbackEnv.valid() || mCallbacksObj == nullptr) {
+    return "";
+  }
+
+  jstring j_prefixString = sCallbackEnv->NewStringUTF(prefixString.c_str());
+
+  jstring j_decrypt_str = (jstring)sCallbackEnv->CallObjectMethod(
+          mCallbacksObj, method_getKeyCallback, j_prefixString);
+
+  if (j_decrypt_str == nullptr) {
+    log::error("Got a null decrypt_str");
+    return "";
+  }
+
+  const char* value = sCallbackEnv->GetStringUTFChars(j_decrypt_str, nullptr);
+  std::string ret(value);
+  sCallbackEnv->ReleaseStringUTFChars(j_decrypt_str, value);
+
+  return ret;
+}
 
 class BluetoothKeystoreInterfaceImpl : public BluetoothKeystoreInterface {
 public:
@@ -72,7 +120,7 @@ public:
       std::promise<std::string> promise;
       std::future<std::string> future = promise.get_future();
       do_in_jni_thread(base::BindOnce(
-              [](std::string prefix, std::promise<std::string> promise) {
+              [](const std::string& prefix, std::promise<std::string> promise) {
                 promise.set_value(getKeyCallback(prefix));
               },
               prefix, std::move(promise)));
@@ -93,57 +141,7 @@ private:
   std::unordered_map<std::string, std::string> cache_;
 };
 
-static jmethodID method_setEncryptKeyOrRemoveKeyCallback;
-static jmethodID method_getKeyCallback;
-
 static std::unique_ptr<BluetoothKeystoreInterfaceImpl> bluetoothKeystoreInstance;
-static std::shared_timed_mutex interface_mutex;
-
-static jobject mCallbacksObj = nullptr;
-static std::shared_timed_mutex callbacks_mutex;
-
-static void setEncryptKeyOrRemoveKeyCallback(const std::string prefixString,
-                                             const std::string decryptedString) {
-  log::info("");
-
-  std::shared_lock<std::shared_timed_mutex> lock(callbacks_mutex);
-  CallbackEnv sCallbackEnv(__func__);
-  if (!sCallbackEnv.valid() || mCallbacksObj == nullptr) {
-    return;
-  }
-
-  jstring j_prefixString = sCallbackEnv->NewStringUTF(prefixString.c_str());
-  jstring j_decryptedString = sCallbackEnv->NewStringUTF(decryptedString.c_str());
-
-  sCallbackEnv->CallVoidMethod(mCallbacksObj, method_setEncryptKeyOrRemoveKeyCallback,
-                               j_prefixString, j_decryptedString);
-}
-
-static std::string getKeyCallback(const std::string prefixString) {
-  log::info("");
-
-  std::shared_lock<std::shared_timed_mutex> lock(callbacks_mutex);
-  CallbackEnv sCallbackEnv(__func__);
-  if (!sCallbackEnv.valid() || mCallbacksObj == nullptr) {
-    return "";
-  }
-
-  jstring j_prefixString = sCallbackEnv->NewStringUTF(prefixString.c_str());
-
-  jstring j_decrypt_str = (jstring)sCallbackEnv->CallObjectMethod(
-          mCallbacksObj, method_getKeyCallback, j_prefixString);
-
-  if (j_decrypt_str == nullptr) {
-    log::error("Got a null decrypt_str");
-    return "";
-  }
-
-  const char* value = sCallbackEnv->GetStringUTFChars(j_decrypt_str, nullptr);
-  std::string ret(value);
-  sCallbackEnv->ReleaseStringUTFChars(j_decrypt_str, value);
-
-  return ret;
-}
 
 static void initNative(JNIEnv* env, jobject object) {
   std::unique_lock<std::shared_timed_mutex> interface_lock(interface_mutex);
@@ -165,8 +163,8 @@ static void initNative(JNIEnv* env, jobject object) {
 
   bluetooth::os::ParameterProvider::SetBtKeystoreInterface(bluetoothKeystoreInstance.get());
   bluetooth::os::ParameterProvider::SetCommonCriteriaConfigCompareResult(CONFIG_COMPARE_ALL_PASS);
-  do_in_jni_thread(base::BindOnce(
-          []() { bluetooth::shim::BtifConfigInterface::ConvertEncryptOrDecryptKeyIfNeeded(); }));
+  do_in_jni_thread(
+          base::BindOnce([]() { btif_config_convert_encrypt_or_decrypt_key_if_needed(); }));
 }
 
 static void cleanupNative(JNIEnv* env, jobject /* object */) {

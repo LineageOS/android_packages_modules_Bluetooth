@@ -10,13 +10,6 @@ flag {
 }
 
 flag {
-    name: "lhdc_codec_support"
-    namespace: "bluetooth"
-    description: "Implement support for the LHDCv5 codec"
-    bug: "423977897"
-}
-
-flag {
     name: "synchronize_codec_preferences_and_priority"
     namespace: "bluetooth"
     description: "Resolve incorrect codec priority of mandatory codec"
@@ -31,26 +24,6 @@ flag {
     namespace: "bluetooth"
     description: "Correct invalid SBC bitpool values received from remote devices"
     bug: "441146545"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "a2dp_clear_pending_status_before_binder_call"
-    namespace: "bluetooth"
-    description: "Clear the a2dp AIDL pending cmd status before performing a binder call"
-    bug: "448196961"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "a2dp_source_metadata_changed"
-    namespace: "bluetooth"
-    description: "Optionally reconfigure the codec if the stream changes to gaming mode"
-    bug: "448710897"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -72,52 +45,6 @@ flag {
     bug: "445930556"
 }
 
-flag {
-    name: "a2dp_skip_discover_after_set_config"
-    namespace: "bluetooth"
-    description: "Skip AVDTP discover after set config to work around issues with older sinks."
-    bug: "459426256"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "a2dp_sink_offload"
-    namespace: "bluetooth"
-    description: "API change for A2DP Sink Offload"
-    bug: "460665704"
-}
-
-flag {
-    name: "cleanup_avdt_on_sdp_result_when_closing"
-    namespace: "bluetooth"
-    description: "Cleanup AVDT on SDP result in BTA stream closing state"
-    bug: "477007557"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "a2dp_handle_sa_reconfig_in_native"
-    namespace: "bluetooth"
-    description: "Handle Spatial Audio codec reconfiguration in Native instead of Java"
-    bug: "476380771"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "flush_a2dp_fmq_on_stop"
-    namespace: "bluetooth"
-    description: "Add logic to flush the FMQ when the A2dp stream is stopped"
-    bug: "479794467"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 flag {
     name: "a2dp_l2cap_collision_coverage"
@@ -164,6 +91,184 @@ flag {
     namespace: "bluetooth"
     description: "Increase BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS from 2s to 5s"
     bug: "495377710"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_defer_start_during_reconfig"
+    namespace: "bluetooth"
+    description: "Defer avdtp start during codec reconfiguration process"
+    bug: "500616099"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_self_reconnection_loop"
+    namespace: "bluetooth"
+    description: "Block self triggered reconnections in phone policy"
+    bug: "502869888"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_store_optional_codecs_disabled_devices_in_native"
+    namespace: "bluetooth"
+    description: "Store devices with optional codecs disabled in native for faster reconfiguration"
+    bug: "503729853"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_merge_optional_codecs_enable_disable_api"
+    namespace: "bluetooth"
+    description: "Merge enable/disableOptionalCodecs with setOptionalCodecsEnabled"
+    bug: "504984773"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_get_supported_pcm_sample_rates"
+    namespace: "bluetooth"
+    description: "Update local codec capabilities using supported PCM sample rates"
+    bug: "507301881"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_fix_session_corruption_on_reconfig_bypass"
+    namespace: "bluetooth"
+    description: "Fix audio session corruption on codec reconfig bypass"
+    bug: "511959691"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_action_switch_buffer_size_deprecation"
+    namespace: "bluetooth"
+    description: "API change for action switch buffer size deprecation"
+    bug: "506078845"
+    is_exported: true
+}
+
+flag {
+    name: "a2dp_sink_force_disconnect"
+    namespace: "bluetooth"
+    description: "Force disconnect the remote device on connection timeout"
+    bug: "522223207"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_forward_connection_policy_to_btif"
+    namespace: "bluetooth"
+    description: "Forward A2DP connection policy to the btif layer"
+    bug: "525367751"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_send_delay_report_if_supported_only"
+    namespace: "bluetooth"
+    description: "Send the AVDTP Delay Report command as sink only when supported by the peer"
+    bug: "526597099"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_active_device_rollback_on_switch_failure"
+    namespace: "bluetooth"
+    description: "Revert to the previous active device if native switch fails."
+    bug: "527823107"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "iop_config_disable_aptx_hd"
+    namespace: "bluetooth"
+    description: "IOP config to disable Aptx-HD codec for certain devices"
+    bug: "527344820"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_allow_latency_sync_on_started"
+    namespace: "bluetooth"
+    description: "Dynamic latency reconfiguration on start"
+    bug: "527289165"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_media_alarm_cancel_timeout"
+    namespace: "bluetooth"
+    description: "Set a timeout when cancelling the A2DP media alarm"
+    bug: "549156819"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_ack_start_failure_during_suspend"
+    namespace: "bluetooth"
+    description: "Ack start failure during suspend"
+    bug: "533374550"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_lhdcv5_codec_type"
+    namespace: "bluetooth"
+    description: "Fix LHDCV5 source codec type and string name in A2DP dumpsys"
+    bug: "549002106"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_dynamic_interop_codec_capabilities"
+    namespace: "bluetooth"
+    description: "Enable dynamic per-device local codec capability modification and refactored interop architecture"
+    bug: "549576851"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "a2dp_brcm_acl_priority_fix"
+    namespace: "bluetooth"
+    description: "Fix incorrect BRCM ACL priority for A2DP"
+    bug: "553221622"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

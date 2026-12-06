@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -13,11 +13,14 @@
 #  limitations under the License.
 """Extended Bumble implementation of HFP protocol."""
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Iterable, Sequence
 import dataclasses
+import enum
 import logging
-from typing import Self
+from typing import Literal, Self, overload
 
 from bumble import core
 from bumble import device as device_lib
@@ -61,6 +64,14 @@ ESCO_PARAMETERS_T2_TRANSPARENT = hfp.EscoParameters(
     retransmission_effort=hci.HCI_Enhanced_Setup_Synchronous_Connection_Command.
     RetransmissionEffort.OPTIMIZE_FOR_QUALITY,
 )
+
+
+@enum.unique
+class SinkAudioPolicy(enum.IntEnum):
+    UNCONFIGURED = 0
+    ALLOWED = 1
+    NOT_ALLOWED = 2
+
 
 _HF_FEATURE_TO_SDP_FEATURE = {
     hfp.HfFeature.EC_NR: hfp.HfSdpFeature.EC_NR,
@@ -298,7 +309,7 @@ class AudioGatewaySdpRecord:
     async def find(
         cls,
         connection: device_lib.Connection,
-    ) -> list[Self]:
+    ) -> list[AudioGatewaySdpRecord]:
         """Searches all Audio-Gateway SDP record from remote device.
 
     Args:
@@ -307,7 +318,7 @@ class AudioGatewaySdpRecord:
     Returns:
         A list of Audio-Gateway SDP records.
     """
-        records = []
+        records: list[AudioGatewaySdpRecord] = []
         async with sdp.Client(connection) as sdp_client:
             search_result = await sdp_client.search_attributes(
                 uuids=[core.BT_HANDSFREE_AUDIO_GATEWAY_SERVICE],
@@ -489,6 +500,52 @@ class HfProtocol(hfp.HfProtocol):
         await super().initiate_slc()
         self.slc_initialized.set()
 
+    @overload
+    @override
+    async def execute_command(  # pyrefly: ignore[invalid-overload]
+        self,
+        cmd: str,
+        timeout: float = 10.0,
+        *,
+        response_type: Literal[hfp.AtResponseType.NONE] = hfp.AtResponseType.NONE,
+    ) -> None:
+        ...
+
+    @overload
+    @override
+    async def execute_command(  # pyrefly: ignore[invalid-overload]
+        self,
+        cmd: str,
+        timeout: float = 10.0,
+        *,
+        response_type: Literal[hfp.AtResponseType.SINGLE],
+    ) -> hfp.AtResponse:
+        ...
+
+    @overload
+    @override
+    async def execute_command(  # pyrefly: ignore[invalid-overload]
+        self,
+        cmd: str,
+        timeout: float = 10.0,
+        *,
+        response_type: Literal[hfp.AtResponseType.MULTIPLE],
+    ) -> list[hfp.AtResponse]:
+        ...
+
+    @override
+    async def execute_command(
+        self,
+        cmd: str,
+        timeout: float = 10.0,
+        response_type: hfp.AtResponseType = hfp.AtResponseType.NONE,
+    ) -> None | hfp.AtResponse | list[hfp.AtResponse]:
+        return await super().execute_command(
+            cmd,
+            timeout=timeout,
+            response_type=response_type  # type: ignore[call-overload]
+        )
+
     @override
     async def setup_codec_connection(self, codec_id: int) -> None:
         self.active_codec = hfp.AudioCodec(codec_id)
@@ -544,3 +601,16 @@ class HfProtocol(hfp.HfProtocol):
                 return ESCO_PARAMETERS_T2_TRANSPARENT
             case _:
                 raise ValueError(f"Unsupported codec: {self.active_codec}")
+
+    async def set_sink_audio_policy(
+        self,
+        call_establish: SinkAudioPolicy,
+        connecting_time: SinkAudioPolicy,
+        in_band_ringtone: SinkAudioPolicy,
+        timeout: float = 10.0,
+    ) -> None:
+        """Sends AT+ANDROID=SINKAUDIOPOLICY command."""
+        await self.execute_command(
+            f"AT+ANDROID=SINKAUDIOPOLICY,{call_establish.value},{connecting_time.value},{in_band_ringtone.value}",
+            timeout=timeout,
+        )

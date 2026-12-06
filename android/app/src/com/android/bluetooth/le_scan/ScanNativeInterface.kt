@@ -25,20 +25,16 @@ private const val TAG = ScanUtil.TAG_PREFIX + "ScanNativeInterface"
 class ScanNativeInterface(nativeCallback: ScanNativeCallback) :
     NativeInterface<ScanNativeCallback>(nativeCallback) {
 
-    fun init() {
-        initializeNative()
-    }
+    fun init() = initializeNative()
 
-    override fun cleanup() {
-        cleanupNative()
-    }
+    override fun cleanup() = cleanupNative()
 
     private external fun initializeNative()
 
     private external fun cleanupNative()
 
     /** ************************ Regular scan related native methods ************************* */
-    private external fun registerScannerNative(appUuidMsb: Long, appUuidLsb: Long)
+    private external fun registerScannerNative(uuid: UUID)
 
     private external fun unregisterScannerNative(scannerId: Int)
 
@@ -105,13 +101,9 @@ class ScanNativeInterface(nativeCallback: ScanNativeCallback) :
 
     private external fun readScanReportsNative(scannerId: Int, scanType: Int)
 
-    fun registerScanner(uuid: UUID) {
-        registerScannerNative(uuid.mostSignificantBits, uuid.leastSignificantBits)
-    }
+    fun registerScanner(uuid: UUID) = registerScannerNative(uuid)
 
-    fun unregisterScanner(scannerId: Int) {
-        unregisterScannerNative(scannerId)
-    }
+    fun unregisterScanner(scannerId: ScannerId) = unregisterScannerNative(scannerId.value)
 
     fun scan(start: Boolean, caller: String) {
         Log.d(TAG, "Scan=${if (start) "START" else "STOP"}, caller=$caller")
@@ -120,54 +112,43 @@ class ScanNativeInterface(nativeCallback: ScanNativeCallback) :
 
     /** Configure BLE scan parameters */
     fun setScanParameters(
-        scannerId1m: Int,
+        scannerId1m: ScannerId,
         scanInterval1m: Int,
         scanWindow1m: Int,
-        scannerIdCoded: Int,
+        scannerIdCoded: ScannerId,
         scanIntervalCoded: Int,
         scanWindowCoded: Int,
         scanPhy: Int,
-    ) {
+    ) =
         setScanParametersNative(
-            scannerId1m,
+            scannerId1m.value,
             scanInterval1m,
             scanWindow1m,
-            scannerIdCoded,
+            scannerIdCoded.value,
             scanIntervalCoded,
             scanWindowCoded,
             scanPhy,
         )
-    }
 
-    /** Add BLE scan filter */
-    fun scanFilterAdd(clientId: Int, entries: Array<ScanFilterQueue.Entry>, filterIndex: Int) {
-        scanFilterAddNative(clientId, entries, filterIndex)
-    }
+    fun scanFilterAdd(
+        scannerId: ScannerId,
+        entries: Array<ScanFilterQueue.Entry>,
+        filterIndex: Int,
+    ) = scanFilterAddNative(scannerId.value, entries, filterIndex)
 
-    /** Add BLE scan filter parameters */
-    fun scanFilterParamAdd(filtValue: FilterParams) {
-        scanFilterParamAddNative(filtValue)
-    }
+    fun scanFilterParamAdd(filtValue: FilterParams) = scanFilterParamAddNative(filtValue)
 
-    /** Delete BLE scan filter parameters */
-    fun scanFilterParamDelete(scannerId: Int, filtIndex: Int) {
-        scanFilterParamDeleteNative(scannerId, filtIndex)
-    }
+    fun scanFilterParamDelete(scannerId: ScannerId, filtIndex: Int) =
+        scanFilterParamDeleteNative(scannerId.value, filtIndex)
 
-    /** Clear BLE scan filter */
-    fun scanFilterClear(scannerId: Int, filterIndex: Int) {
-        scanFilterClearNative(scannerId, filterIndex)
-    }
+    fun scanFilterClear(scannerId: ScannerId, filterIndex: Int) =
+        scanFilterClearNative(scannerId.value, filterIndex)
 
-    /** Enable/disable BLE scan filter */
-    fun scanFilterEnable(scannerId: Int, enable: Boolean) {
-        scanFilterEnableNative(scannerId, enable)
-    }
+    fun scanFilterEnable(scannerId: ScannerId, enable: Boolean) =
+        scanFilterEnableNative(scannerId.value, enable)
 
     /** Check if MSFT HCI extension is supported */
-    fun isMsftSupported(): Boolean {
-        return isMsftSupportedNative()
-    }
+    fun isMsftSupported() = isMsftSupportedNative()
 
     /** Add a MSFT Advertisement Monitor */
     fun msftAdvMonitorAdd(
@@ -176,7 +157,7 @@ class ScanNativeInterface(nativeCallback: ScanNativeCallback) :
         msft_adv_monitor_uuid: MsftAdvMonitor.Uuid,
         msft_adv_monitor_address: MsftAdvMonitor.Address,
         filter_index: Int,
-    ) {
+    ) =
         msftAdvMonitorAddNative(
             msft_adv_monitor,
             msft_adv_monitor_patterns,
@@ -184,59 +165,47 @@ class ScanNativeInterface(nativeCallback: ScanNativeCallback) :
             msft_adv_monitor_address,
             filter_index,
         )
-    }
 
     /** Remove a MSFT Advertisement Monitor */
-    fun msftAdvMonitorRemove(filterIndex: Int, monitorHandle: Int) {
+    fun msftAdvMonitorRemove(filterIndex: Int, monitorHandle: Int) =
         msftAdvMonitorRemoveNative(filterIndex, monitorHandle)
-    }
 
     /** Enable a MSFT Advertisement Monitor */
-    fun msftAdvMonitorEnable(enable: Boolean) {
-        msftAdvMonitorEnableNative(enable)
-    }
+    fun msftAdvMonitorEnable(enable: Boolean) = msftAdvMonitorEnableNative(enable)
 
-    /** Configure BLE batch scan storage */
     fun configBatchScanStorage(
-        scannerId: Int,
+        scannerId: ScannerId,
         maxFullReportsPercent: Int,
         maxTruncatedReportsPercent: Int,
         notifyThresholdPercent: Int,
-    ) {
+    ) =
         configBatchScanStorageNative(
-            scannerId,
+            scannerId.value,
             maxFullReportsPercent,
             maxTruncatedReportsPercent,
             notifyThresholdPercent,
         )
-    }
 
-    /** Enable BLE batch scan with the parameters */
     fun startBatchScan(
-        scannerId: Int,
+        scannerId: ScannerId,
         scanMode: Int,
         scanIntervalUnit: Int,
         scanWindowUnit: Int,
         addressType: Int,
         discardRule: Int,
-    ) {
+    ) =
         startBatchScanNative(
-            scannerId,
+            scannerId.value,
             scanMode,
             scanIntervalUnit,
             scanWindowUnit,
             addressType,
             discardRule,
         )
-    }
 
-    /** Disable BLE batch scan */
-    fun stopBatchScan(scannerId: Int) {
-        stopBatchScanNative(scannerId)
-    }
+    fun stopBatchScan(scannerId: ScannerId) = stopBatchScanNative(scannerId.value)
 
     /** Read BLE batch scan reports */
-    fun readScanReports(scannerId: Int, scanType: Int) {
-        readScanReportsNative(scannerId, scanType)
-    }
+    fun readScanReports(scannerId: ScannerId, scanType: Int) =
+        readScanReportsNative(scannerId.value, scanType)
 }

@@ -16,9 +16,9 @@
 
 package android.bluetooth.le;
 
-
 import static java.util.Objects.requireNonNull;
 
+import android.annotation.FlaggedApi;
 import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -32,6 +32,8 @@ import android.bluetooth.le.ScanRecord.AdvertisingDataType;
 import android.os.Parcel;
 import android.os.ParcelUuid;
 import android.os.Parcelable;
+
+import com.android.bluetooth.flags.Flags;
 
 import java.util.Arrays;
 import java.util.List;
@@ -214,7 +216,7 @@ public final class ScanFilter implements Parcelable {
 
     /** A {@link android.os.Parcelable.Creator} to create {@link ScanFilter} from parcel. */
     public static final @NonNull Creator<ScanFilter> CREATOR =
-            new Creator<ScanFilter>() {
+            new Creator<>() {
 
                 @Override
                 public ScanFilter[] newArray(int size) {
@@ -310,6 +312,8 @@ public final class ScanFilter implements Parcelable {
                         }
                         builder.setAdvertisingDataTypeWithData(
                                 advertisingDataType, advertisingData, advertisingDataMask);
+                    } else if (advertisingDataType >= 0) {
+                        builder.setAdvertisingDataType(advertisingDataType);
                     }
 
                     if (in.readInt() == 1) {
@@ -355,14 +359,12 @@ public final class ScanFilter implements Parcelable {
         return mDeviceAddress;
     }
 
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @AddressType int getAddressType() {
         return mAddressType;
     }
 
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @Nullable byte[] getIrk() {
@@ -403,7 +405,6 @@ public final class ScanFilter implements Parcelable {
     /**
      * Return filter information for a transport block in Transport Discovery Service advertisement.
      */
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @Nullable TransportBlockFilter getTransportBlockFilter() {
@@ -653,12 +654,24 @@ public final class ScanFilter implements Parcelable {
 
         // Advertising data type match
         if (mAdvertisingDataType > 0) {
-            byte[] advertisingData = scanRecord.getAdvertisingDataMap().get(mAdvertisingDataType);
-            if (advertisingData == null
-                    || !matchesPartialData(
-                            mAdvertisingData, mAdvertisingDataMask, advertisingData)) {
+            // If packet doesn't contain this type, it means no match
+            if (!scanRecord.getAdvertisingDataMap().containsKey(mAdvertisingDataType)) {
                 return false;
             }
+
+            // If and only if we provided a specific data to match, check it
+            if (mAdvertisingData != null) {
+                byte[] advertisingData =
+                        scanRecord.getAdvertisingDataMap().get(mAdvertisingDataType);
+                if (advertisingData == null
+                        || !matchesPartialData(
+                                mAdvertisingData, mAdvertisingDataMask, advertisingData)) {
+                    return false;
+                }
+            }
+            // If we didn't provide a specific data to match, it means we are only interested in
+            // advertising data type match only. Therefore, regardless of the actual data, we have a
+            // match.
         }
 
         // Transport Discovery data match
@@ -749,7 +762,7 @@ public final class ScanFilter implements Parcelable {
     /** Builder class for {@link ScanFilter}. */
     public static final class Builder {
 
-        @Hide @SystemApi public static final int LEN_IRK_OCTETS = 16;
+        @SystemApi public static final int LEN_IRK_OCTETS = 16;
 
         private String mDeviceName;
         private String mDeviceAddress;
@@ -818,7 +831,6 @@ public final class ScanFilter implements Parcelable {
          *     BluetoothDevice#ADDRESS_TYPE_RANDOM}
          * @throws NullPointerException if {@code deviceAddress} is null
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setDeviceAddress(
@@ -860,7 +872,6 @@ public final class ScanFilter implements Parcelable {
          *     not PUBLIC or RANDOM STATIC
          * @throws NullPointerException if {@code deviceAddress} or {@code irk} is null
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setDeviceAddress(
@@ -1101,9 +1112,9 @@ public final class ScanFilter implements Parcelable {
          *     Service advertisement
          * @return this builder
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
+        @FlaggedApi(Flags.FLAG_REMOVE_SCAN_FILTER_BUILDER_EXCEPTION)
         public @NonNull Builder setTransportBlockFilter(
                 @NonNull TransportBlockFilter transportBlockFilter) {
             mTransportBlockFilter = transportBlockFilter;

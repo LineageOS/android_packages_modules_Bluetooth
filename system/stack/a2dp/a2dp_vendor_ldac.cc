@@ -106,7 +106,7 @@ static const tA2DP_ENCODER_INTERFACE a2dp_encoder_interface_ldac = {
 // The result is stored in |p_result|. Returns A2DP_SUCCESS on success,
 // otherwise the corresponding A2DP error status code.
 static bool A2DP_BuildInfoLdac(uint8_t media_type, const tA2DP_LDAC_CIE* p_ie, uint8_t* p_result) {
-  if (p_ie == NULL || p_result == NULL) {
+  if (p_ie == nullptr || p_result == nullptr) {
     return false;
   }
 
@@ -150,7 +150,7 @@ static tA2DP_STATUS A2DP_ParseInfoLdac(tA2DP_LDAC_CIE* p_ie, const uint8_t* p_co
   uint8_t media_type;
   tA2DP_CODEC_TYPE codec_type;
 
-  if (p_ie == NULL || p_codec_info == NULL) {
+  if (p_ie == nullptr || p_codec_info == nullptr) {
     return AVDTP_UNSUPPORTED_CONFIGURATION;
   }
 
@@ -213,7 +213,7 @@ static tA2DP_STATUS A2DP_ParseInfoLdac(tA2DP_LDAC_CIE* p_ie, const uint8_t* p_co
 // otherwise is the number of remaining fragments (including this one).
 static void A2DP_BuildMediaPayloadHeaderLdac(uint8_t* p_dst, bool frag, bool start, bool last,
                                              uint8_t num) {
-  if (p_dst == NULL) {
+  if (p_dst == nullptr) {
     return;
   }
 
@@ -285,34 +285,38 @@ bool A2DP_VendorCodecEqualsLdac(const uint8_t* p_codec_info_a, const uint8_t* p_
 
 int A2dpCodecConfigLdacBase::getTrackBitRate() const {
   int samplerate = A2DP_GetTrackSampleRate(ota_codec_config_.data());
-  switch (codec_config_.codec_specific_1 % 10) {
+  return A2DP_VendorGetBitRateRangeLdac(codec_config_.codec_specific_1, samplerate).max_bitrate;
+}
+
+A2dpBitrateRange A2DP_VendorGetBitRateRangeLdac(int64_t codec_specific_1, int sample_rate_hz) {
+  // codec_specific_1 == 0 means the quality mode is unset ("don't care"); the
+  // encoder falls back to a system-property default in that case (see
+  // a2dp_vendor_ldac_encoder.cc). Mirror that here by returning the undefined
+  // {0, 0} range so the audio HAL is not given a bitrate hint, matching the
+  // behaviour before the conversion was moved into the stack.
+  if (codec_specific_1 == 0) {
+    return {0, 0};
+  }
+
+  bool low_sample_rate = (sample_rate_hz == 44100 || sample_rate_hz == 88200);
+  int32_t high = low_sample_rate ? 909000 : 990000;  // HIGH quality (mode 1000/0)
+  int32_t mid = low_sample_rate ? 606000 : 660000;   // MID quality  (mode 1001/1)
+  int32_t low = low_sample_rate ? 303000 : 330000;   // LOW quality  (mode 1002/2)
+  // The quality mode is encoded either directly (0..3) or offset by 1000
+  // (1000..1003); both the Dev-UI and the encoder use the low decimal digit.
+  switch (codec_specific_1 % 10) {
     case 0:
-      if (samplerate == 44100 || samplerate == 88200) {
-        return 909000;
-      } else {
-        return 990000;
-      }
+      return {high, high};
     case 1:
-      if (samplerate == 44100 || samplerate == 88200) {
-        return 606000;
-      } else {
-        return 660000;
-      }
+      return {mid, mid};
     case 2:
-      if (samplerate == 44100 || samplerate == 88200) {
-        return 303000;
-      } else {
-        return 330000;
-      }
+      return {low, low};
     case 3:
     default:
-      if (samplerate == 44100 || samplerate == 88200) {
-        return 909000;
-      } else {
-        return 990000;
-      }
+      // ABR: the stream bitrate varies between the LOW and HIGH bounds
+      // according to link quality (0 < min <= max, per CodecParameters.aidl).
+      return {low, high};
   }
-  return 0;
 }
 
 int A2DP_VendorGetTrackSampleRateLdac(const uint8_t* p_codec_info) {
@@ -499,21 +503,10 @@ std::string A2DP_VendorCodecInfoStringLdac(const uint8_t* p_codec_info) {
 
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceLdac(const uint8_t* p_codec_info) {
   if (!A2DP_IsCodecValidLdac(p_codec_info)) {
-    return NULL;
+    return nullptr;
   }
 
   return &a2dp_encoder_interface_ldac;
-}
-
-bool A2DP_VendorAdjustCodecLdac(uint8_t* p_codec_info) {
-  tA2DP_LDAC_CIE cfg_cie;
-
-  // Nothing to do: just verify the codec info is valid
-  if (A2DP_ParseInfoLdac(&cfg_cie, p_codec_info, true) != A2DP_SUCCESS) {
-    return false;
-  }
-
-  return true;
 }
 
 bool A2DP_VendorInitCodecConfigLdac(AvdtpSepConfig* p_cfg) {
@@ -987,10 +980,8 @@ tA2DP_STATUS A2dpCodecConfigLdacBase::setCodecConfig(const uint8_t* p_peer_codec
     }
   } while (false);
   if (codec_config_.bits_per_sample == BTAV_A2DP_CODEC_BITS_PER_SAMPLE_NONE) {
-    log::error(
-            "cannot match bits per sample: default = 0x{:x} user preference = "
-            "0x{:x}",
-            a2dp_ldac_default_config.bits_per_sample, codec_user_config_.bits_per_sample);
+    log::error("cannot match bits per sample: default = 0x{:x} user preference = 0x{:x}",
+               a2dp_ldac_default_config.bits_per_sample, codec_user_config_.bits_per_sample);
     status = A2DP_NOT_SUPPORTED_BIT_RATE;
     goto fail;
   }

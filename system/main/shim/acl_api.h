@@ -20,6 +20,7 @@
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/bt_octets.h>
 
+#include <cstddef>
 #include <optional>
 
 #include "stack/include/bt_hdr.h"
@@ -32,7 +33,12 @@ void ACL_CreateClassicConnection(const RawAddress& raw_address, uint16_t clock_o
 void ACL_CancelClassicConnection(const RawAddress& raw_address);
 
 void ACL_Disconnect(uint16_t handle, bool is_classic, tHCI_STATUS reason, std::string comment);
-void ACL_WriteData(uint16_t handle, BT_HDR* p_buf);
+/**
+ * Writes the ACL PDU to controller.
+ *
+ * Returns the number of HCI Data fragments used to send the PDU to the controller.
+ */
+size_t ACL_WriteData(uint16_t handle, BT_HDR* p_buf, bool is_le);
 void ACL_Flush(uint16_t handle);
 void ACL_ConfigureLePrivacy(bool is_le_privacy_enabled);
 void ACL_Shutdown();
@@ -44,6 +50,7 @@ void ACL_ReadPeerConnectionAddress(uint16_t handle, RawAddress& conn_addr,
                                    tBLE_ADDR_TYPE* p_addr_type, bool ota_address);
 
 std::optional<uint8_t> ACL_GetAdvertisingSetConnectedTo(const RawAddress& addr);
+bool ACL_IsLeConnectionUp(const RawAddress& address);
 
 void ACL_ClearFilterAcceptList();
 void ACL_SendConnectionParameterUpdateRequest(uint16_t handle, uint16_t conn_int_min,
@@ -52,6 +59,8 @@ void ACL_SendConnectionParameterUpdateRequest(uint16_t handle, uint16_t conn_int
                                               uint16_t max_ce_len);
 void ACL_LeSubrateRequest(uint16_t hci_handle, uint16_t subrate_min, uint16_t subrate_max,
                           uint16_t max_latency, uint16_t cont_num, uint16_t sup_tout);
+void ACL_LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency,
+                             uint16_t cont_num, uint16_t sup_tout);
 
 void ACL_RemoteNameRequest(const RawAddress& bd_addr, uint8_t page_scan_rep_mode,
                            uint8_t page_scan_mode, uint16_t clock_offset);

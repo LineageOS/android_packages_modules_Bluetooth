@@ -136,6 +136,14 @@ prop {
     prop_name: "bluetooth.ble.client.subrate_mode_low_cont_number.config"
 }
 
+prop {
+    api_name: "subrate_mode_low_max_latency"
+    type: Integer
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.ble.client.subrate_mode_low_max_latency.config"
+}
+
 # Bluetooth Subrate Mode - BALANCED configurations
 prop {
     api_name: "subrate_mode_balanced_min_subrate"
@@ -159,6 +167,14 @@ prop {
     scope: Internal
     access: Readonly
     prop_name: "bluetooth.ble.client.subrate_mode_balanced_cont_number.config"
+}
+
+prop {
+    api_name: "subrate_mode_balanced_max_latency"
+    type: Integer
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.ble.client.subrate_mode_balanced_max_latency.config"
 }
 
 
@@ -188,6 +204,14 @@ prop {
 }
 
 prop {
+    api_name: "subrate_mode_high_max_latency"
+    type: Integer
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.ble.client.subrate_mode_high_max_latency.config"
+}
+
+prop {
     api_name: "subrate_le_audio_mode_max_subrate"
     type: Integer
     scope: Internal
@@ -209,6 +233,22 @@ prop {
     scope: Internal
     access: Readonly
     prop_name: "bluetooth.ble.client.subrate_le_audio_mode_cont_number.config"
+}
+
+prop {
+    api_name: "subrate_le_audio_mode_max_latency"
+    type: Integer
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.ble.client.subrate_le_audio_mode_max_latency.config"
+}
+
+prop {
+    api_name: "debug_force_service_discovery"
+    type: Boolean
+    scope: Internal
+    access: ReadWrite
+    prop_name: "bluetooth.ble.debug_force_service_discovery.enabled"
 }
 
 # Bluetooth Subrate Manager Mode Configurations : continuation number ratio
@@ -314,6 +354,7 @@ prop {
 prop {
     api_name: "lecoc_fixed_psm_slots"
     type: Integer
+    default_value: "0"
     scope: Internal
     access: Readonly
     prop_name: "bluetooth.ble.lecoc.fixed_psm_slots.config"
@@ -338,7 +379,8 @@ prop {
 prop {
     api_name: "max_tx_power_dbm"
     type: Integer
-    scope: Internal
+    default_value: "10"
+    scope: Public
     access: Readonly
     prop_name: "bluetooth.ble.max_tx_power_dbm.config"
 }
@@ -351,3 +393,78 @@ prop {
     access: Readonly
     prop_name: "bluetooth.ble.scan.scan_allowance_seconds.config"
 }
+
+# Maximum PDU Payload Size (MPS) for LE CoC and ECOC
+prop {
+    api_name: "max_local_mps"
+    type: UInt
+    scope: Internal
+    access: Readonly
+    prop_name: "persist.bluetooth.core.le.max_local_mps"
+}
+
+# Bluetooth Default Subrate parameters
+prop {
+    api_name: "default_subrate_min"
+    type: Integer
+    default_value: "1"
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.core.le.default_subrate_min"
+}
+
+prop {
+    api_name: "default_subrate_max"
+    type: Integer
+    default_value: "50"
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.core.le.default_subrate_max"
+}
+
+prop {
+    api_name: "default_subrate_max_latency"
+    type: Integer
+    default_value: "9"
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.core.le.default_subrate_max_latency"
+}
+
+prop {
+    api_name: "default_subrate_cont_num"
+    type: Integer
+    default_value: "0"
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.core.le.default_subrate_cont_num"
+}
+
+prop {
+    api_name: "default_subrate_sup_tout"
+    type: Integer
+    default_value: "3200"
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.core.le.default_subrate_sup_tout"
+}
+
+prop {
+    api_name: "gap_appearance"
+    type: UInt
+    default_value: "0"
+    scope: Internal
+    access: ReadWrite
+    prop_name: "bluetooth.ble.gap.appearance"
+}
+
+# Maximum SDU Length (RX MTU) for LE CoC sockets
+prop {
+    api_name: "coc_rx_mtu"
+    type: Integer
+    default_value: "65535"
+    scope: Internal
+    access: Readonly
+    prop_name: "bluetooth.l2cap.le.coc_rx_mtu.value"
+}
+

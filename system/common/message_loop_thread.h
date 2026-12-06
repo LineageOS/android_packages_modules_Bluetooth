@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <ostream>
@@ -34,44 +35,11 @@
 #include "common/postable_context.h"
 #include "os/handler.h"
 #include "os/thread.h"
+#include "os/utils.h"
 
 namespace bluetooth {
 
 namespace common {
-/**
- * A thread-safe container to track blocked threads.
- */
-struct tBlockedThreads {
-public:
-  void unblock(pid_t thread_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    blocked_.erase(thread_id);
-  }
-
-  // Checks if the passed thread id is blocked.
-  bool blocked(pid_t thread_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return blocked_.contains(thread_id);
-  }
-
-  /**
-   * Checks if the passed thread id is blocked and sets it as blocked if not.
-   * @return the blocked_ status it held before.
-   */
-
-  bool testAndBlock(pid_t thread_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (blocked_.contains(thread_id)) {
-      return true;  // thread is already blocked
-    }
-    blocked_.insert(thread_id);  // mark thread as blocked
-    return false;
-  }
-
-private:
-  std::set<pid_t> blocked_;
-  std::mutex mutex_;
-};
 
 /**
  * An interface to various thread related functionality
@@ -145,24 +113,16 @@ public:
   void ShutDown();
 
   /**
-   * Get the current thread ID returned by PlatformThread::CurrentId()
-   *
-   * On Android platform, this value should be the same as the tid logged by
-   * logcat, which is returned by gettid(). On other platform, this thread id
-   * may have different meanings. Therefore, this ID is only good for logging
-   * and thread comparison purpose
-   *
-   * @return this thread's ID
-   */
-  base::PlatformThreadId GetThreadId() const;
-
-  /**
    * Check if the current thread in use is same as this thread.
-   * Note: This is only valid when flag replace_message_loop_thread_with_gd_handler is enabled.
    *
    * @return true if the current thread in use is same as this thread.
    */
   bool IsRunningOnSameThread() const;
+
+  /**
+   * Get the handler associated with this thread.
+   */
+  os::Handler* GetHandler() const;
 
   /**
    * Get this thread's name set in constructor
@@ -191,21 +151,6 @@ public:
    * @return true on success, false otherwise
    */
   bool EnableRealTimeScheduling();
-
-  /**
-   * Return the weak pointer to this object. This can be useful when posting
-   * delayed tasks to this MessageLoopThread using Timer.
-   */
-  base::WeakPtr<MessageLoopThread> GetWeakPtr();
-
-  /**
-   * Return the message loop for this thread. Accessing raw message loop is not
-   * recommended as message loop can be freed internally.
-   *
-   * @return message loop associated with this thread, nullptr if thread is not
-   * running
-   */
-  btbase::AbstractMessageLoop* message_loop() const;
 
   /**
    * Post a task to run on this thread after a specified delay. If the task
@@ -269,61 +214,43 @@ public:
    */
   template <typename Functor, typename... Args>
   auto DoInThreadSynchronously(Functor&& func_ptr, Args&&... args) {
-    using resultType = decltype(std::declval<Functor>()(std::declval<Args>()...));
-    using promiseType = std::promise<resultType>;
+    using resultType = std::invoke_result_t<Functor, Args...>;
 
-    auto promise = std::make_shared<promiseType>();
-    std::future<resultType> future = promise->get_future();
-    auto task = [](Functor&& func, std::shared_ptr<promiseType> p, MessageLoopThread* self,
-                   int task_number, std::decay_t<Args>... a) {
-      if (self) {
-        log::info("Task#: {} started on thread: {}", task_number, self->GetName());
-      }
+    if (handler_ == nullptr) {
+      log::warn("handler_ is null, executing task on current thread");
       if constexpr (std::is_void_v<resultType>) {
-        std::move(func)(std::move(a)...);
-        p->set_value();
+        std::invoke(std::forward<Functor>(func_ptr), std::forward<Args>(args)...);
+        return;
       } else {
-        p->set_value(std::move(func)(std::move(a)...));
+        return std::invoke(std::forward<Functor>(func_ptr), std::forward<Args>(args)...);
       }
-    };
-
-    // If target thread is not same as current thread, and if the target thread is also not blocked.
-    auto target_thread_id = GetLinuxThreadId(this);
-    auto caller_thread_id = GetLinuxThreadId();
-    sync_task_posted_count_++;
-    if (target_thread_id != -1 && !blocked_threads_.blocked(target_thread_id)) {
-      if (!IsRunningOnSameThread()) {
-        // block current thread, currently its unblocked
-        blocked_threads_.testAndBlock(caller_thread_id);
-        log::info("Blocked current_thread id: {}, on the target thread: {}({}), for task#: {}",
-                  caller_thread_id, target_thread_id, thread_name_, sync_task_posted_count_);
-        std::optional<base::OnceClosure> posted_task = DoInThreadElseReturn(
-                base::BindOnce(task, std::forward<Functor>(func_ptr), std::move(promise), this,
-                               sync_task_posted_count_, std::forward<Args>(args)...));
-        if (!posted_task.has_value()) {
-          auto result = future.wait_for(kHandlerStopTimeout);
-          blocked_threads_.unblock(caller_thread_id);  // unblock current thread
-          log::assert_that(result == std::future_status::ready,
-                           "assert failed: Thread: {}, is not idle after waiting for: {} ms",
-                           thread_name_, kHandlerStopTimeout.count());
-        } else {
-          blocked_threads_.unblock(caller_thread_id);  // unblock current thread
-          log::warn(
-                  "Failed to post task#: {} on thread: {}, executing task on current thread "
-                  "instead.",
-                  sync_task_posted_count_, thread_name_);
-          std::move(posted_task.value()).Run();  // execute the task on current thread
-        }
-        return future.get();
-      }
-    } else {
-      log::warn("Target thread: {}(tid: {}) is blocked, executing task on current thread",
-                thread_name_, target_thread_id);
     }
 
-    task(std::forward<Functor>(func_ptr), std::move(promise), nullptr, sync_task_posted_count_,
-         std::forward<Args>(args)...);
-    return future.get();
+    if constexpr (std::is_void_v<resultType>) {
+      auto failed_task = handler_->CallSynchronously(std::forward<Functor>(func_ptr),
+                                                     std::forward<Args>(args)...);
+      if (failed_task.has_value()) {
+        log::warn("Failed to execute synchronously on thread, executing on current thread instead");
+        std::move(failed_task.value()).Run();
+      }
+    } else {
+      // Promise is only used to handle non-default constructible result types, this is completely
+      // non-blocking though.
+      std::promise<resultType> promise;
+      auto future = promise.get_future();
+
+      auto failed_task = handler_->CallSynchronously(base::BindOnce(
+              [](std::promise<resultType> p, Functor func, std::decay_t<Args>... a) {
+                p.set_value(std::invoke(std::move(func), std::move(a)...));
+              },
+              std::move(promise), std::forward<Functor>(func_ptr), std::forward<Args>(args)...));
+
+      if (failed_task.has_value()) {
+        log::warn("Failed to execute synchronously on thread, executing on current thread instead");
+        std::move(failed_task.value()).Run();
+      }
+      return future.get();
+    }
   }
 
   /**
@@ -337,47 +264,13 @@ public:
    */
   static pid_t GetLinuxThreadId(MessageLoopThread* context = nullptr);
 
-  pid_t GetLinuxTid() const { return linux_tid_; }
-
 private:
-  /**
-   * Static method to run the thread
-   *
-   * This is used instead of a C++ lambda because of the use of std::shared_ptr
-   *
-   * @param context needs to be a pointer to an instance of MessageLoopThread
-   * @param start_up_promise a std::promise that is used to notify calling
-   * thread the completion of message loop start-up
-   */
-  static void RunThread(MessageLoopThread* context, std::promise<void> start_up_promise);
-
-  /**
-   * Actual method to run the thread, blocking until ShutDown() is called
-   *
-   * @param start_up_promise a std::promise that is used to notify calling
-   * thread the completion of message loop start-up
-   */
-  void Run(std::promise<void> start_up_promise);
-
   mutable std::recursive_mutex api_mutex_;
   const std::string thread_name_;
-  btbase::AbstractMessageLoop* message_loop_;
-  base::RunLoop* run_loop_;
-  std::thread* thread_;
-  base::PlatformThreadId thread_id_;
-  // Linux specific abstractions
-  pid_t linux_tid_;
-  bool shutting_down_;
 
   os::Thread* handler_thread_;
   os::Handler* handler_;
   os::Thread::Priority handler_thread_priority_;
-  static tBlockedThreads blocked_threads_;
-  // Member variables should appear before the WeakPtrFactory, to ensure
-  // that any WeakPtrs are invalidated before its members
-  // variable's destructors are executed, rendering them invalid.
-  base::WeakPtrFactory<MessageLoopThread> weak_ptr_factory_{this};
-  static int sync_task_posted_count_;
 };
 
 inline std::ostream& operator<<(std::ostream& os, const bluetooth::common::MessageLoopThread& a) {

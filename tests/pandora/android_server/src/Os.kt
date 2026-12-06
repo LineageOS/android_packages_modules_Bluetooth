@@ -19,7 +19,6 @@ package com.android.pandora
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.Context
-import android.provider.Telephony.*
 import android.telephony.TelephonyManager
 import android.util.Log
 import com.google.protobuf.Empty
@@ -27,19 +26,26 @@ import io.grpc.stub.StreamObserver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import pandora.OsGrpc.OsImplBase
-import pandora.OsProto.*
-
-private const val TAG = "PandoraOs"
+import pandora.OsProto.AccessType
+import pandora.OsProto.LogRequest
+import pandora.OsProto.LogResponse
+import pandora.OsProto.SendPingRequest
+import pandora.OsProto.SetAccessPermissionRequest
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class Os(val context: Context) : OsImplBase() {
+class Os(private val context: Context) : OsImplBase() {
 
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
 
-    private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)!!
+    private val bluetoothManager =
+        requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+            "BluetoothManager service not available"
+        }
     private val bluetoothAdapter = bluetoothManager.adapter
-    private var telephonyManager = context.getSystemService(TelephonyManager::class.java)!!
-    private val DEFAULT_MESSAGE_LEN = 130
+    private val telephonyManager =
+        requireNotNull(context.getSystemService(TelephonyManager::class.java)) {
+            "TelephonyManager service not available"
+        }
 
     override fun log(request: LogRequest, responseObserver: StreamObserver<LogResponse>) {
         grpcUnary(scope, responseObserver) {
@@ -52,9 +58,9 @@ class Os(val context: Context) : OsImplBase() {
         request: SetAccessPermissionRequest,
         responseObserver: StreamObserver<Empty>,
     ) {
-        grpcUnary<Empty>(scope, responseObserver) {
+        grpcUnary(scope, responseObserver) {
             val bluetoothDevice = request.address.toBluetoothDevice(bluetoothAdapter)
-            when (request.accessType!!) {
+            when (request.accessType) {
                 AccessType.ACCESS_MESSAGE ->
                     bluetoothDevice.setMessageAccessPermission(BluetoothDevice.ACCESS_ALLOWED)
                 AccessType.ACCESS_PHONEBOOK ->
@@ -68,10 +74,14 @@ class Os(val context: Context) : OsImplBase() {
     }
 
     override fun sendPing(request: SendPingRequest, responseObserver: StreamObserver<Empty>) {
-        grpcUnary<Empty>(scope, responseObserver) {
-            val pingStatus =
-                Runtime.getRuntime().exec("ping -I bt-pan -c 1 ${request.ipAddress}").waitFor()
+        grpcUnary(scope, responseObserver) {
+            Runtime.getRuntime().exec("ping -I bt-pan -c 1 ${request.ipAddress}").waitFor()
             Empty.getDefaultInstance()
         }
+    }
+
+    private companion object {
+        const val TAG = "PandoraOs"
+        const val DEFAULT_MESSAGE_LEN = 130
     }
 }

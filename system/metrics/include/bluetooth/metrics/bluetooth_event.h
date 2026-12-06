@@ -61,6 +61,8 @@ void LogSDPComplete(const RawAddress& raw_address, tBTA_STATUS status);
 
 void LogLePairingFail(const RawAddress& raw_address, uint8_t failure_reason, bool is_outgoing);
 
+void LogPairingType(const RawAddress& raw_address, PairingAlgorithm pairing_type, bool is_le);
+
 /**
  * Logs GATT connect/disconnect status
  * @param address Address of the device
@@ -95,6 +97,13 @@ void LogMetricLeConnectionRejected(hci::Address address);
  * @param version AG HFP version
  */
 void LogMetricHfpAgVersion(hci::Address address, uint16_t version);
+
+/**
+ * Logs TAK session failures using the given BTM status
+ * @param address Address of the device
+ * @param status BTM status code
+ */
+void LogTakSessionFailEvent(hci::Address address, tBTM_STATUS status);
 
 /**
  * Logs the HF version in a HFP session
@@ -145,6 +154,42 @@ void LogMetricScoLinkRemoved(hci::Address address);
  * @param codec
  */
 void LogMetricScoCodec(hci::Address address, uint16_t codec);
+
+/**
+ * Logs when HFP codec negotiation is requested
+ * @param address of a device
+ */
+void LogMetricHfpCodecNegotiationRequest(hci::Address address);
+
+/**
+ * Logs when HFP codec negotiation succeeds
+ * @param address of a device
+ */
+void LogMetricHfpCodecNegotiationSuccess(hci::Address address);
+
+/**
+ * Logs when HFP codec negotiation fails due to timeout
+ * @param address of a device
+ */
+void LogMetricHfpCodecNegotiationTimeout(hci::Address address);
+
+/**
+ * Logs when HFP codec negotiation fails due to codec mismatch
+ * @param address of a device
+ */
+void LogMetricHfpCodecNegotiationMismatch(hci::Address address);
+
+/**
+ * Logs when HFP codec negotiation fails due to remote features read failure
+ * @param address of a device
+ */
+void LogMetricHfpCodecNegotiationFeatureFail(hci::Address address);
+
+/**
+ * Logs when HFP codec negotiation is canceled (e.g. connection closed during negotiation)
+ * @param address of a device
+ */
+void LogMetricHfpCodecNegotiationCancel(hci::Address address);
 
 /**
  * Logs when IBluetoothAudioPort#startStream() is called when opening a SCO
@@ -321,4 +366,22 @@ void LogRfcommMxEvent(hci::Address address, State state);
  */
 void LogBondRepairComplete(hci::Address address, bt_bond_state_t state, uint8_t fail_reason);
 
+/**
+ * Logs the status of a pairing event from BTM.
+ * @param address address of the remote device
+ * @param status the status of the pairing event
+ */
+void LogPairingBtmStatusEvent(hci::Address address, tBTM_STATUS status);
+
+/**
+ * Logs when A2DP role switch is started.
+ * @param address Peer address
+ */
+void LogA2dpRoleSwitchStarted(const RawAddress& address);
+
+/**
+ * Logs when an A2DP role switch fails.
+ * @param address Peer address
+ */
+void LogA2dpRoleSwitchFailed(const RawAddress& address);
 }  // namespace bluetooth::metrics

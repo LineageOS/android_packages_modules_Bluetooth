@@ -17,6 +17,7 @@
 package com.android.bluetooth.le_audio
 
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothLeAudio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
@@ -28,9 +29,14 @@ import android.media.BluetoothProfileConnectionInfo
 import android.media.HwAudioSource
 import android.media.MediaRecorder
 import android.os.Handler
+import android.os.SystemProperties
 import android.util.Log
 import com.android.bluetooth.Util
 import com.android.bluetooth.btservice.AdapterService
+import com.android.bluetooth.flags.Flags
+import com.android.modules.utils.build.SdkLevel
+
+private const val TAG = "AudioProxy"
 
 /**
  * Abstracts away all interactions with the Android Audio framework.
@@ -70,28 +76,26 @@ open class AudioProxy(
     private val audioManagerAudioDeviceCallback = AudioManagerAudioDeviceCallback()
     private val deviceAudioStates: MutableMap<BluetoothDevice, DeviceAudioState> = mutableMapOf()
 
+    private val isExposingPeripheralInfo: Boolean
+        get() = SystemProperties.getBoolean(USE_AUDIO_PERIPHERAL_INFO_PROP, true)
+
     fun init() {
         audioManager.registerAudioDeviceCallback(audioManagerAudioDeviceCallback, handler)
     }
 
     fun cleanup() {
         audioManager.unregisterAudioDeviceCallback(audioManagerAudioDeviceCallback)
-        deviceAudioStates.keys.forEach { handleDeviceDisconnected(it) }
+        deviceAudioStates.values.forEach { stopPlayers(it) }
         deviceAudioStates.clear()
     }
 
     fun handleDeviceDisconnected(device: BluetoothDevice) {
-        val state = deviceAudioStates.remove(device) ?: return
-        state.sinkPlayer?.let {
-            if (it.isPlaying) {
-                it.stop()
-            }
-        }
-        state.sourcePlayer?.let {
-            if (it.isPlaying) {
-                it.stop()
-            }
-        }
+        deviceAudioStates.remove(device)?.let { stopPlayers(it) }
+    }
+
+    private fun stopPlayers(state: DeviceAudioState) {
+        state.sinkPlayer?.takeIf { it.isPlaying }?.stop()
+        state.sourcePlayer?.takeIf { it.isPlaying }?.stop()
     }
 
     /**
@@ -122,9 +126,6 @@ open class AudioProxy(
         previousDevice: BluetoothDevice?,
         direction: StreamDirection,
     ) {
-        Log.d(TAG, "Update active audio device for $direction: $previousDevice -> $newDevice")
-
-        val suppressNoisyIntent = false
         val isLeOutput = (direction == StreamDirection.SOURCE)
 
         Log.i(
@@ -132,11 +133,15 @@ open class AudioProxy(
             "$ACTIVE_AUDIO_DEVICE_DEBUG_TAG Notifying AudioManager of active LE Audio device." +
                 " isLeOutput=$isLeOutput, newDevice=$newDevice, previousDevice=$previousDevice",
         )
-        audioManager.handleBluetoothActiveDeviceChanged(
-            newDevice,
-            previousDevice,
-            BluetoothProfileConnectionInfo.createLeAudioInfo(suppressNoisyIntent, isLeOutput),
-        )
+
+        val deviceInfo =
+            if (isExposingPeripheralInfo && SdkLevel.isAtLeastC()) {
+                BluetoothProfileConnectionInfo.createLeAudioPeripheralInfo(isLeOutput)
+            } else {
+                val suppressNoisyIntent = false
+                BluetoothProfileConnectionInfo.createLeAudioInfo(suppressNoisyIntent, isLeOutput)
+            }
+        audioManager.handleBluetoothActiveDeviceChanged(newDevice, previousDevice, deviceInfo)
     }
 
     fun onSinkStreamReady(device: BluetoothDevice) {
@@ -186,7 +191,7 @@ open class AudioProxy(
     }
 
     fun onStreamStopped(device: BluetoothDevice, streamId: Int) {
-        Log.d(TAG, "onStreamStopped for device $device, streamId $streamId")
+        Log.i(TAG, "onStreamStopped for device $device, streamId $streamId")
         val state = deviceAudioStates[device] ?: return
         val stream = policyManager.peerStreams[device]?.get(streamId) ?: return
 
@@ -225,10 +230,15 @@ open class AudioProxy(
     }
 
     private fun onAudioDeviceAdded(deviceInfo: AudioDeviceInfo) {
-        if (
-            deviceInfo.type != AudioDeviceInfo.TYPE_BLE_HEADSET &&
-                deviceInfo.type != AudioDeviceInfo.TYPE_BLE_HEARING_AID
-        ) {
+        val isExpectedType =
+            if (isExposingPeripheralInfo && SdkLevel.isAtLeastC()) {
+                deviceInfo.type == AudioDeviceInfo.TYPE_BLE_CENTRAL
+            } else {
+                deviceInfo.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    (SdkLevel.isAtLeastC() &&
+                        deviceInfo.type == AudioDeviceInfo.TYPE_BLE_HEARING_AID)
+            }
+        if (!isExpectedType) {
             return
         }
 
@@ -246,12 +256,37 @@ open class AudioProxy(
 
         val state = deviceAudioStates.getOrPut(device) { DeviceAudioState() }
 
+        // We ensure we don't deactivate regular LE Audio peripherals (like earbuds) by checking
+        // if our local LeAudioService actively recognizes and manages the device in a valid group.
+        // Note: This is a temporary fix until the proper Peripheral audio device type is used
+        //       instead of currently used TYPE_BLE_HEADSET (b/480075117).
+        val isManagedLeAudioDevice =
+            adapterService.profileManager.leAudio?.let {
+                it.getGroupId(device) != BluetoothLeAudio.GROUP_ID_INVALID
+            } ?: false
+
         // Note: deviceInfo describes the remote device's role.
         if (deviceInfo.isSource) {
             // Remote is a source, so this is our local SINK (playback) path.
             if (state.sinkPlayer != null) {
                 Log.w(TAG, "Sink player already exists for device $device")
                 return
+            }
+
+            // If the audio framework reports a device is added, but it is not currently active in
+            // our policy, it could be a stale connection from before a Bluetooth stack crash.
+            // We must explicitly tell the audio framework to deactivate it, otherwise subsequent
+            // attempts to activate a *new* device will be rejected with "port is connected".
+            if (
+                !isManagedLeAudioDevice &&
+                    policyManager.activeSinkDevice != device &&
+                    Flags.leaudioPeripheralApiImplImprovement()
+            ) {
+                Log.i(
+                    TAG,
+                    "Device $device added but is not active SINK. Ensuring it is deactivated in AudioManager.",
+                )
+                updateActiveAudioDevice(null, device, StreamDirection.SINK)
             }
 
             val player = createHwAudioSource(deviceInfo, true)
@@ -271,6 +306,18 @@ open class AudioProxy(
             if (state.sourcePlayer != null) {
                 Log.w(TAG, "Source player already exists for device $device")
                 return
+            }
+
+            if (
+                !isManagedLeAudioDevice &&
+                    policyManager.activeSourceDevice != device &&
+                    Flags.leaudioPeripheralApiImplImprovement()
+            ) {
+                Log.i(
+                    TAG,
+                    "Device $device added but is not active SOURCE. Ensuring it is deactivated in AudioManager.",
+                )
+                updateActiveAudioDevice(null, device, StreamDirection.SOURCE)
             }
 
             // For the recording path, we ask the audio framework which input device it would
@@ -346,8 +393,13 @@ open class AudioProxy(
         isPlayback: Boolean,
     ): HwAudioSource {
         val usage =
-            if (isPlayback) AudioAttributes.USAGE_MEDIA
-            else AudioAttributes.USAGE_VOICE_COMMUNICATION
+            if (Flags.leaudioAudioContextArbiter()) {
+                if (isPlayback) policyManager.getUsageForPendingActivationSinkStreamContext()
+                else policyManager.getUsageForPendingActivationSourceStreamContext()
+            } else {
+                if (isPlayback) AudioAttributes.USAGE_MEDIA
+                else AudioAttributes.USAGE_VOICE_COMMUNICATION
+            }
         return HwAudioSource.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(usage).build())
             .setAudioDeviceInfo(deviceInfo)
@@ -371,10 +423,15 @@ open class AudioProxy(
     }
 
     private fun onAudioDeviceRemoved(deviceInfo: AudioDeviceInfo) {
-        if (
-            deviceInfo.type != AudioDeviceInfo.TYPE_BLE_HEADSET &&
-                deviceInfo.type != AudioDeviceInfo.TYPE_BLE_HEARING_AID
-        ) {
+        val isExpectedType =
+            if (isExposingPeripheralInfo && SdkLevel.isAtLeastC()) {
+                deviceInfo.type == AudioDeviceInfo.TYPE_BLE_CENTRAL
+            } else {
+                deviceInfo.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    (SdkLevel.isAtLeastC() &&
+                        deviceInfo.type == AudioDeviceInfo.TYPE_BLE_HEARING_AID)
+            }
+        if (!isExpectedType) {
             return
         }
 
@@ -409,7 +466,8 @@ open class AudioProxy(
     }
 
     companion object {
-        private val TAG = AudioProxy::class.java.simpleName
         private const val ACTIVE_AUDIO_DEVICE_DEBUG_TAG = "[DEVICE_INFO_DEBUG]"
+        private const val USE_AUDIO_PERIPHERAL_INFO_PROP =
+            "bluetooth.profile.leaudio_peripheral.dedicated_audio_device.enabled"
     }
 }

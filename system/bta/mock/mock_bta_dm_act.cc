@@ -67,13 +67,12 @@ struct bta_dm_confirm bta_dm_confirm;
 struct bta_dm_disable bta_dm_disable;
 struct bta_dm_eir_update_cust_uuid bta_dm_eir_update_cust_uuid;
 struct bta_dm_eir_update_uuid bta_dm_eir_update_uuid;
-struct bta_dm_enable bta_dm_enable;
 struct bta_dm_encrypt_cback bta_dm_encrypt_cback;
 struct bta_dm_is_search_request_queued bta_dm_is_search_request_queued;
 struct bta_dm_pin_reply bta_dm_pin_reply;
 struct bta_dm_process_remove_device bta_dm_process_remove_device;
 struct bta_dm_remove_device bta_dm_remove_device;
-struct bta_dm_remote_key_missing bta_dm_remote_key_missing;
+struct bta_dm_remote_bond_loss bta_dm_remote_bond_loss;
 struct bta_dm_on_encryption_change bta_dm_on_encryption_change;
 struct bta_dm_set_dev_name bta_dm_set_dev_name;
 struct bta_dm_set_encryption bta_dm_set_encryption;
@@ -108,9 +107,9 @@ void BTA_dm_on_hw_off() {
   inc_func_call_count(__func__);
   test::mock::bta_dm_act::BTA_dm_on_hw_off();
 }
-void BTA_dm_on_hw_on(const std::string local_name) {
+void BTA_dm_on_hw_on(std::string local_name, std::promise<void> enable_promise) {
   inc_func_call_count(__func__);
-  test::mock::bta_dm_act::BTA_dm_on_hw_on(local_name);
+  test::mock::bta_dm_act::BTA_dm_on_hw_on(std::move(local_name), std::move(enable_promise));
 }
 void BTA_dm_report_role_change(const RawAddress bd_addr, tHCI_ROLE new_role,
                                tHCI_STATUS hci_status) {
@@ -175,9 +174,9 @@ void bta_dm_confirm(const RawAddress& bd_addr, bool accept) {
   inc_func_call_count(__func__);
   test::mock::bta_dm_act::bta_dm_confirm(bd_addr, accept);
 }
-void bta_dm_disable() {
+void bta_dm_disable(std::promise<void> disable_promise) {
   inc_func_call_count(__func__);
-  test::mock::bta_dm_act::bta_dm_disable();
+  test::mock::bta_dm_act::bta_dm_disable(std::move(disable_promise));
 }
 void bta_dm_eir_update_cust_uuid(const tBTA_CUSTOM_UUID& curr, bool adding) {
   inc_func_call_count(__func__);
@@ -186,10 +185,6 @@ void bta_dm_eir_update_cust_uuid(const tBTA_CUSTOM_UUID& curr, bool adding) {
 void bta_dm_eir_update_uuid(uint16_t uuid16, bool adding) {
   inc_func_call_count(__func__);
   test::mock::bta_dm_act::bta_dm_eir_update_uuid(uuid16, adding);
-}
-void bta_dm_enable(tBTA_DM_SEC_CBACK* p_sec_cback) {
-  inc_func_call_count(__func__);
-  test::mock::bta_dm_act::bta_dm_enable(p_sec_cback);
 }
 void bta_dm_encrypt_cback(RawAddress bd_addr, tBT_TRANSPORT transport, void* p_ref_data,
                           tBTM_STATUS result) {
@@ -212,9 +207,9 @@ void bta_dm_remove_device(const RawAddress& bd_addr) {
   inc_func_call_count(__func__);
   test::mock::bta_dm_act::bta_dm_remove_device(bd_addr);
 }
-void bta_dm_remote_key_missing(const RawAddress bd_addr, tBTM_KEY_MISSING_REASON reason) {
+void bta_dm_remote_bond_loss(const RawAddress& bd_addr, BondLossReason reason) {
   inc_func_call_count(__func__);
-  test::mock::bta_dm_act::bta_dm_remote_key_missing(bd_addr, reason);
+  test::mock::bta_dm_act::bta_dm_remote_bond_loss(bd_addr, reason);
 }
 void bta_dm_on_encryption_change(bt_encryption_change_evt encryption_change) {
   inc_func_call_count(__func__);

@@ -28,7 +28,7 @@
 #include <vector>
 
 #include "bta/gatt/bta_gattc_int.h"
-#include "gatt/database.h"
+#include "stack/include/gatt_database.h"
 #include "stack/include/gattdefs.h"
 
 using namespace bluetooth;
@@ -87,7 +87,7 @@ static gatt::Database EMPTY_DB;
  *
  ******************************************************************************/
 static gatt::Database bta_gattc_load_db(const char* fname) {
-  FILE* fd = fopen(fname, "rb");
+  FILE* fd = fopen(fname, "rbe");
   if (!fd) {
     log::error("can't open GATT cache file {} for reading, error: {}", fname, strerror(errno));
     return EMPTY_DB;
@@ -166,60 +166,6 @@ gatt::Database bta_gattc_hash_load(const Octet16& hash) {
   return bta_gattc_load_db(fname);
 }
 
-void StoredAttribute::SerializeStoredAttribute(const StoredAttribute& attr,
-                                               std::vector<uint8_t>& bytes) {
-  size_t original_size = bytes.size();
-  // handle
-  bytes.push_back(attr.handle & 0xff);
-  bytes.push_back(attr.handle >> 8);
-  auto uuid = attr.type.To128BitBE();
-  bytes.insert(bytes.cend(), uuid.cbegin(), uuid.cend());
-
-  if (attr.type.Is16Bit()) {
-    switch (attr.type.As16Bit()) {
-      /* primary or secondary service definition */
-      case GATT_UUID_PRI_SERVICE:
-      case GATT_UUID_SEC_SERVICE:
-        uuid = attr.value.service.uuid.To128BitBE();
-        bytes.insert(bytes.cend(), uuid.cbegin(), uuid.cend());
-        bytes.push_back(attr.value.service.end_handle & 0xff);
-        bytes.push_back(attr.value.service.end_handle >> 8);
-        break;
-      case GATT_UUID_INCLUDE_SERVICE:
-        /* included service definition */
-        bytes.push_back(attr.value.included_service.handle & 0xff);
-        bytes.push_back(attr.value.included_service.handle >> 8);
-        bytes.push_back(attr.value.included_service.end_handle & 0xff);
-        bytes.push_back(attr.value.included_service.end_handle >> 8);
-        uuid = attr.value.included_service.uuid.To128BitBE();
-        bytes.insert(bytes.cend(), uuid.cbegin(), uuid.cend());
-        break;
-      case GATT_UUID_CHAR_DECLARE:
-        /* characteristic definition */
-        bytes.push_back(attr.value.characteristic.properties);
-        bytes.push_back(0);  // Padding byte
-        bytes.push_back(attr.value.characteristic.value_handle & 0xff);
-        bytes.push_back(attr.value.characteristic.value_handle >> 8);
-        uuid = attr.value.characteristic.uuid.To128BitBE();
-        bytes.insert(bytes.cend(), uuid.cbegin(), uuid.cend());
-        break;
-      case GATT_UUID_CHAR_EXT_PROP:
-        /* for descriptor we store value only for
-         * «Characteristic Extended Properties» */
-        bytes.push_back(attr.value.characteristic_extended_properties & 0xff);
-        bytes.push_back(attr.value.characteristic_extended_properties >> 8);
-        break;
-      default:
-        // log::verbose("Unhandled type UUID 0x{:04x}", attr.type.As16Bit());
-        break;
-    }
-  }
-  // padding
-  for (size_t i = bytes.size() - original_size; i < StoredAttribute::kSizeOnDisk; i++) {
-    bytes.push_back(0);
-  }
-}
-
 /*******************************************************************************
  *
  * Function         bta_gattc_store_db
@@ -233,7 +179,7 @@ void StoredAttribute::SerializeStoredAttribute(const StoredAttribute& attr,
  *
  ******************************************************************************/
 static bool bta_gattc_store_db(const char* fname, const std::vector<StoredAttribute>& attr) {
-  FILE* fd = fopen(fname, "wb");
+  FILE* fd = fopen(fname, "wbe");
   if (!fd) {
     log::error("can't open GATT cache file for writing: {}", fname);
     return false;
@@ -379,7 +325,7 @@ static void bta_gattc_hash_remove_least_recently_used_if_possible() {
     return;
   }
 
-  time_t current_time = time(NULL);
+  time_t current_time = time(nullptr);
   time_t lru_time = current_time;
   size_t count = 0;
   string candidate_item;

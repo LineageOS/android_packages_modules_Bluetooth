@@ -27,8 +27,6 @@ import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
-
 import com.android.bluetooth.TestUtils;
 import com.android.bluetooth.audio_util.Image;
 import com.android.bluetooth.avrcpcontroller.BipEncoding;
@@ -37,6 +35,7 @@ import com.android.bluetooth.tests.R;
 import com.android.obex.HeaderSet;
 import com.android.obex.Operation;
 import com.android.obex.ResponseCodes;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 
 import org.junit.After;
 import org.junit.Before;
@@ -48,16 +47,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /** Test cases for {@link AvrcpBipObexServer}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class AvrcpBipObexServerTest {
     private static final String TYPE_GET_LINKED_THUMBNAIL = "x-bt/img-thm";
     private static final String TYPE_GET_IMAGE_PROPERTIES = "x-bt/img-properties";
     private static final String TYPE_GET_IMAGE = "x-bt/img-img";
     private static final String TYPE_BAD = "x-bt/bad-type";
-
     private static final byte HEADER_ID_IMG_HANDLE = 0x30;
     private static final byte HEADER_ID_IMG_DESCRIPTOR = 0x71;
-
     private static final byte[] BLUETOOTH_UUID_AVRCP_COVER_ART =
             new byte[] {
                 (byte) 0x71,
@@ -77,7 +74,6 @@ public class AvrcpBipObexServerTest {
                 (byte) 0x00,
                 (byte) 0x48
             };
-
     private static final byte[] NOT_BLUETOOTH_UUID_AVRCP_COVER_ART =
             new byte[] {
                 (byte) 0x00,
@@ -97,7 +93,6 @@ public class AvrcpBipObexServerTest {
                 (byte) 0x00,
                 (byte) 0x00
             };
-
     private static final String IMAGE_HANDLE_1 = "0000001";
     private static final String IMAGE_HANDLE_UNSTORED = "0000256";
     private static final String IMAGE_HANDLE_INVALID = "abc1234"; // no non-numeric characters

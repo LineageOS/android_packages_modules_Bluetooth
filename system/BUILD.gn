@@ -74,9 +74,11 @@ config("target_defaults") {
     "//bt/system/types/include",
     "//bt/flags/exported_include",
     "//bt/sysprop/exported_include",
+    "//bt/sysprop/include",
     "//bt/system/include",
     "//bt/system/gd",
     "//bt/system/pdl/hci/include",
+    "//bt/system/storage/include",
 
     # For flatbuffer generated headers
     "${root_gen_dir}/bt/system/gd/",

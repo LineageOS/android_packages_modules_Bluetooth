@@ -30,12 +30,7 @@
  * Local device configuration
  */
 typedef struct {
-  BD_NAME bd_name;      /* local Bluetooth device name */
-
-  // TODO : Remove when the flag local_pin_key_type is shipped
-  bool pin_type;        /* true if PIN type is fixed */
-  uint8_t pin_code_len; /* Bonding information */
-  PinCode pin_code;     /* PIN CODE if pin type is fixed */
+  BD_NAME bd_name; /* local Bluetooth device name */
 } tBTM_CFG;
 
 /* Pairing State */
@@ -58,34 +53,16 @@ enum tBTM_PAIRING_STATE : uint8_t {
   BTM_PAIR_STATE_WAIT_DISCONNECT       /* Waiting to disconnect the ACL */
 };
 
-enum tBTM_KEY_MISSING_REASON : uint8_t {
-  BTM_KEY_MISSING_UNKNOWN,
-  BTM_KEY_MISSING_BREDR_AUTH_FAILURE,
-  BTM_KEY_MISSING_BREDR_INCOMING_PAIRING,
-  BTM_KEY_MISSING_LE_ENCRYPT_FAILURE,
-  BTM_KEY_MISSING_LE_INCOMING_PAIRING
-};
-
-#define BTM_PAIR_FLAGS_WE_STARTED_DD 0x01    /* We want to do dedicated bonding              */
-#define BTM_PAIR_FLAGS_PEER_STARTED_DD 0x02  /* Peer initiated dedicated bonding             */
-#define BTM_PAIR_FLAGS_DISC_WHEN_DONE 0x04   /* Disconnect when done     */
-#define BTM_PAIR_FLAGS_PIN_REQD 0x08         /* set this bit when pin_callback is called     */
+#define BTM_PAIR_FLAGS_WE_STARTED_DD 0x01   /* We want to do dedicated bonding              */
+#define BTM_PAIR_FLAGS_PEER_STARTED_DD 0x02 /* Peer initiated dedicated bonding             */
+#define BTM_PAIR_FLAGS_DISC_WHEN_DONE 0x04  /* Disconnect when done     */
+#define BTM_PAIR_FLAGS_PIN_REQD 0x08        /* set this bit when pin_callback is called     */
 // TODO(b/460502961): remove when security_mode_3_pairing is shipped
 #define BTM_PAIR_FLAGS_PRE_FETCH_PIN 0x10 /* set this bit when pre-fetch pin */
 
 #define BTM_PAIR_FLAGS_REJECTED_CONNECT 0x20 /* set this bit when rejected incoming connection  */
 #define BTM_PAIR_FLAGS_WE_CANCEL_DD 0x40     /* set this bit when cancelling a bonding procedure */
 #define BTM_PAIR_FLAGS_LE_ACTIVE 0x80        /* use this bit when SMP pairing is active */
-
-// Pending service access request
-typedef struct {
-  RawAddress bd_addr;
-  uint16_t psm;
-  bool is_orig;
-  uint16_t rfcomm_security_requirement;
-  tBTM_SEC_CALLBACK* callback;
-  void* ref;
-} tBTM_SERVICE_ACCESS_REQ;
 
 // Pending security request
 typedef struct {
@@ -101,17 +78,17 @@ typedef struct {
 typedef struct tBTM_SEC_DEVCB {
   tBTM_BLE_LOCAL_ID_KEYS id_keys;   /* local BLE ID keys */
   Octet16 ble_encryption_key_value; /* BLE encryption key */
-  tBTM_AUTH_REQ loc_auth_req; /* the auth_req flag  */
+  tBTM_AUTH_REQ loc_auth_req;       /* the auth_req flag  */
 } tBTM_SEC_DEVCB;
 
 /* security action for L2CAP COC channels */
-#define BTM_SEC_OK 1
-#define BTM_SEC_ENCRYPT 2         /* encrypt the link with current key */
-#define BTM_SEC_ENCRYPT_NO_MITM 3 /* unauthenticated encryption or better */
-#define BTM_SEC_ENCRYPT_MITM 4    /* authenticated encryption */
-#define BTM_SEC_ENC_PENDING 5     /* wait for link encryption pending */
-
-typedef uint8_t tBTM_SEC_ACTION;
+enum class tBTM_SEC_ACTION : uint8_t {
+  OK = 1,
+  ENCRYPT = 2,         /* encrypt the link with current key */
+  ENCRYPT_NO_MITM = 3, /* unauthenticated encryption or better */
+  ENCRYPT_MITM = 4,    /* authenticated encryption */
+  ENC_PENDING = 5,     /* wait for link encryption pending */
+};
 
 namespace std {
 template <>

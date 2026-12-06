@@ -32,46 +32,14 @@ tBTM_STATUS bluetooth::shim::BTM_ClearEventFilter() {
   return tBTM_STATUS::BTM_SUCCESS;
 }
 
-tBTM_STATUS bluetooth::shim::BTM_ClearEventMask() {
-  inc_func_call_count(__func__);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_ClearFilterAcceptList() {
-  inc_func_call_count(__func__);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
 tBTM_STATUS bluetooth::shim::BTM_DisconnectAllAcls() {
   inc_func_call_count(__func__);
   return tBTM_STATUS::BTM_SUCCESS;
 }
 
-tBTM_STATUS bluetooth::shim::BTM_SetEventFilterConnectionSetupAllDevices() {
-  inc_func_call_count(__func__);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
 tBTM_STATUS bluetooth::shim::BTM_AllowWakeByHid(
-        std::vector<RawAddress> /* classic_hid_devices */,
-        std::vector<std::pair<RawAddress, uint8_t>> /* le_hid_devices */) {
-  inc_func_call_count(__func__);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_RestoreFilterAcceptList(
-        std::vector<std::pair<RawAddress, uint8_t>> /* le_devices */) {
-  inc_func_call_count(__func__);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_SetDefaultEventMaskExcept(uint64_t /* mask */,
-                                                           uint64_t /* le_mask */) {
-  inc_func_call_count(__func__);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_SetEventFilterInquiryResultAllDevices() {
+        const std::vector<RawAddress>& /* classic_hid_devices */,
+        const std::vector<std::pair<RawAddress, uint8_t>>& /* le_hid_devices */) {
   inc_func_call_count(__func__);
   return tBTM_STATUS::BTM_SUCCESS;
 }

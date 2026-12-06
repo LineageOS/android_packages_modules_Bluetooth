@@ -97,6 +97,17 @@ struct btm_is_encrypted {
 };
 extern struct btm_is_encrypted btm_is_encrypted;
 
+// Name: btm_is_tak_encrypted
+// Params: const RawAddress& bd_addr
+// Return: bool
+struct btm_is_tak_encrypted {
+  static bool return_value;
+  std::function<bool(const RawAddress& bd_addr)> body{
+          [](const RawAddress& /* bd_addr */) { return return_value; }};
+  bool operator()(const RawAddress& bd_addr) { return body(bd_addr); }
+};
+extern struct btm_is_tak_encrypted btm_is_tak_encrypted;
+
 // Name: btm_is_link_key_authed
 // Params: const RawAddress& bd_addr, tBT_TRANSPORT transport
 // Return: bool
@@ -287,18 +298,6 @@ struct btm_set_encryption {
   }
 };
 extern struct btm_set_encryption btm_set_encryption;
-
-// Name: btm_set_pin_type
-// Params: uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len
-// Return: void
-struct btm_set_pin_type {
-  std::function<void(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len)> body{
-          [](uint8_t /* pin_type */, PinCode /* pin_code */, uint8_t /* pin_code_len */) {}};
-  void operator()(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len) {
-    body(pin_type, pin_code, pin_code_len);
-  }
-};
-extern struct btm_set_pin_type btm_set_pin_type;
 
 // Name: btm_set_security_level
 // Params: bool outgoing, const char* p_name, uint8_t service_id, uint16_t
@@ -537,15 +536,20 @@ extern struct btm_sec_disconnected btm_sec_disconnected;
 
 // Name: btm_sec_encrypt_change
 // Params: uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size, bool
-// from_key_refresh Return: void
+// from_key_refresh, uint8_t mic_length, uint8_t key_sched_enabled, uint8_t key_sched_debug_flag
+// Return: void
 struct btm_sec_encrypt_change {
   std::function<void(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size,
-                     bool from_key_refresh)>
+                     bool from_key_refresh, uint8_t mic_length, uint8_t key_sched_enabled,
+                     uint8_t key_sched_debug_flag)>
           body{[](uint16_t /* handle */, tHCI_STATUS /* status */, uint8_t /* encr_enable */,
-                  uint8_t /* key_size */, bool /* from_key_refresh */) {}};
+                  uint8_t /* key_size */, bool /* from_key_refresh */, uint8_t /* mic_length */,
+                  uint8_t /* key_sched_enabled */, uint8_t /* key_sched_debug_flag */) {}};
   void operator()(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size,
-                  bool from_key_refresh) {
-    body(handle, status, encr_enable, key_size, from_key_refresh);
+                  bool from_key_refresh, uint8_t mic_length, uint8_t key_sched_enabled,
+                  uint8_t key_sched_debug_flag) {
+    body(handle, status, encr_enable, key_size, from_key_refresh, mic_length, key_sched_enabled,
+         key_sched_debug_flag);
   }
 };
 extern struct btm_sec_encrypt_change btm_sec_encrypt_change;
@@ -554,11 +558,15 @@ extern struct btm_sec_encrypt_change btm_sec_encrypt_change;
 // Params: uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size
 // Return: void
 struct btm_sec_encryption_change_evt {
-  std::function<void(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size)>
+  std::function<void(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size,
+                     uint8_t mic_length, uint8_t key_sched_enabled, uint8_t key_sched_debug_flag)>
           body{[](uint16_t /* handle */, tHCI_STATUS /* status */, uint8_t /* encr_enable */,
-                  uint8_t /* key_size */) {}};
-  void operator()(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size) {
-    body(handle, status, encr_enable, key_size);
+                  uint8_t /* key_size */, uint8_t /* mic_length */, uint8_t /* key_sched_enabled */,
+                  uint8_t /* key_sched_debug_flag */) {}};
+  void operator()(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable, uint8_t key_size,
+                  uint8_t mic_length, uint8_t key_sched_enabled, uint8_t key_sched_debug_flag) {
+    body(handle, status, encr_enable, key_size, mic_length, key_sched_enabled,
+         key_sched_debug_flag);
   }
 };
 extern struct btm_sec_encryption_change_evt btm_sec_encryption_change_evt;
@@ -580,33 +588,18 @@ struct btm_sec_l2cap_access_req {
 };
 extern struct btm_sec_l2cap_access_req btm_sec_l2cap_access_req;
 
-// Name: btm_sec_l2cap_access_req_by_requirement
-// Params: const RawAddress& bd_addr, uint16_t security_required, bool
-// outgoing, tBTM_SEC_CALLBACK* p_callback, void* p_ref_data Return:
-// tBTM_STATUS
-struct btm_sec_l2cap_access_req_by_requirement {
-  static tBTM_STATUS return_value;
-  std::function<tBTM_STATUS(const RawAddress& bd_addr, uint16_t security_required, bool outgoing,
-                            tBTM_SEC_CALLBACK* p_callback, void* p_ref_data)>
-          body{[](const RawAddress& /* bd_addr */, uint16_t /* security_required */,
-                  bool /* outgoing */, tBTM_SEC_CALLBACK* /* p_callback */,
-                  void* /* p_ref_data */) { return return_value; }};
-  tBTM_STATUS operator()(const RawAddress& bd_addr, uint16_t security_required, bool outgoing,
-                         tBTM_SEC_CALLBACK* p_callback, void* p_ref_data) {
-    return body(bd_addr, security_required, outgoing, p_callback, p_ref_data);
-  }
-};
-extern struct btm_sec_l2cap_access_req_by_requirement btm_sec_l2cap_access_req_by_requirement;
-
 // Name: btm_sec_link_key_notification
-// Params: const RawAddress& p_bda, const Octet16& link_key, uint8_t key_type
+// Params: const RawAddress& p_bda, const Octet16& link_key, uint8_t key_type,
+// std::optional<PairingVariant> pairing_variant
 // Return: void
 struct btm_sec_link_key_notification {
-  std::function<void(const RawAddress& p_bda, const Octet16& link_key, uint8_t key_type)> body{
-          [](const RawAddress& /* p_bda */, const Octet16& /* link_key */, uint8_t /* key_type */) {
-          }};
-  void operator()(const RawAddress& p_bda, const Octet16& link_key, uint8_t key_type) {
-    body(p_bda, link_key, key_type);
+  std::function<void(const RawAddress& p_bda, const Octet16& link_key, uint8_t key_type,
+                     std::optional<PairingVariant> pairing_variant)>
+          body{[](const RawAddress& /* p_bda */, const Octet16& /* link_key */,
+                  uint8_t /* key_type */, std::optional<PairingVariant> /* pairing_variant */) {}};
+  void operator()(const RawAddress& p_bda, const Octet16& link_key, uint8_t key_type,
+                  std::optional<PairingVariant> pairing_variant) {
+    body(p_bda, link_key, key_type, pairing_variant);
   }
 };
 extern struct btm_sec_link_key_notification btm_sec_link_key_notification;
@@ -615,9 +608,14 @@ extern struct btm_sec_link_key_notification btm_sec_link_key_notification;
 // Params: uint16_t handle, tHCI_STATUS status
 // Return: void
 struct btm_sec_encryption_key_refresh_complete {
-  std::function<void(uint16_t handle, tHCI_STATUS status)> body{
-          [](uint16_t /* handle */, tHCI_STATUS /* status */) -> void {}};
-  void operator()(uint16_t handle, tHCI_STATUS status) { body(handle, status); }
+  std::function<void(uint16_t handle, tHCI_STATUS status, uint8_t mic_length,
+                     uint8_t key_sched_enabled, uint8_t key_sched_debug_flag)>
+          body{[](uint16_t /* handle */, tHCI_STATUS /* status */, uint8_t /* mic_length */,
+                  uint8_t /* key_sched_enabled */, uint8_t /* key_sched_debug_flag */) -> void {}};
+  void operator()(uint16_t handle, tHCI_STATUS status, uint8_t mic_length,
+                  uint8_t key_sched_enabled, uint8_t key_sched_debug_flag) {
+    body(handle, status, mic_length, key_sched_enabled, key_sched_debug_flag);
+  }
 };
 extern struct btm_sec_encryption_key_refresh_complete btm_sec_encryption_key_refresh_complete;
 
@@ -723,15 +721,15 @@ struct btm_sec_update_clock_offset {
 };
 extern struct btm_sec_update_clock_offset btm_sec_update_clock_offset;
 
-// Name: btm_simple_pair_complete
+// Name: btm_simple_pairing_complete
 // Params: RawAddress bd_addr, uint8_t status
 // Return: void
-struct btm_simple_pair_complete {
+struct btm_simple_pairing_complete {
   std::function<void(const RawAddress& bd_addr, uint8_t status)> body{
           [](const RawAddress& /* bd_addr */, uint8_t /* status */) {}};
   void operator()(const RawAddress& bd_addr, uint8_t status) { body(bd_addr, status); }
 };
-extern struct btm_simple_pair_complete btm_simple_pair_complete;
+extern struct btm_simple_pairing_complete btm_simple_pairing_complete;
 
 // Name: btm_is_bond_lost
 // Params: RawAddress bd_addr
@@ -744,15 +742,14 @@ struct btm_is_bond_lost {
 };
 extern struct btm_is_bond_lost btm_is_bond_lost;
 
-// Name: btm_update_bond_lost
-// Params: RawAddress bd_addr, bool bond_lost
+// Name: btm_reset_bond_loss_state
+// Params: RawAddress bd_addr
 // Return: void
-struct btm_update_bond_lost {
-  std::function<void(const RawAddress& bd_addr, bool bond_lost)> body{
-          [](const RawAddress& /* bd_addr */, bool /* bond_lost */) {}};
-  void operator()(const RawAddress& bd_addr, bool bond_lost) { body(bd_addr, bond_lost); }
+struct btm_reset_bond_loss_state {
+  std::function<void(const RawAddress& bd_addr)> body{[](const RawAddress& /* bd_addr */) {}};
+  void operator()(const RawAddress& bd_addr) { body(bd_addr); }
 };
-extern struct btm_update_bond_lost btm_update_bond_lost;
+extern struct btm_reset_bond_loss_state btm_reset_bond_loss_state;
 
 // Name: BTM_IsRemoteNameKnown
 // Params: const RawAddress& bd_addr, tBT_TRANSPORT transport
@@ -768,16 +765,6 @@ struct BTM_IsRemoteNameKnown {
   }
 };
 extern struct BTM_IsRemoteNameKnown BTM_IsRemoteNameKnown;
-
-// Name: is_autonomous_repairing_supported
-// Params: void
-// Return: bool
-struct is_autonomous_repairing_supported {
-  static bool return_value;
-  std::function<bool(void)> body{[](void) { return return_value; }};
-  bool operator()(void) { return body(); }
-};
-extern struct is_autonomous_repairing_supported is_autonomous_repairing_supported;
 
 // Name: btm_get_security_mode
 // Params: void
@@ -822,6 +809,16 @@ struct btm_sec_get_min_enc_key_size {
   uint8_t operator()(void) { return body(); }
 };
 extern struct btm_sec_get_min_enc_key_size btm_sec_get_min_enc_key_size;
+
+// Name: btm_sec_process_pending_enc_reqs
+// Params: const RawAddress& bd_addr, tBT_TRANSPORT transport
+// Return: void
+struct btm_sec_process_pending_enc_reqs {
+  std::function<void(const RawAddress& bd_addr, tBT_TRANSPORT transport)> body{
+          [](const RawAddress& /* bd_addr */, tBT_TRANSPORT /* transport */) {}};
+  void operator()(const RawAddress& bd_addr, tBT_TRANSPORT transport) { body(bd_addr, transport); }
+};
+extern struct btm_sec_process_pending_enc_reqs btm_sec_process_pending_enc_reqs;
 
 }  // namespace stack_btm_sec
 }  // namespace mock

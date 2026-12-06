@@ -12,19 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import time
 from threading import Thread
-from time import sleep
+from typing import Any
+
+import grpc
+from pandora.hid_grpc import HID
+from pandora.hid_pb2 import HID_REPORT_TYPE_OUTPUT
+from pandora.host_grpc import Host
+from pandora.host_pb2 import Connection
 
 from mmi2grpc._helpers import assert_description, match_description
 from mmi2grpc._proxy import ProfileProxy
-from pandora.host_grpc import Host
-from pandora.hid_grpc import HID
-from pandora.hid_pb2 import HID_REPORT_TYPE_OUTPUT
+from mmi2grpc._rootcanal import RootCanal
 
 
 class HIDProxy(ProfileProxy):
+    hid: HID
+    host: Host
+    rootcanal: RootCanal
+    connection: Connection | None
 
-    def __init__(self, channel, rootcanal):
+    def __init__(self, channel: grpc.Channel, rootcanal: RootCanal) -> None:
         super().__init__(channel)
         self.hid = HID(channel)
         self.host = Host(channel)
@@ -32,19 +41,19 @@ class HIDProxy(ProfileProxy):
         self.connection = None
 
     @assert_description
-    def TSC_MMI_iut_enable_connection(self, pts_addr: bytes, **kwargs):
+    def TSC_MMI_iut_enable_connection(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Click Ok, then using the Implementation Under Test (IUT) connect to the
         PTS.
         """
-
         self.rootcanal.move_in_range()
         self.connection = self.host.Connect(address=pts_addr).connection
+        self.hid.ConnectHost()
 
         return "OK"
 
     @assert_description
-    def TSC_MMI_iut_release_connection(self, pts_addr: bytes, **kwargs):
+    def TSC_MMI_iut_release_connection(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Click Ok, then release the HID connection from the Implementation Under
         Test (IUT) by closing the Interrupt Channel followed by the Control
@@ -57,16 +66,16 @@ class HIDProxy(ProfileProxy):
         """
 
         # Performing out of range action
-        def disconnect():
-            sleep(2)
+        def disconnect() -> None:
+            time.sleep(2)
             self.rootcanal.move_out_of_range()
 
-        Thread(target=disconnect).start()
+        Thread(target=disconnect, daemon=True).start()
 
         return "OK"
 
     @assert_description
-    def TSC_MMI_iut_disable_connection(self, pts_addr: bytes, **kwargs):
+    def TSC_MMI_iut_disable_connection(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Disable the connection using the Implementation UnderTest (IUT).
 
@@ -76,33 +85,34 @@ class HIDProxy(ProfileProxy):
         the channels.
         """
 
+        assert self.connection is not None
+
+        self.hid.DisconnectHost()
         self.host.Disconnect(connection=self.connection)
         self.connection = None
 
         return "OK"
 
     @assert_description
-    def TSC_HID_MMI_iut_accept_connection_ready_confirm(self, **kwargs):
+    def TSC_HID_MMI_iut_accept_connection_ready_confirm(self, **kwargs: Any) -> str:
         """
         Please prepare the IUT to accept connection from PTS and then click OK.
         """
-
         self.rootcanal.move_in_range()
 
         return "OK"
 
     @assert_description
-    def TSC_MMI_iut_connectable_enter_pw_dev(self, **kwargs):
+    def TSC_MMI_iut_connectable_enter_pw_dev(self, **kwargs: Any) -> str:
         """
         Make the Implementation Under Test (IUT) connectable, then click Ok.
         """
-
         self.rootcanal.move_in_range()
 
         return "OK"
 
     @assert_description
-    def TSC_HID_MMI_iut_accept_control_channel(self, pts_addr: bytes, **kwargs):
+    def TSC_HID_MMI_iut_accept_control_channel(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Accept the control channel connection from the Implementation Under Test
         (IUT).
@@ -111,7 +121,7 @@ class HIDProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def TSC_MMI_tester_release_connection(self, **kwargs):
+    def TSC_MMI_tester_release_connection(self, **kwargs: Any) -> str:
         """
         Place the Implementation Under Test (IUT) in a state which will allow
         the PTS to perform an HID connection release, then click Ok.
@@ -124,7 +134,7 @@ class HIDProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def TSC_MMI_host_iut_prepare_to_receive_pointing_data(self, **kwargs):
+    def TSC_MMI_host_iut_prepare_to_receive_pointing_data(self, **kwargs: Any) -> str:
         """
         Place the Implementation Under Test (IUT) in a state to receive and
         verify HID pointing data, then click Ok.
@@ -133,7 +143,7 @@ class HIDProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def TSC_MMI_host_iut_verify_pointing_data(self, **kwargs):
+    def TSC_MMI_host_iut_verify_pointing_data(self, **kwargs: Any) -> str:
         """
         Verify that the pointer on the Implementation Under Test (IUT) moved to
         the left (X< 0), then click Ok.
@@ -144,11 +154,10 @@ class HIDProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def TSC_MMI_host_send_output_report(self, pts_addr: bytes, **kwargs):
+    def TSC_MMI_host_send_output_report(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Send an output report from the HOST.
         """
-
         self.hid.SendHostReport(
             address=pts_addr,
             report_type=HID_REPORT_TYPE_OUTPUT,
@@ -158,7 +167,7 @@ class HIDProxy(ProfileProxy):
         return "OK"
 
     @match_description
-    def TSC_MMI_verify_output_report(self, **kwargs):
+    def TSC_MMI_verify_output_report(self, **kwargs: Any) -> str:
         """
         Verify that the output report is correct.  nnOutput Report =0(?:0|1)'
         """
@@ -168,7 +177,7 @@ class HIDProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def TSC_MMI_rf_shield_iut_or_tester(self, pts_addr: bytes, **kwargs):
+    def TSC_MMI_rf_shield_iut_or_tester(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Click Ok, then perform one of the following actions:
 
@@ -178,26 +187,27 @@ class HIDProxy(ProfileProxy):
         either the PTS or IUT in an RF sheild box.
         """
 
-        def disconnect():
-            sleep(2)
+        def disconnect() -> None:
+            time.sleep(2)
             self.rootcanal.move_out_of_range()
 
-        Thread(target=disconnect).start()
+        Thread(target=disconnect, daemon=True).start()
 
         return "OK"
 
     @assert_description
-    def TSC_MMI_iut_auto_connection(self, pts_addr: bytes, **kwargs):
+    def TSC_MMI_iut_auto_connection(self, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Click OK, then initiate a HID connection automatically from the IUT to
         the PTS
         """
 
-        def connect():
-            sleep(1)
+        def connect() -> None:
+            time.sleep(1)
             self.rootcanal.move_in_range()
             self.connection = self.host.Connect(address=pts_addr).connection
+            self.hid.ConnectHost()
 
-        Thread(target=connect).start()
+        Thread(target=connect, daemon=True).start()
 
         return "OK"

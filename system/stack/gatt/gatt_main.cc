@@ -23,14 +23,17 @@
  ******************************************************************************/
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
+
+#include <utility>
 
 #include "btif/include/btif_debug_conn.h"
 #include "btif/include/btif_storage.h"
 #include "device/include/interop.h"
 #include "internal_include/bt_target.h"
-#include "osi/include/properties.h"
+#include "osi/include/allocator.h"
 #include "stack/btm/btm_dev.h"
 #include "stack/connection_manager/connection_manager.h"
 #include "stack/eatt/eatt.h"
@@ -71,15 +74,16 @@ void gatt_init(void) {
   gatt_cb = tGATT_CB();
   connection_manager::reset(true);
 
-  // To catch a potential OOB, 40>31 is used, any valid value (1 to GATT_IF_MAX) is okay.
-  gatt_cb.last_gatt_if = static_cast<tGATT_IF>(40);
+  // To catch a potential OOB, 40>31 is used, any valid value (1 to APP_ID_MAX) is okay.
+  gatt_cb.last_app_id = static_cast<AppId>(40);
 
   gatt_cb.sign_op_queue = fixed_queue_new(SIZE_MAX);
   gatt_cb.srv_chg_clt_q = fixed_queue_new(SIZE_MAX);
 
   gatt_init_le();
 
-  gatt_cb.over_br_enabled = osi_property_get_bool("bluetooth.gatt.over_bredr.enabled", true);
+  gatt_cb.over_br_enabled =
+          bluetooth::os::GetSystemPropertyBool("bluetooth.gatt.over_bredr.enabled", true);
   if (gatt_cb.over_br_enabled) {
     gatt_init_br();
   }
@@ -96,13 +100,11 @@ void gatt_init(void) {
   gatt_cb.srv_list_info = std::make_shared<std::list<tGATT_SRV_LIST_ELEM>>();
   gatt_profile_db_init();
 
-  if (com_android_bluetooth_flags_le_subrate_manager()) {
-    gatt_init_subrate_mode_config();
-  }
+  gatt_init_subrate_mode_config();
 
   EattExtension::GetInstance()->Start();
 
-  if (com_android_bluetooth_flags_gatt_offload_api() && !gatt_offload_init()) {
+  if (!gatt_offload_init()) {
     log::warn("error initializing gatt offload");
   }
 }
@@ -120,24 +122,29 @@ void gatt_free(void) {
   int i;
   log::verbose("");
 
-  fixed_queue_free(gatt_cb.sign_op_queue, NULL);
-  gatt_cb.sign_op_queue = NULL;
-  fixed_queue_free(gatt_cb.srv_chg_clt_q, NULL);
-  gatt_cb.srv_chg_clt_q = NULL;
+  fixed_queue_free(gatt_cb.sign_op_queue, nullptr);
+  gatt_cb.sign_op_queue = nullptr;
+  fixed_queue_free(gatt_cb.srv_chg_clt_q, nullptr);
+  gatt_cb.srv_chg_clt_q = nullptr;
   for (i = 0; i < GATT_MAX_PHY_CHANNEL; i++) {
     gatt_cb.tcb[i].pending_enc_clcb = std::deque<tGATT_CLCB*>();
 
     gatt_cb.tcb[i].pending_ind_q.clear();
     gatt_cb.tcb[i].pending_notif_q.clear();
 
+    for (auto& cmd : gatt_cb.tcb[i].cl_cmd_q) {
+      osi_free(cmd.p_cmd);
+    }
+    gatt_cb.tcb[i].cl_cmd_q.clear();
+
     alarm_free(gatt_cb.tcb[i].conf_timer);
-    gatt_cb.tcb[i].conf_timer = NULL;
+    gatt_cb.tcb[i].conf_timer = nullptr;
 
     alarm_free(gatt_cb.tcb[i].ind_ack_timer);
-    gatt_cb.tcb[i].ind_ack_timer = NULL;
+    gatt_cb.tcb[i].ind_ack_timer = nullptr;
 
-    fixed_queue_free(gatt_cb.tcb[i].sr_cmd.multi_rsp_q, NULL);
-    gatt_cb.tcb[i].sr_cmd.multi_rsp_q = NULL;
+    fixed_queue_free(gatt_cb.tcb[i].sr_cmd.multi_rsp_q, nullptr);
+    gatt_cb.tcb[i].sr_cmd.multi_rsp_q = nullptr;
 
     if (gatt_cb.tcb[i].eatt) {
       EattExtension::GetInstance()->FreeGattResources(gatt_cb.tcb[i].peer_bda);
@@ -179,7 +186,7 @@ void gatt_force_disconnect(tGATT_TCB* p_tcb, std::string comment) {
   if (hci_handle == HCI_INVALID_HANDLE) {
     log::warn("Unable to disconnect - no handle");
   } else {
-    acl_disconnect_from_handle(hci_handle, HCI_ERR_PEER_USER, comment);
+    acl_disconnect_from_handle(hci_handle, HCI_ERR_PEER_USER, std::move(comment));
   }
 }
 
@@ -246,16 +253,16 @@ bool gatt_disconnect(tGATT_TCB* p_tcb) {
  *                  when it already exists, false otherwise.
  *
  ******************************************************************************/
-static bool gatt_update_app_hold_link_status(tGATT_IF gatt_if, tGATT_TCB* p_tcb, bool is_add) {
-  log::debug("gatt_if={}, is_add={}, peer_bda={}", gatt_if, is_add, p_tcb->peer_bda);
+static bool gatt_update_app_hold_link_status(AppId app_id, tGATT_TCB* p_tcb, bool is_add) {
+  log::debug("app_id={}, is_add={}, peer_bda={}", app_id, is_add, p_tcb->peer_bda);
   auto& holders = p_tcb->app_hold_link;
 
   if (is_add) {
-    auto ret = holders.insert(gatt_if);
+    auto ret = holders.insert(app_id);
     if (ret.second) {
-      log::info("added gatt_if={}", gatt_if);
+      log::info("added app_id={}", app_id);
     } else {
-      log::warn("attempt to add already existing gatt_if={}", gatt_if);
+      log::warn("attempt to add already existing app_id={}", app_id);
     }
 
     auto holders_string = gatt_tcb_get_holders_info_string(p_tcb);
@@ -267,12 +274,12 @@ static bool gatt_update_app_hold_link_status(tGATT_IF gatt_if, tGATT_TCB* p_tcb,
   }
 
   //! is_add
-  if (!holders.erase(gatt_if)) {
-    log::warn("attempt to remove non-existing gatt_if={}", gatt_if);
+  if (!holders.erase(app_id)) {
+    log::warn("attempt to remove non-existing app_id={}", app_id);
     return false;
   }
 
-  log::info("removed gatt_if={}", gatt_if);
+  log::info("removed app_id={}", app_id);
 
   auto holders_string = gatt_tcb_get_holders_info_string(p_tcb);
   tcb_state_history_.Push({.address = p_tcb->peer_bda,
@@ -310,9 +317,9 @@ static void gatt_set_idle_timeout(const RawAddress& bd_addr, bool is_active) {
  * Returns          void.
  *
  ******************************************************************************/
-void gatt_update_app_use_link_flag(tGATT_IF gatt_if, tGATT_TCB* p_tcb, bool is_add,
+void gatt_update_app_use_link_flag(AppId app_id, tGATT_TCB* p_tcb, bool is_add,
                                    bool check_acl_link) {
-  log::debug("gatt_if={}, is_add={} chk_link={}", gatt_if, is_add, check_acl_link);
+  log::debug("app_id={}, is_add={} chk_link={}", app_id, is_add, check_acl_link);
 
   if (!p_tcb) {
     log::warn("p_tcb is null");
@@ -321,8 +328,8 @@ void gatt_update_app_use_link_flag(tGATT_IF gatt_if, tGATT_TCB* p_tcb, bool is_a
 
   // If we make no modification, i.e. kill app that was never connected to a
   // device, skip updating the device state.
-  if (!gatt_update_app_hold_link_status(gatt_if, p_tcb, is_add)) {
-    log::info("App status is not updated for gatt_if={}", gatt_if);
+  if (!gatt_update_app_hold_link_status(app_id, p_tcb, is_add)) {
+    log::info("App status is not updated for app_id={}", app_id);
     return;
   }
 
@@ -344,9 +351,7 @@ void gatt_update_app_use_link_flag(tGATT_IF gatt_if, tGATT_TCB* p_tcb, bool is_a
     }
   } else {
     if (p_tcb->app_hold_link.empty()) {
-      if (com_android_bluetooth_flags_gatt_offload_api()) {
-        gatt_offload_clear_sessions_by_conn_id(gatt_create_conn_id(p_tcb->tcb_idx, gatt_if));
-      }
+      gatt_offload_clear_sessions_by_conn_id(gatt_create_conn_id(p_tcb->tcb_idx, app_id));
       // acl link is connected but no application needs to use the link
       if (p_tcb->att_lcid == L2CAP_ATT_CID && is_valid_handle) {
         /* Drop EATT before closing ATT */
@@ -354,10 +359,8 @@ void gatt_update_app_use_link_flag(tGATT_IF gatt_if, tGATT_TCB* p_tcb, bool is_a
 
         /* for fixed channel, set the timeout value to
            GATT_LINK_IDLE_TIMEOUT_WHEN_NO_APP seconds */
-        log::info(
-                "GATT fixed channel is no longer useful, start link idle timer for "
-                "{} seconds",
-                GATT_LINK_IDLE_TIMEOUT_WHEN_NO_APP);
+        log::info("GATT fixed channel is no longer useful, start link idle timer for {} seconds",
+                  GATT_LINK_IDLE_TIMEOUT_WHEN_NO_APP);
         gatt_set_idle_timeout(p_tcb->peer_bda, false /* is_active */);
       } else {
         // disconnect the dynamic channel
@@ -378,16 +381,16 @@ void gatt_update_app_use_link_flag(tGATT_IF gatt_if, tGATT_TCB* p_tcb, bool is_a
 
 /** This function is called to process the congestion callback from lcb */
 void gatt_channel_congestion(tGATT_TCB* p_tcb, bool congested) {
-  tCONN_ID conn_id;
+  log::assert_that(p_tcb != nullptr, "assert failed: p_tcb != nullptr");
 
   /* if uncongested, check to see if there is any more pending data */
-  if (p_tcb != NULL && !congested) {
+  if (!congested) {
     gatt_cl_send_next_cmd_inq(*p_tcb);
   }
   /* notifying all applications for the connection up event */
   for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
     if (p_reg->in_use && p_reg->app_cb.p_congestion_cb) {
-      conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
+      tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->app_id);
       (*p_reg->app_cb.p_congestion_cb)(conn_id, congested);
     }
   }
@@ -410,8 +413,8 @@ void gatt_notify_phy_updated(tHCI_STATUS status, uint16_t handle, uint8_t tx_phy
 
   for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
     if (p_reg->in_use && p_reg->app_cb.p_phy_update_cb) {
-      tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
-      (*p_reg->app_cb.p_phy_update_cb)(p_reg->gatt_if, conn_id, tx_phy, rx_phy, gatt_status);
+      tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->app_id);
+      (*p_reg->app_cb.p_phy_update_cb)(p_reg->app_id, conn_id, tx_phy, rx_phy, gatt_status);
     }
   }
 }
@@ -424,17 +427,15 @@ void gatt_notify_conn_update(const RawAddress& remote, uint16_t interval, uint16
     return;
   }
 
-  if (com_android_bluetooth_flags_le_subrate_manager()) {
-    if (status == HCI_SUCCESS) {
-      // call subrate function to adjust subrate parameter
-      gatt_handle_conn_parameter_cback_status(remote, interval);
-    }
+  if (status == HCI_SUCCESS) {
+    // call subrate function to adjust subrate parameter
+    gatt_handle_conn_parameter_cback_status(remote, interval);
   }
 
   for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
     if (p_reg->in_use && p_reg->app_cb.p_conn_update_cb) {
-      tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
-      (*p_reg->app_cb.p_conn_update_cb)(p_reg->gatt_if, conn_id, interval, latency, timeout,
+      tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->app_id);
+      (*p_reg->app_cb.p_conn_update_cb)(p_reg->app_id, conn_id, interval, latency, timeout,
                                         static_cast<tGATT_STATUS>(status));
     }
   }
@@ -453,28 +454,15 @@ void gatt_notify_subrate_change(uint16_t handle, uint16_t subrate_factor, uint16
     return;
   }
 
-  if (com_android_bluetooth_flags_le_subrate_manager()) {
-    if (gatt_handle_subrate_cback_status(p_device->ble.pseudo_addr, subrate_factor, latency,
-                                    cont_num, timeout, status)) {
-      tGATT_SUBRATE_MODE mode
-              = gatt_cb.subrate_info[p_device->ble.pseudo_addr].current_config.mode;
-      log::verbose("Subrate event callback mode: {} status: {}", mode, status);
-      for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
-        if (p_reg->in_use && p_reg->app_cb.p_subrate_chg_cb) {
-          tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
-          (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->gatt_if, conn_id, subrate_factor,
-                                            latency, cont_num, timeout,
-                                            mode, static_cast<tGATT_STATUS>(status));
-        }
-      }
-    }
-  } else {
+  if (gatt_handle_subrate_cback_status(p_device->ble.pseudo_addr, subrate_factor, latency, cont_num,
+                                       timeout, status)) {
+    tGATT_SUBRATE_MODE mode = gatt_cb.subrate_info[p_device->ble.pseudo_addr].current_config.mode;
+    log::verbose("Subrate event callback mode: {} status: {}", mode, status);
     for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
       if (p_reg->in_use && p_reg->app_cb.p_subrate_chg_cb) {
-        tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
-        (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->gatt_if, conn_id, subrate_factor,
-                                          latency, cont_num, timeout,
-                                          GATT_SUBRATE_MODE_OFF, static_cast<tGATT_STATUS>(status));
+        tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->app_id);
+        (*p_reg->app_cb.p_subrate_chg_cb)(p_reg->app_id, conn_id, subrate_factor, latency, cont_num,
+                                          timeout, mode, static_cast<tGATT_STATUS>(status));
       }
     }
   }
@@ -483,13 +471,13 @@ void gatt_notify_subrate_change(uint16_t handle, uint16_t subrate_factor, uint16
 /** Callback used to notify layer above about a connection */
 void gatt_send_conn_cback(tGATT_TCB* p_tcb) {
   if (p_tcb->att_lcid == L2CAP_ATT_CID) {
-    std::set<tGATT_IF> apps = connection_manager::get_apps_connecting_to(p_tcb->peer_bda);
+    std::set<AppId> apps = connection_manager::get_apps_connecting_to(p_tcb->peer_bda);
     for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
-      if (!p_reg->in_use || !apps.contains(p_reg->gatt_if)) {
+      if (!p_reg->in_use || !apps.contains(p_reg->app_id)) {
         continue;
       }
 
-      gatt_update_app_use_link_flag(p_reg->gatt_if, p_tcb, true, true);
+      gatt_update_app_use_link_flag(p_reg->app_id, p_tcb, true, true);
     }
 
     if (!com_android_bluetooth_flags_move_conn_mgr_callbacks()) {
@@ -511,15 +499,15 @@ void gatt_send_conn_cback(tGATT_TCB* p_tcb) {
       continue;
     }
 
-    tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->gatt_if);
-    (*p_reg->app_cb.p_conn_cb)(p_reg->gatt_if, p_tcb->peer_bda, conn_id, kGattConnected,
+    tCONN_ID conn_id = gatt_create_conn_id(p_tcb->tcb_idx, p_reg->app_id);
+    (*p_reg->app_cb.p_conn_cb)(p_reg->app_id, p_tcb->peer_bda, conn_id, kGattConnected,
                                GATT_CONN_OK, p_tcb->transport);
   }
 }
 
 void gatt_consolidate(const RawAddress& identity_addr, const RawAddress& rpa) {
   tGATT_TCB* p_tcb = gatt_find_tcb_by_addr(rpa, BT_TRANSPORT_LE);
-  if (p_tcb == NULL) {
+  if (p_tcb == nullptr) {
     return;
   }
 
@@ -589,6 +577,9 @@ void gatt_add_a_bonded_dev_for_srv_chg(const RawAddress& bda) {
   srv_chg_clt.bda = bda;
   srv_chg_clt.srv_changed = false;
   srv_chg_clt.start_handle = 0xFFFF;
+  if (com_android_bluetooth_flags_gatt_service_changed_cccd_persistence()) {
+    srv_chg_clt.cccd_value = 0;
+  }
   if (!gatt_add_srv_chg_clt(&srv_chg_clt)) {
     return;
   }
@@ -596,17 +587,18 @@ void gatt_add_a_bonded_dev_for_srv_chg(const RawAddress& bda) {
   req.srv_chg.bda = bda;
   req.srv_chg.srv_changed = false;
   req.srv_chg.start_handle = 0xFFFF;
+  if (com_android_bluetooth_flags_gatt_service_changed_cccd_persistence()) {
+    req.srv_chg.cccd_value = 0;
+  }
   if (gatt_cb.cb_info.p_srv_chg_callback) {
-    (*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_ADD_CLIENT, &req, NULL);
+    (*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_ADD_CLIENT, &req, nullptr);
   }
 }
 
 /** This function is called to send a service changed indication to the
  * specified bd address */
 void gatt_send_srv_chg_ind(const RawAddress& peer_bda, uint16_t start_handle) {
-  static const uint16_t sGATT_DEFAULT_START_HANDLE = (uint16_t)osi_property_get_int32(
-          "bluetooth.gatt.default_start_handle_for_srvc_change.value", GATT_GATT_START_HANDLE);
-  static const uint16_t sGATT_LAST_HANDLE = (uint16_t)osi_property_get_int32(
+  static const uint16_t sGATT_LAST_HANDLE = (uint16_t)bluetooth::os::GetSystemPropertyUint32(
           "bluetooth.gatt.last_handle_for_srvc_change.value", 0xFFFF);
 
   log::verbose("");
@@ -623,12 +615,7 @@ void gatt_send_srv_chg_ind(const RawAddress& peer_bda, uint16_t start_handle) {
 
   uint8_t handle_range[GATT_SIZE_OF_SRV_CHG_HNDL_RANGE];
   uint8_t* p = handle_range;
-
-  if (com_android_bluetooth_flags_gatt_use_better_start_handle_in_service_changed()) {
-    UINT16_TO_STREAM(p, start_handle);
-  } else {
-    UINT16_TO_STREAM(p, sGATT_DEFAULT_START_HANDLE);
-  }
+  UINT16_TO_STREAM(p, start_handle);
   UINT16_TO_STREAM(p, sGATT_LAST_HANDLE);
   if (GATTS_HandleValueIndication(conn_id, gatt_cb.handle_of_h_r, GATT_SIZE_OF_SRV_CHG_HNDL_RANGE,
                                   handle_range) != GATT_SUCCESS) {
@@ -654,7 +641,13 @@ void gatt_chk_srv_chg(tGATTS_SRV_CHG* p_srv_chg_clt) {
   }
 
   if (p_srv_chg_clt->srv_changed) {
-    gatt_send_srv_chg_ind(p_srv_chg_clt->bda, p_srv_chg_clt->start_handle);
+    if (com_android_bluetooth_flags_gatt_service_changed_cccd_persistence()) {
+      if (p_srv_chg_clt->cccd_value & GATT_CLT_CONFIG_INDICATION) {
+        gatt_send_srv_chg_ind(p_srv_chg_clt->bda, p_srv_chg_clt->start_handle);
+      }
+    } else {
+      gatt_send_srv_chg_ind(p_srv_chg_clt->bda, p_srv_chg_clt->start_handle);
+    }
   }
 }
 
@@ -671,26 +664,39 @@ void gatt_init_srv_chg(void) {
   }
 
   bool status =
-          (*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_READ_NUM_CLENTS, NULL, &rsp);
+          (*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_READ_NUM_CLIENTS, nullptr, &rsp);
 
-  if (!(status && rsp.num_clients)) {
+  if (!status || rsp.num_clients == 0) {
     return;
   }
 
   log::verbose("num_srv_chg_clt_clients={}", rsp.num_clients);
   uint8_t num_clients = rsp.num_clients;
-  uint8_t i = 1; /* use one based index */
-  while ((i <= num_clients) && status) {
-    req.client_read_index = i;
-    status = (*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_READ_CLENT, &req, &rsp);
-    if (status) {
-      memcpy(&srv_chg_clt, &rsp.srv_chg, sizeof(tGATTS_SRV_CHG));
-      if (gatt_add_srv_chg_clt(&srv_chg_clt) == NULL) {
-        log::error("Unable to add a service change client");
-        status = false;
+
+  if (com_android_bluetooth_flags_gatt_service_changed_cccd_persistence()) {
+    for (uint8_t i = 0; i < num_clients; i++) {
+      req.client_read_index = i;
+      if ((*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_READ_CLIENT, &req, &rsp)) {
+        srv_chg_clt = rsp.srv_chg;
+        if (gatt_add_srv_chg_clt(&srv_chg_clt) == nullptr) {
+          log::error("Unable to add a service change client");
+        }
       }
     }
-    i++;
+  } else {
+    uint8_t i = 1; /* use one based index */
+    while ((i <= num_clients) && status) {
+      req.client_read_index = i;
+      status = (*gatt_cb.cb_info.p_srv_chg_callback)(GATTS_SRV_CHG_CMD_READ_CLIENT, &req, &rsp);
+      if (status) {
+        srv_chg_clt = rsp.srv_chg;
+        if (gatt_add_srv_chg_clt(&srv_chg_clt) == nullptr) {
+          log::error("Unable to add a service change client");
+          status = false;
+        }
+      }
+      i++;
+    }
   }
 }
 

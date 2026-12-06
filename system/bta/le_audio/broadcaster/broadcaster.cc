@@ -25,7 +25,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,7 +52,6 @@
 #include "le_audio/broadcaster/broadcaster_types.h"
 #include "main/shim/entry.h"
 #include "osi/include/alarm.h"
-#include "osi/include/properties.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/btm_api_types.h"
 #include "stack/include/btm_client_interface.h"
@@ -115,6 +113,11 @@ std::mutex instance_mutex;
  * for test purposes.
  */
 class LeAudioBroadcasterImpl : public LeAudioBroadcaster, public BigCallbacks {
+  friend class ::LeAudioBroadcaster;
+  friend bool bluetooth::le_audio::broadcaster::testing::IsBigTerminateTimerScheduled();
+  friend bool bluetooth::le_audio::broadcaster::testing::IsBroadcastStopTimerScheduled();
+  friend void bluetooth::le_audio::broadcaster::testing::TriggerBigTerminateTimer();
+  friend void bluetooth::le_audio::broadcaster::testing::TriggerBroadcastStopTimer();
   enum class AudioState { STOPPED, SUSPENDED, ACTIVE };
 
 public:
@@ -313,11 +316,11 @@ public:
     for (auto const& kv_it : broadcasts_) {
       auto& broadcast = kv_it.second;
       if (broadcast->GetState() == BroadcastStateMachine::State::STREAMING) {
-        auto announcement = broadcast->GetBroadcastAnnouncement();
+        auto broadcast_announcement = broadcast->GetBroadcastAnnouncement();
         bool broadcast_update = false;
 
         // Replace context type and CCID list
-        for (auto& subgroup : announcement.subgroup_configs) {
+        for (auto& subgroup : broadcast_announcement.subgroup_configs) {
           auto subgroup_ltv = LeAudioLtvMap(subgroup.metadata);
           bool subgroup_update = false;
 
@@ -361,7 +364,8 @@ public:
         }
 
         if (broadcast_update) {
-          broadcast->UpdateBroadcastAnnouncement(std::move(announcement));
+          broadcast->UpdateBroadcastInfo(broadcast->GetBroadcastName(), broadcast_announcement,
+                                         broadcast->GetPublicBroadcastAnnouncement());
         }
       }
     }
@@ -396,30 +400,29 @@ public:
         return false;
       };
 
-      if (com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state()) {
-        auto announcement = broadcast->GetBroadcastAnnouncement();
-        bool broadcast_update = false;
-        for (auto& subgroup : announcement.subgroup_configs) {
-          auto subgroup_ltv = LeAudioLtvMap(subgroup.metadata);
+      auto broadcast_announcement = broadcast->GetBroadcastAnnouncement();
+      bool broadcast_update = false;
+      for (auto& subgroup : broadcast_announcement.subgroup_configs) {
+        auto subgroup_ltv = LeAudioLtvMap(subgroup.metadata);
 
-          if (updateLtv(audio_active_state, subgroup_ltv)) {
-            subgroup.metadata = subgroup_ltv.Values();
-            broadcast_update = true;
-          }
-        }
-
-        if (broadcast_update) {
-          broadcast->UpdateBroadcastAnnouncement(std::move(announcement));
+        if (updateLtv(audio_active_state, subgroup_ltv)) {
+          subgroup.metadata = subgroup_ltv.Values();
+          broadcast_update = true;
         }
       }
 
       auto public_announcement = broadcast->GetPublicBroadcastAnnouncement();
+      bool public_update = false;
       auto public_ltv = LeAudioLtvMap(public_announcement.metadata);
 
       if (updateLtv(audio_active_state, public_ltv)) {
         public_announcement.metadata = public_ltv.Values();
-        broadcast->UpdatePublicBroadcastAnnouncement(
-                broadcast->GetBroadcastId(), broadcast->GetBroadcastName(), public_announcement);
+        public_update = true;
+      }
+
+      if (broadcast_update || public_update) {
+        broadcast->UpdateBroadcastInfo(broadcast->GetBroadcastName(), broadcast_announcement,
+                                       public_announcement);
       }
     }
   }
@@ -488,15 +491,13 @@ public:
       }
 
       // Append the Audio Active State
-      if (com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state()) {
-        ltv.Add(bluetooth::le_audio::types::kLeAudioMetadataTypeAudioActiveState,
-                audio_active_state);
-      }
+      ltv.Add(bluetooth::le_audio::types::kLeAudioMetadataTypeAudioActiveState, audio_active_state);
 
       // Push to subgroup ltvs
       subgroup_ltvs.push_back(ltv);
     }
 
+    PublicBroadcastAnnouncementData public_announcement = {};
     if (broadcasts_[broadcast_id]->IsPublicBroadcast()) {
       // Only update broadcast name and public metadata if current broadcast is
       // public Otherwise ignore those fields
@@ -512,22 +513,20 @@ public:
       public_ltv.Add(bluetooth::le_audio::types::kLeAudioMetadataTypeAudioActiveState,
                      audio_active_state);
 
-      PublicBroadcastAnnouncementData pb_announcement = preparePublicAnnouncement(
+      public_announcement = preparePublicAnnouncement(
               broadcasts_[broadcast_id]->GetPublicBroadcastAnnouncement().features, public_ltv);
-
-      broadcasts_[broadcast_id]->UpdatePublicBroadcastAnnouncement(broadcast_id, broadcast_name,
-                                                                   pb_announcement);
     }
 
     auto& subgroup_configs = broadcasts_[broadcast_id]->GetCodecConfig();
-    BasicAudioAnnouncementData announcement =
+    BasicAudioAnnouncementData broadcast_announcement =
             prepareBasicAnnouncement(subgroup_configs, subgroup_ltvs);
 
-    broadcasts_[broadcast_id]->UpdateBroadcastAnnouncement(std::move(announcement));
+    broadcasts_[broadcast_id]->UpdateBroadcastInfo(broadcast_name, broadcast_announcement,
+                                                   public_announcement);
   }
 
   /* Choose the dominating audio context when multiple contexts are mixed */
-  LeAudioContextType ChooseConfigurationContextType(AudioContexts audio_contexts) {
+  LeAudioContextType ChooseConfigurationContextType(const AudioContexts& audio_contexts) {
     log::debug("Got contexts={}", bluetooth::common::ToString(audio_contexts));
 
     /* Prioritize the most common use cases. */
@@ -671,9 +670,7 @@ public:
       }
 
       // Append the Audio Active State
-      if (com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state()) {
-        ltv.Add(bluetooth::le_audio::types::kLeAudioMetadataTypeAudioActiveState, false);
-      }
+      ltv.Add(bluetooth::le_audio::types::kLeAudioMetadataTypeAudioActiveState, false);
 
       // Push to subgroup ltvs
       subgroup_ltvs.push_back(ltv);
@@ -698,7 +695,7 @@ public:
       log::assert_that(result, "Could not update session in codec manager");
     }
 
-    auto config = CodecManager::GetInstance()->GetBroadcastConfig(requirements);
+    auto config = CodecManager::GetInstance()->GetBroadcastSourceConfig(requirements);
     if (!config) {
       log::error("No valid broadcast offload config");
       callbacks_->OnBroadcastCreated(bluetooth::le_audio::kBroadcastIdInvalid, false);
@@ -719,7 +716,7 @@ public:
             .streaming_phy = GetStreamingPhy(),
             .config = *config,
             .announcement = prepareBasicAnnouncement(config->subgroups, subgroup_ltvs),
-            .broadcast_code = std::move(broadcast_code)};
+            .broadcast_code = broadcast_code};
     if (is_public) {
       msg.public_announcement = preparePublicAnnouncement(public_features, public_ltv);
     }
@@ -858,7 +855,7 @@ public:
       log::error("No metadata for broadcast_id={}", broadcast_id);
       return;
     }
-    callbacks_->OnBroadcastMetadataChanged(broadcast_id, std::move(meta.value()));
+    callbacks_->OnBroadcastMetadataChanged(broadcast_id, meta.value());
   }
 
   void GetAllBroadcastStates(void) override {
@@ -925,7 +922,7 @@ public:
 
   void IsoTrafficEventCb(bool is_active) {
     is_iso_running_ = is_active;
-    log::info("is_iso_running: {}", is_iso_running_);
+    log::debug("is_iso_running: {}", is_iso_running_);
     if (!is_iso_running_) {
       // If audio resumes before ISO release, trigger broadcast start
       if (audio_state_ == AudioState::ACTIVE) {
@@ -964,10 +961,6 @@ public:
 
   void SetBigChannelMapClassification(uint8_t action, const RawAddress& sink_addr,
                                       uint32_t broadcast_id) override {
-    if (!com_android_bluetooth_flags_leaudio_broadcast_source_channel_map_classification()) {
-      return;
-    }
-
     if (instance->broadcasts_.count(broadcast_id) == 0) {
       log::error("No such broadcast_id={}", broadcast_id);
       return;
@@ -1052,13 +1045,13 @@ private:
   }
 
   static class BroadcastStateMachineCallbacks : public IBroadcastStateMachineCallbacks {
+  public:
     void OnStateMachineCreateStatus(uint32_t broadcast_id, bool initialized) override {
       auto pending_broadcast = std::find_if(
               instance->pending_broadcasts_.begin(), instance->pending_broadcasts_.end(),
               [broadcast_id](auto& sm) { return sm->GetBroadcastId() == broadcast_id; });
       log::assert_that(pending_broadcast != instance->pending_broadcasts_.end(),
-                       "assert failed: pending_broadcast != "
-                       "instance->pending_broadcasts_.end()");
+                       "assert failed: pending_broadcast != instance->pending_broadcasts_.end()");
       log::assert_that(instance->broadcasts_.count(broadcast_id) == 0,
                        "assert failed: instance->broadcasts_.count(broadcast_id) == 0");
 
@@ -1129,9 +1122,7 @@ private:
             }
           }
 
-          if (com_android_bluetooth_flags_leaudio_fix_stream_confirm_datapath_race()) {
-            instance->le_audio_source_hal_client_->ConfirmStreamingRequest();
-          }
+          instance->le_audio_source_hal_client_->ConfirmStreamingRequest();
           break;
       };
 
@@ -1144,25 +1135,22 @@ private:
       /* Not used currently */
     }
 
-    void OnBigCreated(const std::vector<uint16_t>& conn_handle) {
+    void OnBigCreated(const std::vector<uint16_t>& conn_handle) override {
       CodecManager::GetInstance()->UpdateBroadcastConnHandle(
-              conn_handle,
-              std::bind(&LeAudioSourceAudioHalClient::UpdateBroadcastAudioConfigToHal,
-                        instance->le_audio_source_hal_client_.get(), std::placeholders::_1));
-
-      if (!com_android_bluetooth_flags_leaudio_fix_stream_confirm_datapath_race()) {
-        instance->le_audio_source_hal_client_->ConfirmStreamingRequest();
-      }
+              conn_handle, [](const bluetooth::le_audio::broadcast_offload_config& v) {
+                instance->le_audio_source_hal_client_->UpdateBroadcastAudioConfigToHal(v);
+              });
     }
 
-    void OnAnnouncementUpdated(uint32_t broadcast_id) {
+    void OnAnnouncementUpdated(uint32_t broadcast_id) override {
       instance->GetBroadcastMetadata(broadcast_id);
     }
   } state_machine_callbacks_;
 
   static class BroadcastAdvertisingCallbacks : public ::AdvertisingCallbacks {
+  public:
     void OnAdvertisingSetStarted(int reg_id, uint8_t advertiser_id, int8_t tx_power,
-                                 uint8_t status) {
+                                 uint8_t status) override {
       if (!instance) {
         return;
       }
@@ -1176,7 +1164,7 @@ private:
       }
     }
 
-    void OnAdvertisingEnabled(uint8_t advertiser_id, bool enable, uint8_t status) {
+    void OnAdvertisingEnabled(uint8_t advertiser_id, bool enable, uint8_t status) override {
       if (!instance) {
         return;
       }
@@ -1192,7 +1180,7 @@ private:
       }
     }
 
-    void OnAdvertisingDataSet(uint8_t advertiser_id, uint8_t status) {
+    void OnAdvertisingDataSet(uint8_t advertiser_id, uint8_t status) override {
       if (!instance) {
         return;
       }
@@ -1208,25 +1196,26 @@ private:
       }
     }
 
-    void OnScanResponseDataSet(uint8_t advertiser_id, uint8_t /*status*/) {
+    void OnScanResponseDataSet(uint8_t advertiser_id, uint8_t /*status*/) override {
       log::warn("Not being used, ignored OnScanResponseDataSet callback advertiser_id:{}",
                 advertiser_id);
     }
 
     void OnAdvertisingParametersUpdated(uint8_t advertiser_id, int8_t /*tx_power*/,
-                                        uint8_t /*status*/) {
+                                        uint8_t /*status*/) override {
       log::warn("Not being used, ignored OnAdvertisingParametersUpdated callback advertiser_id:{}",
                 advertiser_id);
     }
 
-    void OnPeriodicAdvertisingParametersUpdated(uint8_t advertiser_id, uint8_t /*status*/) {
+    void OnPeriodicAdvertisingParametersUpdated(uint8_t advertiser_id,
+                                                uint8_t /*status*/) override {
       log::warn(
               "Not being used, ignored OnPeriodicAdvertisingParametersUpdated "
               "callback advertiser_id:{}",
               advertiser_id);
     }
 
-    void OnPeriodicAdvertisingDataSet(uint8_t advertiser_id, uint8_t status) {
+    void OnPeriodicAdvertisingDataSet(uint8_t advertiser_id, uint8_t status) override {
       if (!instance) {
         return;
       }
@@ -1242,12 +1231,14 @@ private:
       }
     }
 
-    void OnPeriodicAdvertisingEnabled(uint8_t advertiser_id, bool /*enable*/, uint8_t /*status*/) {
+    void OnPeriodicAdvertisingEnabled(uint8_t advertiser_id, bool /*enable*/,
+                                      uint8_t /*status*/) override {
       log::warn("Not being used, ignored OnPeriodicAdvertisingEnabled callback advertiser_id:{}",
                 advertiser_id);
     }
 
-    void OnOwnAddressRead(uint8_t advertiser_id, uint8_t /*address_type*/, RawAddress /*address*/) {
+    void OnOwnAddressRead(uint8_t advertiser_id, uint8_t /*address_type*/,
+                          RawAddress /*address*/) override {
       log::warn("Not being used, ignored OnOwnAddressRead callback advertiser_id:{}",
                 advertiser_id);
     }
@@ -1312,7 +1303,7 @@ private:
       }
     }
 
-    virtual void OnAudioDataReady(const std::vector<uint8_t>& data) override {
+    void OnAudioDataReady(const std::vector<uint8_t>& data) override {
       if (!instance) {
         return;
       }
@@ -1360,7 +1351,7 @@ private:
       log::verbose("All data sent.");
     }
 
-    virtual void OnAudioSuspend(void) override {
+    void OnAudioSuspend(void) override {
       log::info("");
       if (!instance) {
         return;
@@ -1376,7 +1367,7 @@ private:
       instance->setBroadcastTimers();
     }
 
-    virtual void OnAudioResume(void) override {
+    void OnAudioResume(void) override {
       log::info("");
       if (!instance) {
         return;
@@ -1421,8 +1412,8 @@ private:
       }
     }
 
-    virtual void OnAudioMetadataUpdate(
-            const std::vector<struct playback_track_metadata_v7> source_metadata,
+    void OnAudioMetadataUpdate(
+            const std::vector<struct playback_track_metadata_v7>& source_metadata,
             DsaMode /*dsa_mode*/) override {
       log::info("");
       if (!instance) {
@@ -1543,3 +1534,33 @@ void LeAudioBroadcaster::DebugDump(int fd) {
   }
   dprintf(fd, "\n");
 }
+
+namespace bluetooth::le_audio::broadcaster::testing {
+
+bool IsBigTerminateTimerScheduled() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  return instance && alarm_is_scheduled(instance->big_terminate_timer_);
+}
+
+bool IsBroadcastStopTimerScheduled() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  return instance && alarm_is_scheduled(instance->broadcast_stop_timer_);
+}
+
+void TriggerBigTerminateTimer() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  if (instance) {
+    alarm_cancel(instance->big_terminate_timer_);
+    instance->SuspendAudioBroadcasts();
+  }
+}
+
+void TriggerBroadcastStopTimer() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  if (instance) {
+    alarm_cancel(instance->broadcast_stop_timer_);
+    instance->StopAudioBroadcasts();
+  }
+}
+
+}  // namespace bluetooth::le_audio::broadcaster::testing

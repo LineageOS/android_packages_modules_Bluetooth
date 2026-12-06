@@ -201,7 +201,7 @@ static uint8_t btm_ble_find_irk_index(void) {
  ******************************************************************************/
 static void btm_ble_update_resolving_list(const RawAddress& pseudo_bda, bool add) {
   BtmDevice* p_device = btm_get_dev(pseudo_bda);
-  if (p_device == NULL) {
+  if (p_device == nullptr) {
     return;
   }
 
@@ -244,7 +244,7 @@ void btm_ble_clear_resolving_list_complete(bluetooth::hci::CommandCompleteView v
   uint8_t status = static_cast<uint8_t>(bluetooth::hci::ErrorCode::SUCCESS);
   auto payload = view.GetPayload();
   auto clear_device_from_resolving_list_complete_view =
-          bluetooth::hci::LeClearResolvingListCompleteView::Create(view);
+          bluetooth::hci::LeClearResolvingListCompleteView::Create(std::move(view));
   if (clear_device_from_resolving_list_complete_view.IsValid()) {
     status = static_cast<uint8_t>(clear_device_from_resolving_list_complete_view.GetStatus());
   } else {
@@ -284,11 +284,7 @@ void btm_ble_clear_resolving_list_complete(bluetooth::hci::CommandCompleteView v
 
     log::verbose("resolving_list_avail_size={}", btm_cb.ble_ctr_cb.resolving_list_avail_size);
 
-    if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-      list_foreach(BtmSecurity::Get().sec_dev_rec_, clear_resolving_list_bit, NULL);
-    } else {
-      BtmSecurity::Get().for_each_dev_rec(clear_resolving_list_bit, NULL);
-    }
+    BtmSecurity::Get().for_each_dev_rec(clear_resolving_list_bit, nullptr);
   }
 }
 
@@ -310,7 +306,7 @@ void btm_ble_add_resolving_list_entry_complete(bluetooth::hci::CommandCompleteVi
   uint8_t status = static_cast<uint8_t>(bluetooth::hci::ErrorCode::SUCCESS);
   auto payload = view.GetPayload();
   auto add_device_to_resolving_list_complete_view =
-          bluetooth::hci::LeAddDeviceToResolvingListCompleteView::Create(view);
+          bluetooth::hci::LeAddDeviceToResolvingListCompleteView::Create(std::move(view));
   if (add_device_to_resolving_list_complete_view.IsValid()) {
     status = static_cast<uint8_t>(add_device_to_resolving_list_complete_view.GetStatus());
   } else {
@@ -368,7 +364,7 @@ void btm_ble_remove_resolving_list_entry_complete(bluetooth::hci::CommandComplet
   uint8_t status = static_cast<uint8_t>(bluetooth::hci::ErrorCode::SUCCESS);
   auto payload = view.GetPayload();
   auto remove_device_from_resolving_list_complete_view =
-          bluetooth::hci::LeRemoveDeviceFromResolvingListCompleteView::Create(view);
+          bluetooth::hci::LeRemoveDeviceFromResolvingListCompleteView::Create(std::move(view));
   if (remove_device_from_resolving_list_complete_view.IsValid()) {
     status = static_cast<uint8_t>(remove_device_from_resolving_list_complete_view.GetStatus());
   } else {
@@ -421,7 +417,7 @@ void btm_ble_read_resolving_list_entry_complete(bluetooth::hci::CommandCompleteV
   auto payload = view.GetPayload();
 
   auto read_resolvable_address_complete_view =
-          bluetooth::hci::LeReadPeerResolvableAddressCompleteView::Create(view);
+          bluetooth::hci::LeReadPeerResolvableAddressCompleteView::Create(std::move(view));
   if (read_resolvable_address_complete_view.IsValid()) {
     status = static_cast<uint8_t>(read_resolvable_address_complete_view.GetStatus());
     if (status == HCI_SUCCESS) {
@@ -470,7 +466,7 @@ void btm_ble_read_resolving_list_entry_complete(bluetooth::hci::CommandCompleteV
           return;
         }
       }
-      rra = RawAddress::FromOctets(addr);
+      rra = RawAddress::FromBigEndianOctets(addr);
       if (payload.size() > 8) {
         log::info("peer_addr:{}", rra);
       }
@@ -695,16 +691,6 @@ static bool is_peer_identity_key_valid(const BtmDevice& device) {
 
 static Octet16 get_local_irk() { return BtmSecurity::Get().devcb_.id_keys.irk; }
 
-static bool count_resolving_list_entries(void* data, void* context) {
-  uint16_t* count = (uint16_t*)context;
-
-  BtmDevice* p_device = static_cast<BtmDevice*>(data);
-  if (p_device->ble.in_controller_list & BTM_RESOLVING_LIST_BIT) {
-    *count = *count + 1;
-  }
-  return true;
-}
-
 void btm_ble_resolving_list_load_dev(BtmDevice& device) {
   if (btm_cb.ble_ctr_cb.privacy_mode < BTM_PRIVACY_1_2) {
     log::debug("Privacy 1.2 is not enabled");
@@ -749,15 +735,11 @@ void btm_ble_resolving_list_load_dev(BtmDevice& device) {
   }
 
   uint16_t count = 1; /* we use 1 entry for local controller */
-  if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-    list_foreach(BtmSecurity::Get().sec_dev_rec_, count_resolving_list_entries, &count);
-  } else {
-    count += std::count_if(BtmSecurity::Get().device_records_.begin(),
-                           BtmSecurity::Get().device_records_.end(), [](const BtmDevice& dev) {
-                             return dev.IsInitialized() &&
-                                    dev.ble.in_controller_list & BTM_RESOLVING_LIST_BIT;
-                           });
-  }
+  count += std::count_if(BtmSecurity::Get().device_records_.begin(),
+                         BtmSecurity::Get().device_records_.end(), [](const BtmDevice& dev) {
+                           return dev.IsInitialized() &&
+                                  dev.ble.in_controller_list & BTM_RESOLVING_LIST_BIT;
+                         });
 
   if (count + 1 > resolving_list_size) {
     log::warn("Le Address Resolution list is full! size:{}", count);
@@ -823,7 +805,7 @@ void btm_ble_resolving_list_init(uint8_t max_irk_list_sz) {
     p_q->resolve_q_action = (uint8_t*)osi_malloc(max_irk_list_sz);
 
     /* RPA offloading feature */
-    if (btm_cb.ble_ctr_cb.irk_list_mask == NULL) {
+    if (btm_cb.ble_ctr_cb.irk_list_mask == nullptr) {
       // NOTE: This memory is never freed
       btm_cb.ble_ctr_cb.irk_list_mask = (uint8_t*)osi_malloc(irk_mask_size);
     }

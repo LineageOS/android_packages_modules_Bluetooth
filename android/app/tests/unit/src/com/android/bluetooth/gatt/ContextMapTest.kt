@@ -19,13 +19,14 @@ package com.android.bluetooth.gatt
 import android.bluetooth.BluetoothDevice.TRANSPORT_BREDR
 import android.bluetooth.BluetoothDevice.TRANSPORT_LE
 import android.bluetooth.IBluetoothGattCallback
+import android.bluetooth.ILeConnectionCallback
 import android.content.AttributionSource
 import android.os.Binder
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import androidx.test.rule.ServiceTestRule
 import com.android.bluetooth.getTestDevice
 import com.android.bluetooth.util.getLastAttributionTag
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import java.util.UUID
@@ -36,12 +37,13 @@ import org.mockito.Mock
 
 /** Test cases for [ContextMap]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class ContextMapTest {
     @get:Rule val serviceRule = ServiceTestRule()
     @get:Rule val mockitoRule = MockitoRule()
 
     @Mock private lateinit var callback: IBluetoothGattCallback
+    @Mock private lateinit var leConnectionCallback: ILeConnectionCallback
     @Mock private lateinit var source: AttributionSource
 
     private val device1 = getTestDevice(34)
@@ -165,7 +167,16 @@ class ContextMapTest {
         val uid = Binder.getCallingUid()
         val tag = source.getLastAttributionTag()
         val contextMap = ContextMap<IBluetoothGattCallback>()
-        val app = contextMap.add(uid, APP_NAME, RANDOM_UUID1, callback, TRANSPORT_LE, tag)
+        val app =
+            contextMap.add(
+                uid,
+                APP_NAME,
+                RANDOM_UUID1,
+                callback,
+                leConnectionCallback,
+                TRANSPORT_LE,
+                tag,
+            )
         app.id = APP_ID1
 
         // Remove the app to create an AppRecord in mLastRecords
@@ -188,9 +199,27 @@ class ContextMapTest {
         val uid = Binder.getCallingUid()
         val tag = source.getLastAttributionTag()
         val contextMap = ContextMap<IBluetoothGattCallback>()
-        var app = contextMap.add(uid, APP_NAME, RANDOM_UUID1, callback, TRANSPORT_LE, tag)
+        var app =
+            contextMap.add(
+                uid,
+                APP_NAME,
+                RANDOM_UUID1,
+                callback,
+                leConnectionCallback,
+                TRANSPORT_LE,
+                tag,
+            )
         app.id = APP_ID1
-        app = contextMap.add(uid, APP_NAME, RANDOM_UUID2, callback, TRANSPORT_LE, tag)
+        app =
+            contextMap.add(
+                uid,
+                APP_NAME,
+                RANDOM_UUID2,
+                callback,
+                leConnectionCallback,
+                TRANSPORT_LE,
+                tag,
+            )
         app.id = APP_ID2
 
         contextMap.addConnection(APP_ID1, CONN_ID1, TRANSPORT_LE, device1)

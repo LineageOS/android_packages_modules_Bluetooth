@@ -3,10 +3,11 @@
 use bt_topshim::btif::{
     AclLinkSpec, BaseCallbacks, BaseCallbacksDispatcher, BluetoothInterface, BluetoothProperty,
     BtAclState, BtAddrType, BtBondState, BtConnectionDirection, BtConnectionState, BtDeviceType,
-    BtDiscMode, BtDiscoveryState, BtHciErrorCode, BtPinCode, BtPropertyType, BtScanMode, BtState,
-    BtStatus, BtThreadEvent, BtTransport, BtVendorProductInfo, DisplayAddress, DisplayUuid,
-    PairingVariant, RawAddress, ToggleableProfile, Uuid, INVALID_RSSI,
+    BtDiscMode, BtDiscoveryState, BtHciErrorCode, BtPinCode, BtPropertyType, BtScanMode, BtStatus,
+    BtThreadEvent, BtTransport, BtVendorProductInfo, DisplayAddress, DisplayUuid, INVALID_RSSI,
+    PairingVariant, RawAddress, ToggleableProfile, Uuid,
 };
+use bt_topshim::profiles::ProfileConnectionState;
 use bt_topshim::profiles::gatt::GattStatus;
 use bt_topshim::profiles::hfp::EscoCodingFormat;
 use bt_topshim::profiles::hid_host::{
@@ -14,13 +15,13 @@ use bt_topshim::profiles::hid_host::{
     BthhStatus, HHCallbacks, HHCallbacksDispatcher, HidHost,
 };
 use bt_topshim::profiles::sdp::{BtSdpRecord, Sdp, SdpCallbacks, SdpCallbacksDispatcher};
-use bt_topshim::profiles::ProfileConnectionState;
 use bt_topshim::{controller, metrics, sysprop, topstack};
 
+use bt_logger_attr::LogRecursive;
 use bt_utils::array_utils;
 use bt_utils::cod::{is_cod_hid_combo, is_cod_hid_keyboard};
 use bt_utils::uhid::UHid;
-use btif_macros::{btif_callback, btif_callbacks_dispatcher, log_cb_args};
+use btif_macros::{btif_callback, btif_callbacks_dispatcher};
 
 use log::{debug, error, warn};
 use num_derive::{FromPrimitive, ToPrimitive};
@@ -43,12 +44,12 @@ use crate::bluetooth_admin::BluetoothAdminPolicyHelper;
 use crate::bluetooth_gatt::{
     BluetoothGatt, GattActions, IBluetoothGatt, IScannerCallback, ScanResult,
 };
-use crate::bluetooth_media::{BluetoothMedia, MediaActions, LEA_UNKNOWN_GROUP_ID};
+use crate::bluetooth_media::{BluetoothMedia, LEA_UNKNOWN_GROUP_ID, MediaActions};
 use crate::callbacks::Callbacks;
 use crate::socket_manager::SocketActions;
 use crate::suspend::SuspendActions;
 use crate::uuid::{Profile, UuidHelper};
-use crate::{make_message_dispatcher, APIMessage, BluetoothAPI, Message, RPCProxy, SuspendMode};
+use crate::{APIMessage, BluetoothAPI, Message, RPCProxy, SuspendMode, make_message_dispatcher};
 
 pub(crate) const FLOSS_VER: u16 = 0x0001;
 const DEFAULT_DISCOVERY_TIMEOUT_MS: u64 = 12800;
@@ -328,7 +329,7 @@ pub enum AdapterActions {
 }
 
 /// Serializable device used in various apis.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, LogRecursive)]
 pub struct BluetoothDevice {
     pub address: RawAddress,
     pub name: String,
@@ -482,7 +483,10 @@ impl BluetoothDeviceContext {
             }
             // both link transport and the default transport are Auto.
             _ => {
-                warn!("Unable to decide the transport! Set current connection states bredr({:?}), ble({:?}) to {:?}", self.bredr_acl_state, self.ble_acl_state, *state);
+                warn!(
+                    "Unable to decide the transport! Set current connection states bredr({:?}), ble({:?}) to {:?}",
+                    self.bredr_acl_state, self.ble_acl_state, *state
+                );
                 if self.bredr_acl_state == *state && self.ble_acl_state == *state {
                     return false;
                 }
@@ -571,6 +575,12 @@ pub trait IBluetoothCallback: RPCProxy {
     fn on_sdp_record_created(&mut self, record: BtSdpRecord, handle: i32);
 }
 
+impl bt_logger::LoggerFormatter for Box<dyn IBluetoothCallback + Send> {
+    fn log(_data: &Self) -> String {
+        String::from("Box<dyn IBluetoothCallback>")
+    }
+}
+
 pub trait IBluetoothConnectionCallback: RPCProxy {
     /// Notification sent when a remote device completes HCI connection.
     fn on_device_connected(&mut self, remote_device: BluetoothDevice);
@@ -580,6 +590,12 @@ pub trait IBluetoothConnectionCallback: RPCProxy {
 
     /// Notification sent when a remote device fails to complete HCI connection.
     fn on_device_connection_failed(&mut self, remote_device: BluetoothDevice, status: BtStatus);
+}
+
+impl bt_logger::LoggerFormatter for Box<dyn IBluetoothConnectionCallback + Send> {
+    fn log(_data: &Self) -> String {
+        String::from("Box<dyn IBluetoothConnectionCallback>")
+    }
 }
 
 /// Implementation of the adapter API.
@@ -615,8 +631,7 @@ pub struct Bluetooth {
     profiles_ready: bool,
     freshness_check: Option<JoinHandle<()>>,
     sdp: Option<Sdp>,
-    state: BtState,
-    disabling: bool,
+    is_state_on: bool,
     tx: Sender<Message>,
     api_tx: Sender<APIMessage>,
     // Internal API members
@@ -677,8 +692,7 @@ impl Bluetooth {
             profiles_ready: false,
             freshness_check: None,
             sdp: None,
-            state: BtState::Off,
-            disabling: false,
+            is_state_on: false,
             tx,
             api_tx,
             // Internal API members
@@ -714,7 +728,7 @@ impl Bluetooth {
 
     fn update_connectable_mode(&mut self) {
         // Don't bother if we are disabling. See b/361510982
-        if self.disabling {
+        if !self.is_state_on {
             return;
         }
         if self.get_scan_suspend_mode() != SuspendMode::Normal {
@@ -831,8 +845,9 @@ impl Bluetooth {
     }
 
     pub fn shutdown_adapter(&mut self, abort: bool) -> bool {
-        self.disabling = true;
-
+        if !self.is_state_on {
+            return true;
+        }
         if !abort {
             if !self.set_discoverable(BtDiscMode::NonDiscoverable, 0) {
                 warn!("set_discoverable failed on disabling");
@@ -843,6 +858,20 @@ impl Bluetooth {
         }
 
         self.intf.lock().unwrap().disable();
+        self.is_state_on = false;
+        metrics::adapter_state_changed(self.is_state_on);
+
+        self.properties.clear();
+        if let Err(err) = self.remove_pid_file() {
+            warn!("remove_pid_file() error: {}", err);
+        }
+
+        self.clear_uhid();
+
+        // Let the signal notifier know we are turned off.
+        *self.sig_notifier.enabled.lock().unwrap() = false;
+        self.sig_notifier.enabled_notify.notify_all();
+
         true
     }
 
@@ -969,7 +998,7 @@ impl Bluetooth {
         // so that test programs can have a friendly name for the adapter.
         match self.local_address {
             None => "floss_0000".to_string(),
-            Some(addr) => format!("floss_{:02X}{:02X}", addr.address[4], addr.address[5]),
+            Some(addr) => format!("floss_{:02X}{:02X}", addr.address.0[4], addr.address.0[5]),
         }
     }
 
@@ -1016,11 +1045,6 @@ impl Bluetooth {
             BtTransport::Auto,
             rb.as_mut_slice(),
         )
-    }
-
-    // TODO(b/328675014): Add BtAddrType and BtTransport parameters
-    pub(crate) fn send_hid_virtual_unplug_internal(&mut self, addr: RawAddress) -> BtStatus {
-        self.hh.as_mut().unwrap().virtual_unplug(addr, BtAddrType::Public, BtTransport::Auto)
     }
 
     /// Returns all bonded and connected devices.
@@ -1148,13 +1172,13 @@ impl Bluetooth {
             }
 
             AdapterActions::BleDiscoveryScannerRegistered(uuid, scanner_id, status) => {
-                if let Some(app_uuid) = self.ble_scanner_uuid {
-                    if app_uuid == uuid {
-                        if status == GattStatus::Success {
-                            self.ble_scanner_id = Some(scanner_id);
-                        } else {
-                            log::error!("BLE discovery scanner failed to register: {:?}", status);
-                        }
+                if let Some(app_uuid) = self.ble_scanner_uuid
+                    && app_uuid == uuid
+                {
+                    if status == GattStatus::Success {
+                        self.ble_scanner_id = Some(scanner_id);
+                    } else {
+                        log::error!("BLE discovery scanner failed to register: {:?}", status);
                     }
                 }
             }
@@ -1402,66 +1426,66 @@ impl Bluetooth {
         let mut has_classic_media_profile = false;
 
         for uuid in uuids.iter() {
-            if let Some(p) = UuidHelper::is_known_profile(uuid) {
-                if UuidHelper::is_profile_supported(&p) {
-                    match p {
-                        Profile::Hid | Profile::Hogp => {
-                            has_supported_profile = true;
-                            // TODO(b/328675014): Use BtAddrType
-                            // and BtTransport from
-                            // BluetoothDevice instead of default
-                            let status = self.hh.as_ref().unwrap().connect(
-                                addr,
-                                BtAddrType::Public,
-                                BtTransport::Auto,
-                                /*direct=*/ true,
-                            );
+            if let Some(p) = UuidHelper::is_known_profile(uuid)
+                && UuidHelper::is_profile_supported(&p)
+            {
+                match p {
+                    Profile::Hid | Profile::Hogp => {
+                        has_supported_profile = true;
+                        // TODO(b/328675014): Use BtAddrType
+                        // and BtTransport from
+                        // BluetoothDevice instead of default
+                        let status = self.hh.as_ref().unwrap().connect(
+                            addr,
+                            BtAddrType::Public,
+                            BtTransport::Auto,
+                            /*direct=*/ true,
+                        );
+                        metrics::profile_connection_state_changed(
+                            addr,
+                            p as u32,
+                            BtStatus::Success,
+                            BthhConnectionState::Connecting as u32,
+                        );
+
+                        if status != BtStatus::Success {
                             metrics::profile_connection_state_changed(
                                 addr,
                                 p as u32,
-                                BtStatus::Success,
-                                BthhConnectionState::Connecting as u32,
+                                status,
+                                BthhConnectionState::Disconnected as u32,
                             );
-
-                            if status != BtStatus::Success {
-                                metrics::profile_connection_state_changed(
-                                    addr,
-                                    p as u32,
-                                    status,
-                                    BthhConnectionState::Disconnected as u32,
-                                );
-                            }
                         }
-
-                        // TODO(b/317682584): implement policy to connect to LEA, VC, and CSIS
-                        Profile::LeAudio | Profile::VolumeControl | Profile::CoordinatedSet
-                            if !has_le_media_profile =>
-                        {
-                            has_le_media_profile = true;
-                            let txl = self.tx.clone();
-                            topstack::get_runtime().spawn(async move {
-                                let _ = txl
-                                    .send(Message::Media(
-                                        MediaActions::ConnectLeaGroupByMemberAddress(addr),
-                                    ))
-                                    .await;
-                            });
-                        }
-
-                        Profile::A2dpSink | Profile::A2dpSource | Profile::Hfp
-                            if !has_classic_media_profile =>
-                        {
-                            has_supported_profile = true;
-                            has_classic_media_profile = true;
-                            let txl = self.tx.clone();
-                            topstack::get_runtime().spawn(async move {
-                                let _ = txl.send(Message::Media(MediaActions::Connect(addr))).await;
-                            });
-                        }
-
-                        // We don't connect most profiles
-                        _ => (),
                     }
+
+                    // TODO(b/317682584): implement policy to connect to LEA, VC, and CSIS
+                    Profile::LeAudio | Profile::VolumeControl | Profile::CoordinatedSet
+                        if !has_le_media_profile =>
+                    {
+                        has_le_media_profile = true;
+                        let txl = self.tx.clone();
+                        topstack::get_runtime().spawn(async move {
+                            let _ = txl
+                                .send(Message::Media(MediaActions::ConnectLeaGroupByMemberAddress(
+                                    addr,
+                                )))
+                                .await;
+                        });
+                    }
+
+                    Profile::A2dpSink | Profile::A2dpSource | Profile::Hfp
+                        if !has_classic_media_profile =>
+                    {
+                        has_supported_profile = true;
+                        has_classic_media_profile = true;
+                        let txl = self.tx.clone();
+                        topstack::get_runtime().spawn(async move {
+                            let _ = txl.send(Message::Media(MediaActions::Connect(addr))).await;
+                        });
+                    }
+
+                    // We don't connect most profiles
+                    _ => (),
                 }
             }
         }
@@ -1546,9 +1570,6 @@ impl Bluetooth {
 #[btif_callbacks_dispatcher(dispatch_base_callbacks, BaseCallbacks)]
 #[allow(unused_variables)]
 pub(crate) trait BtifBluetoothCallbacks {
-    #[btif_callback(AdapterState)]
-    fn adapter_state_changed(&mut self, state: BtState) {}
-
     #[btif_callback(AdapterProperties)]
     fn adapter_properties_changed(&mut self, status: BtStatus, properties: Vec<BluetoothProperty>) {
     }
@@ -1690,98 +1711,6 @@ pub fn get_bt_dispatcher(tx: Sender<Message>) -> BaseCallbacksDispatcher {
 }
 
 impl BtifBluetoothCallbacks for Bluetooth {
-    #[log_cb_args]
-    fn adapter_state_changed(&mut self, state: BtState) {
-        let prev_state = self.state.clone();
-        self.state = state;
-        metrics::adapter_state_changed(self.state.clone());
-
-        // If it's the same state as before, no further action
-        if self.state == prev_state {
-            return;
-        }
-
-        match self.state {
-            BtState::Off => {
-                self.properties.clear();
-                if let Err(err) = self.remove_pid_file() {
-                    warn!("remove_pid_file() error: {}", err);
-                }
-
-                self.clear_uhid();
-
-                // Let the signal notifier know we are turned off.
-                *self.sig_notifier.enabled.lock().unwrap() = false;
-                self.sig_notifier.enabled_notify.notify_all();
-            }
-
-            BtState::On => {
-                // Initialize core profiles
-                self.init_profiles();
-
-                // Fetch the properties that LibBluetooth doesn't automatically tell
-                self.intf.lock().unwrap().get_adapter_property(BtPropertyType::BdAddr);
-                self.intf.lock().unwrap().get_adapter_property(BtPropertyType::ClassOfDevice);
-
-                let mut controller = controller::Controller::new();
-                self.le_supported_states = controller.get_ble_supported_states();
-                self.le_local_supported_features = controller.get_ble_local_supported_features();
-
-                // Update connectable mode so that disconnected bonded classic device can reconnect
-                self.update_connectable_mode();
-
-                // Spawn a freshness check job in the background.
-                if let Some(h) = self.freshness_check.take() {
-                    h.abort()
-                }
-                let txl = self.tx.clone();
-                self.freshness_check = Some(tokio::spawn(async move {
-                    loop {
-                        time::sleep(FOUND_DEVICE_FRESHNESS).await;
-                        let _ = txl
-                            .send(Message::AdapterActions(AdapterActions::DeviceFreshnessCheck))
-                            .await;
-                    }
-                }));
-
-                if self.get_wake_allowed_device_bonded() {
-                    self.create_uhid_for_suspend_wakesource();
-                }
-                // Notify the signal notifier that we are turned on.
-                *self.sig_notifier.enabled.lock().unwrap() = true;
-                self.sig_notifier.enabled_notify.notify_all();
-
-                // Signal that the stack is up and running.
-                if let Err(err) = self.create_pid_file() {
-                    warn!("create_pid_file() error: {}", err);
-                }
-
-                // Inform the rest of the stack we're ready.
-                let txl = self.tx.clone();
-                let api_txl = self.api_tx.clone();
-                tokio::spawn(async move {
-                    let _ = txl.send(Message::AdapterReady).await;
-                });
-                tokio::spawn(async move {
-                    let _ = api_txl.send(APIMessage::IsReady(BluetoothAPI::Adapter)).await;
-                });
-                // Log LL privacy states.
-                // LL privacy is set according to feature flag when initializing chrome. When the
-                // sysprop override file is updated, the adapter is powered off/on to read the new
-                // settings. As a result, log the LL privacy state at adapter on.
-                // Multiple users may have different LL privacy settings, and the user setting is
-                // applied at user login.
-                let llp_state =
-                    u32::from(sysprop::get_bool(sysprop::PropertyBool::LePrivacyEnabled));
-                let rpa_state = u32::from(sysprop::get_bool(
-                    sysprop::PropertyBool::LePrivacyOwnAddressTypeEnabled,
-                ));
-                metrics::ll_privacy_state(llp_state, rpa_state);
-            }
-        }
-    }
-
-    #[log_cb_args]
     fn adapter_properties_changed(&mut self, status: BtStatus, properties: Vec<BluetoothProperty>) {
         if status != BtStatus::Success {
             return;
@@ -1822,7 +1751,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn device_found(&mut self, properties: Vec<BluetoothProperty>) {
         let device_info = BluetoothDevice::from_properties(&properties);
         self.check_new_property_and_potentially_connect_profiles(device_info.address, &properties);
@@ -1850,7 +1778,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         });
     }
 
-    #[log_cb_args]
     fn discovery_state(&mut self, state: BtDiscoveryState) {
         let is_discovering = state == BtDiscoveryState::Started;
 
@@ -1898,17 +1825,26 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn ssp_request(&mut self, remote_addr: RawAddress, variant: PairingVariant, passkey: u32) {
-        // Accept the Just-Works pairing that we initiated or accept incoming ssp pairing if the
-        // policy enabled, reject otherwise.
-        if variant == PairingVariant::Consent {
+        // Accept the Just-Works pairing and Passkey notification(*) that we initiated, or incoming
+        // ssp pairing if the policy enabled, reject otherwise.
+        // (*) Passkey notification requires extra user confirmation since b/530813397. On floss we
+        // auto-confirm instead of asking the user.
+        if variant == PairingVariant::Consent || variant == PairingVariant::PasskeyNotification {
             let initiated_by_us = Some(remote_addr) == self.active_pairing_address;
+            let accept = self.is_accept_ssp_request || initiated_by_us;
             self.set_pairing_confirmation(
                 BluetoothDevice::new(remote_addr, "".to_string()),
-                self.is_accept_ssp_request || initiated_by_us,
+                accept,
             );
-            return;
+
+            if variant == PairingVariant::Consent {
+                return;
+            }
+            // No need to show the passkey for a rejected bond
+            if variant == PairingVariant::PasskeyNotification && !accept {
+                return;
+            }
         }
 
         // Currently this supports many agent because we accept many callbacks.
@@ -1927,7 +1863,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         });
     }
 
-    #[log_cb_args]
     fn pin_request(
         &mut self,
         remote_addr: RawAddress,
@@ -1971,7 +1906,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn bond_state(
         &mut self,
         status: BtStatus,
@@ -2050,7 +1984,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn remote_device_properties_changed(
         &mut self,
         _status: BtStatus,
@@ -2092,7 +2025,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn acl_state(
         &mut self,
         status: BtStatus,
@@ -2193,7 +2125,6 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn thread_event(&mut self, event: BtThreadEvent) {
         match event {
             BtThreadEvent::Associate => {
@@ -2209,8 +2140,7 @@ impl BtifBluetoothCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
-    fn key_missing(&mut self, addr: RawAddress, reason: u8) {
+    fn key_missing(&mut self, addr: RawAddress, _reason: u8) {
         if let Some(d) = self.remote_devices.get(&addr) {
             self.callbacks.for_all_callbacks(|callback| {
                 callback.on_device_key_missing(d.info.clone());
@@ -2290,9 +2220,73 @@ impl IBluetooth for Bluetooth {
     }
 
     fn enable(&mut self) -> bool {
-        self.disabling = false;
+        if self.is_state_on {
+            return true;
+        }
         self.local_name = String::from(DEFAULT_LOCAL_NAME);
         self.intf.lock().unwrap().enable(self.local_name.clone());
+        self.is_state_on = true;
+        metrics::adapter_state_changed(self.is_state_on);
+
+        // Initialize core profiles
+        self.init_profiles();
+
+        // Fetch the properties that LibBluetooth doesn't automatically tell
+        self.intf.lock().unwrap().get_adapter_property(BtPropertyType::BdAddr);
+        self.intf.lock().unwrap().get_adapter_property(BtPropertyType::ClassOfDevice);
+
+        let mut controller = controller::Controller::new();
+        self.le_supported_states = controller.get_ble_supported_states();
+        self.le_local_supported_features = controller.get_ble_local_supported_features();
+
+        // Update connectable mode so that disconnected bonded classic device can reconnect
+        self.update_connectable_mode();
+
+        // Spawn a freshness check job in the background.
+        if let Some(h) = self.freshness_check.take() {
+            h.abort()
+        }
+        let txl = self.tx.clone();
+        self.freshness_check = Some(tokio::spawn(async move {
+            loop {
+                time::sleep(FOUND_DEVICE_FRESHNESS).await;
+                let _ =
+                    txl.send(Message::AdapterActions(AdapterActions::DeviceFreshnessCheck)).await;
+            }
+        }));
+
+        if self.get_wake_allowed_device_bonded() {
+            self.create_uhid_for_suspend_wakesource();
+        }
+        // Notify the signal notifier that we are turned on.
+        *self.sig_notifier.enabled.lock().unwrap() = true;
+        self.sig_notifier.enabled_notify.notify_all();
+
+        // Signal that the stack is up and running.
+        if let Err(err) = self.create_pid_file() {
+            warn!("create_pid_file() error: {}", err);
+        }
+
+        // Inform the rest of the stack we're ready.
+        let txl = self.tx.clone();
+        let api_txl = self.api_tx.clone();
+        tokio::spawn(async move {
+            let _ = txl.send(Message::AdapterReady).await;
+        });
+        tokio::spawn(async move {
+            let _ = api_txl.send(APIMessage::IsReady(BluetoothAPI::Adapter)).await;
+        });
+        // Log LL privacy states.
+        // LL privacy is set according to feature flag when initializing chrome. When the
+        // sysprop override file is updated, the adapter is powered off/on to read the new
+        // settings. As a result, log the LL privacy state at adapter on.
+        // Multiple users may have different LL privacy settings, and the user setting is
+        // applied at user login.
+        let llp_state = u32::from(sysprop::get_bool(sysprop::PropertyBool::LePrivacyEnabled));
+        let rpa_state =
+            u32::from(sysprop::get_bool(sysprop::PropertyBool::LePrivacyOwnAddressTypeEnabled));
+        metrics::ll_privacy_state(llp_state, rpa_state);
+
         true
     }
 
@@ -2354,7 +2348,9 @@ impl IBluetooth for Bluetooth {
 
         // Checks if the duration is valid.
         if mode == BtDiscMode::LimitedDiscoverable && (duration > 60 || duration == 0) {
-            warn!("Invalid duration for setting the device into limited discoverable mode. The valid duration is 1~60 seconds.");
+            warn!(
+                "Invalid duration for setting the device into limited discoverable mode. The valid duration is 1~60 seconds."
+            );
             return false;
         }
 
@@ -2576,11 +2572,7 @@ impl IBluetooth for Bluetooth {
         self.remote_devices
             .values()
             .filter_map(|d| {
-                if d.bond_state == BtBondState::Bonded {
-                    Some(d.info.clone())
-                } else {
-                    None
-                }
+                if d.bond_state == BtBondState::Bonded { Some(d.info.clone()) } else { None }
             })
             .collect()
     }
@@ -2739,7 +2731,6 @@ impl IBluetooth for Bluetooth {
                     .map_or(ProfileConnectionState::Disconnected, |media| {
                         media.lock().unwrap().get_hfp_connection_state()
                     }),
-                // TODO: (b/223431229) Profile::Hid and Profile::Hogp
                 _ => ProfileConnectionState::Disconnected,
             }
         } else {
@@ -2824,57 +2815,56 @@ impl IBluetooth for Bluetooth {
         let mut has_classic_media_profile = false;
         let mut has_le_media_profile = false;
         for uuid in uuids.iter() {
-            if let Some(p) = UuidHelper::is_known_profile(uuid) {
-                if UuidHelper::is_profile_supported(&p) {
-                    match p {
-                        Profile::Hid | Profile::Hogp => {
-                            // TODO(b/328675014): Use BtAddrType
-                            // and BtTransport from
-                            // BluetoothDevice instead of default
+            if let Some(p) = UuidHelper::is_known_profile(uuid)
+                && UuidHelper::is_profile_supported(&p)
+            {
+                match p {
+                    Profile::Hid | Profile::Hogp => {
+                        // TODO(b/328675014): Use BtAddrType
+                        // and BtTransport from
+                        // BluetoothDevice instead of default
 
-                            // TODO(b/329837967): Determine
-                            // correct reconnection behavior based
-                            // on device instead of the default
-                            self.hh.as_ref().unwrap().disconnect(
-                                addr,
-                                BtAddrType::Public,
-                                BtTransport::Auto,
-                                BthhReconnectPolicy::Allowed,
-                            );
-                        }
-
-                        // TODO(b/317682584): implement policy to disconnect from LEA, VC, and CSIS
-                        Profile::LeAudio | Profile::VolumeControl | Profile::CoordinatedSet
-                            if !has_le_media_profile =>
-                        {
-                            has_le_media_profile = true;
-                            let txl = self.tx.clone();
-                            topstack::get_runtime().spawn(async move {
-                                let _ = txl
-                                    .send(Message::Media(
-                                        MediaActions::DisconnectLeaGroupByMemberAddress(addr),
-                                    ))
-                                    .await;
-                            });
-                        }
-
-                        Profile::A2dpSink
-                        | Profile::A2dpSource
-                        | Profile::Hfp
-                        | Profile::AvrcpController
-                            if !has_classic_media_profile =>
-                        {
-                            has_classic_media_profile = true;
-                            let txl = self.tx.clone();
-                            topstack::get_runtime().spawn(async move {
-                                let _ =
-                                    txl.send(Message::Media(MediaActions::Disconnect(addr))).await;
-                            });
-                        }
-
-                        // We don't connect most profiles
-                        _ => (),
+                        // TODO(b/329837967): Determine
+                        // correct reconnection behavior based
+                        // on device instead of the default
+                        self.hh.as_ref().unwrap().disconnect(
+                            addr,
+                            BtAddrType::Public,
+                            BtTransport::Auto,
+                            BthhReconnectPolicy::Allowed,
+                        );
                     }
+
+                    // TODO(b/317682584): implement policy to disconnect from LEA, VC, and CSIS
+                    Profile::LeAudio | Profile::VolumeControl | Profile::CoordinatedSet
+                        if !has_le_media_profile =>
+                    {
+                        has_le_media_profile = true;
+                        let txl = self.tx.clone();
+                        topstack::get_runtime().spawn(async move {
+                            let _ = txl
+                                .send(Message::Media(
+                                    MediaActions::DisconnectLeaGroupByMemberAddress(addr),
+                                ))
+                                .await;
+                        });
+                    }
+
+                    Profile::A2dpSink
+                    | Profile::A2dpSource
+                    | Profile::Hfp
+                    | Profile::AvrcpController
+                        if !has_classic_media_profile =>
+                    {
+                        has_classic_media_profile = true;
+                        let txl = self.tx.clone();
+                        topstack::get_runtime().spawn(async move {
+                            let _ = txl.send(Message::Media(MediaActions::Disconnect(addr))).await;
+                        });
+                    }
+
+                    // We don't connect most profiles
+                    _ => (),
                 }
             }
         }
@@ -2976,7 +2966,6 @@ impl IBluetooth for Bluetooth {
 }
 
 impl BtifSdpCallbacks for Bluetooth {
-    #[log_cb_args]
     fn sdp_search(
         &mut self,
         status: BtStatus,
@@ -3018,7 +3007,6 @@ impl BtifSdpCallbacks for Bluetooth {
 }
 
 impl BtifHHCallbacks for Bluetooth {
-    #[log_cb_args]
     fn connection_state(
         &mut self,
         address: RawAddress,
@@ -3097,57 +3085,52 @@ impl BtifHHCallbacks for Bluetooth {
         }
     }
 
-    #[log_cb_args]
     fn hid_info(
         &mut self,
-        address: RawAddress,
-        address_type: BtAddrType,
-        transport: BtTransport,
-        info: Box<BthhHidInfo>,
+        _address: RawAddress,
+        _address_type: BtAddrType,
+        _transport: BtTransport,
+        _info: Box<BthhHidInfo>,
     ) {
     }
 
-    #[log_cb_args]
     fn protocol_mode(
         &mut self,
-        address: RawAddress,
-        address_type: BtAddrType,
-        transport: BtTransport,
-        status: BthhStatus,
-        mode: BthhProtocolMode,
+        _address: RawAddress,
+        _address_type: BtAddrType,
+        _transport: BtTransport,
+        _status: BthhStatus,
+        _mode: BthhProtocolMode,
     ) {
     }
 
-    #[log_cb_args]
     fn idle_time(
         &mut self,
-        address: RawAddress,
-        address_type: BtAddrType,
-        transport: BtTransport,
-        status: BthhStatus,
-        idle_rate: i32,
+        _address: RawAddress,
+        _address_type: BtAddrType,
+        _transport: BtTransport,
+        _status: BthhStatus,
+        _idle_rate: i32,
     ) {
     }
 
-    #[log_cb_args]
     fn get_report(
         &mut self,
-        address: RawAddress,
-        address_type: BtAddrType,
-        transport: BtTransport,
-        status: BthhStatus,
+        _address: RawAddress,
+        _address_type: BtAddrType,
+        _transport: BtTransport,
+        _status: BthhStatus,
         _data: Vec<u8>,
-        size: i32,
+        _size: i32,
     ) {
     }
 
-    #[log_cb_args]
     fn handshake(
         &mut self,
-        address: RawAddress,
-        address_type: BtAddrType,
-        transport: BtTransport,
-        status: BthhStatus,
+        _address: RawAddress,
+        _address_type: BtAddrType,
+        _transport: BtTransport,
+        _status: BthhStatus,
     ) {
     }
 }

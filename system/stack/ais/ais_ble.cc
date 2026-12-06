@@ -17,12 +17,12 @@
  ******************************************************************************/
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
 
 #include <array>
 
-#include "os/system_properties.h"
 #include "stack/include/ais_api.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/gatt_api.h"
@@ -65,8 +65,7 @@ static void ais_write_characteristic_or_descriptor_cback(tCONN_ID /*conn_id*/,
 static void ais_exec_write_cback(tCONN_ID /*conn_id*/, uint32_t /*trans_id*/,
                                  const RawAddress& /*remote_bda*/, tGATT_EXEC_FLAG /*exec_write*/) {
 }
-static void ais_mtu_changed_cback(tCONN_ID /*conn_id*/, const RawAddress& /*remote_bda*/,
-                                  uint16_t /*mtu*/) {}
+static void ais_mtu_changed_cback(tCONN_ID, uint16_t, tGATT_STATUS) {}
 static void ais_conf_cback(tCONN_ID /*conn_id*/, uint32_t /*trans_id*/,
                            const RawAddress& /*remote_bda*/) {}
 
@@ -76,12 +75,12 @@ static tGATT_REQ_CBACK ais_req_cback = {
         .write_characteristic_cb = ais_write_characteristic_or_descriptor_cback,
         .write_descriptor_cb = ais_write_characteristic_or_descriptor_cback,
         .exec_write_cb = ais_exec_write_cback,
-        .mtu_changed_cb = ais_mtu_changed_cback,
         .conf_cb = ais_conf_cback,
 };
 
-static stack::tGATT_CBACK ais_cback = {
+static stack::AppCallbacks ais_cback = {
         .p_req_cb = &ais_req_cback,
+        .p_mtu_changed_cb = ais_mtu_changed_cback,
 };
 
 static void ais_read_characteristic_cback(tCONN_ID conn_id, uint32_t trans_id,
@@ -130,13 +129,7 @@ void AIS_Init(void) {
     return;
   }
 
-  std::array<uint8_t, Uuid::kNumBytes128> tmp;
-  tmp.fill(0xc5);  // any number is fine here
-  Uuid app_uuid = Uuid::From128BitBE(tmp);
-
-  tGATT_IF gatt_if = stack::appRegister(app_uuid, "Ais", &ais_cback, false);
-
-  stack::appStartIf(gatt_if);
+  AppId app_id = stack::appRegister("Ais", &ais_cback, false);
 
   btgatt_db_element_t android_information_service[] = {
           {
@@ -149,10 +142,10 @@ void AIS_Init(void) {
                   .properties = GATT_CHAR_PROP_BIT_READ,
                   .permissions = GATT_PERM_READ_IF_ENCRYPTED_OR_DISCOVERABLE,
           }};
-  if (GATTS_AddService(gatt_if, android_information_service,
+  if (GATTS_AddService(app_id, android_information_service,
                        sizeof(android_information_service) / sizeof(btgatt_db_element_t)) !=
       GATT_SERVICE_STARTED) {
-    error("Unable to add Android Information Server gatt_if:{}", gatt_if);
+    error("Unable to add Android Information Server app_id:{}", app_id);
   }
 
   attr_api_level_handle = android_information_service[1].attribute_handle;

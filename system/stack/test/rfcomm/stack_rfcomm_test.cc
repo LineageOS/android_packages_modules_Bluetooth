@@ -31,8 +31,6 @@
 #include "stack/test/rfcomm/stack_rfcomm_test_utils.h"
 #include "test/mock/mock_main_shim_entry.h"
 
-#define TEST_BT com::android::bluetooth::flags
-
 #define UUID_SERIAL_PORT 0x1101
 #define UUID_AG_HANDSFREE 0x111F
 
@@ -55,7 +53,7 @@ const RawAddress kRawAddress2 = RawAddress("01:02:03:04:05:06");
 bluetooth::rfcomm::MockRfcommCallback* rfcomm_callback = nullptr;
 
 class MockCoCallback {
- public:
+public:
   MOCK_METHOD(int, Callback, (uint8_t handle, uint8_t* p_buf, uint16_t len, int type));
 };
 
@@ -330,7 +328,7 @@ TEST_F(StackRfcommTest, collide_then_establish_outgoing_conn) {
 
   log::verbose("Step 3");
   // outgoing request may be accepted
-  l2cap_appl_info_.pL2CA_ConnectCfm_Cb(outgoing_lcid, tL2CAP_CONN::L2CAP_CONN_OK);
+  l2cap_appl_info_.pL2CA_ConnectCfm_Cb(outgoing_lcid, tL2CAP_CONN::OK);
   tL2CAP_CFG_INFO local_cfg_req = {.mtu_present = true, .mtu = test_mtu};
   log::verbose("Step 4");
   l2cap_appl_info_.pL2CA_ConfigInd_Cb(outgoing_lcid, &local_cfg_req);
@@ -387,8 +385,7 @@ TEST_F(StackRfcommTest, collide_then_err_outgoing_conn) {
   ASSERT_EQ(p_mcb->state, RFC_MX_STATE_WAIT_SABME);
 
   log::verbose("Step 3");
-  l2cap_appl_info_.pL2CA_Error_Cb(outgoing_lcid,
-                                  static_cast<uint16_t>(tL2CAP_CONN::L2CAP_CONN_OTHER_ERROR));
+  l2cap_appl_info_.pL2CA_Error_Cb(outgoing_lcid, tL2CAP_CONN::OTHER_ERROR);
   log::verbose("Step 4");
   ASSERT_EQ(p_mcb->collision_outgoing_lcid, 0);
 }
@@ -456,8 +453,7 @@ TEST_F(StackRfcommTest, collide_then_err_outgoing_after_timeout) {
   EXPECT_CALL(rfcomm_callback_,
               PortManagementCallback(tPORT_RESULT::PORT_START_FAILED, client_handle, 1));
   log::verbose("Step 5");
-  l2cap_appl_info_.pL2CA_Error_Cb(outgoing_lcid,
-                                  static_cast<uint16_t>(tL2CAP_CONN::L2CAP_CONN_OTHER_ERROR));
+  l2cap_appl_info_.pL2CA_Error_Cb(outgoing_lcid, tL2CAP_CONN::OTHER_ERROR);
   log::verbose("Step 6");
   ASSERT_EQ(p_mcb->state, RFC_MX_STATE_IDLE);
 }
@@ -489,7 +485,7 @@ TEST_F(StackRfcommTest, collide_then_close_outgoing_after_timeout) {
 
   log::verbose("Step 3");
   // outgoing request may be accepted
-  l2cap_appl_info_.pL2CA_ConnectCfm_Cb(outgoing_lcid, tL2CAP_CONN::L2CAP_CONN_OK);
+  l2cap_appl_info_.pL2CA_ConnectCfm_Cb(outgoing_lcid, tL2CAP_CONN::OK);
   tL2CAP_CFG_INFO local_cfg_req = {.mtu_present = true, .mtu = test_mtu};
   log::verbose("Step 4");
   l2cap_appl_info_.pL2CA_ConfigInd_Cb(outgoing_lcid, &local_cfg_req);
@@ -554,7 +550,7 @@ TEST_F(StackRfcommTest, collide_local_wins) {
   ASSERT_EQ(p_mcb->state, RFC_MX_STATE_WAIT_CONN_CNF);
 
   // Verify that the outgoing connection can successfully complete.
-  l2cap_appl_info_.pL2CA_ConnectCfm_Cb(outgoing_lcid, tL2CAP_CONN::L2CAP_CONN_OK);
+  l2cap_appl_info_.pL2CA_ConnectCfm_Cb(outgoing_lcid, tL2CAP_CONN::OK);
   ASSERT_EQ(p_mcb->state, RFC_MX_STATE_CONFIGURE);
 
   tL2CAP_CFG_INFO local_cfg_req = {.mtu_present = true, .mtu = test_mtu};
@@ -582,34 +578,8 @@ TEST_F(StackRfcommTest, rfc_port_sm_state_closed_RFC_PORT_EVENT_TIMEOUT) {
   tPORT* p_port = &rfc_cb.port.port[client_handle - 1];
   p_port->sm_cb.state = RFC_STATE_CLOSED;
 
-  // Case 1: Flag enabled
-  set_com_android_bluetooth_flags_release_port_instead_mux_when_timeout_after_closed(
-      true);
   EXPECT_CALL(rfcomm_callback_,
               PortManagementCallback(tPORT_RESULT::PORT_CLOSED, client_handle, 1));
-  rfc_port_sm_execute(p_port, RFC_PORT_EVENT_TIMEOUT, nullptr);
-
-  // Re-establish connection for Case 2
-  ASSERT_EQ(PORT_SUCCESS, RFCOMM_RemoveConnection(client_handle));
-  ASSERT_EQ(PORT_SUCCESS, RFCOMM_RemoveServer(server_handle));
-
-  tRFC_MCB* p_mcb_cleanup = rfc_find_lcid_mcb(outgoing_lcid);
-  if (p_mcb_cleanup) {
-    rfc_release_multiplexer_channel(p_mcb_cleanup);
-  }
-
-  rfc_cb.port.port[client_handle - 1].state = PORT_CONNECTION_STATE_CLOSED;
-  rfc_cb.port.port[client_handle - 1].in_use = false;
-
-  StartConnecting(test_scn, test_mtu, outgoing_lcid, test_peer_addr, server_handle, client_handle);
-  p_port = &rfc_cb.port.port[client_handle - 1];
-  p_port->sm_cb.state = RFC_STATE_CLOSED;
-
-  // Case 2: Flag disabled
-  set_com_android_bluetooth_flags_release_port_instead_mux_when_timeout_after_closed(
-      false);
-  EXPECT_CALL(rfcomm_callback_,
-              PortManagementCallback(tPORT_RESULT::PORT_PEER_TIMEOUT, client_handle, 1));
   rfc_port_sm_execute(p_port, RFC_PORT_EVENT_TIMEOUT, nullptr);
 }
 
@@ -655,16 +625,16 @@ TEST_F(StackRfcommTest, test_PORT_WriteDataCO_PartialRead) {
   EXPECT_CALL(local_mock, Callback(client_handle, _, _, DATA_CO_CALLBACK_TYPE_OUTGOING_SIZE))
           .WillOnce([](uint8_t /* handle */, uint8_t* p_buf, uint16_t /* len */, int /* type */) {
             int* p_size = (int*)p_buf;
-            *p_size = 100; // Say we have 100 bytes available
-            return 1; // Success
+            *p_size = 100;  // Say we have 100 bytes available
+            return 1;       // Success
           });
 
   // 2. Mock OUTGOING call
   // We simulate a situation where we request reading 100 bytes (or up to MTU),
   // but callback returns only 10!
   EXPECT_CALL(local_mock, Callback(client_handle, _, _, DATA_CO_CALLBACK_TYPE_OUTGOING))
-          .WillOnce([](uint8_t /* handle */, uint8_t* /* p_buf */,
-                       uint16_t /* len */, int /* type */) {
+          .WillOnce([](uint8_t /* handle */, uint8_t* /* p_buf */, uint16_t /* len */,
+                       int /* type */) {
             // Assume len is what it requested. We return less!
             // Let's say we read 10 bytes!
             return 10;
@@ -676,7 +646,7 @@ TEST_F(StackRfcommTest, test_PORT_WriteDataCO_PartialRead) {
   status = PORT_WriteDataCO(client_handle, &written_len);
 
   ASSERT_EQ(status, PORT_SUCCESS);
-  ASSERT_EQ(written_len, 10); // Since we only returned 10 in the first call and 0 in the second!
+  ASSERT_EQ(written_len, 10);  // Since we only returned 10 in the first call and 0 in the second!
 
   // Clean up
   mock_co_callback = nullptr;
@@ -701,12 +671,12 @@ TEST_F(StackRfcommTest, test_PORT_WriteDataCO_AppendToLastBuffer) {
           .WillOnce([](uint8_t /* handle */, uint8_t* p_buf, uint16_t /* len */, int /* type */) {
             int* p_size = (int*)p_buf;
             *p_size = 10;
-            return 1; // Success
+            return 1;  // Success
           });
 
   EXPECT_CALL(local_mock, Callback(client_handle, _, _, DATA_CO_CALLBACK_TYPE_OUTGOING))
-          .WillOnce([&first_call_ptr](uint8_t /* handle */, uint8_t* p_buf,
-                                      uint16_t /* len */, int /* type */) {
+          .WillOnce([&first_call_ptr](uint8_t /* handle */, uint8_t* p_buf, uint16_t /* len */,
+                                      int /* type */) {
             first_call_ptr = p_buf;
             return 10;
           });
@@ -721,12 +691,12 @@ TEST_F(StackRfcommTest, test_PORT_WriteDataCO_AppendToLastBuffer) {
           .WillOnce([](uint8_t /* handle */, uint8_t* p_buf, uint16_t /* len */, int /* type */) {
             int* p_size = (int*)p_buf;
             *p_size = 20;
-            return 1; // Success
+            return 1;  // Success
           });
 
   EXPECT_CALL(local_mock, Callback(client_handle, _, _, DATA_CO_CALLBACK_TYPE_OUTGOING))
-          .WillOnce([&first_call_ptr](uint8_t /* handle */, uint8_t* p_buf,
-                                      uint16_t /* len */, int /* type */) {
+          .WillOnce([&first_call_ptr](uint8_t /* handle */, uint8_t* p_buf, uint16_t /* len */,
+                                      int /* type */) {
             // Verify that the pointer is shifted by 10!
             EXPECT_EQ(p_buf, first_call_ptr + 10);
             return 20;
@@ -740,3 +710,84 @@ TEST_F(StackRfcommTest, test_PORT_WriteDataCO_AppendToLastBuffer) {
   mock_co_callback = nullptr;
 }
 
+TEST_F(StackRfcommTest, test_PORT_DlcEstablishInd_devb_send_msc_flag_disabled) {
+  com_android_bluetooth_flags_reset_flags();
+  set_com_android_bluetooth_flags_rfcomm_devb_send_msc(false);
+
+  uint8_t server_handle = 0;
+  int status = RFCOMM_CreateConnectionWithSecurity(UUID_SERIAL_PORT, test_scn, true, test_mtu,
+                                                   RawAddress::kAny, &server_handle,
+                                                   port_mgmt_cback_0, 0, RfcommCfgInfo{});
+  ASSERT_EQ(status, PORT_SUCCESS);
+  ASSERT_NE(server_handle, 0);
+
+  tRFC_MCB* p_mcb = rfc_alloc_multiplexer_channel(test_peer_addr, false);
+  ASSERT_NE(p_mcb, nullptr);
+  p_mcb->state = RFC_MX_STATE_CONNECTED;
+  p_mcb->lcid = incoming_lcid;
+  rfc_save_lcid_mcb(p_mcb, incoming_lcid);
+  uint8_t dlci = GetDlci(false, test_scn);
+
+  tPORT* p_port = &rfc_cb.port.port[server_handle - 1];
+  p_port->sm_cb.state = RFC_STATE_TERM_WAIT_SEC_CHECK;
+  p_port->p_mcb = p_mcb;
+  p_mcb->port_handles[dlci] = p_port->handle;
+
+  EXPECT_CALL(rfcomm_callback_, PortManagementCallback(PORT_SUCCESS, server_handle, 0)).Times(1);
+
+  // When flag is disabled, only UA packet is sent in response to DLC establishment
+  BT_HDR* ua_packet = AllocateWrappedOutgoingL2capAclPacket(
+          CreateQuickUaPacket(dlci, incoming_lcid, acl_handle));
+  EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_DataWrite(incoming_lcid, BtHdrEqual(ua_packet)))
+          .WillOnce(Return(tL2CAP_DW_RESULT::SUCCESS));
+
+  PORT_DlcEstablishInd(p_mcb, dlci, test_mtu);
+
+  osi_free(ua_packet);
+
+  EXPECT_EQ(p_port->state, PORT_CONNECTION_STATE_OPENED);
+  EXPECT_FALSE(p_port->port_ctrl & PORT_CTRL_REQ_SENT);
+}
+
+TEST_F(StackRfcommTest, test_PORT_DlcEstablishInd_devb_send_msc_flag_enabled) {
+  com_android_bluetooth_flags_reset_flags();
+  set_com_android_bluetooth_flags_rfcomm_devb_send_msc(true);
+
+  uint8_t server_handle = 0;
+  int status = RFCOMM_CreateConnectionWithSecurity(UUID_SERIAL_PORT, test_scn, true, test_mtu,
+                                                   RawAddress::kAny, &server_handle,
+                                                   port_mgmt_cback_0, 0, RfcommCfgInfo{});
+  ASSERT_EQ(status, PORT_SUCCESS);
+  ASSERT_NE(server_handle, 0);
+
+  tRFC_MCB* p_mcb = rfc_alloc_multiplexer_channel(test_peer_addr, false);
+  ASSERT_NE(p_mcb, nullptr);
+  p_mcb->state = RFC_MX_STATE_CONNECTED;
+  p_mcb->lcid = incoming_lcid;
+  rfc_save_lcid_mcb(p_mcb, incoming_lcid);
+  uint8_t dlci = GetDlci(false, test_scn);
+
+  tPORT* p_port = &rfc_cb.port.port[server_handle - 1];
+  p_port->sm_cb.state = RFC_STATE_TERM_WAIT_SEC_CHECK;
+  p_port->p_mcb = p_mcb;
+  p_mcb->port_handles[dlci] = p_port->handle;
+
+  EXPECT_CALL(rfcomm_callback_, PortManagementCallback(PORT_SUCCESS, server_handle, 0)).Times(1);
+
+  // When flag is enabled, UA packet is sent AND MSC command is proactively sent as DevB
+  ::testing::InSequence s;
+  BT_HDR* ua_packet = AllocateWrappedOutgoingL2capAclPacket(
+          CreateQuickUaPacket(dlci, incoming_lcid, acl_handle));
+  EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_DataWrite(incoming_lcid, BtHdrEqual(ua_packet)))
+          .WillOnce(Return(tL2CAP_DW_RESULT::SUCCESS));
+
+  EXPECT_CALL(mock_stack_l2cap_interface_, L2CA_DataWrite(incoming_lcid, _))
+          .WillOnce(Return(tL2CAP_DW_RESULT::SUCCESS));
+
+  PORT_DlcEstablishInd(p_mcb, dlci, test_mtu);
+
+  osi_free(ua_packet);
+
+  EXPECT_EQ(p_port->state, PORT_CONNECTION_STATE_OPENED);
+  EXPECT_TRUE(p_port->port_ctrl & PORT_CTRL_REQ_SENT);
+}

@@ -12,20 +12,6 @@ flag {
 }
 
 flag {
-    name: "replace_message_loop_thread_with_gd_handler"
-    namespace: "bluetooth"
-    description: "Use GD Handler and Reactor Thread instead of MessageLoopThread in legacy stack"
-    bug: "418119118"
-}
-
-flag {
-    name: "remove_handler_clear"
-    namespace: "bluetooth"
-    description: "Remove Handler::Clear(), and use the destructor instead."
-    bug: "428667010"
-}
-
-flag {
     name: "add_watchdog_with_timeout"
     namespace : "bluetooth"
     description: "Implement a watchdog mechanism with a set timeout to monitor the AIDL backend callback. If the timeout is exceeded, trigger the generation of a tombstone."
@@ -35,21 +21,32 @@ flag {
     }
 }
 
+
 flag {
-    name: "resolve_collision_conn_discon"
+    name: "fix_classic_acl_conn_discon_race"
     namespace : "bluetooth"
-    description: "Resolve the collision between connection and disconnection on the same handle."
-    bug: "461368782"
+    description: "Fix the classic ACL connection and disconnection race."
+    bug: "495775546"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
 }
 
 flag {
-    name: "fix_module_shutdown_sync_with_stack"
+    name: "configure_epollwakeup"
     namespace : "bluetooth"
-    description: "Fix the module shutdown synchronization with the stack."
-    bug: "462626831"
+    description: "Configure EPOLLWAKEUP for wakeup alarms"
+    bug: "506115235"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hci_callbacks_set_inherit_rt"
+    namespace: "bluetooth"
+    description: "Inherit priority from caller for HCI callbacks"
+    bug: "515355566"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

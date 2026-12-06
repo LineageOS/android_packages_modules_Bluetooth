@@ -27,6 +27,7 @@ import android.bluetooth.IBluetoothPbapClient;
 import android.content.AttributionSource;
 import android.util.Log;
 
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder;
 
@@ -63,8 +64,8 @@ class PbapClientServiceBinder extends IBluetoothPbapClient.Stub implements IProf
             return null;
         }
 
-        if (!Util.checkCallerIsSystemOrActiveOrManagedUser(service, TAG)
-                || !Util.enforceConnectPermissionForDataDelivery(service, source, TAG)) {
+        if (!PermissionUtil.callerIsSystemOrActiveOrManagedUser(service, TAG)
+                || !PermissionUtil.enforceConnectForDataDelivery(service, source, TAG)) {
             Log.w(TAG, "getService() failed, rejected due to permissions");
             return null;
         }
@@ -80,6 +81,7 @@ class PbapClientServiceBinder extends IBluetoothPbapClient.Stub implements IProf
         if (service == null) {
             return false;
         }
+        service.associateDevice(device, source);
         return service.connect(device);
     }
 
@@ -132,6 +134,7 @@ class PbapClientServiceBinder extends IBluetoothPbapClient.Stub implements IProf
         if (service == null) {
             return false;
         }
+        service.associateDevice(device, source);
         return service.setConnectionPolicy(device, connectionPolicy);
     }
 

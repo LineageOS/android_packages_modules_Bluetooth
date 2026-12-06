@@ -135,7 +135,7 @@ static tA2DP_STATUS A2DP_CodecInfoMatchesCapabilityOpus(const tA2DP_OPUS_CIE* p_
 // The result is stored in |p_result|. Returns A2DP_SUCCESS on success,
 // otherwise the corresponding A2DP error status code.
 static bool A2DP_BuildInfoOpus(uint8_t media_type, const tA2DP_OPUS_CIE* p_ie, uint8_t* p_result) {
-  if (p_ie == NULL || p_result == NULL) {
+  if (p_ie == nullptr || p_result == nullptr) {
     log::error("invalid information element");
     return false;
   }
@@ -188,7 +188,7 @@ static tA2DP_STATUS A2DP_ParseInfoOpus(tA2DP_OPUS_CIE* p_ie, const uint8_t* p_co
   uint8_t media_type;
   tA2DP_CODEC_TYPE codec_type;
 
-  if (p_ie == NULL || p_codec_info == NULL) {
+  if (p_ie == nullptr || p_codec_info == nullptr) {
     log::error("unable to parse information element");
     return AVDTP_UNSUPPORTED_CONFIGURATION;
   }
@@ -261,7 +261,7 @@ static tA2DP_STATUS A2DP_ParseInfoOpus(tA2DP_OPUS_CIE* p_ie, const uint8_t* p_co
 // otherwise is the number of remaining fragments (including this one).
 static void A2DP_BuildMediaPayloadHeaderOpus(uint8_t* p_dst, bool frag, bool start, bool last,
                                              uint8_t num) {
-  if (p_dst == NULL) {
+  if (p_dst == nullptr) {
     return;
   }
 
@@ -591,7 +591,7 @@ std::string A2DP_VendorCodecInfoStringOpus(const uint8_t* p_codec_info) {
 
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceOpus(const uint8_t* p_codec_info) {
   if (!A2DP_IsCodecValidOpus(p_codec_info)) {
-    return NULL;
+    return nullptr;
   }
 
   return &a2dp_encoder_interface_opus;
@@ -599,21 +599,10 @@ const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceOpus(const uint8_t*
 
 const tA2DP_DECODER_INTERFACE* A2DP_VendorGetDecoderInterfaceOpus(const uint8_t* p_codec_info) {
   if (!A2DP_IsCodecValidOpus(p_codec_info)) {
-    return NULL;
+    return nullptr;
   }
 
   return &a2dp_decoder_interface_opus;
-}
-
-bool A2DP_VendorAdjustCodecOpus(uint8_t* p_codec_info) {
-  tA2DP_OPUS_CIE cfg_cie;
-
-  // Nothing to do: just verify the codec info is valid
-  if (A2DP_ParseInfoOpus(&cfg_cie, p_codec_info, true) != A2DP_SUCCESS) {
-    return false;
-  }
-
-  return true;
 }
 
 bool A2DP_VendorInitCodecConfigOpus(AvdtpSepConfig* p_cfg) {
@@ -969,10 +958,8 @@ tA2DP_STATUS A2dpCodecConfigOpusBase::setCodecConfig(const uint8_t* p_peer_codec
     }
   } while (false);
   if (codec_config_.bits_per_sample == BTAV_A2DP_CODEC_BITS_PER_SAMPLE_NONE) {
-    log::error(
-            "cannot match bits per sample: default = 0x{:x} user preference = "
-            "0x{:x}",
-            a2dp_opus_default_config.bits_per_sample, codec_user_config_.bits_per_sample);
+    log::error("cannot match bits per sample: default = 0x{:x} user preference = 0x{:x}",
+               a2dp_opus_default_config.bits_per_sample, codec_user_config_.bits_per_sample);
     status = A2DP_NOT_SUPPORTED_BIT_RATE;
     goto fail;
   }

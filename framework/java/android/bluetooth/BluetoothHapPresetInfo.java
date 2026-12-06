@@ -26,7 +26,6 @@ import android.os.Parcelable;
 import android.text.TextUtils;
 
 /** Represents the Hearing Access Profile preset. */
-@Hide
 @SystemApi
 public final class BluetoothHapPresetInfo implements Parcelable {
     private final int mIndex;
@@ -115,7 +114,7 @@ public final class BluetoothHapPresetInfo implements Parcelable {
 
     /** HapPresetInfo array creator */
     public static final @NonNull Creator<BluetoothHapPresetInfo> CREATOR =
-            new Creator<BluetoothHapPresetInfo>() {
+            new Creator<>() {
                 public BluetoothHapPresetInfo createFromParcel(@NonNull Parcel in) {
                     return new BluetoothHapPresetInfo(in);
                 }

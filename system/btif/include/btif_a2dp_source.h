@@ -27,19 +27,23 @@
 #include <vector>
 
 #include "bta/include/bta_av_api.h"
+#include "btif/include/btif_av.h"
 #include "include/hardware/bt_av.h"
 #include "stack/include/bt_hdr.h"
 
 // Initialize the A2DP Source module.
 // This function should be called by the BTIF state machine prior to using the
 // module.
-bool btif_a2dp_source_init(void);
+// |offload_enabled| indicates if offload is enabled
+// |offloading_preference| framework offloading preferences
+bool btif_a2dp_source_init(bool offload_enabled, bool offload_v2_supported,
+                           const std::vector<btav_a2dp_codec_config_t>& offloading_preference);
 
 // Start the A2DP Source session.
 // This function should be called by the BTIF state machine after
 // btif_a2dp_source_startup() to start the streaming session for |peer_address|.
 bool btif_a2dp_source_start_session(const RawAddress& peer_address,
-                                    std::promise<void> peer_ready_promise);
+                                    std::promise<A2dpTransitionStatus> peer_ready_promise);
 
 // Restart the A2DP Source session.
 // This function should be called by the BTIF state machine after
@@ -50,7 +54,7 @@ bool btif_a2dp_source_start_session(const RawAddress& peer_address,
 // cannot be empty.
 bool btif_a2dp_source_restart_session(const RawAddress& old_peer_address,
                                       const RawAddress& new_peer_address,
-                                      std::promise<void> peer_ready_promise);
+                                      std::promise<A2dpTransitionStatus> peer_ready_promise);
 
 // End the A2DP Source session.
 // This function should be called by the BTIF state machine to end the
@@ -72,6 +76,9 @@ void btif_a2dp_source_cleanup(void);
 // Return true if the A2DP Source module is streaming.
 bool btif_a2dp_source_is_streaming(void);
 
+// Return true if the A2DP Source module is using hardware offload.
+bool btif_a2dp_source_is_hal_offloading(void);
+
 // Process a request to start the A2DP audio encoding task.
 void btif_a2dp_source_start_audio_req(void);
 
@@ -85,7 +92,7 @@ void btif_a2dp_source_stop_audio_req(void);
 void btif_a2dp_source_encoder_user_config_update_req(
         const RawAddress& peer_addr,
         const std::vector<btav_a2dp_codec_config_t>& codec_user_preferences,
-        std::promise<void> peer_ready_promise);
+        std::promise<A2dpTransitionStatus> peer_ready_promise);
 
 // Process a request to update the A2DP audio encoding with new audio
 // configuration feeding parameters stored in |codec_audio_config|.

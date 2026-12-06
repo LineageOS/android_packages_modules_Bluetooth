@@ -26,6 +26,9 @@
 #include "stack/include/avdt_api.h"
 
 class A2dpCodecConfigOpusBase : public A2dpCodecConfig {
+public:
+  int getTrackBitRate() const override;
+
 protected:
   A2dpCodecConfigOpusBase(btav_a2dp_codec_index_t codec_index, const std::string& name,
                           btav_a2dp_codec_priority_t codec_priority, bool is_source)
@@ -34,7 +37,6 @@ protected:
   tA2DP_STATUS setCodecConfig(const uint8_t* p_peer_codec_info, bool is_capability,
                               uint8_t* p_result_codec_config) override;
   bool setPeerCodecCapabilities(const uint8_t* p_peer_codec_capabilities) override;
-  int getTrackBitRate() const override;
 
 private:
   [[maybe_unused]] bool is_source_;  // True if local is Source
@@ -43,24 +45,24 @@ private:
 class A2dpCodecConfigOpusSource : public A2dpCodecConfigOpusBase {
 public:
   A2dpCodecConfigOpusSource(btav_a2dp_codec_priority_t codec_priority);
-  virtual ~A2dpCodecConfigOpusSource();
+  ~A2dpCodecConfigOpusSource() override;
 
-  bool init() override;
-
-private:
   bool useRtpHeaderMarkerBit() const override;
+
+protected:
+  bool init() override;
   void debug_codec_dump(int fd) override;
 };
 
 class A2dpCodecConfigOpusSink : public A2dpCodecConfigOpusBase {
 public:
   A2dpCodecConfigOpusSink(btav_a2dp_codec_priority_t codec_priority);
-  virtual ~A2dpCodecConfigOpusSink();
+  ~A2dpCodecConfigOpusSink() override;
 
-  bool init() override;
-
-private:
   bool useRtpHeaderMarkerBit() const override;
+
+protected:
+  bool init() override;
 };
 
 // Checks whether the codec capabilities contain a valid A2DP Opus Source
@@ -171,12 +173,6 @@ const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceOpus(const uint8_t*
 // Returns the A2DP Opus decoder interface if the |p_codec_info| is valid and
 // supported, otherwise NULL.
 const tA2DP_DECODER_INTERFACE* A2DP_VendorGetDecoderInterfaceOpus(const uint8_t* p_codec_info);
-
-// Adjusts the A2DP Opus codec, based on local support and Bluetooth
-// specification.
-// |p_codec_info| contains the codec information to adjust.
-// Returns true if |p_codec_info| is valid and supported, otherwise false.
-bool A2DP_VendorAdjustCodecOpus(uint8_t* p_codec_info);
 
 // Initializes A2DP Opus Source codec information into |AvdtpSepConfig|
 // configuration entry pointed by |p_cfg|.

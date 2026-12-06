@@ -50,6 +50,7 @@ private const val TAG = "AutoOn"
 class AutoOn(
     private val looper: Looper,
     private val context: Context,
+    private val bluetoothComponent: BluetoothComponent,
     private val user: UserHandle,
     private val state: BluetoothAdapterState,
     private val callback_on: () -> Unit,
@@ -85,7 +86,7 @@ class AutoOn(
                 Log.d(TAG, "Airplane prevent feature activation")
                 return
             }
-            Log.d(TAG, "Airplane bypassed as airplane enhanced mode has been activated previously")
+            Log.d(TAG, "Airplane bypassed as Enhanced Mode is already active")
         }
 
         val now = LocalDateTime.now()
@@ -103,7 +104,7 @@ class AutoOn(
     }
 
     private fun onReceiveIntent(intent: Intent) {
-        Log.i(TAG, "Received ${intent.action} that trigger a new alarm scheduling")
+        Log.i(TAG, "Received ${intent.action} -> alarm is re-scheduling")
         pause()
         resetAutoOnTimer()
     }
@@ -120,15 +121,17 @@ class AutoOn(
         if (!isSupported()) {
             val defaultFeatureValue = true
             setEnabledUnchecked(defaultFeatureValue)
-            Log.i(TAG, "Feature was set to its default value $defaultFeatureValue")
+            Log.i(TAG, "Feature reset to default: $defaultFeatureValue")
         } else {
-            // When Bluetooth turned on state, any saved time will be obsolete.
-            // This happen only when the phone reboot while Bluetooth is ON
+            // When Bluetooth reaches State.ON, the timer in memory is obsolete
+            // This happens only when the phone reboot while Bluetooth was ON
             resetStorage(contentResolver)
         }
     }
 
-    fun isSupported() = Settings.Secure.getInt(contentResolver, AUTO_ON_KEY, -1) != -1
+    fun isSupported() =
+        BluetoothRestriction.isBluetoothAllowed &&
+            Settings.Secure.getInt(contentResolver, AUTO_ON_KEY, -1) != -1
 
     fun isEnabled(): Boolean {
         check(isSupported()) { "AutoOn not supported for $user" }
@@ -138,7 +141,7 @@ class AutoOn(
     fun setEnabled(status: Boolean) {
         check(isSupported()) { "AutoOn not supported for $user" }
         if (isEnabledUnchecked() && status == true) {
-            Log.i(TAG, "setEnabled: Nothing to do, feature is already enabled")
+            Log.d(TAG, "setEnabled: Nothing to do, feature is already enabled")
             return
         }
         setEnabledUnchecked(status)
@@ -191,13 +194,13 @@ class AutoOn(
         }
 
         override fun onAlarm() {
-            Log.i(TAG, "[$this]: Bluetooth restarting now")
+            Log.i(TAG, "[$this]: Initiate Bluetooth restart")
             callback_on()
             cancel()
             this@AutoOn.timer = null
         }
 
-        /** Save timer to storage and stop it */
+        /** Save timer to storage and stop it (timezone change / airplane mode / user switch) */
         internal fun pause() {
             Log.i(TAG, "[$this]: Pausing timer")
             context.unregisterReceiver(receiver)
@@ -205,7 +208,7 @@ class AutoOn(
             handler.removeCallbacksAndMessages(null)
         }
 
-        /** Stop timer and reset storage */
+        /** Stop timer and reset storage (timer no longer needed at all) */
         @VisibleForTesting
         internal fun cancel() {
             Log.i(TAG, "[$this]: Cancelling timer")
@@ -216,7 +219,7 @@ class AutoOn(
         }
 
         override fun toString() =
-            "Timer: scheduled at $now. expire at $target. (sleep for $timeToSleep)."
+            "Timer: Scheduled at $now. Expire at $target. (sleep for $timeToSleep)."
     }
 
     private fun isEnabledUnchecked() = Settings.Secure.getInt(contentResolver, AUTO_ON_KEY, 0) == 1
@@ -236,8 +239,8 @@ class AutoOn(
                 .toBundle(),
         )
 
-        Log.i(TAG, "Triggering data backup")
-        BackupHelper.sendBroadcast(context)
+        Log.d(TAG, "Settings change is triggering data backup")
+        BackupHelper.sendBroadcast(context, bluetoothComponent)
     }
 
     companion object {

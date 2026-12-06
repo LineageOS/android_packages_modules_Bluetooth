@@ -86,7 +86,7 @@ static void dis_gatt_c_read_dis_value_cmpl(tCONN_ID conn_id) {
     log::info("conn_id:{} attr_mask = 0x{:04x}", conn_id, p_clcb->dis_value.attr_mask);
 
     (*dis_cb.p_read_dis_cback)(p_clcb->bda, &p_clcb->dis_value);
-    dis_cb.p_read_dis_cback = NULL;
+    dis_cb.p_read_dis_cback = nullptr;
   }
 
   while (!dis_cb.pend_reqs.empty()) {
@@ -96,7 +96,7 @@ static void dis_gatt_c_read_dis_value_cmpl(tCONN_ID conn_id) {
 
     // Only process the pending DIS if the device is connected
     uint16_t _conn_id;
-    if (GATT_GetConnIdIfConnected(srvc_eng_cb.gatt_if, req.addr, &_conn_id, BT_TRANSPORT_LE) &&
+    if (GATT_GetConnIdIfConnected(srvc_eng_cb.app_id, req.addr, &_conn_id, BT_TRANSPORT_LE) &&
         DIS_ReadDISInfo(req.addr, req.p_read_dis_cback, req.mask)) {
       break;
     } else if (req.p_read_dis_cback) {
@@ -122,7 +122,7 @@ static bool dis_gatt_c_read_dis_req(tCONN_ID conn_id) {
 
   param.service.s_handle = 1;
   param.service.e_handle = 0xFFFF;
-  param.service.auth_req = 0;
+  param.service.auth_req = tGATT_AUTH_REQ::NONE;
 
   while (dis_cb.dis_read_uuid_idx < (sizeof(dis_attr_uuid) / sizeof(dis_attr_uuid[0]))) {
     if (dis_uuid_to_attr(dis_attr_uuid[dis_cb.dis_read_uuid_idx]) & dis_cb.request_mask) {
@@ -155,7 +155,7 @@ static bool dis_gatt_c_read_dis_req(tCONN_ID conn_id) {
 void dis_c_cmpl_cback(tSRVC_CLCB* p_clcb, tGATTC_OPTYPE op, tGATT_STATUS status,
                       tGATT_CL_COMPLETE* p_data) {
   uint16_t read_type;
-  uint8_t *pp = NULL, *p_str;
+  uint8_t *pp = nullptr, *p_str;
   tCONN_ID conn_id = p_clcb->conn_id;
 
   if (dis_cb.dis_read_uuid_idx >= (sizeof(dis_attr_uuid) / sizeof(dis_attr_uuid[0]))) {
@@ -171,7 +171,7 @@ void dis_c_cmpl_cback(tSRVC_CLCB* p_clcb, tGATTC_OPTYPE op, tGATT_STATUS status,
     return;
   }
 
-  if (p_data != NULL && status == GATT_SUCCESS) {
+  if (p_data != nullptr && status == GATT_SUCCESS) {
     pp = p_data->att_value.value;
 
     switch (read_type) {
@@ -237,7 +237,7 @@ bool DIS_ReadDISInfo(const RawAddress& peer_bda, tDIS_READ_CBACK* p_cback, tDIS_
   // Initialize the DIS client if it hasn't been initialized already.
   srvc_eng_init();
 
-  if (p_cback == NULL) {
+  if (p_cback == nullptr) {
     return false;
   }
 
@@ -256,8 +256,17 @@ bool DIS_ReadDISInfo(const RawAddress& peer_bda, tDIS_READ_CBACK* p_cback, tDIS_
   // For now, we don't serve the request if GATT isn't connected.
   // We need to call stack::leConnectionConnect and implement the handler for both success and
   // failure case.
-  if (!GATT_GetConnIdIfConnected(srvc_eng_cb.gatt_if, peer_bda, &conn_id, BT_TRANSPORT_LE)) {
+  if (!GATT_GetConnIdIfConnected(srvc_eng_cb.app_id, peer_bda, &conn_id, BT_TRANSPORT_LE)) {
     return false;
+  }
+
+  tSRVC_CLCB* p_clcb = srvc_eng_find_clcb_by_bd_addr(peer_bda);
+
+  if (p_clcb == nullptr) {
+    if (srvc_eng_clcb_alloc(conn_id, peer_bda) == nullptr) {
+      log::error("no_resource");
+      return false;
+    }
   }
 
   dis_cb.p_read_dis_cback = p_cback;

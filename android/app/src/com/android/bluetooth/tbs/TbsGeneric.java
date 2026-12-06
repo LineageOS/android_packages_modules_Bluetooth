@@ -210,7 +210,7 @@ public class TbsGeneric {
     }
 
     public synchronized void cleanup() {
-        Log.d(TAG, "cleanup");
+        Log.v(TAG, "cleanup");
 
         if (mIsInitialized) {
             mAdapterService.unregisterReceiver(mReceiver);
@@ -349,7 +349,7 @@ public class TbsGeneric {
         }
 
         if (callback != null) {
-            Log.d(TAG, "ccid=" + bearer.ccid);
+            Log.v(TAG, "ccid=" + bearer.ccid);
             callback.onBearerRegistered(bearer.ccid);
         }
 
@@ -401,7 +401,7 @@ public class TbsGeneric {
         }
 
         if (requestEntry == null) {
-            Log.d(TAG, "requestEntry is null");
+            Log.v(TAG, "requestEntry is null");
             return;
         }
 
@@ -747,7 +747,7 @@ public class TbsGeneric {
 
                 @Override
                 public boolean isInbandRingtoneEnabled(BluetoothDevice device) {
-                    final var leAudio = mAdapterService.getLeAudioService();
+                    final var leAudio = mAdapterService.getProfileManager().getLeAudio();
                     if (leAudio.isEmpty()) {
                         Log.i(TAG, "LeAudio service not available");
                         return false;
@@ -832,6 +832,20 @@ public class TbsGeneric {
                                         result =
                                                 TbsGatt
                                                         .CALL_CONTROL_POINT_RESULT_OPCODE_NOT_SUPPORTED;
+                                        break;
+                                    }
+                                    if (call.getState() == BluetoothLeCall.STATE_INCOMING) {
+                                        // A call that is in an incoming ringing state cannot be
+                                        // held.
+                                        // Holding a call involves pausing the RTP audio streams for
+                                        // a call, which don't exist when the call is ringing.
+                                        Log.w(
+                                                TAG,
+                                                "onCallControlPointRequest: Cannot hold incoming"
+                                                        + " call");
+                                        result =
+                                                TbsGatt
+                                                        .CALL_CONTROL_POINT_RESULT_OPERATION_NOT_POSSIBLE;
                                         break;
                                     }
                                     bearer.callback.onHoldCall(requestId, callId);
@@ -1029,7 +1043,7 @@ public class TbsGeneric {
     }
 
     private synchronized void setForegroundBearer(Bearer bearer) {
-        Log.d(TAG, "setForegroundBearer: bearer=" + bearer);
+        Log.v(TAG, "setForegroundBearer: bearer=" + bearer);
 
         if (bearer == null) {
             mTbsGatt.setBearerProviderName(DEFAULT_PROVIDER_NAME);
@@ -1051,10 +1065,11 @@ public class TbsGeneric {
     }
 
     private synchronized void notifyCclc() {
-        Log.d(TAG, "notifyCclc");
+        Log.v(TAG, "notifyCclc");
 
         mAdapterService
-                .getLeAudioService()
+                .getProfileManager()
+                .getLeAudio()
                 .ifPresent(
                         leAudio -> {
                             if (mCurrentCallsList.size() > 0) {
@@ -1122,7 +1137,7 @@ public class TbsGeneric {
             return false;
         }
 
-        final var leAudio = mAdapterService.getLeAudioService();
+        final var leAudio = mAdapterService.getProfileManager().getLeAudio();
         if (leAudio.isEmpty()) {
             Log.w(TAG, "shouldBlockTbsForBroadcastReceiver: LeAudioService is not available");
             return false;

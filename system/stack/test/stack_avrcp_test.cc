@@ -38,17 +38,17 @@ TEST_F(StackAvrcpTest, test_avrcp_ctrl_parse_vendor_rsp) {
   tAVRC_RESPONSE result{};
   uint8_t vendor_rsp_buf[512]{};
 
-  msg.hdr.opcode = AVRC_OP_VENDOR;
+  msg.hdr.opcode = tAVRC_OP::VENDOR;
   msg.hdr.ctype = AVRC_CMD_STATUS;
 
   memset(vendor_rsp_buf, 0, sizeof(vendor_rsp_buf));
   vendor_rsp_buf[0] = AVRC_PDU_GET_ELEMENT_ATTR;
   uint8_t* p = &vendor_rsp_buf[2];
-  UINT16_TO_BE_STREAM(p, 0x0009);   // parameter length
-  UINT8_TO_STREAM(p, 0x01);         // number of attributes
-  UINT32_TO_STREAM(p, 0x00000000);  // attribute ID
-  UINT16_TO_STREAM(p, 0x0000);      // character set ID
-  UINT16_TO_STREAM(p, 0xffff);      // attribute value length
+  UINT16_TO_BE_STREAM(p, 0x0009);                    // parameter length
+  UINT8_TO_STREAM(p, 0x01);                          // number of attributes
+  UINT32_TO_BE_STREAM(p, AVRC_MEDIA_ATTR_ID_TITLE);  // attribute ID
+  UINT16_TO_STREAM(p, 0x0000);                       // character set ID
+  UINT16_TO_STREAM(p, 0xffff);                       // attribute value length
   msg.vendor.p_vendor_data = vendor_rsp_buf;
   msg.vendor.vendor_len = 13;
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, scratch_buf, &scratch_buf_len),
@@ -62,7 +62,7 @@ TEST_F(StackAvrcpTest, test_avrcp_parse_browse_rsp) {
   tAVRC_RESPONSE result{};
   uint8_t browse_rsp_buf[512]{};
 
-  msg.hdr.opcode = AVRC_OP_BROWSE;
+  msg.hdr.opcode = tAVRC_OP::BROWSE;
 
   memset(browse_rsp_buf, 0, sizeof(browse_rsp_buf));
   browse_rsp_buf[0] = AVRC_PDU_GET_ITEM_ATTRIBUTES;
@@ -78,13 +78,44 @@ TEST_F(StackAvrcpTest, test_avrcp_parse_browse_rsp) {
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, scratch_buf, &scratch_buf_len), AVRC_STS_BAD_CMD);
 }
 
+TEST_F(StackAvrcpTest, test_avrcp_parse_browse_rsp_null_browse_data) {
+  uint8_t scratch_buf[512]{};
+  uint16_t scratch_buf_len = 512;
+  tAVRC_MSG msg{};
+  tAVRC_RESPONSE result{};
+
+  msg.hdr.opcode = tAVRC_OP::BROWSE;
+  msg.browse.p_browse_data = nullptr;
+  msg.browse.browse_len = 13;
+  EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, scratch_buf, &scratch_buf_len),
+            AVRC_STS_BAD_PARAM);
+}
+
+TEST_F(StackAvrcpTest, test_avrcp_parse_browse_rsp_pkt_len_mismatch) {
+  uint8_t scratch_buf[512]{};
+  uint16_t scratch_buf_len = 512;
+  tAVRC_MSG msg{};
+  tAVRC_RESPONSE result{};
+  uint8_t browse_rsp_buf[512]{};
+
+  msg.hdr.opcode = tAVRC_OP::BROWSE;
+
+  browse_rsp_buf[0] = AVRC_PDU_GET_ITEM_ATTRIBUTES;
+  uint8_t* p = &browse_rsp_buf[1];
+  UINT16_TO_BE_STREAM(p, 0x000a);  // parameter length;
+  msg.browse.p_browse_data = browse_rsp_buf;
+  msg.browse.browse_len = 5;  // Less than pkt_len (10) + 3
+  EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, scratch_buf, &scratch_buf_len),
+            AVRC_STS_BAD_PARAM);
+}
+
 TEST_F(StackAvrcpTest, test_avrcp_parse_browse_cmd) {
   uint8_t scratch_buf[512]{};
   tAVRC_MSG msg{};
   tAVRC_COMMAND result{};
   uint8_t browse_cmd_buf[512]{};
 
-  msg.hdr.opcode = AVRC_OP_BROWSE;
+  msg.hdr.opcode = tAVRC_OP::BROWSE;
   msg.browse.p_browse_data = browse_cmd_buf;
   msg.browse.browse_len = 2;
   EXPECT_EQ(AVRC_ParsCommand(&msg, &result, scratch_buf, sizeof(scratch_buf)), AVRC_STS_BAD_CMD);
@@ -178,7 +209,7 @@ TEST_F(StackAvrcpTest, test_avrcp_pdu_register_notification) {
                           .hdr =
                                   {
                                           .ctype = AVRC_CMD_NOTIF,
-                                          .opcode = AVRC_OP_VENDOR,
+                                          .opcode = tAVRC_OP::VENDOR,
                                   },
                           .p_vendor_data = (uint8_t*)&data,
                           .vendor_len = sizeof(data),
@@ -190,8 +221,9 @@ TEST_F(StackAvrcpTest, test_avrcp_pdu_register_notification) {
   uint8_t id = 0;
   do {
     data.payload.event_id = id;
-    ASSERT_EQ((id == 0 || id > AVRC_NUM_NOTIF_EVENTS) ? AVRC_STS_BAD_PARAM : AVRC_STS_NO_ERROR,
-              AVRC_Ctrl_ParsCommand(&msg, &result));
+    ASSERT_EQ(
+            !avrc_is_valid_evt(static_cast<tAVRC_EVT>(id)) ? AVRC_STS_BAD_PARAM : AVRC_STS_NO_ERROR,
+            AVRC_Ctrl_ParsCommand(&msg, &result));
   } while (++id != 0);
 }
 
@@ -617,7 +649,7 @@ TEST_F(StackAvrcpTest, BldResponse_RejectedRsp) {
                   {
                           .pdu = AVRC_PDU_GET_CAPABILITIES,
                           .status = AVRC_STS_BAD_PARAM,
-                          .opcode = AVRC_OP_VENDOR,
+                          .opcode = tAVRC_OP::VENDOR,
                   },
   };
   BT_HDR* p_pkt = NULL;
@@ -2137,7 +2169,7 @@ TEST_F(StackAvrcpTest, BldResponse_NotifyRsp_UnknownEvent) {
                   {
                           .pdu = AVRC_PDU_REGISTER_NOTIFICATION,
                           .status = AVRC_STS_NO_ERROR,
-                          .event_id = 0xFF,  // Unknown event
+                          .event_id = static_cast<tAVRC_EVT>(0xFF),  // Unknown event
                   },
   };
   BT_HDR* p_pkt = NULL;
@@ -2641,47 +2673,42 @@ TEST_F(StackAvrcpTest, BldNextCmd) {
 TEST_F(StackAvrcpTest, PassCmd_NullMsg) {
   uint8_t handle = 0;
   uint8_t label = 0;
-  tAVRC_MSG_PASS* p_msg = NULL;
-  uint16_t result = AVRC_PassCmd(handle, label, p_msg);
-  EXPECT_EQ(result, AVRC_BAD_PARAM);
+  tAVRC_MSG_PASS_THRU* p_msg = nullptr;
+  EXPECT_EQ(AvctResult::kBadParam, AVRC_PassThruCmd(handle, label, p_msg));
 }
 
 TEST_F(StackAvrcpTest, PassCmd_BadHandle) {
   uint8_t handle = 0;
   uint8_t label = 0;
-  tAVRC_MSG_PASS msg = {
-          .hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_PASS_THRU},
+  tAVRC_MSG_PASS_THRU msg = {
+          .hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::PASS_THRU},
           .op_id = AVRC_ID_PLAY,
           .state = AVRC_STATE_PRESS,
-          .p_pass_data = NULL,
-          .pass_len = 0,
+          .len = 0,
+          .p_data = nullptr,
   };
-
-  uint16_t result = AVRC_PassCmd(handle, label, &msg);
-  EXPECT_EQ(result, 0x02 /*AVCT_BAD_HANDLE*/);
+  EXPECT_EQ(AvctResult::kBadHandle, AVRC_PassThruCmd(handle, label, &msg));
 }
 
 TEST_F(StackAvrcpTest, PassRsp_NullMsg) {
   uint8_t handle = 0;
   uint8_t label = 0;
-  tAVRC_MSG_PASS* p_msg = NULL;
-  uint16_t result = AVRC_PassRsp(handle, label, p_msg);
-  EXPECT_EQ(result, AVRC_BAD_PARAM);
+  tAVRC_MSG_PASS_THRU* p_msg = nullptr;
+  EXPECT_EQ(AvctResult::kBadParam, AVRC_PassThruRsp(handle, label, p_msg));
 }
 
 TEST_F(StackAvrcpTest, PassRsp_BadHandle) {
   uint8_t handle = 0;
   uint8_t label = 0;
-  tAVRC_MSG_PASS msg = {
-          .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = AVRC_OP_PASS_THRU},
+  tAVRC_MSG_PASS_THRU msg = {
+          .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = tAVRC_OP::PASS_THRU},
           .op_id = AVRC_ID_PLAY,
           .state = AVRC_STATE_PRESS,
-          .p_pass_data = NULL,
-          .pass_len = 0,
+          .len = 0,
+          .p_data = nullptr,
   };
   // This will fail because the handle is not open.
-  uint16_t result = AVRC_PassRsp(handle, label, &msg);
-  EXPECT_EQ(result, 0x02 /*AVCT_BAD_HANDLE*/);
+  EXPECT_EQ(AvctResult::kBadHandle, AVRC_PassThruRsp(handle, label, &msg));
 }
 
 TEST_F(StackAvrcpTest, MsgReq_NullPacket) {
@@ -2689,25 +2716,24 @@ TEST_F(StackAvrcpTest, MsgReq_NullPacket) {
   uint8_t label = 0;
   uint8_t ctype = AVRC_CMD_CTRL;
   BT_HDR* p_pkt = NULL;
-  bool is_new_avrcp = false;
-  uint16_t result = AVRC_MsgReq(handle, label, ctype, p_pkt, is_new_avrcp);
-  EXPECT_EQ(result, AVRC_BAD_PARAM);
+  bool vendor_header_present = false;
+  EXPECT_EQ(AvctResult::kBadParam, AVRC_MsgReq(handle, label, ctype, p_pkt, vendor_header_present));
 }
 
 TEST_F(StackAvrcpTest, MsgReq_BadHandle) {
   uint8_t handle = 0;
   uint8_t label = 0;
   uint8_t ctype = AVRC_CMD_CTRL;
-  bool is_new_avrcp = false;
+  bool vendor_header_present = false;
   BT_HDR* p_pkt = (BT_HDR*)osi_calloc(AVRC_CMD_BUF_SIZE);
   p_pkt->offset = AVCT_MSG_OFFSET;
   p_pkt->layer_specific = AVCT_DATA_CTRL;
-  p_pkt->event = AVRC_OP_VENDOR;
+  p_pkt->event = static_cast<uint16_t>(tAVRC_OP::VENDOR);
   // This will fail because the handle is not open.
   // AVRC_MsgReq will call AVCT_MsgReq, which will return AVCT_BAD_HANDLE
   // and free p_pkt.
-  uint16_t result = AVRC_MsgReq(handle, label, ctype, p_pkt, is_new_avrcp);
-  EXPECT_EQ(result, 0x02 /*AVCT_BAD_HANDLE*/);
+  EXPECT_EQ(AvctResult::kBadHandle,
+            AVRC_MsgReq(handle, label, ctype, p_pkt, vendor_header_present));
 }
 
 TEST_F(StackAvrcpTest, AVRC_ParsCommand_null_message) {
@@ -2729,13 +2755,13 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_UnknownOpcode) {
   tAVRC_COMMAND result{};
   uint8_t buf[255];
   uint16_t buf_len = sizeof(buf);
-  msg.hdr.opcode = 0xFF;  // Unknown opcode
+  msg.hdr.opcode = tAVRC_OP::BROWSE;  // Handled as browse but fails due to null data
   EXPECT_EQ(AVRC_ParsCommand(&msg, &result, buf, buf_len), AVRC_STS_BAD_CMD);
 }
 
 TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_short_message) {
   tAVRC_MSG msg{
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .vendor_len = 3},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .vendor_len = 3},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -2745,7 +2771,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_short_message) {
 TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_invalid_ctype) {
   uint8_t vendor_data[] = {AVRC_PDU_GET_PLAY_STATUS, 0, 0, 0};
   tAVRC_MSG msg{
-          .vendor = {.hdr = {.ctype = AVRC_CMD_NOTIF, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_NOTIF, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 4},
   };
@@ -2757,7 +2783,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_invalid_ctype) {
 TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_get_caps) {
   uint8_t vendor_data[] = {AVRC_PDU_GET_CAPABILITIES, 0, 0, 1, AVRC_CAP_COMPANY_ID};
   tAVRC_MSG msg{
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 5},
   };
@@ -2771,7 +2797,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_get_caps) {
 TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_list_app_attr) {
   uint8_t vendor_data[] = {AVRC_PDU_LIST_PLAYER_APP_ATTR, 0, 0, 0};
   tAVRC_MSG msg{
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 4},
   };
@@ -2784,7 +2810,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_list_app_attr) {
 TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_list_app_values) {
   uint8_t vendor_data[] = {AVRC_PDU_LIST_PLAYER_APP_VALUES, 0, 0, 1, AVRC_PLAYER_SETTING_REPEAT};
   tAVRC_MSG msg{
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 5},
   };
@@ -2804,7 +2830,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_get_cur_app_value) {
                            1,  // num_attr
                            AVRC_PLAYER_SETTING_REPEAT};
   tAVRC_MSG msg{
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 6},
   };
@@ -2827,7 +2853,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_set_app_value) {
                            AVRC_PLAYER_SETTING_REPEAT,
                            AVRC_PLAYER_VAL_ON};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 7},
   };
@@ -2844,7 +2870,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_get_element_attr) {
   uint8_t vendor_data[] = {AVRC_PDU_GET_ELEMENT_ATTR, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
                            AVRC_MEDIA_ATTR_ID_TITLE};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 17},
   };
@@ -2859,7 +2885,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_get_play_status) {
   uint8_t buf[255];
   uint8_t vendor_data[] = {AVRC_PDU_GET_PLAY_STATUS, 0, 0, 0};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 4},
   };
@@ -2873,7 +2899,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_register_notification) {
   uint8_t vendor_data[] = {
           AVRC_PDU_REGISTER_NOTIFICATION, 0, 0, 5, AVRC_EVT_PLAY_STATUS_CHANGE, 0, 0, 0, 0};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_NOTIF, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_NOTIF, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 9},
   };
@@ -2887,7 +2913,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_set_absolute_volume) {
   uint8_t buf[255];
   uint8_t vendor_data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0, 0, 1, 0x50};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 5},
   };
@@ -2901,7 +2927,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_set_addressed_player) {
   uint8_t buf[255];
   uint8_t vendor_data[] = {AVRC_PDU_SET_ADDRESSED_PLAYER, 0, 0, 2, 0x12, 0x34};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 6},
   };
@@ -2916,7 +2942,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_play_item) {
   uint8_t vendor_data[] = {
           AVRC_PDU_PLAY_ITEM, 0, 0, 11, AVRC_SCOPE_NOW_PLAYING, 1, 2, 3, 4, 5, 6, 7, 8, 0x12, 0x34};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 15},
   };
@@ -2945,7 +2971,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_get_player_value_text) {
           // vals (2 bytes), the two attribute values
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 9},
   };
@@ -2973,7 +2999,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_inform_charset) {
           0x6A  // Second charset ID (UTF-8)
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 9},
   };
@@ -2994,7 +3020,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_inform_battery_stat) {
           AVRC_BATTERY_STATUS_NORMAL  // battery status
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 5},
   };
@@ -3014,7 +3040,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_req_continuation_rsp) {
           AVRC_PDU_GET_ELEMENT_ATTR  // target_pdu
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 5},
   };
@@ -3033,7 +3059,7 @@ TEST_F(StackAvrcpTest, avrc_pars_vendor_cmd_abort_continuation_rsp) {
           AVRC_PDU_GET_ELEMENT_ATTR  // target_pdu
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 5},
   };
@@ -3047,7 +3073,7 @@ TEST_F(StackAvrcpTest, avrc_pars_browsing_cmd_set_browsed_player) {
   uint8_t buf[255];
   uint8_t browse_data[] = {AVRC_PDU_SET_BROWSED_PLAYER, 0, 2, 0x12, 0x34};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = browse_data,
                      .browse_len = sizeof(browse_data)},
   };
@@ -3084,7 +3110,7 @@ TEST_F(StackAvrcpTest, avrc_pars_browsing_cmd_get_folder_items_with_attrs) {
           AVRC_MEDIA_ATTR_ID_ARTIST,
   };
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = browse_data,
                      .browse_len = sizeof(browse_data)},
   };
@@ -3104,13 +3130,13 @@ TEST_F(StackAvrcpTest, avrc_pars_pass_thru_vendor_group_valid) {
   uint8_t buf[255];
   uint8_t vendor_data[5] = {};
   tAVRC_MSG msg = {
-          .pass =
+          .pass_thru =
                   {
-                          .hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_PASS_THRU},
+                          .hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::PASS_THRU},
                           .op_id = AVRC_ID_VENDOR,
                           .state = AVRC_STATE_PRESS,
-                          .p_pass_data = vendor_data,
-                          .pass_len = 5,
+                          .len = 5,
+                          .p_data = vendor_data,
                   },
   };
 
@@ -3132,7 +3158,7 @@ TEST_F(StackAvrcpTest, avrc_pars_browsing_cmd_change_path) {
   uint8_t browse_data[] = {
           AVRC_PDU_CHANGE_PATH, 0, 11, 0x12, 0x34, AVRC_DIR_UP, 1, 2, 3, 4, 5, 6, 7, 8};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = browse_data,
                      .browse_len = sizeof(browse_data)},
   };
@@ -3165,7 +3191,7 @@ TEST_F(StackAvrcpTest, avrc_pars_browsing_cmd_get_item_attributes) {
                            0,
                            AVRC_MEDIA_ATTR_ID_TITLE};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = browse_data,
                      .browse_len = sizeof(browse_data)},
   };
@@ -3182,7 +3208,7 @@ TEST_F(StackAvrcpTest, avrc_pars_browsing_cmd_get_total_num_of_items) {
   uint8_t buf[255];
   uint8_t browse_data[] = {AVRC_PDU_GET_TOTAL_NUM_OF_ITEMS, 0, 1, AVRC_SCOPE_NOW_PLAYING};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = browse_data,
                      .browse_len = sizeof(browse_data)},
   };
@@ -3196,7 +3222,7 @@ TEST_F(StackAvrcpTest, avrc_pars_browsing_cmd_search) {
   uint8_t buf[255] = "test";
   uint8_t browse_data[] = {AVRC_PDU_SEARCH, 0, 8, 0, 0x6a, 0, 4, 't', 'e', 's', 't'};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = browse_data,
                      .browse_len = sizeof(browse_data)},
   };
@@ -3211,7 +3237,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsCommand_SetAbsoluteVolume) {
   tAVRC_COMMAND result{};
   uint8_t vendor_data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0, 0, 1, 0x50};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_CTRL, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = sizeof(vendor_data)},
   };
@@ -3236,7 +3262,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsCommand_RegisterNotification) {
           // param
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_CMD_NOTIF, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_CMD_NOTIF, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = vendor_data,
                      .vendor_len = 9},
   };
@@ -3250,7 +3276,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsCommand_too_short_vendor_message) {
   tAVRC_COMMAND result{};
   uint8_t data[] = {0x00, 0x00, 0x00};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.opcode = AVRC_OP_VENDOR},
+                           .hdr = {.opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 3,
                    }};
@@ -3262,7 +3288,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsCommand_set_absolute_volume_incorrect_len) 
   uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x02, 0x10, 0x20};
   tAVRC_COMMAND result{};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3275,7 +3301,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsCommand_register_notification_too_short) {
   uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00};
   tAVRC_COMMAND result{};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3288,7 +3314,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsCommand_register_notification_bad_event_id)
   uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00};
   tAVRC_COMMAND result{};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 9,
                    }};
@@ -3303,7 +3329,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_vendor_too_short) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {0x00, 0x00, 0x00};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.opcode = AVRC_OP_VENDOR},
+                           .hdr = {.opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 3,
                    }};
@@ -3317,7 +3343,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_vendor_incorrect_length) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x02, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.opcode = AVRC_OP_VENDOR},
+                           .hdr = {.opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3331,7 +3357,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_capabilities_bad_param) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x01, 0xff};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3346,7 +3372,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_list_player_app_attr_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_LIST_PLAYER_APP_ATTR, 0x00, 0x00, 0x01, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3360,7 +3386,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_list_player_app_values_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_LIST_PLAYER_APP_VALUES, 0x00, 0x00, 0x00};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 4,
                    }};
@@ -3374,7 +3400,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_list_player_app_values_len_mismatch) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_LIST_PLAYER_APP_VALUES, 0x00, 0x00, 0x02, 0x01, 0x02};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 6,
                    }};
@@ -3389,7 +3415,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_cur_player_app_value_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_GET_CUR_PLAYER_APP_VALUE, 0x00, 0x00, 0x00};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 4,
                    }};
@@ -3403,7 +3429,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_player_app_value_text_internal_err) 
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_GET_PLAYER_APP_VALUE_TEXT, 0x00, 0x00, 0x02, 0x01, 0x02};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 6,
                    }};
@@ -3417,7 +3443,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_inform_battery_stat_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_INFORM_BATTERY_STAT_OF_CT, 0x00, 0x00, 0x02, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3448,7 +3474,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_elem_attr_internal_err) {
                     0x03,
                     0x04};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 13,
                    }};
@@ -3475,7 +3501,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_elem_attr_not_found) {
                     0x00,
                     0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 13,
                    }};
@@ -3489,7 +3515,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_play_status_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_GET_PLAY_STATUS, 0x00, 0x00, 0x01, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3503,7 +3529,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_register_notification_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x02, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3517,7 +3543,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_set_absolute_volume_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x02, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3531,7 +3557,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_request_continuation_rsp_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_REQUEST_CONTINUATION_RSP, 0x00, 0x00, 0x02, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
@@ -3545,11 +3571,23 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_abort_continuation_rsp_internal_err) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_ABORT_CONTINUATION_RSP, 0x00, 0x00, 0x02, 0x01};
   tAVRC_MSG msg = {.vendor = {
-                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = AVRC_OP_VENDOR},
+                           .hdr = {.ctype = AVRC_CMD_STATUS, .opcode = tAVRC_OP::VENDOR},
                            .p_vendor_data = data,
                            .vendor_len = 5,
                    }};
   EXPECT_EQ(AVRC_ParsCommand(&msg, &result, buf, buf_len), AVRC_STS_INTERNAL_ERR);
+}
+
+TEST_F(StackAvrcpTest, AVRC_ParsCommand_browsing_null_browse_data) {
+  tAVRC_COMMAND result{};
+  uint8_t buf[255];
+  uint16_t buf_len = sizeof(buf);
+  tAVRC_MSG msg = {.browse = {
+                           .hdr = {.opcode = tAVRC_OP::BROWSE},
+                           .p_browse_data = nullptr,
+                           .browse_len = 3,
+                   }};
+  EXPECT_EQ(AVRC_ParsCommand(&msg, &result, buf, buf_len), AVRC_STS_BAD_CMD);
 }
 
 TEST_F(StackAvrcpTest, AVRC_ParsCommand_browsing_too_short) {
@@ -3559,10 +3597,9 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_browsing_too_short) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {0x00, 0x00};
   tAVRC_MSG msg = {.browse = {
-                           .hdr = {.opcode = AVRC_OP_BROWSE},
+                           .hdr = {.opcode = tAVRC_OP::BROWSE},
                            .p_browse_data = data,
                            .browse_len = 2,
-
                    }};
   EXPECT_EQ(AVRC_ParsCommand(&msg, &result, buf, buf_len), AVRC_STS_BAD_CMD);
 }
@@ -3574,7 +3611,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_set_browsed_player_too_short) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_SET_BROWSED_PLAYER, 0x00, 0x01, 0x01};
   tAVRC_MSG msg = {.browse = {
-                           .hdr = {.opcode = AVRC_OP_BROWSE},
+                           .hdr = {.opcode = tAVRC_OP::BROWSE},
                            .p_browse_data = data,
                            .browse_len = 4,
                    }};
@@ -3595,7 +3632,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_folder_items_too_short) {
                            0x07,
                            0x08};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 12},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 12},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3618,7 +3655,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_folder_items_bad_range) {
                            0x01,
                            0x00};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 13},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 13},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3641,7 +3678,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_change_path_too_short) {
                            0x00,
                            0x00};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 13},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 13},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3665,7 +3702,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_change_path_bad_dir) {
                            0x00,
                            0x00};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 14},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 14},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3689,7 +3726,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_item_attributes_too_short) {
                            0x00,
                            0x01};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 14},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 14},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3702,7 +3739,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_item_attributes_attr_too_short) {
           AVRC_PDU_GET_ITEM_ATTRIBUTES, 0x00, 0x11, 0x01, 0x00, 0x00, 0x00, 0x00,
   };
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 8},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 8},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3713,7 +3750,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_item_attributes_attr_too_short) {
 TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_total_num_of_items_bad_scope) {
   static uint8_t data[] = {AVRC_PDU_GET_TOTAL_NUM_OF_ITEMS, 0x00, 0x01, 0xff};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 4},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 4},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3724,7 +3761,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_get_total_num_of_items_bad_scope) {
 TEST_F(StackAvrcpTest, AVRC_ParsCommand_search_too_short) {
   static uint8_t data[] = {AVRC_PDU_SEARCH, 0x00, 0x03, 0x00, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 6},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 6},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3735,7 +3772,7 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_search_too_short) {
 TEST_F(StackAvrcpTest, AVRC_ParsCommand_search_msg_too_short) {
   static uint8_t data[] = {AVRC_PDU_SEARCH, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 6},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 6},
   };
   tAVRC_COMMAND result{};
   uint8_t buf[255];
@@ -3743,121 +3780,30 @@ TEST_F(StackAvrcpTest, AVRC_ParsCommand_search_msg_too_short) {
   EXPECT_EQ(AVRC_ParsCommand(&msg, &result, buf, buf_len), AVRC_STS_BAD_CMD);
 }
 
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_null_message) {
-  // Test parsing with a null message pointer.
-  tAVRC_RESPONSE result{};
-  uint8_t p_buf[255];
-  uint16_t buf_len = sizeof(p_buf);
-  EXPECT_EQ(AVRC_ParsResponse(nullptr, &result, p_buf, buf_len), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_null_result) {
-  // Test parsing with a null result pointer.
-  tAVRC_MSG msg{};
-  uint8_t p_buf[255];
-  uint16_t buf_len = sizeof(p_buf);
-  EXPECT_EQ(AVRC_ParsResponse(&msg, nullptr, p_buf, buf_len), AVRC_STS_INTERNAL_ERR);
-}
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_zero_len) {
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR},
-                     .p_vendor_data = (uint8_t*)"",
-                     .vendor_len = 0},
+TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_element_attrs_invalid_attr) {
+  uint8_t data[] = {
+          AVRC_PDU_GET_ELEMENT_ATTR,
+          0x00,  // reserved
+          0x00,
+          0x09,  // parameter length
+          0x01,  // number of attributes
+          0x00,
+          0x00,
+          0x00,
+          0x00,  // attribute ID (0, invalid)
+          0x00,
+          0x00,  // character set ID
+          0x00,
+          0x00  // attribute value length
   };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_NO_ERROR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_null_data) {
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = nullptr, .vendor_len = 1},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_too_short) {
-  static uint8_t data[] = {0x00, 0x00, 0x00};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 3},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_payload_too_short) {
-  static uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x02, 0x00};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 5},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_reject_too_short) {
-  static uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x00};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_RSP_REJ, .opcode = AVRC_OP_VENDOR},
+  tAVRC_MSG msg = {
+          .vendor = {.hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = data,
-                     .vendor_len = 4},
+                     .vendor_len = sizeof(data)},
   };
   tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_set_absolute_volume_not_enabled) {
-  static uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x01, 0x05};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 5},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_NO_ERROR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_set_absolute_volume_bad_len) {
-  static uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x02, 0x05, 0x00};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 6},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_register_notification_too_short) {
-  static uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x00};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 4},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_register_notification_vol_chg_too_short) {
-  static uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x01,
-                           AVRC_EVT_VOLUME_CHANGE};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_RSP_CHANGED, .opcode = AVRC_OP_VENDOR},
-                     .p_vendor_data = data,
-                     .vendor_len = 5},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_default_case) {
-  static uint8_t data[] = {0xFF, 0x00, 0x00, 0x00};
-  static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 4},
-  };
-  tAVRC_RESPONSE result{};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_BAD_CMD);
-}
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_unhandled_opcode) {
-  // Test an unhandled opcode in the main switch statement.
-  tAVRC_MSG msg{};
-  tAVRC_RESPONSE result{};
-  msg.hdr.opcode = AVRC_OP_UNIT_INFO;
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_INTERNAL_ERR);
+  uint16_t buf_len = 0;
+  EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, nullptr, &buf_len), AVRC_STS_BAD_PARAM);
 }
 
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_null_message) {
@@ -3878,7 +3824,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_null_result) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_too_short) {
   static uint8_t data[] = {0x00, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 3},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 3},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3889,7 +3835,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_too_short) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_payload_too_short) {
   static uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x02, 0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 5},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 5},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3900,7 +3846,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_payload_too_short) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_reject_too_short) {
   static uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.ctype = AVRC_RSP_REJ, .opcode = AVRC_OP_VENDOR},
+          .vendor = {.hdr = {.ctype = AVRC_RSP_REJ, .opcode = tAVRC_OP::VENDOR},
                      .p_vendor_data = data,
                      .vendor_len = 4},
   };
@@ -3914,7 +3860,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_register_notification_len_err) {
   static uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x01,
                            AVRC_EVT_PLAY_STATUS_CHANGE};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 5},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 5},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3925,7 +3871,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_register_notification_len_err) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_capabilities_too_short) {
   static uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x01, AVRC_CAP_COMPANY_ID};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 5},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 5},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3937,7 +3883,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_capabilities_company_id_len_er
   static uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x03,
                            AVRC_CAP_COMPANY_ID,       0x01, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 7},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 7},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3949,7 +3895,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_capabilities_events_len_err) {
   static uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x02,
                            AVRC_CAP_EVENTS_SUPPORTED, 0x01, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 7},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 7},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3960,7 +3906,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_capabilities_events_len_err) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_list_app_attr_len_err) {
   static uint8_t data[] = {AVRC_PDU_LIST_PLAYER_APP_ATTR, 0x00, 0x00, 0x01, 0x01, 0x02};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 6},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 6},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3976,7 +3922,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_list_app_values_len_err) {
                            0x02,  // num_val
                            0x02};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 6},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 6},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3987,7 +3933,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_list_app_values_len_err) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_cur_app_value_len_err) {
   static uint8_t data[] = {AVRC_PDU_GET_CUR_PLAYER_APP_VALUE, 0x00, 0x00, 0x02, 0x01, 0x02};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 6},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 6},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -3999,7 +3945,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_app_attr_text_len_err) {
   static uint8_t data[] = {
           AVRC_PDU_GET_PLAYER_APP_ATTR_TEXT, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x01};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 8},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 8},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -4011,7 +3957,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_app_val_text_len_err) {
   static uint8_t data[] = {
           AVRC_PDU_GET_PLAYER_APP_VALUE_TEXT, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x01};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 8},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 8},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -4031,7 +3977,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_app_player_value_text) {
                            0x01,  // str_len
                            0x30};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 13},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 13},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -4042,7 +3988,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_app_player_value_text) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_elem_attr_len_err) {
   static uint8_t data[] = {AVRC_PDU_GET_ELEMENT_ATTR, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x01};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 8},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 8},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -4064,7 +4010,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_play_status_len_err) {
                            0x00,
                            0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 12},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 12},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -4075,7 +4021,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_play_status_len_err) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_set_addressed_player_bad_len) {
   static uint8_t data[] = {AVRC_PDU_SET_ADDRESSED_PLAYER, 0x00, 0x00, 0x02, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 6},
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 6},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
@@ -4085,7 +4031,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_set_addressed_player_bad_len) {
 
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_browsing_too_short) {
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE},
                      .p_browse_data = (uint8_t*)"\x00\x00",
                      .browse_len = 2},
   };
@@ -4098,12 +4044,12 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_browsing_too_short) {
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_browse_pkt_len_too_short) {
   static uint8_t data[] = {AVRC_PDU_CHANGE_PATH, 0x00, 0x03, 0x00, 0x00};
   static tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 5},
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 5},
   };
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
   uint16_t buf_len = sizeof(p_buf);
-  EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, p_buf, &buf_len), AVRC_STS_INTERNAL_ERR);
+  EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, p_buf, &buf_len), AVRC_STS_BAD_PARAM);
 }
 
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_browse_default_case) {
@@ -4113,7 +4059,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_browse_default_case) {
   uint16_t buf_len = sizeof(p_buf);
   uint8_t data[] = {0x00, 0x00, 0x00};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 3}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 3}};
   msg.browse.p_browse_data = data;
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, p_buf, &buf_len), AVRC_STS_NO_ERROR);
 }
@@ -4123,61 +4069,8 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_unhandled_opcode) {
   tAVRC_RESPONSE result{};
   uint8_t p_buf[255];
   uint16_t buf_len = sizeof(p_buf);
-  tAVRC_MSG msg = {.hdr = {.opcode = AVRC_OP_UNIT_INFO}};
+  tAVRC_MSG msg = {.hdr = {.opcode = tAVRC_OP::UNIT_INFO}};
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, p_buf, &buf_len), AVRC_STS_INTERNAL_ERR);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_set_absolute_volume_valid) {
-  // Test a valid Set Absolute Volume response.
-  tAVRC_RESPONSE result{};
-  uint8_t data[] = {AVRC_PDU_SET_ABSOLUTE_VOLUME, 0x00, 0x00, 0x01, 0x40};
-  tAVRC_MSG msg = {.vendor = {.hdr = {.ctype = AVRC_RSP_ACCEPT, .opcode = AVRC_OP_VENDOR},
-                              .p_vendor_data = data,
-                              .vendor_len = 5}};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_NO_ERROR);
-  EXPECT_EQ(result.pdu, AVRC_PDU_SET_ABSOLUTE_VOLUME);
-  EXPECT_EQ(result.volume.volume, 0x40);
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_register_notification_interim) {
-  // Test a valid Interim response for a Volume Change notification.
-  tAVRC_RESPONSE result{};
-  uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x03,
-                    AVRC_EVT_VOLUME_CHANGE,         0x01, 0x40};
-  tAVRC_MSG msg = {.vendor = {.hdr = {.ctype = AVRC_RSP_INTERIM, .opcode = AVRC_OP_VENDOR},
-                              .p_vendor_data = data,
-                              .vendor_len = 7}};
-
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_NO_ERROR);
-  EXPECT_EQ(result.pdu, AVRC_PDU_REGISTER_NOTIFICATION);
-  EXPECT_EQ(result.reg_notif.event_id, AVRC_EVT_VOLUME_CHANGE);
-  EXPECT_EQ(result.reg_notif.param.volume, static_cast<uint8_t>(1));
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_register_notification_changed) {
-  // Test a valid Changed response for a Volume Change notification.
-  tAVRC_RESPONSE result{};
-  uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x03,
-                    AVRC_EVT_VOLUME_CHANGE,         0x01, 0x50};
-  tAVRC_MSG msg = {.vendor = {.hdr = {.ctype = AVRC_RSP_CHANGED, .opcode = AVRC_OP_VENDOR},
-                              .p_vendor_data = data,
-                              .vendor_len = 7}};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_NO_ERROR);
-  EXPECT_EQ(result.pdu, AVRC_PDU_REGISTER_NOTIFICATION);
-  EXPECT_EQ(result.reg_notif.event_id, AVRC_EVT_VOLUME_CHANGE);
-  EXPECT_EQ(result.reg_notif.param.volume, static_cast<uint8_t>(1));
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_vendor_reject_valid) {
-  // Test a valid Rejected vendor response.
-  tAVRC_RESPONSE result{};
-  uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES, 0x00, 0x00, 0x01, AVRC_STS_BAD_CMD};
-  tAVRC_MSG msg = {.vendor = {.hdr = {.ctype = AVRC_RSP_REJ, .opcode = AVRC_OP_VENDOR},
-                              .p_vendor_data = data,
-                              .vendor_len = 5}};
-
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, nullptr, 0), AVRC_STS_BAD_CMD);
-  EXPECT_EQ(result.rsp.status, AVRC_STS_BAD_CMD);
 }
 
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_reg_notif_play_status_change) {
@@ -4187,7 +4080,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_reg_notif_play_status_change) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_REGISTER_NOTIFICATION, 0x00, 0x00, 0x02, AVRC_EVT_PLAY_STATUS_CHANGE,
                     AVRC_PLAYSTATE_PLAYING};
-  tAVRC_MSG msg = {.vendor = {.hdr = {.ctype = AVRC_RSP_INTERIM, .opcode = AVRC_OP_VENDOR},
+  tAVRC_MSG msg = {.vendor = {.hdr = {.ctype = AVRC_RSP_INTERIM, .opcode = tAVRC_OP::VENDOR},
                               .p_vendor_data = data,
                               .vendor_len = 6}};
 
@@ -4214,7 +4107,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_capabilities_company_id) {
                     0x00,
                     0x01};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 11}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 11}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.pdu, AVRC_PDU_GET_CAPABILITIES);
@@ -4231,7 +4124,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_capabilities_events) {
   uint8_t data[] = {AVRC_PDU_GET_CAPABILITIES,  0x00, 0x00, 0x03, AVRC_CAP_EVENTS_SUPPORTED, 0x01,
                     AVRC_EVT_PLAY_STATUS_CHANGE};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 7}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 7}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.pdu, AVRC_PDU_GET_CAPABILITIES);
@@ -4259,7 +4152,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_play_status) {
                     0x05,
                     0x01};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 13}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 13}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.pdu, AVRC_PDU_GET_PLAY_STATUS);
@@ -4311,7 +4204,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_folder_items_player) {
                     0x63,
                     0x6b};  // "Back" in ASCII
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 37}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 37}};
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_INTERNAL_ERR);
   EXPECT_EQ(result.pdu, AVRC_PDU_GET_FOLDER_ITEMS);
   EXPECT_EQ(result.get_items.item_count, static_cast<uint16_t>(1));
@@ -4324,7 +4217,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_change_path) {
   uint16_t buf_len = sizeof(buf);
   uint8_t data[] = {AVRC_PDU_CHANGE_PATH, 0x00, 0x05, AVRC_STS_NO_ERROR, 0x00, 0x00, 0x00, 0x0A};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 8}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 8}};
   msg.browse.p_browse_data = data;
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
@@ -4361,30 +4254,13 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_set_browsed_player) {
                     0x65,
                     0x72};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 22}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 22}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.pdu, AVRC_PDU_SET_BROWSED_PLAYER);
   EXPECT_EQ(result.br_player.status, AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.br_player.num_items, static_cast<uint32_t>(0));
   EXPECT_EQ(result.br_player.folder_depth, static_cast<uint8_t>(0));
-}
-
-TEST_F(StackAvrcpTest, AVRC_ParsResponse_pass_thru_correct) {
-  // Test a valid pass-through command.
-  tAVRC_RESPONSE result{};
-  uint8_t buf[255];
-  uint16_t buf_len = sizeof(buf);
-  uint8_t data[] = {0x00, 0x19, 0x58, 0x00, 0x01};
-  tAVRC_MSG msg = {.pass = {
-                           .hdr = {.opcode = AVRC_OP_PASS_THRU},
-                           .op_id = AVRC_ID_VENDOR,
-                           .state = AVRC_STATE_PRESS,
-                           .p_pass_data = data,
-                           .pass_len = AVRC_PASS_THRU_GROUP_LEN,
-                   }};
-  EXPECT_EQ(AVRC_ParsResponse(&msg, &result, buf, buf_len), AVRC_STS_NO_ERROR);
-  EXPECT_EQ(result.pdu, AVRC_ID_UP);
 }
 
 TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_reject_valid_payload) {
@@ -4398,7 +4274,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_vendor_reject_valid_payload) {
                     0x01,  // len
                     AVRC_STS_BAD_CMD};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 5}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 5}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_INTERNAL_ERR);
 }
@@ -4422,7 +4298,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_reg_notif_track_change) {
                     0x07,
                     0x08};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 13}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 13}};
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.reg_notif.event_id, AVRC_EVT_TRACK_CHANGE);
   // No direct assertion on the array, as BE_STREAM_TO_ARRAY is a macro.
@@ -4445,7 +4321,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_reg_notif_app_setting_change) {
           0x02                          // attr_value
   };
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 9}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 9}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.reg_notif.event_id, AVRC_EVT_APP_SETTING_CHANGE);
@@ -4469,7 +4345,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_reg_notif_play_pos_changed) {
                     0x00,
                     0x1E};
   tAVRC_MSG msg = {
-          .vendor = {.hdr = {.opcode = AVRC_OP_VENDOR}, .p_vendor_data = data, .vendor_len = 9}};
+          .vendor = {.hdr = {.opcode = tAVRC_OP::VENDOR}, .p_vendor_data = data, .vendor_len = 9}};
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.reg_notif.event_id, AVRC_EVT_PLAY_POS_CHANGED);
   EXPECT_EQ(result.reg_notif.param.play_pos, static_cast<uint32_t>(30));
@@ -4520,7 +4396,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParseResponse_get_items_item_player) {
                     0x01,  // string length
                     0x30};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 54}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 54}};
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.get_items.p_item_list[0].item_type, AVRC_ITEM_PLAYER);
 }
@@ -4562,7 +4438,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_items_folder_item) {
           0x64,  // folder->name.p_sr
   };
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 34}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 34}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.get_items.p_item_list[0].item_type, AVRC_ITEM_FOLDER);
@@ -4611,7 +4487,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_items_media_item) {
           0x30,
   };
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 54}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 54}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.get_items.p_item_list[0].item_type, AVRC_ITEM_MEDIA);
@@ -4654,7 +4530,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_get_item_attributes_multi) {
                     0x73,
                     0x74};
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 40}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 40}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.pdu, AVRC_PDU_GET_ITEM_ATTRIBUTES);
@@ -4690,7 +4566,7 @@ TEST_F(StackAvrcpTest, AVRC_Ctrl_ParsResponse_set_browsed_player_multi_folders) 
           0x0C,
   };
   tAVRC_MSG msg = {
-          .browse = {.hdr = {.opcode = AVRC_OP_BROWSE}, .p_browse_data = data, .browse_len = 29}};
+          .browse = {.hdr = {.opcode = tAVRC_OP::BROWSE}, .p_browse_data = data, .browse_len = 29}};
 
   EXPECT_EQ(AVRC_Ctrl_ParsResponse(&msg, &result, buf, &buf_len), AVRC_STS_NO_ERROR);
   EXPECT_EQ(result.pdu, AVRC_PDU_SET_BROWSED_PLAYER);

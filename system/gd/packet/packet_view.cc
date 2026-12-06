@@ -19,20 +19,21 @@
 #undef NDEBUG
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 
 namespace bluetooth {
 namespace packet {
 
 template <bool little_endian>
-PacketView<little_endian>::PacketView(const std::forward_list<class View> fragments)
+PacketView<little_endian>::PacketView(const std::forward_list<class View>& fragments)
     : fragments_(fragments), length_(0) {
-  for (auto fragment : fragments_) {
+  for (const auto& fragment : fragments_) {
     length_ += fragment.size();
   }
 }
 
 template <bool little_endian>
-PacketView<little_endian>::PacketView(std::shared_ptr<const std::vector<uint8_t>> packet)
+PacketView<little_endian>::PacketView(const std::shared_ptr<const std::vector<uint8_t>>& packet)
     : fragments_({View(packet, 0, packet->size())}), length_(packet->size()) {}
 
 template <bool little_endian>
@@ -101,7 +102,7 @@ PacketView<false> PacketView<little_endian>::GetBigEndianSubview(size_t begin, s
 }
 
 template <bool little_endian>
-void PacketView<little_endian>::Append(PacketView to_add) {
+void PacketView<little_endian>::Append(const PacketView& to_add) {
   auto insertion_point = fragments_.begin();
   size_t remaining_length = length_;
   while (remaining_length > 0) {

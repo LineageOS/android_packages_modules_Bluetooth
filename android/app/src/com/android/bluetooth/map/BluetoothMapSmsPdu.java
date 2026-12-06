@@ -29,12 +29,13 @@ import com.android.bluetooth.util.GsmAlphabet;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.UnsupportedEncodingException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
@@ -196,7 +197,6 @@ public class BluetoothMapSmsPdu {
                             + 2; // Add to offset the BEARER_DATA parameter id and length bytes
             pdu.skip(offset);
             try {
-
                 while (pdu.available() > 0) {
                     int currentId = pdu.read();
                     int currentLen = pdu.read();
@@ -359,11 +359,12 @@ public class BluetoothMapSmsPdu {
             Log.v(TAG, "userDataMsgOffset:" + mUserDataMsgOffset);
         }
 
-        @SuppressWarnings("JavaUtilDate") // TODO: b/365629730 -- prefer Instant or LocalDate
         private static void gsmWriteDate(ByteArrayOutputStream header, long time) {
-            SimpleDateFormat format = new SimpleDateFormat("yyMMddHHmmss", Locale.ROOT);
-            Date date = new Date(time);
-            String timeStr = format.format(date); // Format to YYMMDDTHHMMSS UTC time
+            DateTimeFormatter format =
+                    DateTimeFormatter.ofPattern("yyMMddHHmmss", Locale.ROOT)
+                            .withZone(ZoneId.systemDefault());
+            String timeStr =
+                    format.format(Instant.ofEpochMilli(time)); // Format to YYMMDDTHHMMSS UTC time
             Log.v(TAG, "Generated time string: " + timeStr);
             byte[] timeChars = timeStr.getBytes(StandardCharsets.US_ASCII);
 
@@ -514,7 +515,7 @@ public class BluetoothMapSmsPdu {
         int languageTable;
         int languageShiftTable;
         int refNumber = getNextConcatenatedRef() & 0x00FF;
-        SmsManager smsMng = SmsManager.getDefault();
+        SmsManager smsMng = context.getSystemService(SmsManager.class);
         List<String> smsFragments = smsMng.divideMessage(messageText);
         List<SmsPdu> pdus = new ArrayList<>(msgCount);
         byte[] data;
@@ -739,7 +740,7 @@ public class BluetoothMapSmsPdu {
                                     pdu.getData(),
                                     pdu.getUserDataMsgOffset(),
                                     pdu.getUserDataMsgSize(),
-                                    "utf-16");
+                                    StandardCharsets.UTF_16);
                     Log.i(TAG, "Decoded as 16BIT: " + messageBody);
                 }
                 case SmsConstants.ENCODING_KSC5601 -> {
@@ -748,12 +749,12 @@ public class BluetoothMapSmsPdu {
                                     pdu.getData(),
                                     pdu.getUserDataMsgOffset(),
                                     pdu.getUserDataMsgSize(),
-                                    "KSC5601");
+                                    Charset.forName("KSC5601"));
                     Log.i(TAG, "Decoded as KSC5601: " + messageBody);
                 }
                 default -> {} // Nothing to do
             }
-        } catch (UnsupportedEncodingException e) {
+        } catch (IllegalArgumentException e) {
             Log.e(TAG, "Unsupported encoding type???", e); // This should never happen.
             return null;
         }

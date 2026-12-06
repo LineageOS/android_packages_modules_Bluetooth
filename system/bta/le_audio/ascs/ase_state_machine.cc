@@ -65,7 +65,7 @@
 namespace bluetooth::le_audio {
 
 template <typename T>
-T& GetEventData(void* p_data) {
+static T& GetEventData(void* p_data) {
   return *static_cast<T*>(p_data);
 }
 
@@ -89,13 +89,17 @@ bool AscsAseStateMachine::StateIdle::ProcessEvent(uint32_t event, void* p_data) 
 
   switch (event) {
     case CONFIG_CODEC: {
-      auto& codec_config = GetEventData<ascs::AseStateCodecConfiguration>(p_data);
+      auto const& sm_params = GetEventData<
+              std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>>(p_data);
+      auto const& codec_config = sm_params.first;
+
       sm->TrackEvent(
               LeAudioEventTracker::EventType::SUBEVENT,
               "{}, event: {}, codec_id: {{format:0x{:02x}, company:0x{:04x}, codec:0x{:04x}}}",
               sm->GetHeaderString(), Events(event), codec_config.codec_id.coding_format,
               codec_config.codec_id.vendor_company_id, codec_config.codec_id.vendor_codec_id);
       sm->codec_configuration = codec_config;
+      sm->data_path_configuration = sm_params.second;
       sm->AsyncTransitionTo(StateId::CODEC_CONFIGURED);
       return true;
     } break;
@@ -146,27 +150,28 @@ bool AscsAseStateMachine::StateCodecConfigured::ProcessEvent(uint32_t event, voi
 
   switch (event) {
     case CONFIG_CODEC: {
-      auto& codec_config = GetEventData<ascs::AseStateCodecConfiguration>(p_data);
+      auto const& sm_params = GetEventData<
+              std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>>(p_data);
+      auto const& codec_config = sm_params.first;
+
       sm->TrackEvent(
               LeAudioEventTracker::EventType::SUBEVENT,
               "{}, event: {}, codec_id: {{format:0x{:02x}, company:0x{:04x}, codec:0x{:04x}}}",
               sm->GetHeaderString(), Events(event), codec_config.codec_id.coding_format,
               codec_config.codec_id.vendor_company_id, codec_config.codec_id.vendor_codec_id);
       sm->codec_configuration = codec_config;
+      sm->data_path_configuration = sm_params.second;
       sm->AsyncTransitionTo(StateId::CODEC_CONFIGURED);
       return true;
     }
 
     case CONFIG_QOS: {
-      auto& sm_params =
-              GetEventData<std::pair<ascs::AseStateQosConfiguration, ascs::DataPathConfiguration>>(
-                      p_data);
+      auto const& qos_config = GetEventData<ascs::AseStateQosConfiguration>(p_data);
+
       sm->TrackEvent(LeAudioEventTracker::EventType::SUBEVENT,
                      "{}, event: {}, sdu_interval: {}, framing: {}, phy: {}", sm->GetHeaderString(),
-                     Events(event), sm_params.first.sdu_interval, sm_params.first.framing,
-                     sm_params.first.phy);
-      sm->qos_configuration = sm_params.first;
-      sm->data_path_configuration = sm_params.second;
+                     Events(event), qos_config.sdu_interval, qos_config.framing, qos_config.phy);
+      sm->qos_configuration = qos_config;
       sm->AsyncTransitionTo(StateId::QOS_CONFIGURED);
       return true;
     }
@@ -177,6 +182,7 @@ bool AscsAseStateMachine::StateCodecConfigured::ProcessEvent(uint32_t event, voi
                      sm->GetHeaderString(), Events(event), is_caching);
       if (!is_caching) {
         sm->codec_configuration = std::nullopt;
+        sm->data_path_configuration = std::nullopt;
       }
       sm->AsyncTransitionTo(StateId::RELEASING);
       return true;
@@ -227,27 +233,28 @@ bool AscsAseStateMachine::StateQosConfigured::ProcessEvent(uint32_t event, void*
   switch (event) {
     case CONFIG_CODEC: {
       sm->qos_configuration = std::nullopt;
-      auto& codec_config = GetEventData<ascs::AseStateCodecConfiguration>(p_data);
+      auto const& sm_params = GetEventData<
+              std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>>(p_data);
+      auto const& codec_config = sm_params.first;
+
       sm->TrackEvent(
               LeAudioEventTracker::EventType::SUBEVENT,
               "{}, event: {}, codec_id: {{format:0x{:02x}, company:0x{:04x}, codec:0x{:04x}}}",
               sm->GetHeaderString(), Events(event), codec_config.codec_id.coding_format,
               codec_config.codec_id.vendor_company_id, codec_config.codec_id.vendor_codec_id);
       sm->codec_configuration = codec_config;
+      sm->data_path_configuration = sm_params.second;
       sm->AsyncTransitionTo(StateId::CODEC_CONFIGURED);
       return true;
     }
 
     case CONFIG_QOS: {
-      auto& sm_params =
-              GetEventData<std::pair<ascs::AseStateQosConfiguration, ascs::DataPathConfiguration>>(
-                      p_data);
+      auto const& qos_config = GetEventData<ascs::AseStateQosConfiguration>(p_data);
+
       sm->TrackEvent(LeAudioEventTracker::EventType::SUBEVENT,
                      "{}, event: {}, sdu_interval: {}, framing: {}, phy: {}", sm->GetHeaderString(),
-                     Events(event), sm_params.first.sdu_interval, sm_params.first.framing,
-                     sm_params.first.phy);
-      sm->qos_configuration = sm_params.first;
-      sm->data_path_configuration = sm_params.second;
+                     Events(event), qos_config.sdu_interval, qos_config.framing, qos_config.phy);
+      sm->qos_configuration = qos_config;
       sm->AsyncTransitionTo(StateId::QOS_CONFIGURED);
       return true;
     }
@@ -258,6 +265,7 @@ bool AscsAseStateMachine::StateQosConfigured::ProcessEvent(uint32_t event, void*
                      sm->GetHeaderString(), Events(event), is_caching);
       if (!is_caching) {
         sm->codec_configuration = std::nullopt;
+        sm->data_path_configuration = std::nullopt;
         log::debug("No valid cached codec configuration, going to IDLE");
       }
       sm->AsyncTransitionTo(StateId::RELEASING);
@@ -331,6 +339,7 @@ bool AscsAseStateMachine::StateEnabling::ProcessEvent(uint32_t event, void* p_da
                      sm->GetHeaderString(), Events(event), is_caching);
       if (!is_caching) {
         sm->codec_configuration = std::nullopt;
+        sm->data_path_configuration = std::nullopt;
         log::debug("No valid cached codec configuration, going to IDLE");
       }
       sm->AsyncTransitionTo(StateId::RELEASING);
@@ -400,7 +409,7 @@ void AscsAseStateMachine::StateDisabling::OnEnter() {
     sm->callbacks_->OnAseTransition(sm->ase_id_, sm->peer_);
   }
 }
-void AscsAseStateMachine::StateDisabling::OnExit() { sm->data_path_configuration = std::nullopt; }
+void AscsAseStateMachine::StateDisabling::OnExit() {}
 bool AscsAseStateMachine::StateDisabling::ProcessEvent(uint32_t event, void* p_data) {
   log::debug("{}, event: {}", sm->GetHeaderString(), Events(event));
 
@@ -418,6 +427,7 @@ bool AscsAseStateMachine::StateDisabling::ProcessEvent(uint32_t event, void* p_d
                      sm->GetHeaderString(), Events(event), is_caching);
       if (!is_caching) {
         sm->codec_configuration = std::nullopt;
+        sm->data_path_configuration = std::nullopt;
       }
       sm->AsyncTransitionTo(StateId::RELEASING);
       return true;
@@ -489,6 +499,7 @@ bool AscsAseStateMachine::StateStreaming::ProcessEvent(uint32_t event, void* p_d
                      sm->GetHeaderString(), Events(event), is_caching);
       if (!is_caching) {
         sm->codec_configuration = std::nullopt;
+        sm->data_path_configuration = std::nullopt;
       }
       sm->AsyncTransitionTo(StateId::RELEASING);
       return true;
@@ -546,7 +557,6 @@ void AscsAseStateMachine::StateReleasing::OnEnter() {
     sm->callbacks_->OnAseTransition(sm->ase_id_, sm->peer_);
   }
 
-  sm->data_path_configuration = std::nullopt;
   sm->metadata = std::nullopt;
   sm->qos_configuration = std::nullopt;
 
@@ -655,7 +665,7 @@ void AscsAseStateMachine::Dump(std::stringstream& stream) const {
 }
 
 std::ostream& operator<<(std::ostream& out, const AscsAseStateMachine::StateId& value) {
-  const char* ch = 0;
+  const char* ch = nullptr;
   switch (value) {
     CASE_SET_PTR_TO_TOKEN_STR(AscsAseStateMachine::StateId, IDLE);
     CASE_SET_PTR_TO_TOKEN_STR(AscsAseStateMachine::StateId, CODEC_CONFIGURED);
@@ -672,7 +682,7 @@ std::ostream& operator<<(std::ostream& out, const AscsAseStateMachine::StateId& 
 }
 
 std::ostream& operator<<(std::ostream& out, const AscsAseStateMachine::Events& value) {
-  const char* ch = 0;
+  const char* ch = nullptr;
   switch (value) {
     CASE_SET_PTR_TO_TOKEN_STR(AscsAseStateMachine::Events, CONFIG_CODEC);
     CASE_SET_PTR_TO_TOKEN_STR(AscsAseStateMachine::Events, CONFIG_QOS);

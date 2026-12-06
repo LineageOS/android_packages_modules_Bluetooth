@@ -18,6 +18,7 @@
 
 #include <base/functional/bind.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/storage_module.h>
 #include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -33,17 +34,18 @@
 #include "hci/hci_layer_fake.h"
 #include "os/fake_timer/fake_timerfd.h"
 #include "os/thread.h"
-#include "storage/storage_module.h"
 
 using bluetooth::os::fake_timer::fake_timerfd_advance;
 using bluetooth::packet::kLittleEndian;
 using bluetooth::packet::PacketView;
 using testing::_;
 
+using namespace std::chrono_literals;
+
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
-constexpr auto kShortTimeout = std::chrono::milliseconds(100);
+constexpr auto kTimeout = 2s;
+constexpr auto kShortTimeout = 100ms;
 const bluetooth::hci::AddressWithType empty_address_with_type = bluetooth::hci::AddressWithType();
 
 }  // namespace
@@ -114,7 +116,7 @@ protected:
     EXPECT_CALL(*test_controller_, GetLeResolvingListSize());
     EXPECT_CALL(*test_controller_, SupportsBlePrivacy());
 
-    test_storage_ = std::make_unique<storage::StorageModule>(client_handler_);
+    test_storage_ = storage::StorageModule::Create(client_handler_);
 
     test_round_robin_scheduler_ = std::make_unique<RoundRobinScheduler>(
             client_handler_, *test_controller_, test_hci_layer_->GetAclQueueEnd());
@@ -149,24 +151,22 @@ protected:
     // through fake_registry_.
     test_storage_.reset();
     le_connections_.clear();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
     acl_manager_.reset();
     test_round_robin_scheduler_.reset();
     test_controller_.reset();
     test_hci_layer_.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     delete client_handler_;
     delete thread_;
   }
 
   void sync_client_handler() {
-    log::assert_that(thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2)),
+    log::assert_that(thread_->GetReactor()->WaitForIdle(2s),
                      "assert failed: thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2))");
   }
 
@@ -230,6 +230,18 @@ protected:
 
 TEST_F(AclManagerTest, startup_teardown) {}
 
+TEST_F(AclManagerTest, set_default_subrate) {
+  acl_manager_->LeSetDefaultSubrate(1, 2, 3, 4, 5);
+  auto base_command = test_hci_layer_->GetCommand();
+  auto command_view = LeSetDefaultSubrateView::Create(AclCommandView::Create(base_command));
+  ASSERT_TRUE(command_view.IsValid());
+  ASSERT_EQ(command_view.GetSubrateMin(), 1);
+  ASSERT_EQ(command_view.GetSubrateMax(), 2);
+  ASSERT_EQ(command_view.GetMaxLatency(), 3);
+  ASSERT_EQ(command_view.GetContinuationNumber(), 4);
+  ASSERT_EQ(command_view.GetSupervisionTimeout(), 5);
+}
+
 class AclManagerWithLeConnectionTest : public AclManagerTest {
 protected:
   void SetUp() override {
@@ -291,7 +303,7 @@ protected:
     // is cleared after the AclConnectionInterface is deleted
     // through fake_registry_.
     connection_.reset();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
     AclManagerTest::TearDown();
   }
 
@@ -541,9 +553,9 @@ TEST_F(AclManagerWithLeConnectionTest, invoke_registered_callback_le_disconnect_
 TEST_F(AclManagerWithLeConnectionTest, invoke_registered_callback_le_queue_disconnect) {
   auto reason = ErrorCode::REMOTE_USER_TERMINATED_CONNECTION;
   test_hci_layer_->Disconnect(handle_, reason);
-  client_handler_->Synchronize(std::chrono::milliseconds(20));
-  client_handler_->Synchronize(std::chrono::milliseconds(20));
-  client_handler_->Synchronize(std::chrono::milliseconds(20));
+  client_handler_->Synchronize(20ms);
+  client_handler_->Synchronize(20ms);
+  client_handler_->Synchronize(20ms);
 
   EXPECT_CALL(mock_le_connection_management_callbacks_, OnDisconnection(reason));
   connection_->RegisterCallbacks(&mock_le_connection_management_callbacks_, client_handler_);
@@ -615,7 +627,7 @@ protected:
     test_hci_layer_->SetClassicAclDataConsumer(&fake_classic_acl_data_consumer);
 
     test_controller_ = std::make_unique<TestController>();
-    test_storage_ = std::make_unique<storage::StorageModule>(client_handler_);
+    test_storage_ = storage::StorageModule::Create(client_handler_);
 
     test_round_robin_scheduler_ = std::make_unique<RoundRobinScheduler>(
             client_handler_, *test_controller_, test_hci_layer_->GetAclQueueEnd());
@@ -653,8 +665,8 @@ TEST_F(AclManagerWithResolvableAddressTest, create_connection_cancel_fail) {
   GetConnectionManagementCommand(OpCode::LE_CREATE_CONNECTION);
   test_hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
 
-  client_handler_->Synchronize(std::chrono::milliseconds(20));
-  client_handler_->Synchronize(std::chrono::milliseconds(20));
+  client_handler_->Synchronize(20ms);
+  client_handler_->Synchronize(20ms);
 
   Address remote2 = Address::FromString("A1:A2:A3:A4:A5:A7").value();
   auto remote_with_type2 = AddressWithType(remote2, AddressType::PUBLIC_DEVICE_ADDRESS);
@@ -778,11 +790,11 @@ TEST_F(AclManagerTest, acl_packet_dropped_after_timeout) {
   while (sent_packets < total_packets) {
     test_hci_layer_->IncomingAclData(handle);
     test_hci_layer_->IncomingAclData(handle);
+    sync_client_handler();
     client_handler_->Post(common::BindOnce(fake_timerfd_advance, interval_ms));
     sync_client_handler();
     sent_packets += 2;
   }
-  sync_client_handler();
 
   // Create connection for handle
   AddressWithType remote_with_type(remote, AddressType::PUBLIC_DEVICE_ADDRESS);
@@ -831,14 +843,7 @@ TEST_F(AclManagerTest, acl_packet_dropped_after_timeout) {
   while (queue_end->TryDequeue() != nullptr) {
     received_count++;
   }
-
-  if (com_android_bluetooth_flags_discard_unknown_acl_packet()) {
-    ASSERT_EQ(received_count, total_packets - 1);
-  } else {
-    // No packets are rejected because just alarm is rescheduled as per old behaviour and when after
-    // establishing connection, all waiting packets would be sent successfully in retry_unknown_acl.
-    ASSERT_EQ(received_count, total_packets + 1);
-  }
+  ASSERT_EQ(received_count, total_packets - 1);
 }
 
 }  // namespace acl_manager

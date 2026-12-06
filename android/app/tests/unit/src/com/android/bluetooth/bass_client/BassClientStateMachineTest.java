@@ -90,19 +90,17 @@ import android.bluetooth.BluetoothStatusCodes;
 import android.content.Intent;
 import android.os.Looper;
 import android.os.Message;
-import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.btservice.AdapterService;
-import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.le_audio.LeAudioConstants;
 import com.android.bluetooth.le_scan.ScanController;
 import com.android.bluetooth.metrics.MetricsLogger;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import com.google.common.primitives.Bytes;
@@ -128,10 +126,10 @@ import java.util.UUID;
 
 /** Test cases for {@link BassClientStateMachine}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BassClientStateMachineTest {
-    @Rule public final MockitoRule mMockitoRule = new MockitoRule();
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+    @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
     @Mock private AdapterService mAdapterService;
     @Mock private BassClientService mBassClientService;
@@ -175,7 +173,9 @@ public class BassClientStateMachineTest {
                             return null;
                         })
                 .when(mScanController)
-                .doOnScanThread(any(Runnable.class));
+                .post(any(Runnable.class));
+
+        doReturn(true).when(mBluetoothGatt).writeCharacteristic(any());
 
         mStateMachine =
                 new StubBassClientStateMachine(
@@ -218,7 +218,6 @@ public class BassClientStateMachineTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BASS_READ_CHARACTERISTICS_AFTER_ENCRYPTION)
     public void testReadCharacteristicsAfterEncryption() {
         // Test that BASS characteristics are read only after encryption is complete.
         // Initial state is Disconnected
@@ -719,6 +718,7 @@ public class BassClientStateMachineTest {
 
         // Characteristic read failed and mBluetoothGatt is not null.
         mStateMachine.mBluetoothGatt = btGatt;
+        doReturn(true).when(btGatt).writeDescriptor(any());
         doReturn(desc).when(characteristic).getDescriptor(CLIENT_CHARACTERISTIC_CONFIG);
         cb.onCharacteristicRead(null, characteristic, GATT_FAILURE);
         mLooper.dispatchAll();
@@ -821,6 +821,151 @@ public class BassClientStateMachineTest {
                 .verify(callbacks)
                 .notifyReceiveStateChanged(any(), eq(sourceId2), receiveStateCaptor.capture());
         assertThat(receiveStateCaptor.getValue().getSourceDevice()).isEqualTo(mSourceTestDevice);
+    }
+
+    @Test
+    public void gattCallbackOnCharacteristicRead_concurrentGattNull_noNpe() {
+        mStateMachine.mShouldHandleMessage = false;
+        mStateMachine.connectGatt(true);
+        mLooper.dispatchAll();
+        BluetoothGattCallback cb = mStateMachine.mGattCallback;
+        BluetoothGattDescriptor desc = Mockito.mock(BluetoothGattDescriptor.class);
+        BluetoothGattCharacteristic characteristic =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(BassConstants.BASS_BCAST_RECEIVER_STATE).when(characteristic).getUuid();
+        doReturn(new byte[] {}).when(characteristic).getValue();
+        doReturn(desc).when(characteristic).getDescriptor(CLIENT_CHARACTERISTIC_CONFIG);
+        doAnswer(
+                invocation -> {
+                    // Simulate concurrent disconnect / reset setting mBluetoothGatt to null
+                    mStateMachine.mBluetoothGatt = null;
+                    return true;
+                })
+                .when(btGatt)
+                .setCharacteristicNotification(any(), anyBoolean());
+        doReturn(true).when(btGatt).writeDescriptor(any());
+
+        mStateMachine.mBluetoothGatt = btGatt;
+        // Should not throw NullPointerException even when mBluetoothGatt becomes null mid-execution
+        cb.onCharacteristicRead(null, characteristic, GATT_SUCCESS);
+        mLooper.dispatchAll();
+
+        verify(btGatt).setCharacteristicNotification(characteristic, true);
+        verify(btGatt).writeDescriptor(desc);
+    }
+
+    @Test
+    public void gattCallbackOnCharacteristicRead_writeDescriptorFailed() {
+        mStateMachine.mShouldHandleMessage = false;
+        mStateMachine.connectGatt(true);
+        mLooper.dispatchAll();
+        BluetoothGattCallback cb = mStateMachine.mGattCallback;
+        BluetoothGattDescriptor desc = Mockito.mock(BluetoothGattDescriptor.class);
+        BluetoothGattCharacteristic characteristic =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(BassConstants.BASS_BCAST_RECEIVER_STATE).when(characteristic).getUuid();
+        doReturn(new byte[] {}).when(characteristic).getValue();
+        doReturn(desc).when(characteristic).getDescriptor(CLIENT_CHARACTERISTIC_CONFIG);
+        doReturn(false).when(btGatt).writeDescriptor(any());
+
+        mStateMachine.mBluetoothGatt = btGatt;
+        mStateMachine.mMsgWhats.clear();
+        cb.onCharacteristicRead(null, characteristic, GATT_SUCCESS);
+        mLooper.dispatchAll();
+
+        verify(btGatt).setCharacteristicNotification(characteristic, true);
+        verify(btGatt).writeDescriptor(desc);
+        assertThat(mStateMachine.mMsgWhats).contains(GATT_TXN_PROCESSED);
+        assertThat(mStateMachine.mMsgAgr1).isEqualTo(GATT_FAILURE);
+    }
+
+    @Test
+    public void parseBroadcastReceiverState_withTruncatedState_doesNotCrash() {
+        initToConnectedState();
+        mStateMachine.connectGatt(true);
+        mStateMachine.mNumOfBroadcastReceiverStates = 1;
+        BluetoothGattCallback cb = mStateMachine.mGattCallback;
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        BluetoothGattCharacteristic characteristic =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        doReturn(BassConstants.BASS_BCAST_RECEIVER_STATE).when(characteristic).getUuid();
+        doReturn(1).when(characteristic).getInstanceId();
+
+        // 1. Truncated before BADCODE_START_IDX (length < 14)
+        byte[] truncatedValue1 = new byte[10];
+        doReturn(truncatedValue1).when(characteristic).getValue();
+        cb.onCharacteristicChanged(null, characteristic);
+        mLooper.dispatchAll();
+        verify(callbacks, never()).notifyReceiveStateChanged(any(), anyInt(), any());
+
+        // 2. Truncated bad broadcast code
+        byte[] truncatedValue2 = new byte[20]; // < 14 + 16
+        truncatedValue2[BassConstants.BCAST_RCVR_STATE_ENC_STATUS_IDX] =
+                (byte) BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_BAD_CODE;
+        doReturn(truncatedValue2).when(characteristic).getValue();
+        cb.onCharacteristicChanged(null, characteristic);
+        mLooper.dispatchAll();
+        verify(callbacks, never()).notifyReceiveStateChanged(any(), anyInt(), any());
+
+        // 3. Truncated before numSubGroups (length <= 14 when not bad code)
+        byte[] truncatedValue3 = new byte[14];
+        truncatedValue3[BassConstants.BCAST_RCVR_STATE_ENC_STATUS_IDX] =
+                (byte) BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_DECRYPTING;
+        doReturn(truncatedValue3).when(characteristic).getValue();
+        cb.onCharacteristicChanged(null, characteristic);
+        mLooper.dispatchAll();
+        verify(callbacks, never()).notifyReceiveStateChanged(any(), anyInt(), any());
+
+        // 4. Truncated bisSyncState (numSubGroups = 1, but no bisSyncState bytes)
+        byte[] truncatedValue4 = new byte[15];
+        System.arraycopy(
+                new byte[] {
+                    0x01, // sourceId
+                    (byte) (mSourceTestDevice.getAddressType() & 0xFF), // sourceAddressType
+                    Util.getByteAddress(mSourceTestDevice)[5],
+                    Util.getByteAddress(mSourceTestDevice)[4],
+                    Util.getByteAddress(mSourceTestDevice)[3],
+                    Util.getByteAddress(mSourceTestDevice)[2],
+                    Util.getByteAddress(mSourceTestDevice)[1],
+                    Util.getByteAddress(mSourceTestDevice)[0], // sourceAddress
+                    0x00, // sourceAdvSid
+                    0x00,
+                    0x00,
+                    0x00, // broadcastIdBytes
+                    (byte) BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_IDLE,
+                    (byte) BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_DECRYPTING,
+                },
+                0,
+                truncatedValue4,
+                0,
+                14);
+        truncatedValue4[14] = 0x01; // numSubGroups = 1
+        doReturn(truncatedValue4).when(characteristic).getValue();
+        cb.onCharacteristicChanged(null, characteristic);
+        mLooper.dispatchAll();
+
+        verify(callbacks, never()).notifyReceiveStateChanged(any(), anyInt(), any());
+
+        // 5. Truncated metadata (has bisSyncState and metaDataLength, but not enough metadata
+        // bytes)
+        byte[] truncatedValue5 = new byte[20];
+        System.arraycopy(truncatedValue4, 0, truncatedValue5, 0, 15);
+        truncatedValue5[15] = 0x00; // audioSyncIndex
+        truncatedValue5[16] = 0x00;
+        truncatedValue5[17] = 0x00;
+        truncatedValue5[18] = 0x00;
+        truncatedValue5[19] = 0x05; // metaDataLength = 5
+        doReturn(truncatedValue5).when(characteristic).getValue();
+        cb.onCharacteristicChanged(null, characteristic);
+        mLooper.dispatchAll();
+
+        verify(callbacks, never()).notifyReceiveStateChanged(any(), anyInt(), any());
     }
 
     /** This also tests BassClientStateMachine#processBroadcastReceiverState. */
@@ -1360,6 +1505,7 @@ public class BassClientStateMachineTest {
         initToConnectedState();
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
 
         mStateMachine.sendMessage(START_SCAN_OFFLOAD);
@@ -1378,10 +1524,31 @@ public class BassClientStateMachineTest {
     }
 
     @Test
+    public void sendStartScanOffloadMessage_inConnectedState_writeCharacteristicFails() {
+        initToConnectedState();
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.sendMessage(START_SCAN_OFFLOAD);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(scanControlPoint);
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+    }
+
+    @Test
     public void sendStopScanOffloadMessage_inConnectedState() {
         initToConnectedState();
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
 
         mStateMachine.sendMessage(STOP_SCAN_OFFLOAD);
@@ -1397,6 +1564,26 @@ public class BassClientStateMachineTest {
                 BassClientStateMachine.ConnectedProcessing.class);
         verify(btGatt).writeCharacteristic(scanControlPoint);
         verify(scanControlPoint).setValue(REMOTE_SCAN_STOP);
+    }
+
+    @Test
+    public void sendStopScanOffloadMessage_inConnectedState_writeCharacteristicFails() {
+        initToConnectedState();
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.sendMessage(STOP_SCAN_OFFLOAD);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(scanControlPoint);
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
     }
 
     @Test
@@ -1428,6 +1615,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -1443,6 +1631,39 @@ public class BassClientStateMachineTest {
     }
 
     @Test
+    public void sendAddBcastSourceMessage_inConnectedState_writeCharacteristicFails() {
+        initToConnectedState();
+
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        BluetoothLeBroadcastMetadata metadata = createBroadcastMetadata();
+        doReturn(true)
+                .when(mBassClientService)
+                .isLocalBroadcast(any(BluetoothLeBroadcastMetadata.class));
+
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.mPendingSourceToSwitch = metadata;
+        mStateMachine.sendMessage(ADD_BCAST_SOURCE, metadata);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        verify(callbacks)
+                .notifySourceAddFailed(mDevice, metadata, BluetoothStatusCodes.ERROR_UNKNOWN);
+        assertThat(mStateMachine.mPendingSourceToSwitch).isNull();
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+        assertThat(mStateMachine.hasPendingSourceOperation(metadata.getBroadcastId())).isFalse();
+    }
+
+    @Test
     public void sendSwitchSourceMessage_inConnectedState() {
         initToConnectedState();
         BluetoothLeBroadcastMetadata metadata = createBroadcastMetadata();
@@ -1450,6 +1671,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -1567,6 +1789,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
         mStateMachine.mBluetoothGatt = btGatt;
@@ -1582,6 +1805,80 @@ public class BassClientStateMachineTest {
         assertThat(mStateMachine.mPendingOperation).isEqualTo(UPDATE_BCAST_SOURCE);
         assertThat(mStateMachine.mPendingSourceId).isEqualTo(sourceId);
         assertThat(mStateMachine.mPendingMetadata).isEqualTo(metadata);
+    }
+
+    @Test
+    public void sendUpdateBcastSourceMessage_inConnectedState_writeCharacteristicFails() {
+        initToConnectedState();
+        mStateMachine.connectGatt(true);
+        mStateMachine.mNumOfBroadcastReceiverStates = 2;
+
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+        int sourceId = 1;
+        int paSync = BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_IDLE;
+        byte[] value =
+                new byte[] {
+                    (byte) sourceId,
+                    (byte) (mSourceTestDevice.getAddressType() & 0xFF),
+                    Util.getByteAddress(mSourceTestDevice)[5],
+                    Util.getByteAddress(mSourceTestDevice)[4],
+                    Util.getByteAddress(mSourceTestDevice)[3],
+                    Util.getByteAddress(mSourceTestDevice)[2],
+                    Util.getByteAddress(mSourceTestDevice)[1],
+                    Util.getByteAddress(mSourceTestDevice)[0],
+                    0x00,
+                    (byte) (TEST_BROADCAST_ID & 0xFF),
+                    0x00,
+                    0x00,
+                    (byte) paSync,
+                    (byte) BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_BAD_CODE,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x01,
+                    0x00, 0x00, 0x00, 0x00,
+                    0x02,
+                    0x00, 0x00,
+                };
+        BluetoothGattCharacteristic characteristic =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        doReturn(value).when(characteristic).getValue();
+        doReturn(sourceId).when(characteristic).getInstanceId();
+        doReturn(BassConstants.BASS_BCAST_RECEIVER_STATE).when(characteristic).getUuid();
+        mStateMachine.mGattCallback.onCharacteristicRead(null, characteristic, GATT_SUCCESS);
+        mLooper.dispatchAll();
+
+        BluetoothLeBroadcastMetadata metadata = createBroadcastMetadata();
+        PeriodicAdvertisementResult paResult = Mockito.mock(PeriodicAdvertisementResult.class);
+        doReturn(paResult).when(mBassClientService).getPeriodicAdvertisementResult(any(), anyInt());
+        byte[] serviceData =
+                new byte[] {
+                    (byte) 0x01, (byte) 0x02, (byte) 0x03, (byte) 0x01,
+                    (byte) 0x01, (byte) 0xFF, (byte) 0x0A, (byte) 0xAB, (byte) 0xBC,
+                    (byte) 0xCD, (byte) 0x00, (byte) 0x00,
+                    (byte) 0x04, (byte) 0x00,
+                };
+        BaseData data = BaseData.parseBaseData(serviceData);
+        doReturn(data).when(mBassClientService).getBase(anyInt());
+
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBluetoothGatt = btGatt;
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+        Mockito.clearInvocations(callbacks);
+
+        mStateMachine.sendMessage(UPDATE_BCAST_SOURCE, sourceId, paSync, metadata);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        verify(callbacks)
+                .notifySourceModifyFailed(mDevice, sourceId, BluetoothStatusCodes.ERROR_UNKNOWN);
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+        assertThat(mStateMachine.hasPendingSourceOperation(metadata.getBroadcastId())).isFalse();
     }
 
     @Test
@@ -1622,7 +1919,7 @@ public class BassClientStateMachineTest {
                     0x00, // metadata
                 };
         mStateMachine.mPendingOperation = REMOVE_BCAST_SOURCE;
-        mStateMachine.mPendingSourceId = (byte) sourceId;
+        mStateMachine.mPendingSourceId = sourceId;
         BluetoothGattCharacteristic characteristic =
                 Mockito.mock(BluetoothGattCharacteristic.class);
         doReturn(value).when(characteristic).getValue();
@@ -1639,6 +1936,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -1686,6 +1984,80 @@ public class BassClientStateMachineTest {
     }
 
     @Test
+    public void sendSetBcastCodeMessage_inConnectedState_writeCharacteristicFails() {
+        initToConnectedState();
+        mStateMachine.connectGatt(true);
+        mStateMachine.mNumOfBroadcastReceiverStates = 2;
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        int sourceId = 1;
+        byte[] value =
+                new byte[] {
+                    (byte) sourceId,
+                    (byte) (mSourceTestDevice.getAddressType() & 0xFF),
+                    Util.getByteAddress(mSourceTestDevice)[5],
+                    Util.getByteAddress(mSourceTestDevice)[4],
+                    Util.getByteAddress(mSourceTestDevice)[3],
+                    Util.getByteAddress(mSourceTestDevice)[2],
+                    Util.getByteAddress(mSourceTestDevice)[1],
+                    Util.getByteAddress(mSourceTestDevice)[0],
+                    0x00,
+                    (byte) (TEST_BROADCAST_ID & 0xFF),
+                    0x00,
+                    0x00,
+                    (byte) BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_IDLE,
+                    (byte) BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_CODE_REQUIRED,
+                    0x01,
+                    0x00, 0x00, 0x00, 0x00,
+                    0x02,
+                    0x00, 0x00,
+                };
+        mStateMachine.mPendingOperation = REMOVE_BCAST_SOURCE;
+        mStateMachine.mPendingSourceId = sourceId;
+        BluetoothGattCharacteristic characteristic =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        doReturn(value).when(characteristic).getValue();
+        doReturn(sourceId).when(characteristic).getInstanceId();
+        doReturn(BassConstants.BASS_BCAST_RECEIVER_STATE).when(characteristic).getUuid();
+
+        mStateMachine.mGattCallback.onCharacteristicRead(null, characteristic, GATT_SUCCESS);
+        mLooper.dispatchAll();
+
+        mStateMachine.mPendingMetadata = createBroadcastMetadata();
+        mStateMachine.mGattCallback.onCharacteristicRead(null, characteristic, GATT_SUCCESS);
+        mLooper.dispatchAll();
+
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        BluetoothLeBroadcastReceiveState recvState =
+                new BluetoothLeBroadcastReceiveState(
+                        sourceId,
+                        BluetoothDevice.ADDRESS_TYPE_PUBLIC,
+                        getRealDevice("00:00:00:00:00:00"),
+                        0,
+                        0,
+                        BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_IDLE,
+                        BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_CODE_REQUIRED,
+                        null,
+                        0,
+                        Arrays.asList(new Long[0]),
+                        Arrays.asList(new BluetoothLeAudioContentMetadata[0]));
+        mStateMachine.sendMessage(SET_BCAST_CODE, recvState);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+    }
+
+    @Test
     public void receiveSinkReceiveState_inConnectedState() {
         int sourceId = 1;
 
@@ -1716,6 +2088,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -1728,6 +2101,135 @@ public class BassClientStateMachineTest {
         verify(btGatt).writeCharacteristic(any());
         assertThat(mStateMachine.mPendingOperation).isEqualTo(REMOVE_BCAST_SOURCE);
         assertThat(mStateMachine.mPendingSourceId).isEqualTo(sid);
+    }
+
+    @Test
+    public void sendRemoveBcastSourceMessage_inConnectedState_writeCharacteristicFails() {
+        initToConnectedState();
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        int sid = 10;
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.sendMessage(REMOVE_BCAST_SOURCE, sid);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        verify(callbacks)
+                .notifySourceRemoveFailed(mDevice, sid, BluetoothStatusCodes.ERROR_UNKNOWN);
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+    }
+
+    @Test
+    public void sendRemoveBcastSourceMessage_inConnectedState_withPendingSourceToSwitch_writeCharacteristicFails() {
+        initToConnectedState();
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        int sid = 10;
+        BluetoothLeBroadcastMetadata metadata = createBroadcastMetadata();
+        mStateMachine.mPendingSourceToSwitch = metadata;
+
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.sendMessage(REMOVE_BCAST_SOURCE, sid);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        verify(callbacks)
+                .notifySourceRemoveFailed(mDevice, sid, BluetoothStatusCodes.ERROR_UNKNOWN);
+        verify(callbacks)
+                .notifySourceAddFailed(mDevice, metadata, BluetoothStatusCodes.ERROR_UNKNOWN);
+        assertThat(mStateMachine.mPendingSourceToSwitch).isNull();
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+    }
+
+    @Test
+    public void sendRemoveBcastSource_inConnectedState_syncedSource_writeCharacteristicFails() {
+        prepareInitialReceiveStateForGatt();
+        generateBroadcastReceiveStatesAndVerify(
+                mSourceTestDevice,
+                TEST_SOURCE_ID,
+                BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_SYNCHRONIZED,
+                BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_NOT_ENCRYPTED,
+                0x01L);
+        assertThat(mStateMachine.isSyncedToTheSource(TEST_SOURCE_ID)).isTrue();
+
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.sendMessage(REMOVE_BCAST_SOURCE, TEST_SOURCE_ID);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        verify(callbacks)
+                .notifySourceRemoveFailed(
+                        mDevice, TEST_SOURCE_ID, BluetoothStatusCodes.ERROR_UNKNOWN);
+        verify(callbacks, never()).notifySourceModifyFailed(any(), anyInt(), anyInt());
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
+    }
+
+    @Test
+    public void sendRemoveBcastSource_inConnectedState_syncedSource_withPendingSwitch_writeFails() {
+        prepareInitialReceiveStateForGatt();
+        generateBroadcastReceiveStatesAndVerify(
+                mSourceTestDevice,
+                TEST_SOURCE_ID,
+                BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_SYNCHRONIZED,
+                BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_NOT_ENCRYPTED,
+                0x01L);
+        assertThat(mStateMachine.isSyncedToTheSource(TEST_SOURCE_ID)).isTrue();
+
+        BassClientService.Callbacks callbacks = Mockito.mock(BassClientService.Callbacks.class);
+        doReturn(callbacks).when(mBassClientService).getCallbacks();
+
+        BluetoothLeBroadcastMetadata metadata = createBroadcastMetadata();
+        mStateMachine.mPendingSourceToSwitch = metadata;
+
+        BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
+                Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(false).when(btGatt).writeCharacteristic(any());
+        mStateMachine.mBluetoothGatt = btGatt;
+        BluetoothGattCharacteristic scanControlPoint =
+                Mockito.mock(BluetoothGattCharacteristic.class);
+        mStateMachine.mBroadcastScanControlPoint = scanControlPoint;
+
+        mStateMachine.sendMessage(REMOVE_BCAST_SOURCE, TEST_SOURCE_ID);
+        mLooper.dispatchAll();
+
+        verify(btGatt).writeCharacteristic(any());
+        verify(callbacks)
+                .notifySourceRemoveFailed(
+                        mDevice, TEST_SOURCE_ID, BluetoothStatusCodes.ERROR_UNKNOWN);
+        verify(callbacks)
+                .notifySourceAddFailed(mDevice, metadata, BluetoothStatusCodes.ERROR_UNKNOWN);
+        assertThat(mStateMachine.mPendingSourceToSwitch).isNull();
+        assertThat(mStateMachine.getCurrentState())
+                .isInstanceOf(BassClientStateMachine.Connected.class);
     }
 
     @Test
@@ -1866,7 +2368,28 @@ public class BassClientStateMachineTest {
                 BassClientStateMachine.Connected.class);
         verify(callbacks).notifySourceModifyFailed(any(), anyInt(), anyInt());
 
+        // Test sendPendingCallbacks(UPDATE_BCAST_SOURCE, ERROR_UNKNOWN) with pending switch/remove
+        Mockito.clearInvocations(callbacks);
+        moveConnectedStateToConnectedProcessingState();
+        mStateMachine.mPendingOperation = UPDATE_BCAST_SOURCE;
+        mStateMachine.mPendingSourceId = TEST_SOURCE_ID;
+        mStateMachine.setPendingRemove(TEST_SOURCE_ID, true);
+        BluetoothLeBroadcastMetadata switchMetadata = createBroadcastMetadata();
+        mStateMachine.mPendingSourceToSwitch = switchMetadata;
+        sendMessageAndVerifyTransition(
+                mStateMachine.obtainMessage(GATT_TXN_PROCESSED, GATT_FAILURE),
+                BassClientStateMachine.Connected.class);
+        verify(callbacks)
+                .notifySourceRemoveFailed(
+                        mDevice, TEST_SOURCE_ID, BluetoothStatusCodes.ERROR_UNKNOWN);
+        verify(callbacks)
+                .notifySourceAddFailed(
+                        mDevice, switchMetadata, BluetoothStatusCodes.ERROR_UNKNOWN);
+        assertThat(mStateMachine.mPendingSourceToSwitch).isNull();
+        assertThat(mStateMachine.isPendingRemove(TEST_SOURCE_ID)).isFalse();
+
         // Test sendPendingCallbacks(REMOVE_BCAST_SOURCE, ERROR_UNKNOWN)
+        Mockito.clearInvocations(callbacks);
         moveConnectedStateToConnectedProcessingState();
         mStateMachine.mPendingOperation = REMOVE_BCAST_SOURCE;
         sendMessageAndVerifyTransition(
@@ -1986,6 +2509,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2022,6 +2546,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2110,6 +2635,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2202,6 +2728,7 @@ public class BassClientStateMachineTest {
         BluetoothLeBroadcastMetadata metadata = createBroadcastMetadata();
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2404,6 +2931,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2434,6 +2962,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2484,6 +3013,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2575,6 +3105,7 @@ public class BassClientStateMachineTest {
 
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);
@@ -2613,7 +3144,6 @@ public class BassClientStateMachineTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_INTENT_BROADCAST_IN_STATE_MACHINE_CLEANUP)
     public void testDoQuit_inConnectedState_broadcastsDisconnectedIntent() {
         allowConnection(true);
         allowConnectGatt(true);
@@ -2865,6 +3395,7 @@ public class BassClientStateMachineTest {
                 .isLocalBroadcast(any(BluetoothLeBroadcastMetadata.class));
         BassClientStateMachine.BluetoothGattTestableWrapper btGatt =
                 Mockito.mock(BassClientStateMachine.BluetoothGattTestableWrapper.class);
+        doReturn(true).when(btGatt).writeCharacteristic(any());
         mStateMachine.mBluetoothGatt = btGatt;
         BluetoothGattCharacteristic scanControlPoint =
                 Mockito.mock(BluetoothGattCharacteristic.class);

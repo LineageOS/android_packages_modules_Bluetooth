@@ -18,11 +18,16 @@ package com.android.bluetooth.scanningapp
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
@@ -51,10 +56,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,9 +80,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.android.bluetooth.scanningapp.extensions.toCallbackTypeString
 import com.android.bluetooth.scanningapp.extensions.toScanErrorMessage
 import com.android.bluetooth.scanningapp.extensions.toScanModeString
 import com.android.bluetooth.scanningapp.extensions.toast
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val TAG = "MainActivity"
@@ -85,9 +94,17 @@ class ScanSession(val id: Int, val tag: String, private val activity: MainActivi
     val scanResults = mutableStateListOf<ScanResult>()
     var rssiThreshold by mutableFloatStateOf(-100f)
     var batchScan by mutableStateOf(false)
-    var scanMode by mutableIntStateOf(ScanSettings.SCAN_MODE_LOW_POWER)
+    var scanMode by mutableIntStateOf(ScanSettings.SCAN_MODE_LOW_LATENCY)
+    var callbackType by mutableIntStateOf(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
     var isScanning by mutableStateOf(false)
     var showScanModeMenu by mutableStateOf(false)
+    var showCallbackTypeMenu by mutableStateOf(false)
+    var useForegroundService by mutableStateOf(false)
+    var usePendingIntent by mutableStateOf(true) // Default to toggled
+    var nameFilter by mutableStateOf("")
+    var startStopDelaySeconds by mutableIntStateOf(0)
+    var showDelayMenu by mutableStateOf(false)
+    var isWaitingForDelay by mutableStateOf(false)
 
     private val leScanner: BluetoothLeScanner? by lazy {
         val attributionContext = activity.createAttributionContext(tag)
@@ -113,7 +130,17 @@ class ScanSession(val id: Int, val tag: String, private val activity: MainActivi
             }
         }
 
-    private fun handleScanResult(result: ScanResult) {
+    private val scanPendingIntent: PendingIntent by lazy {
+        val intent =
+            Intent(activity, ScanReceiver::class.java).apply {
+                action = "com.android.bluetooth.scanningapp.ACTION_SCAN_RESULT"
+                putExtra("session_id", id)
+            }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        PendingIntent.getBroadcast(activity, id, intent, flags)
+    }
+
+    fun handleScanResult(result: ScanResult) {
         val index = scanResults.indexOfFirst { it.device?.address == result.device?.address }
         if (index == -1) {
             scanResults.add(result)
@@ -127,27 +154,59 @@ class ScanSession(val id: Int, val tag: String, private val activity: MainActivi
 
         scanResults.clear()
 
+        if (useForegroundService) {
+            activity.incrementForegroundService()
+        }
+
         val scanSettings =
             ScanSettings.Builder()
                 .setReportDelay(if (batchScan) 5000 else 0)
                 .setRssiThreshold(rssiThreshold.toInt())
                 .setScanMode(scanMode)
+                .setCallbackType(callbackType)
                 .build()
 
+        val filters = mutableListOf<ScanFilter>()
+        if (nameFilter.isNotBlank()) {
+            filters.add(ScanFilter.Builder().setDeviceName(nameFilter).build())
+        }
+
         isScanning = true
-        leScanner?.startScan(emptyList(), scanSettings, leScanCallback)
+        if (usePendingIntent) {
+            leScanner?.startScan(filters, scanSettings, scanPendingIntent)
+        } else {
+            leScanner?.startScan(filters, scanSettings, leScanCallback)
+        }
     }
 
     fun stopScan() {
         if (!isScanning) return
         if (!activity.checkPermissions()) return
 
+        if (usePendingIntent) {
+            leScanner?.stopScan(scanPendingIntent)
+        } else {
+            leScanner?.stopScan(leScanCallback)
+        }
+
+        if (useForegroundService) {
+            activity.decrementForegroundService()
+        }
+
         activity.toast("Scan $id stopped")
         isScanning = false
-        leScanner?.stopScan(leScanCallback)
     }
 
-    fun toggleScan() {
+    suspend fun toggleScan() {
+        if (isWaitingForDelay) return
+
+        if (startStopDelaySeconds > 0) {
+            isWaitingForDelay = true
+            activity.toast("Action delayed by ${startStopDelaySeconds}s...")
+            delay(startStopDelaySeconds * 1000L)
+            isWaitingForDelay = false
+        }
+
         if (isScanning) {
             stopScan()
         } else {
@@ -164,6 +223,12 @@ class ScanSession(val id: Int, val tag: String, private val activity: MainActivi
         showScanModeMenu = false
         if (isScanning) stopScan()
     }
+
+    fun updateCallbackType(type: Int) {
+        callbackType = type
+        showCallbackTypeMenu = false
+        if (isScanning) stopScan()
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -174,9 +239,11 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS,
         )
 
     private var pendingSession: ScanSession? = null
+    private var foregroundServiceRefCount = 0
 
     private val requestBluetoothPermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -198,11 +265,27 @@ class MainActivity : ComponentActivity() {
         requestBluetoothPermissions.launch(requiredPermissions)
     }
 
-    private val scanSessions = mutableStateListOf(ScanSession(0, "scanning_app_0", this))
+    fun incrementForegroundService() {
+        foregroundServiceRefCount++
+        if (foregroundServiceRefCount == 1) {
+            startForegroundService(Intent(this, ScanService::class.java))
+        }
+    }
+
+    fun decrementForegroundService() {
+        foregroundServiceRefCount--
+        if (foregroundServiceRefCount <= 0) {
+            foregroundServiceRefCount = 0
+            stopService(Intent(this, ScanService::class.java))
+        }
+    }
+
+    internal val scanSessions = mutableStateListOf(ScanSession(0, "scanning_app_0", this))
     private var nextSessionId = 1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        instance = this
 
         setContent {
             MaterialTheme {
@@ -216,9 +299,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    companion object {
+        @SuppressLint("StaticFieldLeak") var instance: MainActivity? = null
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         scanSessions.forEach { it.stopScan() }
+        instance = null
     }
 
     private fun addScanSession() {
@@ -320,7 +408,34 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     fun ScanContent(session: ScanSession) {
+        val scope = rememberCoroutineScope()
         Column(modifier = Modifier.padding(8.dp).fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = session.nameFilter,
+                    onValueChange = { session.nameFilter = it },
+                    label = { Text("Filter by Device Name") },
+                    modifier = Modifier.weight(1f),
+                    enabled = !session.isScanning && !session.isWaitingForDelay,
+                    singleLine = true,
+                )
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(start = 8.dp),
+                ) {
+                    Text("Pending Intent", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Switch(
+                        checked = session.usePendingIntent,
+                        onCheckedChange = { session.usePendingIntent = it },
+                        enabled = !session.isScanning,
+                    )
+                }
+            }
+
             LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 items(session.scanResults) { result ->
                     ScanResultItem(result)
@@ -337,7 +452,7 @@ class MainActivity : ComponentActivity() {
                         if (session.isScanning) session.stopScan()
                     },
                     valueRange = -120f..-50f,
-                    steps = 13, // Calculated from stepSize 5.0
+                    steps = 13,
                 )
 
                 Row(
@@ -386,14 +501,118 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    Box {
+                        Button(
+                            onClick = { session.showCallbackTypeMenu = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = Green),
+                        ) {
+                            Text(session.callbackType.toCallbackTypeString())
+                        }
+
+                        DropdownMenu(
+                            expanded = session.showCallbackTypeMenu,
+                            onDismissRequest = { session.showCallbackTypeMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("All Matches") },
+                                onClick = {
+                                    session.updateCallbackType(
+                                        ScanSettings.CALLBACK_TYPE_ALL_MATCHES
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Auto Batch") },
+                                onClick = {
+                                    session.updateCallbackType(
+                                        ScanSettings.CALLBACK_TYPE_ALL_MATCHES_AUTO_BATCH
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("First Match") },
+                                onClick = {
+                                    session.updateCallbackType(
+                                        ScanSettings.CALLBACK_TYPE_FIRST_MATCH
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Match Lost") },
+                                onClick = {
+                                    session.updateCallbackType(
+                                        ScanSettings.CALLBACK_TYPE_MATCH_LOST
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("First Match | Match Lost") },
+                                onClick = {
+                                    session.updateCallbackType(
+                                        ScanSettings.CALLBACK_TYPE_FIRST_MATCH or
+                                            ScanSettings.CALLBACK_TYPE_MATCH_LOST
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Foreground Service", fontWeight = FontWeight.Bold)
+                        Switch(
+                            checked = session.useForegroundService,
+                            onCheckedChange = { session.useForegroundService = it },
+                            enabled = !session.isScanning,
+                        )
+                    }
+
+                    Box {
+                        Button(
+                            onClick = { session.showDelayMenu = true },
+                            enabled = !session.isScanning && !session.isWaitingForDelay,
+                        ) {
+                            Text(
+                                if (session.startStopDelaySeconds == 0) "No Delay"
+                                else "${session.startStopDelaySeconds}s"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = session.showDelayMenu,
+                            onDismissRequest = { session.showDelayMenu = false },
+                        ) {
+                            listOf(0, 1, 2, 3, 4, 5, 6).forEach { sec ->
+                                DropdownMenuItem(
+                                    text = { Text(if (sec == 0) "No Delay" else "${sec}s") },
+                                    onClick = {
+                                        session.startStopDelaySeconds = sec
+                                        session.showDelayMenu = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+
                     Button(
-                        onClick = { session.toggleScan() },
+                        onClick = { scope.launch { session.toggleScan() } },
+                        enabled = !session.isWaitingForDelay,
                         colors =
                             ButtonDefaults.buttonColors(
                                 containerColor = if (session.isScanning) Red else Blue
                             ),
                     ) {
-                        Text(if (session.isScanning) "Stop Scan" else "Start Scan")
+                        Text(
+                            when {
+                                session.isWaitingForDelay -> "Wait..."
+                                session.isScanning -> "Stop Scan"
+                                else -> "Start Scan"
+                            }
+                        )
                     }
                 }
             }
@@ -416,5 +635,20 @@ class MainActivity : ComponentActivity() {
 
     fun checkPermissions() = requiredPermissions.all {
         ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+class ScanReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val sessionId = intent.getIntExtra("session_id", -1)
+        val results: List<ScanResult>? =
+            intent.getParcelableArrayListExtra(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT)
+
+        results?.forEach { result ->
+            MainActivity.instance
+                ?.scanSessions
+                ?.find { it.id == sessionId }
+                ?.handleScanResult(result)
+        }
     }
 }

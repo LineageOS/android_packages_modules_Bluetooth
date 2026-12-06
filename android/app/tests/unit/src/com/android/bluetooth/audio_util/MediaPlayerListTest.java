@@ -25,13 +25,17 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.media.session.MediaSession;
@@ -39,11 +43,11 @@ import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Looper;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
 import org.junit.After;
@@ -59,7 +63,7 @@ import java.util.ArrayList;
 
 /** Test cases for {@link MediaPlayerList}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class MediaPlayerListTest {
     @Rule
     public final StaticMockitoRule mStaticMockitoRule =
@@ -71,8 +75,10 @@ public class MediaPlayerListTest {
     @Mock private MediaPlayerWrapper mMockPlayerWrapper;
     @Mock private MediaPlayerList.MediaPlayerSettingsEventListener mMockPlayerSettingsListener;
 
+    @Mock private AudioManager mMockAudioManager;
     @Captor private ArgumentCaptor<MediaPlayerWrapper.Callback> mPlayerWrapperCb;
     @Captor private ArgumentCaptor<MediaData> mMediaUpdateData;
+    @Captor private ArgumentCaptor<AudioManager.AudioPlaybackCallback> mAudioPlaybackCb;
 
     private MediaPlayerList mMediaPlayerList;
     private MediaPlayerWrapper.Callback mActivePlayerCallback;
@@ -92,18 +98,19 @@ public class MediaPlayerListTest {
         // using this as is risks leaking device state into the tests. To avoid this, the injected
         // controller and player below in the factory pattern will essentially replace each found
         // player with the *same* mock, giving us only one player in the end-- "testPlayer"
-        mMediaSessionManager =
-                InstrumentationRegistry.getInstrumentation()
-                        .getContext()
-                        .getSystemService(MediaSessionManager.class);
+        Context targetContext = InstrumentationRegistry.getInstrumentation().getContext();
+
+        mMediaSessionManager = targetContext.getSystemService(MediaSessionManager.class);
         PackageManager mockPackageManager = mock(PackageManager.class);
         mockGetSystemService(mMockContext, MediaSessionManager.class, mMediaSessionManager);
-        mockGetSystemService(mMockContext, AudioManager.class);
+        mockGetSystemService(mMockContext, AudioManager.class, mMockAudioManager);
 
         doReturn(null).when(mMockContext).registerReceiver(any(), any());
         doReturn(mMockContext).when(mMockContext).getApplicationContext();
         doReturn(mockPackageManager).when(mMockContext).getPackageManager();
         doReturn(null).when(mockPackageManager).queryIntentServices(any(), anyInt());
+        // Required for MediaPlayerList constructor
+        doReturn(targetContext.getMainExecutor()).when(mMockContext).getMainExecutor();
 
         MediaControllerFactory.inject(mMockController);
         MediaPlayerWrapperFactory.inject(mMockPlayerWrapper);
@@ -112,17 +119,15 @@ public class MediaPlayerListTest {
         doReturn("testPlayer").when(mMockPlayerWrapper).getPackageName();
         ExtendedMockito.doReturn(false).when(() -> MediaPlayerWrapper.isMetadataSynced(any()));
 
-        // Be sure to do this setup last, after factor injections, or you risk leaking device state
         // into the tests
-        mMediaPlayerList =
-                new MediaPlayerList(
-                        InstrumentationRegistry.getInstrumentation().getContext(),
-                        Looper.myLooper());
+        mMediaPlayerList = new MediaPlayerList(mMockContext, Looper.myLooper());
         mMediaPlayerList.init(mMediaUpdateCallback);
         mMediaPlayerList.setActivePlayer(mMediaPlayerList.addMediaPlayer(mMockController));
 
         verify(mMockPlayerWrapper).registerCallback(mPlayerWrapperCb.capture());
         mActivePlayerCallback = mPlayerWrapperCb.getValue();
+
+        verify(mMockAudioManager).registerAudioPlaybackCallback(mAudioPlaybackCb.capture(), any());
     }
 
     @After
@@ -148,7 +153,7 @@ public class MediaPlayerListTest {
     @Test
     public void testUpdateMediaDataForAudioPlaybackWhenActivePlayNotPlaying() {
         // Verify update media data with playing state
-        doReturn(prepareMediaData(PlaybackState.STATE_PAUSED))
+        doAnswer(invocation -> prepareMediaData(PlaybackState.STATE_PAUSED))
                 .when(mMockPlayerWrapper)
                 .getCurrentMediaData();
         mMediaPlayerList.injectAudioPlaybackActive(true);
@@ -268,5 +273,141 @@ public class MediaPlayerListTest {
 
         // Assert: The listener should NOT be notified, as the updated player is not the active one.
         verify(mMockPlayerSettingsListener, never()).onActivePlayerChanged(any());
+    }
+
+    private static android.media.AudioPlaybackConfiguration mockAudioPlaybackConfig(
+            int usage, int contentType, int deviceType, boolean isActive) {
+        android.media.AudioPlaybackConfiguration config =
+                mock(android.media.AudioPlaybackConfiguration.class);
+        android.media.AudioAttributes attributes = mock(android.media.AudioAttributes.class);
+        doReturn(usage).when(attributes).getUsage();
+        doReturn(contentType).when(attributes).getContentType();
+        doReturn(attributes).when(config).getAudioAttributes();
+        doReturn(isActive).when(config).isActive();
+
+        if (deviceType != -1) {
+            android.media.AudioDeviceInfo deviceInfo = mock(android.media.AudioDeviceInfo.class);
+            doReturn(deviceType).when(deviceInfo).getType();
+            doReturn(deviceInfo).when(config).getAudioDeviceInfo();
+        } else {
+            doReturn(null).when(config).getAudioDeviceInfo();
+        }
+
+        return config;
+    }
+
+    @Test
+    public void testOnPlaybackConfigChanged_supportedConfigs() {
+        doAnswer(invocation -> prepareMediaData(PlaybackState.STATE_PAUSED))
+                .when(mMockPlayerWrapper)
+                .getCurrentMediaData();
+        AudioManager.AudioPlaybackCallback callback = mAudioPlaybackCb.getValue();
+
+        // Test Media config
+        android.media.AudioPlaybackConfiguration mediaConfig =
+                mockAudioPlaybackConfig(
+                        android.media.AudioAttributes.USAGE_MEDIA,
+                        android.media.AudioAttributes.CONTENT_TYPE_MUSIC,
+                        -1,
+                        true);
+        callback.onPlaybackConfigChanged(java.util.Collections.singletonList(mediaConfig));
+        verify(mMediaUpdateCallback, times(1)).run(any());
+
+        // Reset state to false
+        callback.onPlaybackConfigChanged(java.util.Collections.emptyList());
+        verify(mMediaUpdateCallback, times(2)).run(any());
+
+        // Test Ringtone with A2DP
+        android.media.AudioPlaybackConfiguration ringtoneConfig =
+                mockAudioPlaybackConfig(
+                        android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+                        android.media.AudioAttributes.CONTENT_TYPE_UNKNOWN,
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                        true);
+        callback.onPlaybackConfigChanged(java.util.Collections.singletonList(ringtoneConfig));
+        verify(mMediaUpdateCallback, times(3)).run(any());
+    }
+
+    @Test
+    public void testOnPlaybackConfigChanged_unsupportedConfigs() {
+        doAnswer(invocation -> prepareMediaData(PlaybackState.STATE_PAUSED))
+                .when(mMockPlayerWrapper)
+                .getCurrentMediaData();
+        AudioManager.AudioPlaybackCallback callback = mAudioPlaybackCb.getValue();
+
+        // Inactive media config should not trigger update to active
+        android.media.AudioPlaybackConfiguration inactiveConfig =
+                mockAudioPlaybackConfig(
+                        android.media.AudioAttributes.USAGE_MEDIA,
+                        android.media.AudioAttributes.CONTENT_TYPE_MUSIC,
+                        -1,
+                        false);
+        callback.onPlaybackConfigChanged(java.util.Collections.singletonList(inactiveConfig));
+        verify(mMediaUpdateCallback, never()).run(any());
+
+        // Unsupported device type for ringtone
+        android.media.AudioPlaybackConfiguration ringtoneUnsupported =
+                mockAudioPlaybackConfig(
+                        android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE,
+                        android.media.AudioAttributes.CONTENT_TYPE_UNKNOWN,
+                        android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+                        true);
+        callback.onPlaybackConfigChanged(java.util.Collections.singletonList(ringtoneUnsupported));
+        verify(mMediaUpdateCallback, never()).run(any());
+    }
+
+    @Test
+    public void testUpdateMediaDataForAudioPlayback_preservesSpeedAndActions() {
+        long testActions =
+                PlaybackState.ACTION_PLAY
+                        | PlaybackState.ACTION_PAUSE
+                        | PlaybackState.ACTION_SKIP_TO_NEXT;
+        float testSpeed = 1.5f;
+        long testPosition = 2000L;
+
+        PlaybackState.Builder stateBuilder =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PAUSED, testPosition, testSpeed)
+                        .setActions(testActions);
+
+        ArrayList<Metadata> list = new ArrayList<>();
+        list.add(Util.empty_data());
+        MediaData mockData = new MediaData(Util.empty_data(), stateBuilder.build(), list);
+
+        doReturn(mockData).when(mMockPlayerWrapper).getCurrentMediaData();
+
+        mMediaPlayerList.injectAudioPlaybackActive(true);
+
+        verify(mMediaUpdateCallback).run(mMediaUpdateData.capture());
+        MediaData capturedData = mMediaUpdateData.getValue();
+
+        assertThat(capturedData.state.getState()).isEqualTo(PlaybackState.STATE_PLAYING);
+
+        assertThat(capturedData.state.getPosition()).isEqualTo(testPosition);
+        assertThat(capturedData.state.getPlaybackSpeed()).isEqualTo(testSpeed);
+        assertThat(capturedData.state.getActions()).isEqualTo(testActions);
+    }
+
+    @Test
+    public void testLocaleChangedBroadcastReceiver() {
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        ArgumentCaptor<IntentFilter> filterCaptor = ArgumentCaptor.forClass(IntentFilter.class);
+        verify(mMockContext, times(2))
+                .registerReceiver(receiverCaptor.capture(), filterCaptor.capture());
+
+        BroadcastReceiver localeReceiver = null;
+        for (int i = 0; i < filterCaptor.getAllValues().size(); i++) {
+            if (filterCaptor.getAllValues().get(i).hasAction(Intent.ACTION_LOCALE_CHANGED)) {
+                localeReceiver = receiverCaptor.getAllValues().get(i);
+                break;
+            }
+        }
+        assertThat(localeReceiver).isNotNull();
+
+        Intent intent = new Intent(Intent.ACTION_LOCALE_CHANGED);
+        localeReceiver.onReceive(mMockContext, intent);
+
+        verify(mMediaUpdateCallback).onLocaleChanged();
     }
 }

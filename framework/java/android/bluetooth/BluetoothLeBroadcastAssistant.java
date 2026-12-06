@@ -76,7 +76,6 @@ import java.util.concurrent.Executor;
  * service via IPC. Use {@link BluetoothAdapter#getProfileProxy} to get the
  * BluetoothLeBroadcastAssistant proxy object.
  */
-@Hide
 @SystemApi
 public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothLeBroadcastAssistant.class.getSimpleName();
@@ -253,7 +252,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * This class provides a set of callbacks that are invoked when scanning for Broadcast Sources
      * is offloaded to a Broadcast Assistant.
      */
-    @Hide
     @SystemApi
     public interface Callback {
         @Hide
@@ -281,7 +279,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          *
          * @param reason reason code on why search has started
          */
-        @Hide
         @SystemApi
         void onSearchStarted(@Reason int reason);
 
@@ -291,7 +288,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          *
          * @param reason reason for why search failed to start
          */
-        @Hide
         @SystemApi
         void onSearchStartFailed(@Reason int reason);
 
@@ -300,7 +296,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          *
          * @param reason reason code on why search has stopped
          */
-        @Hide
         @SystemApi
         void onSearchStopped(@Reason int reason);
 
@@ -310,7 +305,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          *
          * @param reason for why search failed to start
          */
-        @Hide
         @SystemApi
         void onSearchStopFailed(@Reason int reason);
 
@@ -322,7 +316,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          *
          * @param source {@link BluetoothLeBroadcastMetadata} representing a Broadcast Source
          */
-        @Hide
         @SystemApi
         void onSourceFound(@NonNull BluetoothLeBroadcastMetadata source);
 
@@ -347,7 +340,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param sourceId source ID as defined in the BASS specification
          * @param reason reason of source addition
          */
-        @Hide
         @SystemApi
         void onSourceAdded(@NonNull BluetoothDevice sink, @Reason int sourceId, @Reason int reason);
 
@@ -358,7 +350,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param source metadata representation of the Broadcast Source
          * @param reason reason why the addition has failed
          */
-        @Hide
         @SystemApi
         void onSourceAddFailed(
                 @NonNull BluetoothDevice sink,
@@ -381,7 +372,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param sourceId source ID as defined in the BASS specification
          * @param reason reason of source modification
          */
-        @Hide
         @SystemApi
         void onSourceModified(@NonNull BluetoothDevice sink, int sourceId, @Reason int reason);
 
@@ -393,7 +383,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param sourceId source ID as defined in the BASS specification
          * @param reason reason why the modification has failed
          */
-        @Hide
         @SystemApi
         void onSourceModifyFailed(@NonNull BluetoothDevice sink, int sourceId, @Reason int reason);
 
@@ -413,7 +402,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param sourceId source ID as defined in the BASS specification
          * @param reason reason why the Broadcast Source was removed
          */
-        @Hide
         @SystemApi
         void onSourceRemoved(@NonNull BluetoothDevice sink, int sourceId, @Reason int reason);
 
@@ -425,7 +413,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param sourceId source ID as defined in the BASS specification
          * @param reason reason why the modification has failed
          */
-        @Hide
         @SystemApi
         void onSourceRemoveFailed(@NonNull BluetoothDevice sink, int sourceId, @Reason int reason);
 
@@ -437,7 +424,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          * @param sourceId source ID as defined in the BASS specification
          * @param state latest state information between the Broadcast Sink and a Broadcast Source
          */
-        @Hide
         @SystemApi
         void onReceiveStateChanged(
                 @NonNull BluetoothDevice sink,
@@ -453,7 +439,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
          *
          * @param broadcastId broadcast ID as defined in the BASS specification
          */
-        @Hide
         @SystemApi
         default void onSourceLost(int broadcastId) {}
     }
@@ -479,7 +464,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * #STATE_DISCONNECTED}, {@link #STATE_CONNECTING}, {@link #STATE_CONNECTED}, {@link
      * #STATE_DISCONNECTING}.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -506,7 +490,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
         mCloseGuard.open("close");
     }
 
-    @Hide
     @SuppressWarnings("Finalize") // TODO(b/314811467)
     protected void finalize() {
         if (mCloseGuard != null) {
@@ -515,7 +498,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
         close();
     }
 
-    @Hide
     @Override
     public void close() {
         mAdapter.closeProfileProxy(this);
@@ -564,7 +546,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -587,7 +568,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -597,7 +577,7 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
         log("getDevicesMatchingConnectionStates()");
         requireNonNull(states);
         final IBluetoothLeBroadcastAssistant service = getService();
-        final List<BluetoothDevice> defaultValue = new ArrayList<BluetoothDevice>();
+        final List<BluetoothDevice> defaultValue = new ArrayList<>();
         if (service == null) {
             Log.w(TAG, "Proxy not attached to service");
             log(Log.getStackTraceString(new Throwable()));
@@ -612,7 +592,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -620,7 +599,7 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
     public @NonNull List<BluetoothDevice> getConnectedDevices() {
         log("getConnectedDevices()");
         final IBluetoothLeBroadcastAssistant service = getService();
-        final List<BluetoothDevice> defaultValue = new ArrayList<BluetoothDevice>();
+        final List<BluetoothDevice> defaultValue = new ArrayList<>();
         if (service == null) {
             Log.w(TAG, "Proxy not attached to service");
             log(Log.getStackTraceString(new Throwable()));
@@ -646,7 +625,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @return true if connectionPolicy is set, false on error
      * @throws NullPointerException if <var>device</var> is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -681,7 +659,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @return connection policy of the device
      * @throws NullPointerException if <var>device</var> is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -716,7 +693,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @throws NullPointerException if a null executor, or callback is given
      * @throws IllegalArgumentException if the same <var>callback<var> is already registered
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -768,7 +744,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @throws NullPointerException when callback is null
      * @throws IllegalArgumentException when the <var>callback</var> was not registered before
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -826,7 +801,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @throws NullPointerException when <var>filters</var> argument is null
      * @throws IllegalStateException when no callback is registered
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothScanPermission
     @RequiresBluetoothLocationPermission
@@ -866,7 +840,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      *
      * @throws IllegalStateException if callback was not registered
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothScanPermission
     @RequiresPermission(allOf = {BLUETOOTH_SCAN, BLUETOOTH_PRIVILEGED})
@@ -900,7 +873,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      *
      * @return true if a search has been started by this application
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothScanPermission
     @RequiresPermission(allOf = {BLUETOOTH_SCAN, BLUETOOTH_PRIVILEGED})
@@ -977,7 +949,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @throws NullPointerException if <var>sink</var> or <var>source</var> is null
      * @throws IllegalStateException if callback was not registered
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1053,7 +1024,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @throws IllegalStateException if callback was not registered
      * @throws NullPointerException if <var>sink</var> or <var>updatedMetadata</var> is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1108,7 +1078,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @throws NullPointerException when the <var>sink</var> is null
      * @throws IllegalStateException if callback was not registered
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1146,7 +1115,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      *     in the Broadcast Sink
      * @throws NullPointerException when <var>sink</var> is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1155,8 +1123,7 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
         log("getAllSources()");
         requireNonNull(sink);
         final IBluetoothLeBroadcastAssistant service = getService();
-        final List<BluetoothLeBroadcastReceiveState> defaultValue =
-                new ArrayList<BluetoothLeBroadcastReceiveState>();
+        final List<BluetoothLeBroadcastReceiveState> defaultValue = new ArrayList<>();
         if (service == null) {
             Log.w(TAG, "Proxy not attached to service");
             log(Log.getStackTraceString(new Throwable()));
@@ -1177,7 +1144,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @return maximum number of sources that can be added to this Broadcast Sink
      * @throws NullPointerException when <var>sink</var> is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1217,7 +1183,6 @@ public final class BluetoothLeBroadcastAssistant implements BluetoothProfile, Au
      * @return metadata {@link BluetoothLeBroadcastMetadata} associated with the specified source.
      * @throws IllegalArgumentException if sourceID is not [0, 0xFF].
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})

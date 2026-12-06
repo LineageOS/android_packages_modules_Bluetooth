@@ -37,7 +37,10 @@ public:
 
   virtual ~MockCodecManager() = default;
 
+  // clang-format off
   MOCK_METHOD((bluetooth::le_audio::types::CodecLocation), GetCodecLocation, (), (const));
+  MOCK_METHOD(bluetooth::le_audio::types::CodecLocation, GetBroadcastSinkCodecLocation, (),
+              (const));
   MOCK_METHOD(std::optional<bluetooth::le_audio::ProviderInfo>, GetCodecConfigProviderInfo, (),
               (const));
   MOCK_METHOD((bool), IsDualBiDirSwbSupported, (), (const));
@@ -60,7 +63,9 @@ public:
                std::function<void(const ::bluetooth::le_audio::stream_config& config,
                                   uint8_t direction)>
                        update_receiver,
-               uint8_t directions_to_update, bool force_update));
+               uint8_t directions_to_update, bool force_update,
+               uint16_t update_packet_sequence_number,
+               std::optional<bluetooth::le_audio::types::BidirectionalPair<uint16_t>> updated_sdu));
   MOCK_METHOD(
           (std::unique_ptr<bluetooth::le_audio::types::AudioSetConfiguration>), GetCodecConfig,
           (const bluetooth::le_audio::CodecManager::UnicastConfigurationRequirements& requirements,
@@ -71,7 +76,7 @@ public:
   MOCK_METHOD((bool), CheckCodecConfigIsDualBiDirSwb,
               (const bluetooth::le_audio::types::AudioSetConfiguration& config), (const));
   MOCK_METHOD((std::unique_ptr<bluetooth::le_audio::broadcaster::BroadcastConfiguration>),
-              GetBroadcastConfig,
+              GetBroadcastSourceConfig,
               (const bluetooth::le_audio::CodecManager::BroadcastConfigurationRequirements&),
               (const));
   MOCK_METHOD((std::vector<bluetooth::le_audio::btle_audio_codec_config_t>),
@@ -99,4 +104,5 @@ public:
               (hci_data_direction_t direction, uint8_t dataPathId,
                std::vector<uint8_t> dataPathConfig),
               (const));
+  // clang-format on
 };

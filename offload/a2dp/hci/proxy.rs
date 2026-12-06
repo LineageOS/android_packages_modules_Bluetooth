@@ -135,7 +135,7 @@ impl Module for A2dpModule {
                 log::debug!("A2dpModule::out_cmd: {:?}", cmd);
                 let mut state = self.state.lock().unwrap();
                 match cmd {
-                    hci::A2dpHardwareOffload::StartA2dpOffload(ref start) => {
+                    hci::A2dpHardwareOffload::StartA2dpOffload(start) => {
                         let status = self.start_a2dp_offload(&mut state, start);
 
                         let event = hci::CommandComplete {
@@ -148,7 +148,7 @@ impl Module for A2dpModule {
                         self.next().in_evt(&event.to_bytes());
                         return;
                     }
-                    hci::A2dpHardwareOffload::StopA2dpOffload(ref stop) => {
+                    hci::A2dpHardwareOffload::StopA2dpOffload(stop) => {
                         let status = self.stop_a2dp_offload(&mut state, stop);
 
                         let event = hci::CommandComplete {
@@ -191,7 +191,9 @@ impl Module for A2dpModule {
                         log::info!("A2dpModule::in_evt: A2DP Offload V2 supported");
                         vendor_capabilities.a2dp_offload_v2_support = Some(1);
                     } else {
-                        log::info!("A2dpModule::in_evt: LE Vendor Capabilities version 1.04 not supported - overriding event");
+                        log::info!(
+                            "A2dpModule::in_evt: LE Vendor Capabilities version 1.04 not supported - overriding event"
+                        );
                         vendor_capabilities.version_supported = Some(0x0104);
                         vendor_capabilities.total_num_of_advt_tracked = Some(0);
                         vendor_capabilities.extended_scan_support = Some(0);

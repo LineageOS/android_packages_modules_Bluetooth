@@ -72,6 +72,7 @@ cc_library_static {
         "a2dp/a2dp_api.cc",
         "a2dp/a2dp_codec_config.cc",
         "a2dp/a2dp_ext.cc",
+        "a2dp/a2dp_hardware_codec_manager.cc",
         "a2dp/a2dp_sbc.cc",
         "a2dp/a2dp_sbc_decoder.cc",
         "a2dp/a2dp_sbc_encoder.cc",
@@ -141,6 +142,7 @@ cc_library_static {
         "btm/btm_sec_api.cc",
         "btm/btm_sec_utils.cc",
         "btm/btm_security.cc",
+        "btm/btm_service_access.cc",
         "btm/hfp_lc3_decoder.cc",
         "btm/hfp_lc3_encoder.cc",
         "btm/hfp_msbc_decoder.cc",
@@ -151,6 +153,8 @@ cc_library_static {
         "gap/gap_ble.cc",
         "gap/gap_conn.cc",
         "gatt/att_protocol.cc",
+        "gatt/database.cc",
+        "gatt/database_builder.cc",
         "gatt/gatt_api.cc",
         "gatt/gatt_attr.cc",
         "gatt/gatt_auth.cc",
@@ -212,6 +216,7 @@ cc_library_static {
         "cxx-bridge-header",
     ],
     static_libs: [
+        "android.hardware.bluetooth.audio@2.1",
         "bluetooth_flags_c_lib",
         "libPlatformProperties",
         "libaconfig_storage_read_api_cc",
@@ -221,17 +226,17 @@ cc_library_static {
         "libbluetooth_log",
         "libbluetooth_metrics",
         "libbluetooth_private_gatt_rs",
+        "libbluetooth_storage",
+        "libbluetooth_sysprop",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-hci",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "liblc3",
         "server_configurable_flags",
     ],
     whole_static_libs: [
         "libaptx_enc",
         "libaptxhd_enc",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libldacBT_abr",
         "libldacBT_enc",
         "liblhdcv5_encoder",
@@ -275,12 +280,12 @@ cc_defaults {
         "packages/modules/Bluetooth/system/test/common",
     ],
     static_libs: [
+        "libbase",
         "libchrome",
         "libgmock",
         "libgtest",
     ],
     shared_libs: [
-        "libbase",
         "liblog",
     ],
     target: {
@@ -324,8 +329,6 @@ cc_defaults {
     srcs: [
         ":LegacyStackSdp",
         ":SdpFuzzerSources",
-        ":TestCommonMockFunctions",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -337,8 +340,11 @@ cc_defaults {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-stack-mock",
+        "libosi_fake",
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
@@ -379,7 +385,6 @@ cc_defaults {
         ":RfcommFuzzerSources",
         ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -392,13 +397,18 @@ cc_defaults {
         "bluetooth_flags_c_lib_for_test",
         "libaconfig_storage_read_api_cc",
         "libbluetooth_crypto_toolbox",
+        "libbluetooth_gd",
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
+        "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
+        "libosi",
     ],
 }
 
@@ -433,9 +443,7 @@ cc_defaults {
     srcs: [
         ":BluetoothPacketSources",
         ":GattFuzzerSources",
-        ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -455,10 +463,12 @@ cc_defaults {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
-        "libcom.android.sysprop.bluetooth.wrapped",
+        "libosi_fake",
     ],
 }
 
@@ -489,9 +499,7 @@ cc_defaults {
     srcs: [
         ":BluetoothPacketSources",
         ":SmpFuzzerSources",
-        ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -510,10 +518,13 @@ cc_defaults {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libevent",
+        "libosi_fake",
     ],
 }
 
@@ -544,9 +555,7 @@ cc_defaults {
     srcs: [
         ":BluetoothPacketSources",
         ":BnepFuzzerSources",
-        ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -557,8 +566,11 @@ cc_defaults {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-stack-mock",
+        "libosi_fake",
     ],
 }
 
@@ -590,9 +602,7 @@ cc_defaults {
     srcs: [
         ":AvrcFuzzerSources",
         ":BluetoothPacketSources",
-        ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -609,9 +619,11 @@ cc_defaults {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-stack-mock",
-        "libcom.android.sysprop.bluetooth.wrapped",
+        "libosi_fake",
     ],
 }
 
@@ -642,9 +654,7 @@ cc_defaults {
     srcs: [
         ":BluetoothPacketSources",
         ":L2capFuzzerSources",
-        ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
@@ -652,18 +662,20 @@ cc_defaults {
     ],
     static_libs: [
         "bluetooth_flags_c_lib_for_test",
+        "libbase",
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
-        "libcom.android.sysprop.bluetooth.wrapped",
+        "libosi_fake",
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "liblog",
         "server_configurable_flags",
     ],
@@ -703,6 +715,8 @@ cc_test {
         "packages/modules/Bluetooth/system/gd",
     ],
     srcs: [
+        "test/a2dp_hardware_codec_manager_unittest.cc",
+        "test/gap/gap_ble_test.cc",
         "test/gatt/gatt_api_test.cc",
         "test/stack_a2dp_test.cc",
         "test/stack_avrcp_test.cc",
@@ -710,7 +724,6 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libcrypto",
         "libcutils",
         "libevent",
@@ -733,11 +746,14 @@ cc_test {
         "lib-bt-packets-base",
         "libFraunhoferAAC",
         "libPlatformProperties",
+        "libbase",
         "libbluetooth_crypto_toolbox",
         "libbluetooth_gd",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-audio-asrc",
         "libbt-audio-hal-interface",
@@ -754,7 +770,6 @@ cc_test {
         "libbte",
         "libbtif",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libflags_rust_cpp_bridge",
         "libflatbuffers-cpp",
         "libfmq",
@@ -764,7 +779,6 @@ cc_test {
         "liblc3",
         "libopus",
         "libosi",
-        "libudrv-uipc",
     ],
     target: {
         android: {
@@ -842,12 +856,13 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libflagtest",
         "libgmock",
@@ -915,12 +930,13 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -995,12 +1011,13 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -1053,19 +1070,29 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
         "libosi",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
-        cfi: true,
         misc_undefined: ["bounds"],
     },
     header_libs: ["libbluetooth_headers"],
@@ -1089,7 +1116,6 @@ cc_test {
     ],
     srcs: [
         ":TestCommonMockFunctions",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         "avct/avct_api.cc",
@@ -1116,19 +1142,30 @@ cc_test {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
+        "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
         "libosi",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
-        cfi: true,
         misc_undefined: ["bounds"],
     },
     header_libs: ["libbluetooth_headers"],
@@ -1179,11 +1216,11 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -1202,8 +1239,6 @@ cc_test {
         },
     },
     sanitize: {
-        // address: See above
-        cfi: true,
         misc_undefined: ["bounds"],
     },
     header_libs: ["libbluetooth_headers"],
@@ -1234,14 +1269,6 @@ cc_test {
         "packages/modules/Bluetooth/system/embdrv/encoder_for_aptxhd/include",
         "packages/modules/Bluetooth/system/gd",
     ],
-    target: {
-        android: {
-            test_config: "test/a2dp/AndroidTest.xml",
-        },
-        android_x86: {
-            test_config: "test/a2dp/AndroidTestForce32.xml",
-        },
-    },
     data: [
         "test/a2dp/raw_data/*",
     ],
@@ -1254,6 +1281,7 @@ cc_test {
         "a2dp/a2dp_aac_encoder.cc",
         "a2dp/a2dp_codec_config.cc",
         "a2dp/a2dp_ext.cc",
+        "a2dp/a2dp_hardware_codec_manager.cc",
         "a2dp/a2dp_sbc.cc",
         "a2dp/a2dp_sbc_decoder.cc",
         "a2dp/a2dp_sbc_encoder.cc",
@@ -1275,6 +1303,7 @@ cc_test {
         "test/a2dp/a2dp_sbc_regression_tests.cc",
         "test/a2dp/a2dp_sbc_unittest.cc",
         "test/a2dp/a2dp_vendor_ldac_unittest.cc",
+        "test/a2dp/a2dp_vendor_lhdcv5_unittest.cc",
         "test/a2dp/a2dp_vendor_regression_tests.cc",
         "test/a2dp/media_codec_capabilities_test.cc",
         "test/a2dp/test_util.cc",
@@ -1297,13 +1326,13 @@ cc_test {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-sbc-decoder",
         "libbt-sbc-encoder",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libgmock",
         "liblhdcv5_encoder",
         "liblog",
@@ -1316,9 +1345,26 @@ cc_test {
         "libldacBT_abr",
         "libldacBT_enc",
     ],
+    target: {
+        android_x86: {
+            test_config: "test/a2dp/AndroidTestForce32.xml",
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            test_config: "test/a2dp/AndroidTest.xml",
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
-        cfi: true,
         misc_undefined: ["bounds"],
     },
     header_libs: ["libbluetooth_headers"],
@@ -1371,12 +1417,13 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -1419,14 +1466,18 @@ cc_test {
     static_libs: [
         "bluetooth_flags_c_lib_for_test",
         "libbase",
+        "libbluetooth_gd",
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
+        "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
+        "libevent",
         "libgmock",
         "liblog",
         "libosi",
@@ -1435,10 +1486,20 @@ cc_test {
         "libaconfig_storage_read_api_cc",
         "server_configurable_flags",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        cfi: true,
         scs: true,
-        address: true,
         all_undefined: true,
         integer_overflow: true,
         diag: {
@@ -1479,7 +1540,6 @@ cc_test {
         ":TestCommonSyncMainHandler",
         ":TestMockMainShim",
         ":TestMockMainShimEntry",
-        ":TestStubOsi",
         "eatt/eatt.cc",
         "test/common/mock_gatt_layer.cc",
         "test/eatt/eatt_test.cc",
@@ -1497,16 +1557,17 @@ cc_test {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
-        "libosi",
+        "libosi_stub",
         "server_configurable_flags",
     ],
     sanitize: {
@@ -1537,15 +1598,12 @@ cc_test {
     ],
     srcs: [
         ":OsiCompatSources",
-        ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
         ":TestCommonSyncMainHandler",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
         ":TestMockMainShimEntry",
-        ":TestMockUdrv",
         "acl/acl.cc",
         "acl/ble_acl.cc",
         "acl/btm_acl.cc",
@@ -1571,11 +1629,13 @@ cc_test {
         "btm/btm_sec_api.cc",
         "btm/btm_sec_utils.cc",
         "btm/btm_security.cc",
+        "btm/btm_service_access.cc",
         "btm/hfp_lc3_decoder.cc",
         "btm/hfp_lc3_encoder.cc",
         "btm/hfp_msbc_decoder.cc",
         "btm/hfp_msbc_encoder.cc",
         "test/btm/btm_sec_rmt_name_request_complete_test.cc",
+        "test/btm/btm_service_access_test.cc",
         "test/btm/peer_packet_types_test.cc",
         "test/btm/sco_hci_test.cc",
         "test/btm/sco_pkt_status_test.cc",
@@ -1599,6 +1659,8 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
@@ -1607,13 +1669,11 @@ cc_test {
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblc3",
         "liblog",
         "libosi",
-        "libudrv-uipc",
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
@@ -1634,9 +1694,7 @@ cc_test {
         },
     },
     sanitize: {
-        // address: See above
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -1664,30 +1722,52 @@ cc_test {
         "packages/modules/Bluetooth/system/gd",
     ],
     srcs: [
+        ":BluetoothPacketSources",
         ":TestCommonMockFunctions",
+        ":TestMockMainShimEntry",
+        "hcic/hciblecmds.cc",
+        "test/hci/hciblecmds_test.cc",
         "test/hci/stack_hci_test.cc",
     ],
     static_libs: [
+        "bluetooth_flags_c_lib_for_test",
         "libbase",
         "libbluetooth_crypto_toolbox",
+        "libbluetooth_hci_pdl",
         "libbluetooth_log",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbtdevice",
         "libbte",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libgmock",
         "liblog",
         "libosi",
     ],
-    shared_libs: [
-        "libcrypto",
+    exclude_static_libs: [
+        "bluetooth_flags_c_lib",
     ],
+    shared_libs: [
+        "libaconfig_storage_read_api_cc",
+        "libcrypto",
+        "server_configurable_flags",
+    ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -1732,13 +1812,13 @@ cc_test {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libbtdevice",
         "libbte",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -1748,10 +1828,20 @@ cc_test {
         "libaconfig_storage_read_api_cc",
         "libcrypto",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -1796,12 +1886,13 @@ cc_test {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -1812,10 +1903,20 @@ cc_test {
         "libbinder_ndk",
         "libcrypto",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -1856,6 +1957,8 @@ cc_test {
         "connection_manager/connection_manager.cc",
         "eatt/eatt.cc",
         "gatt/att_protocol.cc",
+        "gatt/database.cc",
+        "gatt/database_builder.cc",
         "gatt/gatt_api.cc",
         "gatt/gatt_attr.cc",
         "gatt/gatt_auth.cc",
@@ -1870,6 +1973,10 @@ cc_test {
         "gatt/gatt_utils.cc",
         "gatt/stack_app.cc",
         "gatt/stack_le_connection.cc",
+        "test/gatt/database_builder_sample_device_test.cc",
+        "test/gatt/database_builder_test.cc",
+        "test/gatt/database_test.cc",
+        "test/gatt/gatt_srv_chg_test.cc",
         "test/gatt/stack_gatt_test.cc",
     ],
     static_libs: [
@@ -1881,13 +1988,14 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libflagtest",
         "libgmock",
@@ -1896,16 +2004,25 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libbinder_ndk",
         "libcrypto",
         "libcutils",
         "server_configurable_flags",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -1980,19 +2097,30 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
         "libosi",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
-        cfi: true,
         misc_undefined: ["bounds"],
     },
     header_libs: ["libbluetooth_headers"],
@@ -2054,13 +2182,14 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libflagtest",
         "libgmock",
@@ -2069,16 +2198,25 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libbinder_ndk",
         "libcrypto",
         "libcutils",
         "server_configurable_flags",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -2128,16 +2266,18 @@ cc_test {
     static_libs: [
         "bluetooth_constants-cpp",
         "bluetooth_flags_c_lib_for_test",
+        "libbase",
         "libbluetooth_gd",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblog",
@@ -2145,7 +2285,6 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libbinder_ndk",
         "libcrypto",
         "libcutils",
@@ -2156,17 +2295,27 @@ cc_test {
             static_libs: [
                 "libPlatformProperties",
             ],
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+                all_undefined: false,
+                diag: {
+                    undefined: false,
+                },
+            },
+        },
+        host: {
+            sanitize: {
+                address: true,
+                all_undefined: true,
+                diag: {
+                    undefined: true,
+                },
+            },
         },
     },
     sanitize: {
-        address: true,
-        all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
-        diag: {
-            undefined: true,
-        },
     },
     header_libs: ["libbluetooth_headers"],
 }
@@ -2205,18 +2354,20 @@ cc_test {
     static_libs: [
         "bluetooth_constants-cpp",
         "bluetooth_flags_c_lib_for_test",
+        "libbase",
         "libbluetooth_gd",
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libcutils",
         "libevent",
         "libgmock",
@@ -2225,15 +2376,24 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libbinder_ndk",
         "libcrypto",
         "server_configurable_flags",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -2268,12 +2428,10 @@ cc_test {
         ":TestCommonMockFunctions",
         ":TestCommonStackConfig",
         ":TestCommonSyncMainHandler",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockDevice",
         ":TestMockMainShim",
         ":TestMockMainShimEntry",
-        ":TestMockUdrv",
         "rnr/remote_name_request.cc",
         "test/stack_rnr_test.cc",
     ],
@@ -2286,6 +2444,8 @@ cc_test {
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
         "libbluetooth_private_gatt_rs_bridge",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-btu-main-thread",
         "libbt-common",
@@ -2294,13 +2454,11 @@ cc_test {
         "libbt-stack-mock",
         "libbtdevice",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "liblc3",
         "liblog",
         "libosi",
-        "libudrv-uipc",
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
@@ -2308,10 +2466,20 @@ cc_test {
         "libcutils",
         "server_configurable_flags",
     ],
+    target: {
+        host: {
+            sanitize: {
+                address: true,
+            },
+        },
+        android: {
+            sanitize: {
+                address: false, // TODO(b/481480264) - Mts can't run with asan
+            },
+        },
+    },
     sanitize: {
-        address: true,
         all_undefined: true,
-        cfi: true,
         integer_overflow: true,
         scs: true,
         diag: {
@@ -2342,7 +2510,6 @@ cc_test {
     srcs: [
         ":LegacyStackSdp",
         ":TestCommonMockFunctions",
-        ":TestFakeOsi",
         ":TestMockBtif",
         ":TestMockMainShim",
         "test/sdp/stack_sdp_api_test.cc",
@@ -2359,13 +2526,17 @@ cc_test {
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
         "libbluetooth_metrics_mock",
+        "libbluetooth_storage_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libbt-common",
         "libbt-stack-mock",
         "libchrome",
+        "libevent",
         "libflagtest",
         "libgmock",
         "liblog",
+        "libosi",
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
@@ -2387,12 +2558,16 @@ cc_library_static {
         "packages/modules/Bluetooth/system/gd",
     ],
     srcs: [
+        "a2dp/a2dp_hardware_codec_manager.cc",
+        "gatt/database.cc",
+        "gatt/database_builder.cc",
         "mock/*.cc",
     ],
     static_libs: [
         "libbluetooth_hci_pdl", // TODO: remove this dependency
         "libbluetooth_log",
         "libbluetooth_private_gatt_rs_bridge", // TODO: remove this dependency
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
         "libchrome",
         "libgmock",
@@ -2400,4 +2575,12 @@ cc_library_static {
     header_libs: [
         "libbluetooth_headers",
     ],
+}
+
+cc_library_headers {
+    name: "libbt-stack-headers",
+    export_include_dirs: ["include"],
+    host_supported: true,
+    apex_available: ["com.android.bt"],
+    min_sdk_version: "36",
 }

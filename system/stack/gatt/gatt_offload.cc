@@ -294,8 +294,7 @@ void gatt_offload_sessions_dump(int fd) {
       std::format_to(out,
                      "    Session ID: {}, Conn ID: {}, ACL Handle: {:04x}, MTU: {}\n"
                      "      GATT Role: {}, Service UUID: {}\n"
-                     "      Endpoint ID: {}, Hub ID: {}\n"
-                     "      Attribution Tag: {}\n",
+                     "      Endpoint ID: {}, Hub ID: {}\n      Attribution Tag: {}\n",
                      session.hal_session.id, session.conn_id,
                      session.hal_session.acl_connection_handle, session.hal_session.att_mtu,
                      static_cast<int>(session.hal_session.role), session.hal_session.service_uuid,
@@ -305,9 +304,7 @@ void gatt_offload_sessions_dump(int fd) {
       if (!session.hal_session.characteristics.empty()) {
         std::format_to(out, "      Characteristics:\n");
         for (const auto& characteristic : session.hal_session.characteristics) {
-          std::format_to(out,
-                         "        - UUID: {}\n"
-                         "          Handle: {}, Properties: {:02x}\n",
+          std::format_to(out, "        - UUID: {}\n          Handle: {}, Properties: {:02x}\n",
                          characteristic.uuid, characteristic.value_handle,
                          characteristic.properties);
         }
@@ -490,15 +487,15 @@ static void on_gatt_offload_unregister_service_complete(uint16_t session_id) {
   }
   tGATT_OFFLOAD_SESSION& session = it->second;
   tCONN_ID conn_id = get_conn_id_by_session_id(session_id);
-  tGATT_IF gatt_if = gatt_get_gatt_if(conn_id);
+  AppId app_id = gatt_get_app_id(conn_id);
   remove_hal_session(session_id, GattOffloadSessionStateEnum::GATT_OFFLOAD_SESSION_STATE_STOPPED,
                      gatt_status_to_offload_error_enum(session.status));
-  for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
-    if (p_reg->gatt_if != gatt_if) {
+  for (auto& [unused_i, p_reg] : gatt_cb.cl_rcb_map) {
+    if (p_reg->app_id != app_id) {
       continue;
     }
     if (p_reg->in_use && p_reg->app_cb.p_characteristics_unoffloaded_cb) {
-      (*p_reg->app_cb.p_characteristics_unoffloaded_cb)(gatt_if, conn_id, session_id,
+      (*p_reg->app_cb.p_characteristics_unoffloaded_cb)(conn_id, session_id,
                                                         tGATT_STATUS::GATT_SUCCESS);
     }
   }
@@ -506,27 +503,34 @@ static void on_gatt_offload_unregister_service_complete(uint16_t session_id) {
 
 static void on_gatt_offload_clear_services_complete(uint16_t acl_connection_handle) {
   log::info("acl_connection_handle: 0x{:x}", acl_connection_handle);
-  auto iter = gatt_cb.offload_sessions.begin();
-  while ((iter = std::find_if(
-                  iter, gatt_cb.offload_sessions.end(), [acl_connection_handle](auto& el) {
-                    return el.second.hal_session.acl_connection_handle == acl_connection_handle;
-                  })) != gatt_cb.offload_sessions.end()) {
-    tGATT_OFFLOAD_SESSION& session = iter->second;
-    tCONN_ID conn_id = session.conn_id;
-    tGATT_IF gatt_if = gatt_get_gatt_if(conn_id);
-    uint16_t session_id = session.hal_session.id;
-    remove_hal_session(session_id, GattOffloadSessionStateEnum::GATT_OFFLOAD_SESSION_STATE_STOPPED,
+  struct MatchingSessionInfo {
+    uint16_t session_id;
+    tCONN_ID conn_id;
+    AppId app_id;
+  };
+  std::vector<MatchingSessionInfo> sessions_to_clear;
+  for (const auto& [unused_id, session] : gatt_cb.offload_sessions) {
+    if (session.hal_session.acl_connection_handle == acl_connection_handle) {
+      tCONN_ID conn_id = session.conn_id;
+      AppId app_id = gatt_get_app_id(conn_id);
+      uint16_t session_id = session.hal_session.id;
+      sessions_to_clear.push_back({session_id, conn_id, app_id});
+    }
+  }
+
+  for (const auto& info : sessions_to_clear) {
+    remove_hal_session(info.session_id,
+                       GattOffloadSessionStateEnum::GATT_OFFLOAD_SESSION_STATE_STOPPED,
                        GattOffloadErrorEnum::GATT_OFFLOAD_ERROR_NONE);
-    for (auto& [i, p_reg] : gatt_cb.cl_rcb_map) {
-      if (p_reg->gatt_if != gatt_if) {
+    for (auto& [unused_i, p_reg] : gatt_cb.cl_rcb_map) {
+      if (p_reg->app_id != info.app_id) {
         continue;
       }
       if (p_reg->in_use && p_reg->app_cb.p_characteristics_unoffloaded_cb) {
-        (*p_reg->app_cb.p_characteristics_unoffloaded_cb)(gatt_if, conn_id, session_id,
+        (*p_reg->app_cb.p_characteristics_unoffloaded_cb)(info.conn_id, info.session_id,
                                                           tGATT_STATUS::GATT_SUCCESS);
       }
     }
-    ++iter;
   }
 }
 
@@ -551,24 +555,17 @@ static void handle_error_report_database_out_of_sync(uint16_t acl_connection_han
     log::error("Unknown acl_connection_handle: 0x{:x}", acl_connection_handle);
     return;
   }
-  auto iter = std::find_if(gatt_cb.offload_sessions.begin(), gatt_cb.offload_sessions.end(),
-                           [acl_connection_handle](auto& el) {
-                             return el.second.hal_session.acl_connection_handle ==
-                                    acl_connection_handle;
-                           });
-  tCONN_ID conn_id = iter->second.conn_id;
-  tGATT_IF gatt_if = gatt_get_gatt_if(conn_id);
-  tGATT_REG* p_reg = gatt_get_regcb(gatt_if);
-  if (!p_reg) {
-    log::error("p_reg not found for application gatt_if:{}", gatt_if);
-    return;
-  }
-  log::info("Call service changed callback");
-  if (p_reg->in_use && p_reg->app_cb.p_offloaded_service_chg_cb) {
-    (*p_reg->app_cb.p_offloaded_service_chg_cb)(conn_id);
-  } else {
-    log::warn("Callback not found for application conn_id:{}", conn_id);
-  }
+
+  // The host stack by default registers for the "service changed" indication, and will notify all
+  // clients when it is received.
+
+  // We could use DATABASE_OUT_OF_SYNC to trigger service discovery, but as per BT spec 6.3 Vol 3,
+  // Part G 2.5.2.1 we should wait until there is no outstanding request on any bearer, and only
+  // then trigger service discovery.
+
+  // Unfortunately, the host stack doesn't know about offloaded transactions being started, so it
+  // can't wait for them to finish with a proper error code. It doesn't use this to trigger service
+  // discovery anyway as it relies on the "service changed" indication.
 }
 
 static void handle_error_report_protocol_violation(uint16_t acl_connection_handle,
@@ -616,7 +613,7 @@ static bool add_gatt_db_elements_to_session(btgatt_db_element_t* service, size_t
                    element->properties, element->attribute_handle);
       bluetooth::hal::GattCharacteristic hal_characteristic(element->uuid, element->properties,
                                                             element->attribute_handle);
-      hal_session.characteristics.push_back(std::move(hal_characteristic));
+      hal_session.characteristics.push_back(hal_characteristic);
     } else {
       log::error("Unknown attribute type: {}", element->type);
       return false;

@@ -33,6 +33,7 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 import static com.android.bluetooth.TestUtils.getRealDevice;
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 import static com.android.bluetooth.le_audio.LeAudioConstants.INVALID_BROADCAST_ID;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -40,10 +41,13 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
@@ -68,7 +72,9 @@ import android.bluetooth.IBluetoothLeBroadcastCallback;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioManager;
+import android.media.AudioRecordingConfiguration;
 import android.media.BluetoothProfileConnectionInfo;
+import android.media.session.MediaSessionManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.ParcelUuid;
@@ -82,17 +88,21 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.Util;
+import com.android.bluetooth.audio_util.MediaData;
+import com.android.bluetooth.audio_util.MediaPlayerList;
+import com.android.bluetooth.audio_util.Metadata;
 import com.android.bluetooth.bass_client.BassClientService;
 import com.android.bluetooth.btservice.ActiveDeviceManager;
-import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.btservice.Config;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.le_scan.ScanController;
 import com.android.bluetooth.metrics.MetricsLogger;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
 import com.android.bluetooth.tbs.TbsService;
+import com.android.bluetooth.util.Text;
 import com.android.bluetooth.vc.VolumeControlService;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
@@ -109,27 +119,26 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /** Test cases for {@link LeAudioBroadcastService}. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
-public class LeAudioBroadcastServiceTest {
+@RunWith(BluetoothTestRunner.class)
+public class LeAudioBroadcastServiceTest extends BaseRealStorageManagerTest {
     @Rule public final SetFlagsRule mSetFlagsRule;
     @Rule public final StaticMockitoRule mMockitoRule = new StaticMockitoRule(Config.class);
 
     @Mock private ActiveDeviceManager mActiveDeviceManager;
     @Mock private ScanController mScanController;
-    @Mock private AdapterService mAdapterService;
-    @Mock private BluetoothStorageManager mStorage;
     @Mock private AudioManager mAudioManager;
+    @Mock private MediaSessionManager mMediaSessionManager;
     @Mock private LeAudioBroadcasterNativeInterface mLeAudioBroadcasterNativeInterface;
     @Mock private LeAudioNativeInterface mLeAudioNativeInterface;
     @Mock private LeAudioTmapGattServer mTmapGattServer;
@@ -142,6 +151,7 @@ public class LeAudioBroadcastServiceTest {
     @Mock private IBinder mBinder;
     @Mock private ActivityManager mActivityManager;
     @Mock private PackageManager mPackageManager;
+    @Mock private MediaPlayerList mMediaPlayerList;
 
     @Spy private LeAudioObjectsFactory mObjectsFactory = LeAudioObjectsFactory.getInstance();
 
@@ -170,12 +180,10 @@ public class LeAudioBroadcastServiceTest {
                     .setCodecType(BluetoothLeAudioCodecConfig.SOURCE_CODEC_TYPE_LC3)
                     .setSampleRate(BluetoothLeAudioCodecConfig.SAMPLE_RATE_48000)
                     .build();
-
     private static final List<BluetoothLeAudioCodecConfig> INPUT_SELECTABLE_CONFIG_STANDARD =
             List.of(LC3_16KHZ_CONFIG);
     private static final List<BluetoothLeAudioCodecConfig> OUTPUT_SELECTABLE_CONFIG_STANDARD =
             List.of(LC3_16KHZ_CONFIG);
-
     private static final List<BluetoothLeAudioCodecConfig> INPUT_SELECTABLE_CONFIG_HIGH =
             List.of(LC3_48KHZ_CONFIG);
     private static final List<BluetoothLeAudioCodecConfig> OUTPUT_SELECTABLE_CONFIG_HIGH =
@@ -184,6 +192,7 @@ public class LeAudioBroadcastServiceTest {
     private final BluetoothDevice mDevice1 = getTestDevice(0);
     private final BluetoothDevice mDevice2 = getTestDevice(1);
     private final BluetoothDevice mBroadcastDevice = getTestDevice("FF:FF:FF:FF:FF:FF");
+    private boolean mOriginalDualModeAudioState;
 
     private LeAudioService mService;
     private InOrder mInOrder;
@@ -191,7 +200,7 @@ public class LeAudioBroadcastServiceTest {
 
     @Parameters(name = "{0}")
     public static List<FlagsWrapper> getParams() {
-        return FlagsWrapper.progressionOf(Flags.FLAG_LEAUDIO_FALLBACK_GROUP_SELECTION);
+        return FlagsWrapper.progressionOf();
     }
 
     public LeAudioBroadcastServiceTest(FlagsWrapper flags) {
@@ -200,6 +209,9 @@ public class LeAudioBroadcastServiceTest {
 
     @Before
     public void setUp() throws Exception {
+        mOriginalDualModeAudioState = Util.isDualModeAudioEnabled();
+        Util.setDualModeAudioStateForTesting(false);
+
         final var context = InstrumentationRegistry.getInstrumentation().getContext();
 
         mInOrder = inOrder(mAdapterService);
@@ -217,6 +229,7 @@ public class LeAudioBroadcastServiceTest {
         // Use spied objects factory
         LeAudioObjectsFactory.setInstanceForTesting(mObjectsFactory);
         doReturn(mTmapGattServer).when(mObjectsFactory).getTmapGattServer(any());
+        doReturn(mMediaPlayerList).when(mObjectsFactory).getMediaPlayerList(any(), any());
 
         doReturn(true).when(mAdapterService).isLeAudioBroadcastSourceSupported();
 
@@ -225,13 +238,16 @@ public class LeAudioBroadcastServiceTest {
         ExtendedMockito.doReturn(true)
                 .when(() -> Config.isProfileSupported(BluetoothProfile.LE_AUDIO));
 
-        doReturn(Optional.of(mTbsService)).when(mAdapterService).getTbsService();
-
         MetricsLogger.setInstanceForTesting(mMetricsLogger);
 
         mockGetSystemService(mAdapterService, AudioManager.class, mAudioManager);
+        mockGetSystemService(mAdapterService, MediaSessionManager.class, mMediaSessionManager);
+
+        mockProfiles(mAdapterService, mBassClientService, mTbsService, mVolumeControlService);
 
         mLooper = new TestLooper();
+
+        doReturn("com.android.bluetooth").when(mAdapterService).getPackageName();
 
         mService =
                 new LeAudioService(
@@ -246,11 +262,6 @@ public class LeAudioBroadcastServiceTest {
                         mPackageManager);
         mService.setAvailable(true);
 
-        doReturn(Optional.of(mBassClientService)).when(mAdapterService).getBassClientService();
-        doReturn(Optional.of(mVolumeControlService))
-                .when(mAdapterService)
-                .getVolumeControlService();
-
         // Set up the State Changed receiver
         doReturn(mBroadcastDevice)
                 .when(mAdapterService)
@@ -259,7 +270,10 @@ public class LeAudioBroadcastServiceTest {
 
     @After
     public void tearDown() throws Exception {
-        mService.cleanup();
+        Util.setDualModeAudioStateForTesting(mOriginalDualModeAudioState);
+        if (mService != null) {
+            mService.cleanup();
+        }
         MetricsLogger.setInstanceForTesting(null);
     }
 
@@ -661,7 +675,8 @@ public class LeAudioBroadcastServiceTest {
                         .setBroadcastId(TEST_BROADCAST_ID)
                         .setBroadcastCode(null)
                         .setPaSyncInterval(TEST_PA_SYNC_INTERVAL)
-                        .setPresentationDelayMicros(TEST_PRESENTATION_DELAY_MS);
+                        .setPresentationDelayMicros(TEST_PRESENTATION_DELAY_MS)
+                        .setBroadcastName(TEST_BROADCAST_NAME);
         // builder expect at least one subgroup
         builder.addSubgroup(createBroadcastSubgroup());
         return builder.build();
@@ -749,6 +764,200 @@ public class LeAudioBroadcastServiceTest {
 
         // Verify if broadcast is not active
         assertThat(mService.isBroadcastActive()).isFalse();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_PROGRAM_INFO_UPDATE)
+    public void testBroadcastSourceProgramInfoUpdate() throws RemoteException {
+        int broadcastId = 243;
+        byte[] code = {0x00, 0x01, 0x00, 0x02};
+
+        synchronized (mService.mBroadcastCallbacks) {
+            mService.mBroadcastCallbacks.register(mCallbacks);
+        }
+
+        // 1. Start broadcast and verify streaming state
+        BluetoothLeAudioContentMetadata meta =
+                new BluetoothLeAudioContentMetadata.Builder()
+                        .setLanguage("deu")
+                        .setProgramInfo("Initial Program Info")
+                        .build();
+        startBroadcastAndVerify(broadcastId, buildBroadcastSettingsFromMetadata(meta, code, 1));
+
+        // 2. Verify MediaPlayerList was started
+        assertThat(mService.mMediaPlayerList).isNotNull();
+
+        // Inject metadata stack event to populate mMetadata in service
+        LeAudioStackEvent metadataEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_METADATA_CHANGED);
+        metadataEvent.valueInt1 = broadcastId;
+        metadataEvent.broadcastMetadata = createBroadcastMetadata();
+        mService.messageFromNative(metadataEvent);
+        mLooper.dispatchAll();
+
+        // 3. Simulate MediaPlayerList callback with new stream title
+        String newTitle = "New Stream Title (Live)";
+        android.os.Bundle bundle = new android.os.Bundle();
+        bundle.putString(android.media.MediaMetadata.METADATA_KEY_TITLE, newTitle);
+        MediaData data =
+                new MediaData(
+                        new Metadata.Builder().fromBundle(bundle).build(), null, new ArrayList<>());
+
+        mService.mMediaPlayerCallback.run(data);
+        mLooper.dispatchAll();
+
+        // 4. Verify native updateMetadata is called with updated public metadata and subgroup
+        // metadata
+        verify(mLeAudioBroadcasterNativeInterface)
+                .updateMetadata(
+                        eq(broadcastId),
+                        eq(TEST_BROADCAST_NAME),
+                        any(byte[].class),
+                        any(byte[][].class));
+
+        // 5. Verify service metadata is updated in memory
+        List<BluetoothLeBroadcastMetadata> metadataList = mService.getAllBroadcastMetadata();
+        assertThat(metadataList).hasSize(1);
+        BluetoothLeBroadcastMetadata updatedMetadata = metadataList.get(0);
+        assertThat(updatedMetadata.getPublicBroadcastMetadata().getProgramInfo())
+                .isEqualTo(newTitle);
+        for (BluetoothLeBroadcastSubgroup subgroup : updatedMetadata.getSubgroups()) {
+            assertThat(subgroup.getContentMetadata().getProgramInfo()).isEqualTo(newTitle);
+        }
+
+        // 6. Pause broadcast and verify MediaPlayerList is stopped (set to null)
+        LeAudioStackEvent stateEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_STATE);
+        stateEvent.valueInt1 = broadcastId;
+        stateEvent.valueInt2 = LeAudioStackEvent.BROADCAST_STATE_PAUSED;
+        mService.messageFromNative(stateEvent);
+        mLooper.dispatchAll();
+        assertThat(mService.mMediaPlayerList).isNull();
+
+        // 7. Resume broadcast and verify MediaPlayerList is started again
+        stateEvent = new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_STATE);
+        stateEvent.valueInt1 = broadcastId;
+        stateEvent.valueInt2 = LeAudioStackEvent.BROADCAST_STATE_STREAMING;
+        mService.messageFromNative(stateEvent);
+        mLooper.dispatchAll();
+        assertThat(mService.mMediaPlayerList).isNotNull();
+
+        // 8. Stop broadcast and verify MediaPlayerList is stopped
+        stopBroadcastAndVerify(broadcastId);
+        assertThat(mService.mMediaPlayerList).isNull();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_PROGRAM_INFO_UPDATE)
+    public void testBroadcastSourceProgramInfoUpdate_NullMetadata() throws RemoteException {
+        int broadcastId = 243;
+        byte[] code = {0x00, 0x01, 0x00, 0x02};
+
+        synchronized (mService.mBroadcastCallbacks) {
+            mService.mBroadcastCallbacks.register(mCallbacks);
+        }
+
+        // 1. Start broadcast and verify streaming state (leaves mMetadata as null)
+        BluetoothLeAudioContentMetadata meta =
+                new BluetoothLeAudioContentMetadata.Builder()
+                        .setLanguage("deu")
+                        .setProgramInfo("Initial Program Info")
+                        .build();
+        startBroadcastAndVerify(broadcastId, buildBroadcastSettingsFromMetadata(meta, code, 1));
+
+        // 2. Verify MediaPlayerList was started
+        assertThat(mService.mMediaPlayerList).isNotNull();
+
+        // Verify mMetadata is indeed null in service
+        List<BluetoothLeBroadcastMetadata> metadataList = mService.getAllBroadcastMetadata();
+        assertThat(metadataList).hasSize(1);
+        assertThat(metadataList.get(0)).isNull();
+
+        // 3. Simulate MediaPlayerList callback with new stream title
+        String newTitle = "New Stream Title (Live)";
+        android.os.Bundle bundle = new android.os.Bundle();
+        bundle.putString(android.media.MediaMetadata.METADATA_KEY_TITLE, newTitle);
+        MediaData data =
+                new MediaData(
+                        new Metadata.Builder().fromBundle(bundle).build(), null, new ArrayList<>());
+
+        mService.mMediaPlayerCallback.run(data);
+        mLooper.dispatchAll();
+
+        // 4. Verify native updateMetadata is NOT called (because of null metadata check)
+        verify(mLeAudioBroadcasterNativeInterface, never())
+                .updateMetadata(anyInt(), anyString(), any(byte[].class), any(byte[][].class));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_PROGRAM_INFO_UPDATE)
+    public void testBroadcastSourceProgramInfoUpdate_LongTitleTruncated() throws RemoteException {
+        int broadcastId = 243;
+        byte[] code = {0x00, 0x01, 0x00, 0x02};
+
+        synchronized (mService.mBroadcastCallbacks) {
+            mService.mBroadcastCallbacks.register(mCallbacks);
+        }
+
+        // 1. Start broadcast and verify streaming state
+        BluetoothLeAudioContentMetadata meta =
+                new BluetoothLeAudioContentMetadata.Builder()
+                        .setLanguage("deu")
+                        .setProgramInfo("Initial Program Info")
+                        .build();
+        startBroadcastAndVerify(broadcastId, buildBroadcastSettingsFromMetadata(meta, code, 1));
+
+        // 2. Verify MediaPlayerList was started
+        assertThat(mService.mMediaPlayerList).isNotNull();
+
+        // Inject metadata stack event to populate mMetadata in service
+        LeAudioStackEvent metadataEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_METADATA_CHANGED);
+        metadataEvent.valueInt1 = broadcastId;
+        metadataEvent.broadcastMetadata = createBroadcastMetadata();
+        mService.messageFromNative(metadataEvent);
+        mLooper.dispatchAll();
+
+        // 3. Simulate MediaPlayerList callback with a long title (> 254 bytes)
+        String longTitle =
+                "🔥రాజమార్గం ఓపెన్ అయ్యిందోచ్ 🥳|| "
+                        + "డ్రైవింగ్ చేస్తుంటే ఎలా ఉందో మీరే చూడండి "
+                        + "😱మన డ్రోన్ క్రాష్ అయ్యింది🥺";
+        assertThat(longTitle.getBytes(StandardCharsets.UTF_8).length).isGreaterThan(254);
+
+        android.os.Bundle bundle = new android.os.Bundle();
+        bundle.putString(android.media.MediaMetadata.METADATA_KEY_TITLE, longTitle);
+        MediaData data =
+                new MediaData(
+                        new Metadata.Builder().fromBundle(bundle).build(), null, new ArrayList<>());
+
+        // Verify this does not crash or throw IllegalArgumentException
+        mService.mMediaPlayerCallback.run(data);
+        mLooper.dispatchAll();
+
+        // 4. Verify native updateMetadata is called
+        verify(mLeAudioBroadcasterNativeInterface)
+                .updateMetadata(
+                        eq(broadcastId),
+                        eq(TEST_BROADCAST_NAME),
+                        any(byte[].class),
+                        any(byte[][].class));
+
+        // 5. Verify service metadata is truncated to <= 254 bytes
+        List<BluetoothLeBroadcastMetadata> metadataList = mService.getAllBroadcastMetadata();
+        assertThat(metadataList).hasSize(1);
+        BluetoothLeBroadcastMetadata updatedMetadata = metadataList.get(0);
+        String expectedTruncatedTitle =
+                Text.truncateUtf8String(
+                        longTitle, LeAudioService.LE_AUDIO_METADATA_LTV_MAX_LEN_BYTES);
+        assertThat(expectedTruncatedTitle.getBytes(StandardCharsets.UTF_8).length)
+                .isAtMost(LeAudioService.LE_AUDIO_METADATA_LTV_MAX_LEN_BYTES);
+        assertThat(updatedMetadata.getPublicBroadcastMetadata().getProgramInfo())
+                .isEqualTo(expectedTruncatedTitle);
+        for (BluetoothLeBroadcastSubgroup subgroup : updatedMetadata.getSubgroups()) {
+            assertThat(subgroup.getContentMetadata().getProgramInfo())
+                    .isEqualTo(expectedTruncatedTitle);
+        }
     }
 
     private void initializeNative() {
@@ -919,7 +1128,8 @@ public class LeAudioBroadcastServiceTest {
                 .onBroadcastStartFailed(eq(BluetoothStatusCodes.ERROR_LOCAL_NOT_ENOUGH_RESOURCES));
     }
 
-    private void prepareHandoverStreamingBroadcast(int groupId, int broadcastId, byte[] code) {
+    private void prepareHandoverBroadcast(
+            int groupId, int broadcastId, byte[] code, boolean isStreaming) {
         synchronized (mService.mBroadcastCallbacks) {
             mService.mBroadcastCallbacks.register(mCallbacks);
         }
@@ -1009,17 +1219,27 @@ public class LeAudioBroadcastServiceTest {
         mService.messageFromNative(create_event);
         mLooper.dispatchAll();
 
-        /* Switch to active streaming */
+        /* Switch to streaming or paused state */
         create_event = new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_STATE);
         create_event.device = mBroadcastDevice;
         create_event.valueInt1 = broadcastId;
-        create_event.valueInt2 = LeAudioStackEvent.BROADCAST_STATE_STREAMING;
+        create_event.valueInt2 =
+                isStreaming
+                        ? LeAudioStackEvent.BROADCAST_STATE_STREAMING
+                        : LeAudioStackEvent.BROADCAST_STATE_PAUSED;
         mService.messageFromNative(create_event);
         mLooper.dispatchAll();
     }
 
+    private void prepareHandoverStreamingBroadcast(int groupId, int broadcastId, byte[] code) {
+        prepareHandoverBroadcast(groupId, broadcastId, code, true);
+    }
+
+    private void prepareHandoverPausedBroadcast(int groupId, int broadcastId, byte[] code) {
+        prepareHandoverBroadcast(groupId, broadcastId, code, false);
+    }
+
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FALLBACK_GROUP_SELECTION)
     public void testAudioModeDrivenBroadcastSwitch() {
         int groupId = 1;
         int broadcastId = 243;
@@ -1030,7 +1250,7 @@ public class LeAudioBroadcastServiceTest {
         /* Expect clear of Inband Ringtone Support when device is changing to inactive and there is
          * no unicast to broadcast fallback device set
          */
-        verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
 
         /* Imitate setting device in call */
         mService.handleAudioModeChange(AudioManager.MODE_IN_CALL);
@@ -1103,7 +1323,6 @@ public class LeAudioBroadcastServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FALLBACK_GROUP_SELECTION)
     public void testBroadcastResumeUnicastGroupChangeRequestDriven() {
         int groupId = 1;
         int broadcastId = 243;
@@ -1114,7 +1333,7 @@ public class LeAudioBroadcastServiceTest {
         /* Expect clear of Inband Ringtone Support when device is changing to inactive and there is
          * no unicast to broadcast fallback device set
          */
-        verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
 
         verify(mLeAudioBroadcasterNativeInterface).startBroadcast(eq(broadcastId));
 
@@ -1194,17 +1413,13 @@ public class LeAudioBroadcastServiceTest {
 
         prepareHandoverStreamingBroadcast(groupId, broadcastId, code);
 
-        if (Flags.leaudioFallbackGroupSelection()) {
-            broadcastReceivers.add(mDevice1);
-            mService.selectDefaultBroadcastToUnicastFallbackGroup(broadcastReceivers);
+        broadcastReceivers.add(mDevice1);
+        mService.selectDefaultBroadcastToUnicastFallbackGroup(broadcastReceivers);
 
-            /* Expect clear of inband rington support after broadcast is create and before
-             * fallback group would be set
-             */
-            verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
-        } else {
-            verify(mTbsService, never()).clearInbandRingtoneSupport(eq(mDevice1));
-        }
+        /* Expect clear of inband rington support after broadcast is create and before
+         * fallback group would be set
+         */
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
 
         /* Internal broadcast paused due to onAudioSuspend */
         LeAudioStackEvent state_event =
@@ -1219,8 +1434,8 @@ public class LeAudioBroadcastServiceTest {
 
         assertThat(mService.mBroadcastIdDeactivatedForUnicastTransition.isPresent()).isTrue();
 
-        /* Broadcast already paused, not call pause again by AudioMode handling */
-        verify(mLeAudioBroadcasterNativeInterface, never()).pauseBroadcast(eq(broadcastId));
+        /* Broadcast already paused, call pause to suspend native stack */
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(eq(broadcastId));
 
         LeAudioStackEvent create_event =
                 new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_GROUP_STATUS_CHANGED);
@@ -1275,7 +1490,6 @@ public class LeAudioBroadcastServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FALLBACK_GROUP_SELECTION)
     public void testBroadcastResumeUnicastGroupChangeRequestDrivenDuringInternalPause() {
         int groupId = 1;
         int broadcastId = 243;
@@ -1286,7 +1500,7 @@ public class LeAudioBroadcastServiceTest {
         /* Expect clear of Inband Ringtone Support when device is changing to inactive and there is
          * no unicast to broadcast fallback device set
          */
-        verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
 
         /* Internal broadcast paused due to onAudioSuspend */
         LeAudioStackEvent state_event =
@@ -1306,8 +1520,8 @@ public class LeAudioBroadcastServiceTest {
 
         assertThat(mService.mBroadcastIdDeactivatedForUnicastTransition.isPresent()).isTrue();
 
-        /* Broadcast already paused, not call pause again by group change request */
-        verify(mLeAudioBroadcasterNativeInterface, never()).pauseBroadcast(eq(broadcastId));
+        /* Broadcast already paused, call pause to suspend native stack */
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(eq(broadcastId));
 
         create_event = new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_GROUP_STATUS_CHANGED);
         create_event.valueInt1 = groupId;
@@ -1354,7 +1568,6 @@ public class LeAudioBroadcastServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FALLBACK_GROUP_SELECTION)
     public void testCacheAndResumeSuspendingSources() {
         int groupId = 1;
         int broadcastId = 243;
@@ -1365,7 +1578,7 @@ public class LeAudioBroadcastServiceTest {
         /* Expect clear of Inband Ringtone Support when device is changing to inactive and there is
          * no unicast to broadcast fallback device set
          */
-        verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
 
         /* Internal broadcast paused due to onAudioSuspend */
         LeAudioStackEvent state_event =
@@ -1409,10 +1622,10 @@ public class LeAudioBroadcastServiceTest {
          * unicast fallback group (first add device)
          */
         verify(mTbsService, never()).clearInbandRingtoneSupport(eq(mDevice2));
-        verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
 
         mLooper.dispatchAll();
-        assertThat(mService.mBroadcastToUnicastFallbackGroup).isEqualTo(groupId2);
+        assertThat(mService.getBroadcastToUnicastFallbackGroup()).isEqualTo(groupId2);
 
         verify(mLeAudioCallbacks).onBroadcastToUnicastFallbackGroupChanged(groupId2);
 
@@ -1457,33 +1670,28 @@ public class LeAudioBroadcastServiceTest {
         prepareHandoverStreamingBroadcast(groupId, broadcastId, code);
         mService.deviceConnected(mDevice1);
 
-        if (Flags.leaudioFallbackGroupSelection()) {
-            /* Mock mDevice1 as receiving broadcast device */
-            broadcastReceivers.add(mDevice1);
-            mService.selectDefaultBroadcastToUnicastFallbackGroup(broadcastReceivers);
-        }
+        /* Mock mDevice1 as receiving broadcast device */
+        broadcastReceivers.add(mDevice1);
+        mService.selectDefaultBroadcastToUnicastFallbackGroup(broadcastReceivers);
 
         prepareConnectedUnicastDevice(groupId2, mDevice2);
 
         InOrder tbsOrder = inOrder(mTbsService);
         tbsOrder.verify(mTbsService, never()).clearInbandRingtoneSupport(eq(mDevice2));
-        if (Flags.leaudioFallbackGroupSelection()) {
-            /* Expect clear of inband rington support after broadcast is create and before
-             * fallback group would be set
-             */
-            tbsOrder.verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
-        } else {
-            tbsOrder.verify(mTbsService, never()).clearInbandRingtoneSupport(eq(mDevice1));
-        }
 
-        assertThat(mService.mBroadcastToUnicastFallbackGroup).isEqualTo(groupId);
-        tbsOrder.verify(mTbsService, times(1)).setInbandRingtoneSupport(eq(mDevice1));
+        /* Expect clear of inband rington support after broadcast is create and before
+         * fallback group would be set
+         */
+        tbsOrder.verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
+
+        assertThat(mService.getBroadcastToUnicastFallbackGroup()).isEqualTo(groupId);
+        tbsOrder.verify(mTbsService).setInbandRingtoneSupport(eq(mDevice1));
 
         reset(mAudioManager);
 
         mService.setBroadcastToUnicastFallbackGroup(groupId2);
-        tbsOrder.verify(mTbsService, times(1)).clearInbandRingtoneSupport(eq(mDevice1));
-        tbsOrder.verify(mTbsService, times(1)).setInbandRingtoneSupport(eq(mDevice2));
+        tbsOrder.verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
+        tbsOrder.verify(mTbsService).setInbandRingtoneSupport(eq(mDevice2));
 
         assertThat(mService.getBroadcastToUnicastFallbackGroup()).isEqualTo(groupId2);
     }
@@ -1665,7 +1873,7 @@ public class LeAudioBroadcastServiceTest {
                         eq(expectedDataArray));
 
         /* Verify if broadcast is auto-started on start */
-        verify(mLeAudioBroadcasterNativeInterface, times(1)).startBroadcast(eq(broadcastId));
+        verify(mLeAudioBroadcasterNativeInterface).startBroadcast(eq(broadcastId));
     }
 
     private static BluetoothLeBroadcastSettings buildBroadcastSettingsFromMetadata(
@@ -1825,6 +2033,136 @@ public class LeAudioBroadcastServiceTest {
     }
 
     @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_LIVE_MIC_FEATURE)
+    public void testResumeBroadcastDirectlyWithoutUnicastGroup() throws RemoteException {
+        int groupId = 1;
+        int broadcastId = 243;
+        byte[] code = {0x00, 0x01, 0x00, 0x02};
+
+        synchronized (mService.mBroadcastCallbacks) {
+            mService.mBroadcastCallbacks.register(mCallbacks);
+        }
+
+        initializeNative();
+        prepareConnectedUnicastDevice(groupId, mDevice1);
+
+        LeAudioStackEvent create_event =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_GROUP_STATUS_CHANGED);
+        create_event.valueInt1 = groupId;
+        create_event.valueInt2 = LeAudioStackEvent.GROUP_STATUS_ACTIVE;
+        mService.messageFromNative(create_event);
+        mLooper.dispatchAll();
+
+        verify(mTbsService).setInbandRingtoneSupport(eq(mDevice1));
+
+        /* Verify Unicast input and output devices changed from null to mDevice1 */
+        verify(mAudioManager, times(2))
+                .handleBluetoothActiveDeviceChanged(
+                        eq(mDevice1), eq(null), any(BluetoothProfileConnectionInfo.class));
+        Mockito.clearInvocations(mAudioManager);
+
+        mService.notifyActiveDeviceChanged(mDevice1);
+
+        /* Prepare create broadcast with valid audio recording session ID */
+        BluetoothLeAudioContentMetadata meta =
+                new BluetoothLeAudioContentMetadata.Builder()
+                        .setLanguage("ENG")
+                        .setProgramInfo("Public broadcast info")
+                        .build();
+
+        BluetoothLeBroadcastSettings settings =
+                new BluetoothLeBroadcastSettings.Builder()
+                        .setPublicBroadcast(true)
+                        .setBroadcastName(TEST_BROADCAST_NAME)
+                        .setBroadcastCode(code)
+                        .setPublicBroadcastMetadata(meta)
+                        .setAudioRecordingSessionId(42) // Auracast Mic session ID
+                        .addSubgroupSettings(
+                                new BluetoothLeBroadcastSubgroupSettings.Builder()
+                                        .setContentMetadata(meta)
+                                        .setPreferredQuality(
+                                                BluetoothLeBroadcastSubgroupSettings.QUALITY_HIGH)
+                                        .build())
+                        .build();
+        mService.createBroadcast(settings);
+
+        /* Successfully created audio session notification */
+        create_event =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_AUDIO_SESSION_CREATED);
+        create_event.valueBool1 = true;
+        mService.messageFromNative(create_event);
+        mLooper.dispatchAll();
+
+        verify(mAudioManager)
+                .handleBluetoothActiveDeviceChanged(
+                        eq(mBroadcastDevice), eq(null), any(BluetoothProfileConnectionInfo.class));
+
+        /* Active group should become inactive */
+        int activeGroup = mService.getActiveGroupId();
+        assertThat(activeGroup).isEqualTo(LE_AUDIO_GROUP_ID_INVALID);
+
+        /* Imitate group inactivity to cause create broadcast */
+        create_event = new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_GROUP_STATUS_CHANGED);
+        create_event.valueInt1 = groupId;
+        create_event.valueInt2 = LeAudioStackEvent.GROUP_STATUS_INACTIVE;
+        mService.messageFromNative(create_event);
+        mLooper.dispatchAll();
+
+        verify(mAudioManager, times(2))
+                .handleBluetoothActiveDeviceChanged(
+                        eq(null), eq(mDevice1), any(BluetoothProfileConnectionInfo.class));
+
+        Mockito.clearInvocations(mAudioManager);
+
+        /* Check if broadcast is started automatically when created */
+        create_event = new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_CREATED);
+        create_event.valueInt1 = broadcastId;
+        create_event.valueBool1 = true;
+        mService.messageFromNative(create_event);
+        mLooper.dispatchAll();
+
+        /* Switch to active streaming */
+        create_event = new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_STATE);
+        create_event.device = mBroadcastDevice;
+        create_event.valueInt1 = broadcastId;
+        create_event.valueInt2 = LeAudioStackEvent.BROADCAST_STATE_STREAMING;
+        mService.messageFromNative(create_event);
+        mLooper.dispatchAll();
+
+        /* Imitate setting device in call */
+        mService.handleAudioModeChange(AudioManager.MODE_IN_CALL);
+
+        assertThat(mService.mBroadcastIdDeactivatedForUnicastTransition.isPresent()).isTrue();
+
+        /* Check if broadcast is paused by AudioMode handling */
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(eq(broadcastId));
+
+        LeAudioStackEvent state_event =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_STATE);
+        state_event.valueInt1 = broadcastId;
+        state_event.valueInt2 = LeAudioStackEvent.BROADCAST_STATE_PAUSED;
+        mService.messageFromNative(state_event);
+        mLooper.dispatchAll();
+
+        /* Imitate group deactivation to make sure no unicast group is active */
+        LeAudioStackEvent inactive_event =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_GROUP_STATUS_CHANGED);
+        inactive_event.valueInt1 = groupId;
+        inactive_event.valueInt2 = LeAudioStackEvent.GROUP_STATUS_INACTIVE;
+        mService.messageFromNative(inactive_event);
+        mLooper.dispatchAll();
+
+        /* Now areAllGroupsInNotActiveState() is true. Let us change audio mode back to NORMAL */
+        Mockito.clearInvocations(mLeAudioBroadcasterNativeInterface);
+        mService.handleAudioModeChange(AudioManager.MODE_NORMAL);
+        mLooper.dispatchAll();
+
+        /* The broadcast should resume directly since no active group is present. */
+        verify(mLeAudioBroadcasterNativeInterface).startBroadcast(eq(broadcastId));
+        assertThat(mService.mBroadcastIdDeactivatedForUnicastTransition.isPresent()).isFalse();
+    }
+
+    @Test
     public void testFallbackToUnicastWhenCreateBroadcastFailed() {
         int groupId = 1;
         int broadcastId = 243;
@@ -1909,11 +2247,62 @@ public class LeAudioBroadcastServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION)
+    public void testSetBigChannelMapClassification_supported() throws RemoteException {
+        final int broadcastId = 1;
+        final int action = 3;
+        final byte[] code = {0x00, 0x01, 0x00, 0x02};
+        final BluetoothDevice sink = getTestDevice(0);
+
+        doReturn(true).when(mAdapterService).isLeBigSetChannelClassificationSupported();
+
+        synchronized (mService.mBroadcastCallbacks) {
+            mService.mBroadcastCallbacks.register(mCallbacks);
+        }
+
+        BluetoothLeAudioContentMetadata meta =
+                new BluetoothLeAudioContentMetadata.Builder().build();
+        startBroadcastAndVerify(broadcastId, buildBroadcastSettingsFromMetadata(meta, code, 1));
+
+        // Call the method to be tested with a proper HCI support
+        mService.setBigChannelMapClassification(action, sink, broadcastId);
+
+        // Verify that the call is forwarded to the native interface
+        verify(mLeAudioBroadcasterNativeInterface)
+                .setBigChannelMapClassification(eq(action), eq(sink), eq(broadcastId));
+    }
+
+    @Test
+    public void testSetBigChannelMapClassification_unsupported() throws RemoteException {
+        final int broadcastId = 1;
+        final int action = 3;
+        final byte[] code = {0x00, 0x01, 0x00, 0x02};
+        final BluetoothDevice sink = getTestDevice(0);
+
+        doReturn(false).when(mAdapterService).isLeBigSetChannelClassificationSupported();
+
+        synchronized (mService.mBroadcastCallbacks) {
+            mService.mBroadcastCallbacks.register(mCallbacks);
+        }
+
+        BluetoothLeAudioContentMetadata meta =
+                new BluetoothLeAudioContentMetadata.Builder().build();
+        startBroadcastAndVerify(broadcastId, buildBroadcastSettingsFromMetadata(meta, code, 1));
+
+        // Call the method to be tested without the HCI support
+        mService.setBigChannelMapClassification(action, sink, broadcastId);
+
+        // Verify that the call is NOT forwarded to the native interface
+        verify(mLeAudioBroadcasterNativeInterface, never())
+                .setBigChannelMapClassification(anyInt(), any(BluetoothDevice.class), anyInt());
+    }
+
+    @Test
     public void testSetBigChannelMapClassification_noBroadcast() {
         final int broadcastId = 1;
         final int action = 3;
         final BluetoothDevice sink = getTestDevice(0);
+
+        doReturn(true).when(mAdapterService).isLeBigSetChannelClassificationSupported();
 
         // Call the method to be tested without creating a broadcast first
         mService.setBigChannelMapClassification(action, sink, broadcastId);
@@ -1927,13 +2316,12 @@ public class LeAudioBroadcastServiceTest {
      * Test that handleRecordingModeChange does not re-execute logic if the state hasn't changed.
      */
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FIX_STREAM_CONFIRM_DATAPATH_RACE)
     public void testHandleRecordingModeChange_deduplication() throws RemoteException {
         int groupId = 1;
         int broadcastId = 243;
         byte[] code = {0x00, 0x01, 0x00, 0x02};
 
-        // 1. Perepare Unicast and start Broadcast
+        // 1. Prepare Unicast and start Broadcast
         InOrder inOrderNative = inOrder(mLeAudioNativeInterface);
 
         prepareHandoverStreamingBroadcast(groupId, broadcastId, code);
@@ -1941,23 +2329,26 @@ public class LeAudioBroadcastServiceTest {
         inOrderNative.verify(mLeAudioNativeInterface).groupSetActive(eq(LE_AUDIO_GROUP_ID_INVALID));
 
         // 2. Enable Recording Mode (First Time)
-        mService.handleRecordingModeChange(true);
+        AudioRecordingConfiguration config = mock(AudioRecordingConfiguration.class);
+        doReturn(100).when(config).getClientAudioSessionId();
+        List<AudioRecordingConfiguration> activeConfigs = List.of(config);
+
+        mService.handleRecordingModeChange(activeConfigs);
         verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(broadcastId);
 
-        Mockito.clearInvocations(mLeAudioBroadcasterNativeInterface);
+        clearInvocations(mLeAudioBroadcasterNativeInterface);
 
         // 3. Enable Recording Mode (Second Time - Duplicate)
-        mService.handleRecordingModeChange(true);
+        mService.handleRecordingModeChange(activeConfigs);
         verify(mLeAudioBroadcasterNativeInterface, never()).pauseBroadcast(anyInt());
 
         // 4. Disable Recording Mode (First Time)
-        mService.handleRecordingModeChange(false);
+        mService.handleRecordingModeChange(List.of());
         verify(mLeAudioNativeInterface).groupSetActive(eq(LE_AUDIO_GROUP_ID_INVALID));
     }
 
     /** Test that handleAudioModeChange does not re-execute logic if the mode hasn't changed. */
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FIX_STREAM_CONFIRM_DATAPATH_RACE)
     public void testHandleAudioModeChange_deduplication() throws RemoteException {
         int groupId = 1;
         int broadcastId = 243;
@@ -1983,5 +2374,218 @@ public class LeAudioBroadcastServiceTest {
         // 4. Audio Mode back to normal (First Time)
         mService.handleAudioModeChange(AudioManager.MODE_NORMAL);
         verify(mLeAudioNativeInterface).groupSetActive(eq(LE_AUDIO_GROUP_ID_INVALID));
+    }
+
+    @Test
+    public void testAudioModeDrivenBroadcastSwitch_whenBroadcastAlreadyPaused() {
+        int groupId = 1;
+        int broadcastId = 243;
+        byte[] code = {0x00, 0x01, 0x00, 0x02};
+        Set<BluetoothDevice> broadcastReceivers = new HashSet<>();
+
+        prepareHandoverPausedBroadcast(groupId, broadcastId, code);
+
+        broadcastReceivers.add(mDevice1);
+        mService.selectDefaultBroadcastToUnicastFallbackGroup(broadcastReceivers);
+
+        verify(mTbsService).clearInbandRingtoneSupport(eq(mDevice1));
+
+        /* Imitate setting device in call */
+        mService.handleAudioModeChange(AudioManager.MODE_IN_CALL);
+
+        assertThat(mService.mBroadcastIdDeactivatedForUnicastTransition.isPresent()).isTrue();
+
+        /* Check if native pauseBroadcast is called to suspend native stack */
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(eq(broadcastId));
+
+        /* Check if unicast group activation was triggered immediately */
+        verify(mLeAudioNativeInterface).groupSetActive(eq(groupId));
+    }
+
+    @Test
+    public void testRecordingModeDrivenBroadcastSwitch_whenBroadcastAlreadyPaused() {
+        int groupId = 1;
+        int broadcastId = 243;
+        byte[] code = {0x00, 0x01, 0x00, 0x02};
+        Set<BluetoothDevice> broadcastReceivers = new HashSet<>();
+
+        prepareHandoverPausedBroadcast(groupId, broadcastId, code);
+
+        broadcastReceivers.add(mDevice1);
+        mService.selectDefaultBroadcastToUnicastFallbackGroup(broadcastReceivers);
+
+        AudioRecordingConfiguration config = mock(AudioRecordingConfiguration.class);
+        doReturn(100).when(config).getClientAudioSessionId();
+        List<AudioRecordingConfiguration> activeConfigs = List.of(config);
+
+        mService.handleRecordingModeChange(activeConfigs);
+
+        assertThat(mService.mBroadcastIdDeactivatedForUnicastTransition.isPresent()).isTrue();
+
+        /* Check if native pauseBroadcast is called to suspend native stack */
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(eq(broadcastId));
+
+        /* Check if unicast group activation was triggered immediately */
+        verify(mLeAudioNativeInterface).groupSetActive(eq(groupId));
+    }
+
+    private void setupStreamingBroadcast(int broadcastId, int sessionId) {
+        BluetoothLeAudioContentMetadata metadata =
+                new BluetoothLeAudioContentMetadata.Builder().build();
+        BluetoothLeBroadcastSubgroupSettings subgroup =
+                new BluetoothLeBroadcastSubgroupSettings.Builder()
+                        .setContentMetadata(metadata)
+                        .build();
+        BluetoothLeBroadcastSettings settings =
+                new BluetoothLeBroadcastSettings.Builder()
+                        .addSubgroupSettings(subgroup)
+                        .setAudioRecordingSessionId(sessionId)
+                        .build();
+
+        mService.createBroadcast(settings);
+
+        LeAudioStackEvent createEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_CREATED);
+        createEvent.valueInt1 = broadcastId;
+        createEvent.valueBool1 = true;
+        mService.messageFromNative(createEvent);
+        mLooper.dispatchAll();
+
+        LeAudioStackEvent stateEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_BROADCAST_STATE);
+        stateEvent.valueInt1 = broadcastId;
+        stateEvent.valueInt2 = LeAudioStackEvent.BROADCAST_STATE_STREAMING;
+        mService.messageFromNative(stateEvent);
+        mLooper.dispatchAll();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_LIVE_MIC_FEATURE)
+    public void testHandleAudioModeChange_AuracastLiveMic_ResumesBroadcast() {
+        int testSessionId = 42;
+        int broadcastId = 1;
+
+        setupStreamingBroadcast(broadcastId, testSessionId);
+
+        // Change audio mode to IN_CALL
+        mService.handleAudioModeChange(AudioManager.MODE_IN_CALL);
+        mLooper.dispatchAll();
+
+        // Verify broadcast is paused
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(broadcastId);
+
+        // Change audio mode back to NORMAL
+        mService.handleAudioModeChange(AudioManager.MODE_NORMAL);
+        mLooper.dispatchAll();
+
+        // Verify broadcast is NOT stopped, but started again
+        verify(mLeAudioBroadcasterNativeInterface, never()).stopBroadcast(broadcastId);
+        verify(mLeAudioBroadcasterNativeInterface, times(2)).startBroadcast(broadcastId);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_LIVE_MIC_FEATURE)
+    public void testHandleAudioModeChange_NormalBroadcast_StopsBroadcast() {
+        int broadcastId = 1;
+
+        setupStreamingBroadcast(broadcastId, AudioManager.AUDIO_SESSION_ID_GENERATE);
+
+        // Change audio mode to IN_CALL
+        mService.handleAudioModeChange(AudioManager.MODE_IN_CALL);
+        mLooper.dispatchAll();
+
+        // Verify broadcast is paused
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(broadcastId);
+
+        // Change audio mode back to NORMAL
+        mService.handleAudioModeChange(AudioManager.MODE_NORMAL);
+        mLooper.dispatchAll();
+
+        // Verify broadcast is stopped
+        verify(mLeAudioBroadcasterNativeInterface).stopBroadcast(broadcastId);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_LIVE_MIC_FEATURE)
+    public void testHandleRecordingModeChange_AuracastLiveMic_ResumesBroadcast() {
+        int testSessionId = 42;
+        int broadcastId = 1;
+
+        setupStreamingBroadcast(broadcastId, testSessionId);
+
+        // Start external recording
+        AudioRecordingConfiguration configExternal = mock(AudioRecordingConfiguration.class);
+        doReturn(100).when(configExternal).getClientAudioSessionId();
+
+        mService.handleRecordingModeChange(List.of(configExternal));
+        mLooper.dispatchAll();
+
+        // Verify broadcast is paused
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(broadcastId);
+
+        // Stop external recording
+        mService.handleRecordingModeChange(List.of());
+        mLooper.dispatchAll();
+
+        // Verify broadcast is NOT stopped, but started again
+        verify(mLeAudioBroadcasterNativeInterface, never()).stopBroadcast(broadcastId);
+        verify(mLeAudioBroadcasterNativeInterface, times(2)).startBroadcast(broadcastId);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_LIVE_MIC_FEATURE)
+    public void testHandleRecordingModeChange_NormalBroadcast_StopsBroadcast() {
+        int broadcastId = 1;
+
+        setupStreamingBroadcast(broadcastId, AudioManager.AUDIO_SESSION_ID_GENERATE);
+
+        // Start external recording
+        AudioRecordingConfiguration configExternal = mock(AudioRecordingConfiguration.class);
+        doReturn(100).when(configExternal).getClientAudioSessionId();
+
+        mService.handleRecordingModeChange(List.of(configExternal));
+        mLooper.dispatchAll();
+
+        // Verify broadcast is paused
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(broadcastId);
+
+        // Stop external recording
+        mService.handleRecordingModeChange(List.of());
+        mLooper.dispatchAll();
+
+        // Verify broadcast is stopped
+        verify(mLeAudioBroadcasterNativeInterface).stopBroadcast(broadcastId);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_LIVE_MIC_FEATURE)
+    public void testHandleSinkStreamStatusChange_AuracastLiveMic_ResumesBroadcast() {
+        int testSessionId = 42;
+        int broadcastId = 1;
+
+        setupStreamingBroadcast(broadcastId, testSessionId);
+
+        // Simulate local stream requested
+        LeAudioStackEvent streamRequestEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_UNICAST_MONITOR_MODE_STATUS);
+        streamRequestEvent.valueInt1 = LeAudioStackEvent.DIRECTION_SINK;
+        streamRequestEvent.valueInt2 = LeAudioStackEvent.STATUS_LOCAL_STREAM_REQUESTED;
+        mService.messageFromNative(streamRequestEvent);
+        mLooper.dispatchAll();
+
+        // Verify broadcast is paused
+        verify(mLeAudioBroadcasterNativeInterface).pauseBroadcast(broadcastId);
+
+        // Simulate local stream suspended
+        LeAudioStackEvent streamSuspendEvent =
+                new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_UNICAST_MONITOR_MODE_STATUS);
+        streamSuspendEvent.valueInt1 = LeAudioStackEvent.DIRECTION_SINK;
+        streamSuspendEvent.valueInt2 = LeAudioStackEvent.STATUS_LOCAL_STREAM_SUSPENDED;
+        mService.messageFromNative(streamSuspendEvent);
+        mLooper.dispatchAll();
+
+        // Verify broadcast is NOT stopped, but started again
+        verify(mLeAudioBroadcasterNativeInterface, never()).stopBroadcast(broadcastId);
+        verify(mLeAudioBroadcasterNativeInterface, times(2)).startBroadcast(broadcastId);
     }
 }

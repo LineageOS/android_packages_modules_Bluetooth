@@ -21,21 +21,23 @@ import android.bluetooth.BluetoothProfile.STATE_CONNECTED
 import android.bluetooth.IBluetoothCsipSetCoordinatorLockCallback
 import android.content.AttributionSource
 import android.os.ParcelUuid
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mock
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 
 /** Test cases for [CsipSetCoordinatorServiceBinder]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class CsipSetCoordinatorServiceBinderTest {
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -48,6 +50,9 @@ class CsipSetCoordinatorServiceBinderTest {
 
     @Before
     fun setUp() {
+        doReturn(CsipSetCoordinatorServiceBinderTest::class.java.packageName)
+            .whenever(source)
+            .packageName
         binder = CsipSetCoordinatorServiceBinder(service)
     }
 

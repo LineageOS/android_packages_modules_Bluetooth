@@ -29,6 +29,7 @@ namespace hci {
 namespace testing {
 
 class MockScanningCallback : public ScanningCallback {
+public:
   MOCK_METHOD(void, OnScannerRegistered, (const bluetooth::Uuid, ScannerId, ScanningStatus));
   MOCK_METHOD(void, OnSetScannerParameterComplete, (ScannerId scanner_id, ScanningStatus status));
   MOCK_METHOD(void, OnScanResult,
@@ -93,6 +94,8 @@ public:
   MOCK_METHOD(uint16_t, GetWindowMsCoded, (), (const override));
   MOCK_METHOD(void, StartDiscovery, (uint8_t), (override));
   MOCK_METHOD(void, StopDiscovery, (), (override));
+  MOCK_METHOD(void, StartCsisScan, (uint8_t), (override));
+  MOCK_METHOD(void, StopCsisScan, (), (override));
 };
 
 }  // namespace testing

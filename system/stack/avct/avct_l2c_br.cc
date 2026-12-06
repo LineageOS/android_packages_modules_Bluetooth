@@ -50,7 +50,7 @@ static void avct_l2c_br_config_ind_cback(uint16_t lcid, tL2CAP_CFG_INFO* p_cfg);
 static void avct_l2c_br_disconnect_ind_cback(uint16_t lcid, bool ack_needed);
 static void avct_l2c_br_congestion_ind_cback(uint16_t lcid, bool is_congested);
 static void avct_l2c_br_data_ind_cback(uint16_t lcid, BT_HDR* p_buf);
-static void avct_br_on_l2cap_error(uint16_t lcid, uint16_t result);
+static void avct_br_on_l2cap_error(uint16_t lcid, tL2CAP_CONN result);
 
 /* L2CAP callback function structure */
 const tL2CAP_APPL_INFO avct_l2c_br_appl = {avct_l2c_br_connect_ind_cback,
@@ -58,42 +58,49 @@ const tL2CAP_APPL_INFO avct_l2c_br_appl = {avct_l2c_br_connect_ind_cback,
                                            avct_l2c_br_config_ind_cback,
                                            avct_l2c_br_config_cfm_cback,
                                            avct_l2c_br_disconnect_ind_cback,
-                                           NULL,
+                                           nullptr,
                                            avct_l2c_br_data_ind_cback,
                                            avct_l2c_br_congestion_ind_cback,
-                                           NULL,
+                                           nullptr,
                                            avct_br_on_l2cap_error,
-                                           NULL,
-                                           NULL,
-                                           NULL,
-                                           NULL};
+                                           nullptr,
+                                           nullptr,
+                                           nullptr,
+                                           nullptr};
 
 /*******************************************************************************
  *
- * Function         avct_l2c_br_is_passive
+ * Function         avct_l2c_br_is_any_passive
  *
- * Description      check is the CCB associated with the given BCB was created
- *                  as passive
+ * Description      Checks if there are any passive client connections (CCBs)
+ *                  associated with the physical link (LCB) bound to the given
+ *                  Browse Control Block (BCB).
  *
- * Returns          true, if the given CCB is created as AVCT_PASSIVE
+ *                  Similar to the control channel, the browsing channel uses
+ *                  this function during L2CAP browsing channel connection
+ *                  establishment collisions.
+ *
+ *                  It scans all client connections sharing the underlying link.
+ *                  If at least one client is configured as passive (is_passive set to true),
+ *                  the browsing channel collision is resolved by yielding to the
+ *                  peer (accepting their incoming browse connection).
+ *
+ * Returns          true if at least one associated CCB is passive;
+ *                  false otherwise.
  *
  ******************************************************************************/
-static bool avct_l2c_br_is_passive(tAVCT_BCB* p_bcb) {
-  bool is_passive = false;
-  tAVCT_CCB* p_ccb = &avct_cb.ccb[0];
+static bool avct_l2c_br_is_any_passive(tAVCT_BCB* p_bcb) {
+  const tAVCT_CCB* p_ccb = &avct_cb.ccb[0];
   tAVCT_LCB* p_lcb = avct_lcb_by_bcb(p_bcb);
-  int i;
-
-  for (i = 0; i < AVCT_NUM_CONN; i++, p_ccb++) {
+  for (uint8_t i = 0; i < AVCT_NUM_CONN; i++, p_ccb++) {
     if (p_ccb->allocated && (p_ccb->p_lcb == p_lcb)) {
-      log::verbose("Is bcb associated ccb control passive :0x{:x}", p_ccb->cc.control);
-      if (p_ccb->cc.control & AVCT_PASSIVE) {
-        is_passive = true;
-        break;
+      if (p_ccb->cc.is_passive) {
+        log::verbose("Browse channel configured as passive peer:{}", p_lcb->peer_addr);
+        return true;
       }
     }
   }
-  return is_passive;
+  return false;
 }
 
 /*******************************************************************************
@@ -108,11 +115,11 @@ static bool avct_l2c_br_is_passive(tAVCT_BCB* p_bcb) {
  ******************************************************************************/
 void avct_l2c_br_connect_ind_cback(const RawAddress& bd_addr, uint16_t lcid, uint16_t /* psm */,
                                    uint8_t /* id */) {
-  tL2CAP_CONN result = tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES;
+  tL2CAP_CONN result = tL2CAP_CONN::NO_RESOURCES;
   tAVCT_BCB* p_bcb{nullptr};
 
   tAVCT_LCB* p_lcb = avct_lcb_by_bd(bd_addr);
-  if (p_lcb != NULL) {
+  if (p_lcb != nullptr) {
     /* control channel exists */
     p_bcb = avct_bcb_by_lcb(p_lcb);
     p_bcb->peer_addr = bd_addr;
@@ -123,22 +130,22 @@ void avct_l2c_br_connect_ind_cback(const RawAddress& bd_addr, uint16_t lcid, uin
        * - accept connection */
       p_bcb->allocated = p_lcb->allocated; /* copy the index from lcb */
 
-      result = tL2CAP_CONN::L2CAP_CONN_OK;
+      result = tL2CAP_CONN::OK;
     } else {
-      if (!avct_l2c_br_is_passive(p_bcb) || (p_bcb->ch_state == AVCT_CH_OPEN)) {
+      if (!avct_l2c_br_is_any_passive(p_bcb) || (p_bcb->ch_state == AVCT_CH_OPEN)) {
         /* this BCB included CT role - reject */
-        result = tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES;
+        result = tL2CAP_CONN::NO_RESOURCES;
       } else {
         /* add channel ID to conflict ID */
         p_bcb->conflict_lcid = p_bcb->ch_lcid;
-        result = tL2CAP_CONN::L2CAP_CONN_OK;
+        result = tL2CAP_CONN::OK;
         log::verbose("Detected conflict_lcid:0x{:x}", p_bcb->conflict_lcid);
       }
     }
   }
 
   /* if result ok, proceed with connection */
-  if (result == tL2CAP_CONN::L2CAP_CONN_OK) {
+  if (result == tL2CAP_CONN::OK) {
     /* store LCID */
     p_bcb->ch_lcid = lcid;
     /* transition to configuration state */
@@ -153,7 +160,7 @@ void avct_l2c_br_connect_ind_cback(const RawAddress& bd_addr, uint16_t lcid, uin
   }
 }
 
-void avct_br_on_l2cap_error(uint16_t lcid, uint16_t result) {
+void avct_br_on_l2cap_error(uint16_t lcid, tL2CAP_CONN result) {
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
   if (p_bcb == nullptr) {
     return;
@@ -168,7 +175,7 @@ void avct_br_on_l2cap_error(uint16_t lcid, uint16_t result) {
   p_bcb->ch_result = result;
 
   /* Send L2CAP disconnect req */
-  avct_l2c_br_disconnect(lcid, 0 /* is_ack_needed */);
+  avct_l2c_br_disconnect(lcid);
 }
 
 /*******************************************************************************
@@ -187,22 +194,22 @@ void avct_l2c_br_connect_cfm_cback(uint16_t lcid, tL2CAP_CONN result) {
   if (p_bcb == nullptr) {
     log::warn(
             "Received browse connect confirm callback without a browse control channel "
-            "lcid:0x{:02x} status:{}",
-            lcid, l2cap_result_code_text(result));
+            "lcid:0x{:02x} result:{}",
+            lcid, result);
     return;
   }
   if (p_bcb->ch_state == AVCT_CH_CONN) {
     /* if result successful */
-    if (result == tL2CAP_CONN::L2CAP_CONN_OK) {
+    if (result == tL2CAP_CONN::OK) {
       /* set channel state */
       p_bcb->ch_state = AVCT_CH_CFG;
     } else {
-      log::error("Invoked with non OK lcid:0x{:04x} state:{} status:{}", lcid,
-                 avct_ch_state_text(p_bcb->ch_state), l2cap_result_code_text(result));
+      log::error("Invoked with non OK lcid:0x{:04x} state:{} result:{}", lcid,
+                 avct_ch_state_text(p_bcb->ch_state), result);
     }
   } else if (p_bcb->conflict_lcid == lcid) {
     /* we must be in AVCT_CH_CFG state for the ch_lcid channel */
-    if (result == tL2CAP_CONN::L2CAP_CONN_OK) {
+    if (result == tL2CAP_CONN::OK) {
       /* just in case the peer also accepts our connection - Send L2CAP
        * disconnect req */
       log::verbose("Disconnect conflict_lcid:0x{:x}", p_bcb->conflict_lcid);
@@ -211,8 +218,8 @@ void avct_l2c_br_connect_cfm_cback(uint16_t lcid, tL2CAP_CONN result) {
                   lcid);
       }
     } else {
-      log::error("Invoked with failure peer:{} lcid:0x{:04x} conflict_lcid:0x{:04x} status:{}",
-                 p_bcb->peer_addr, lcid, p_bcb->conflict_lcid, l2cap_result_code_text(result));
+      log::error("Invoked with failure peer:{} lcid:0x{:04x} conflict_lcid:0x{:04x} result:{}",
+                 p_bcb->peer_addr, lcid, p_bcb->conflict_lcid, result);
     }
     p_bcb->conflict_lcid = 0;
   }
@@ -234,7 +241,7 @@ void avct_l2c_br_config_cfm_cback(uint16_t lcid, uint16_t initiator, tL2CAP_CFG_
 
   /* look up bcb for this channel */
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
-  if ((p_bcb == NULL) || (p_bcb->ch_state != AVCT_CH_CFG)) {
+  if ((p_bcb == nullptr) || (p_bcb->ch_state != AVCT_CH_CFG)) {
     log::warn(
             "Got config confirm callback with no browse channel or browse channel not in "
             "configuration state");
@@ -242,7 +249,7 @@ void avct_l2c_br_config_cfm_cback(uint16_t lcid, uint16_t initiator, tL2CAP_CFG_
   }
 
   p_bcb->ch_state = AVCT_CH_OPEN;
-  avct_bcb_event(p_bcb, AVCT_LCB_LL_OPEN_EVT, NULL);
+  avct_bcb_event(p_bcb, AVCT_LCB_LL_OPEN_EVT, nullptr);
 }
 
 /*******************************************************************************
@@ -261,7 +268,7 @@ void avct_l2c_br_config_ind_cback(uint16_t lcid, tL2CAP_CFG_INFO* p_cfg) {
 
   /* look up bcb for this channel */
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
-  if (p_bcb == NULL) {
+  if (p_bcb == nullptr) {
     log::warn("Unable to find browse control block lcid:0x{:02x}", lcid);
     return;
   }
@@ -290,36 +297,33 @@ void avct_l2c_br_config_ind_cback(uint16_t lcid, tL2CAP_CFG_INFO* p_cfg) {
  *
  ******************************************************************************/
 void avct_l2c_br_disconnect_ind_cback(uint16_t lcid, bool /* ack_needed */) {
-  uint16_t result = AVCT_RESULT_FAIL;
-
   /* look up bcb for this channel */
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
-  if (p_bcb == NULL) {
+  if (p_bcb == nullptr) {
     return;
   }
 
-  tAVCT_LCB_EVT avct_lcb_evt;
-  avct_lcb_evt.result = result;
+  tAVCT_LCB_EVT avct_lcb_evt = {
+          .result = tL2CAP_CONN::OTHER_ERROR,
+  };
   avct_bcb_event(p_bcb, AVCT_LCB_LL_CLOSE_EVT, &avct_lcb_evt);
 }
 
-void avct_l2c_br_disconnect(uint16_t lcid, uint16_t result) {
+void avct_l2c_br_disconnect(uint16_t lcid) {
   if (!stack::l2cap::get_interface().L2CA_DisconnectReq(lcid)) {
     log::warn("Unable to send L2CAP disconnect request cid:0x{:04x}", lcid);
   }
 
   /* look up bcb for this channel */
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
-  if (p_bcb == NULL) {
+  if (p_bcb == nullptr) {
     return;
   }
 
-  /* result value may be previously stored */
-  uint16_t res = (p_bcb->ch_result != 0) ? p_bcb->ch_result : result;
-  p_bcb->ch_result = 0;
-
-  tAVCT_LCB_EVT avct_lcb_evt;
-  avct_lcb_evt.result = res;
+  tAVCT_LCB_EVT avct_lcb_evt = {
+          .result = p_bcb->ch_result,
+  };
+  p_bcb->ch_result = tL2CAP_CONN::OK;
   avct_bcb_event(p_bcb, AVCT_LCB_LL_CLOSE_EVT, &avct_lcb_evt);
 }
 
@@ -336,7 +340,7 @@ void avct_l2c_br_disconnect(uint16_t lcid, uint16_t result) {
 void avct_l2c_br_congestion_ind_cback(uint16_t lcid, bool is_congested) {
   /* look up bcb for this channel */
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
-  if (p_bcb == NULL) {
+  if (p_bcb == nullptr) {
     return;
   }
 
@@ -358,7 +362,7 @@ void avct_l2c_br_congestion_ind_cback(uint16_t lcid, bool is_congested) {
 void avct_l2c_br_data_ind_cback(uint16_t lcid, BT_HDR* p_buf) {
   /* look up bcb for this channel */
   tAVCT_BCB* p_bcb = avct_bcb_by_lcid(lcid);
-  if (p_bcb == NULL) {
+  if (p_bcb == nullptr) {
     /* prevent buffer leak */
     osi_free(p_buf);
     return;

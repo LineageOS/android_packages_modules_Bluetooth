@@ -24,8 +24,11 @@
 
 #include "bta/mock/bta_gatt_api_mock.h"
 #include "btm_api_mock.h"
+#include "mock_btif_config.h"
 #include "pacs/pacs_packets.h"
 #include "stack/include/btm_client_interface.h"
+#include "stack/mock/mock_stack_btm_interface.h"
+#include "stack/mock/mock_stack_security_client_interface.h"
 
 using ::testing::_;
 using ::testing::DoAll;
@@ -63,74 +66,93 @@ public:
   std::shared_ptr<Pacs> pacs_;
 
   NiceMock<gatt::MockBtaGattServerInterface> gatt_server_interface_;
+  NiceMock<MockBtmClientInterface> mock_btm_interface_;
+  NiceMock<MockSecurityClientInterface> mock_btm_security_;
   MockPacsCallbacks pac_callbacks_;
 
   virtual void SetUp(void) override {
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
+    set_security_client_interface(mock_btm_security_);
+    ON_CALL(mock_btm_security_, BTM_IsBonded(_, _)).WillByDefault(Return(false));
     com_android_bluetooth_flags_reset_flags();
 
-    // Use peripheral role by default
-    get_btm_client_interface().link_policy.BTM_GetRole = [](const RawAddress& /* remote_bd_addr */,
-                                                            tBT_TRANSPORT /* transport */,
-                                                            tHCI_ROLE* p_role) -> tBTM_STATUS {
-      *p_role = HCI_ROLE_PERIPHERAL;
-      return tBTM_STATUS::BTM_SUCCESS;
-    };
+    set_mock_btm_client_interface(&mock_btm_interface_);
 
-    ON_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _))
+    // Use peripheral role by default
+    ON_CALL(mock_btm_interface_, BTM_GetRole(_, _, _))
+            .WillByDefault([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* role) {
+              *role = HCI_ROLE_PERIPHERAL;
+              return tBTM_STATUS::BTM_SUCCESS;
+            });
+
+    ON_CALL(gatt_server_interface_, HandleValueIndication(_, _, _))
+            .WillByDefault(Return(GATT_SUCCESS));
+    ON_CALL(gatt_server_interface_, HandleValueNotification(_, _, _))
             .WillByDefault(Return(GATT_SUCCESS));
     gatt::SetMockBtaGattServerInterface(&gatt_server_interface_);
-    pacs_ = InstantiatePacs();
+    pacs_ = Pacs::Get();
   }
 
-  virtual void TearDown(void) override { ReleasePacs(std::move(pacs_)); }
+  virtual void TearDown(void) override {
+    reset_mock_security_client_interface();
+    pacs_.reset();
+    reset_mock_btm_client_interface();
+    gatt::SetMockBtaGattServerInterface(nullptr);
+  }
 };
 
-TEST_F(PacsTestsBase, InstantiateRelease) {
-  auto const old_ptr = pacs_.get();
-  ASSERT_NE(old_ptr, nullptr);
+TEST_F(PacsTestsBase, Get) {
+  // pacs_ is initialized in SetUp.
+  auto const old_raw_ptr = pacs_.get();
+  ASSERT_NE(old_raw_ptr, nullptr);
 
-  // Make sure destructing not-registered client has no side effect
-  EXPECT_CALL(gatt_server_interface_, AppDeregister(_)).Times(0);
-  ReleasePacs(std::move(pacs_));
-  ASSERT_EQ(pacs_.get(), nullptr);
+  // A second Get() should return the same instance.
+  auto second_pacs_ptr = Pacs::Get();
+  ASSERT_EQ(old_raw_ptr, second_pacs_ptr.get());
 
-  // Reinstantiate
-  pacs_ = InstantiatePacs();
+  std::weak_ptr<Pacs> weak_pacs = pacs_;
+
+  // Reset all shared_ptrs to the object.
+  pacs_.reset();
+  second_pacs_ptr.reset();
+
+  ASSERT_TRUE(weak_pacs.expired());
+
+  // The instance is now destroyed. Get a new one.
+  pacs_ = Pacs::Get();
   ASSERT_NE(pacs_.get(), nullptr);
 }
 
 TEST_F(PacsTestsBase, RegisterCallbacks) {
-  const stack::tGATT_CBACK* p_gatt_event_source_cb = nullptr;
-  bluetooth::Uuid uuid;
+  const stack::AppCallbacks* p_gatt_event_source_cb = nullptr;
 
   // Check GATT server app registration
   Pacs::ServiceDescriptor service_descriptor;
   service_descriptor.pac_sets.sink.push_back({});
-  EXPECT_CALL(gatt_server_interface_, AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
-          .WillOnce(DoAll(SaveArg<0>(&uuid), SaveArg<1>(&p_gatt_event_source_cb), Return(0xDE)));
+  EXPECT_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _))
+          .WillOnce([&](const std::string&, const stack::AppCallbacks* cb, bool) {
+            p_gatt_event_source_cb = cb;
+            return 0xDE;
+          });
   EXPECT_CALL(gatt_server_interface_, AddService(_, _)).WillOnce(Return(GATT_SERVICE_STARTED));
   pacs_->RegisterGattService(service_descriptor, &pac_callbacks_);
   ASSERT_NE(nullptr, p_gatt_event_source_cb);
-  ASSERT_EQ(uuid::kPublishedAudioCapabilityServiceUuid, uuid);
   Mock::VerifyAndClearExpectations(&gatt_server_interface_);
 
   // Ignore second call to register
-  EXPECT_CALL(gatt_server_interface_, AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
-          .Times(0);
+  EXPECT_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _)).Times(0);
   pacs_->RegisterGattService(service_descriptor, &pac_callbacks_);
 
   // Make sure destructing unregisters the server interface
   EXPECT_CALL(gatt_server_interface_, AppDeregister(0xDE));
-  ReleasePacs(std::move(pacs_));
+  pacs_.reset();
 }
 
 TEST_F(PacsTestsBase, RegisterCallbacksAppRegisterFailsDeathTest) {
   // Check GATT server app registration failure
   Pacs::ServiceDescriptor service_descriptor;
   service_descriptor.pac_sets.sink.push_back({});
-  ON_CALL(gatt_server_interface_, AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
-          .WillByDefault(Return(0));
+  ON_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _)).WillByDefault(Return(0));
 
   EXPECT_CALL(pac_callbacks_, OnPacsRegistered()).Times(0);
   ASSERT_DEATH(pacs_->RegisterGattService(service_descriptor, &pac_callbacks_),
@@ -139,9 +161,9 @@ TEST_F(PacsTestsBase, RegisterCallbacksAppRegisterFailsDeathTest) {
 
 class PacsTests : public PacsTestsBase {
 public:
-  const stack::tGATT_CBACK* p_gatt_event_source_cb_ = nullptr;
+  const stack::AppCallbacks* p_gatt_event_source_cb_ = nullptr;
   std::vector<btgatt_db_element_t> service_db_;
-  tGATT_IF server_if_;
+  AppId server_if_;
 
   uint32_t gatt_trans_id_ = 0x00000001;
   Pacs::ServiceDescriptor svc_desc_;
@@ -230,24 +252,25 @@ public:
 protected:
   void RegisterService(const Pacs::ServiceDescriptor& desc) {
     // Mock GATT application registration success
-    EXPECT_CALL(gatt_server_interface_,
-                AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
-            .WillRepeatedly(DoAll(SaveArg<1>(&p_gatt_event_source_cb_), Return(0xDE)));
+    EXPECT_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _))
+            .WillRepeatedly([this](const std::string&, const stack::AppCallbacks* cb, bool) {
+              p_gatt_event_source_cb_ = cb;
+              return 0xDE;
+            });
 
     // Mock GATT service registration success
     EXPECT_CALL(gatt_server_interface_, AddService(0xDE, _))
-            .WillOnce(DoAll(
-                    SaveArg<0>(&server_if_),
-                    [this](tGATT_IF /*server_if*/, std::vector<btgatt_db_element_t>* service) {
-                      // Assign some ATT handles
-                      uint16_t handle_idx = 0x2000;
-                      for (auto& el : *service) {
-                        el.attribute_handle = handle_idx++;
-                      }
-                      service_db_ = *service;  // Store for using it by mock GATT layer
-                      return service->empty() ? tGATT_STATUS::GATT_ERROR
-                                              : tGATT_STATUS::GATT_SERVICE_STARTED;
-                    }));
+            .WillOnce([this](AppId app_id, std::vector<btgatt_db_element_t>* service) {
+              server_if_ = app_id;
+              // Assign some ATT handles
+              uint16_t handle_idx = 0x2000;
+              for (auto& el : *service) {
+                el.attribute_handle = handle_idx++;
+              }
+              service_db_ = *service;  // Store for using it by mock GATT layer
+              return service->empty() ? tGATT_STATUS::GATT_ERROR
+                                      : tGATT_STATUS::GATT_SERVICE_STARTED;
+            });
 
     // Register GATT service instance providing the service descriptor
     EXPECT_CALL(pac_callbacks_, OnPacsRegistered());
@@ -262,6 +285,7 @@ protected:
 public:
   void SetUp(void) final {
     PacsTestsBase::SetUp();
+    set_com_android_bluetooth_flags_leaudio_peripheral_persistent_storage(true);
     auto desc = GetServiceDescriptorForTest();
     RegisterService(desc);
   }
@@ -490,14 +514,13 @@ public:
 
 class PacsRegistrationFailureTests : public PacsTestsBase {
 public:
-  tGATT_IF server_if_ = 0xDE;
+  AppId server_if_ = 0xDE;
 
   virtual void SetUp(void) override {
     PacsTestsBase::SetUp();
 
     // Mock GATT application registration success
-    EXPECT_CALL(gatt_server_interface_,
-                AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
+    EXPECT_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _))
             .WillRepeatedly(Return(server_if_));
   }
 };
@@ -574,8 +597,8 @@ TEST_F(PacsTests, RemoteReadSupportedContexts) {
             log::info("Verify the response against the service descriptor values");
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view =
-                    pacs::AudioContextsCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view = bluetooth::pacs::AudioContextsCharValueView::Create(
+                    packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
             ASSERT_EQ(char_view.GetSinkContexts(), svc_desc_.supported_audio_contexts.sink.value());
             ASSERT_EQ(char_view.GetSourceContexts(),
@@ -607,8 +630,8 @@ TEST_F(PacsTests, RemoteReadSinkAudioLocations) {
             log::info("Verify the response against the service descriptor values");
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view =
-                    pacs::AudioLocationsCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view = bluetooth::pacs::AudioLocationsCharValueView::Create(
+                    packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
             ASSERT_EQ(char_view.GetAudioLocations(), svc_desc_.audio_locations.sink.to_ulong());
           });
@@ -638,8 +661,8 @@ TEST_F(PacsTests, RemoteReadSourceAudioLocations) {
             log::info("Verify the response against the service descriptor values");
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view =
-                    pacs::AudioLocationsCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view = bluetooth::pacs::AudioLocationsCharValueView::Create(
+                    packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
             ASSERT_EQ(char_view.GetAudioLocations(), svc_desc_.audio_locations.source.to_ulong());
           });
@@ -674,8 +697,9 @@ TEST_F(PacsTests, RemoteWriteAudioLocationsNotPermitted) {
 
   // Test Sink Audio Location write - should be rejected
   types::AudioLocations sink_locations(codec_spec_conf::kLeAudioLocationFrontLeft);
-  auto sink_value = pacs::AudioLocationsCharValueBuilder::Create(sink_locations.to_ullong())
-                            ->SerializeToBytes();
+  auto sink_value =
+          bluetooth::pacs::AudioLocationsCharValueBuilder::Create(sink_locations.to_ullong())
+                  ->SerializeToBytes();
 
   EXPECT_CALL(pac_callbacks_, OnAudioLocationsWritten(_, _, _)).Times(0);
   EXPECT_CALL(gatt_server_interface_, SendRsp(_, _, GATT_WRITE_NOT_PERMIT, _));
@@ -696,8 +720,9 @@ TEST_F(PacsWritableAudioLocationsTest, RemoteWriteAudioLocationsConfirmed) {
 
   // Test Sink Audio Location write - should succeed
   types::AudioLocations sink_locations(codec_spec_conf::kLeAudioLocationFrontLeft);
-  auto sink_value = pacs::AudioLocationsCharValueBuilder::Create(sink_locations.to_ullong())
-                            ->SerializeToBytes();
+  auto sink_value =
+          bluetooth::pacs::AudioLocationsCharValueBuilder::Create(sink_locations.to_ullong())
+                  ->SerializeToBytes();
   EXPECT_CALL(pac_callbacks_,
               OnAudioLocationsWritten(test_dev1, types::kLeAudioDirectionSink, sink_locations));
   EXPECT_CALL(gatt_server_interface_,
@@ -709,8 +734,9 @@ TEST_F(PacsWritableAudioLocationsTest, RemoteWriteAudioLocationsConfirmed) {
 
   // Test Source Audio Location write with response - should succeed
   types::AudioLocations source_locations(codec_spec_conf::kLeAudioLocationFrontRight);
-  auto source_value = pacs::AudioLocationsCharValueBuilder::Create(source_locations.to_ullong())
-                              ->SerializeToBytes();
+  auto source_value =
+          bluetooth::pacs::AudioLocationsCharValueBuilder::Create(source_locations.to_ullong())
+                  ->SerializeToBytes();
   EXPECT_CALL(pac_callbacks_,
               OnAudioLocationsWritten(test_dev1, types::kLeAudioDirectionSource, source_locations));
   EXPECT_CALL(gatt_server_interface_, SendRsp(_, _, GATT_SUCCESS, _));
@@ -731,8 +757,9 @@ TEST_F(PacsWritableAudioLocationsTest, RemoteWriteAudioLocationsRejected) {
 
   // Test Sink Audio Location write - should succeed
   types::AudioLocations sink_locations(codec_spec_conf::kLeAudioLocationFrontLeft);
-  auto sink_value = pacs::AudioLocationsCharValueBuilder::Create(sink_locations.to_ullong())
-                            ->SerializeToBytes();
+  auto sink_value =
+          bluetooth::pacs::AudioLocationsCharValueBuilder::Create(sink_locations.to_ullong())
+                  ->SerializeToBytes();
   EXPECT_CALL(pac_callbacks_,
               OnAudioLocationsWritten(test_dev1, types::kLeAudioDirectionSink, sink_locations));
   EXPECT_CALL(gatt_server_interface_,
@@ -744,8 +771,9 @@ TEST_F(PacsWritableAudioLocationsTest, RemoteWriteAudioLocationsRejected) {
 
   // Test Source Audio Location write with response - should succeed
   types::AudioLocations source_locations(codec_spec_conf::kLeAudioLocationFrontRight);
-  auto source_value = pacs::AudioLocationsCharValueBuilder::Create(source_locations.to_ullong())
-                              ->SerializeToBytes();
+  auto source_value =
+          bluetooth::pacs::AudioLocationsCharValueBuilder::Create(source_locations.to_ullong())
+                  ->SerializeToBytes();
   EXPECT_CALL(pac_callbacks_,
               OnAudioLocationsWritten(test_dev1, types::kLeAudioDirectionSource, source_locations));
   EXPECT_CALL(gatt_server_interface_, SendRsp(_, _, GATT_WRITE_REQ_REJECTED, _));
@@ -765,7 +793,8 @@ TEST_F(PacsTests, RemoteReadSinkPacs) {
             log::info("Verify the response against the service descriptor values");
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view = pacs::PacCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view =
+                    bluetooth::pacs::PacCharValueView::Create(packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
 
             // Make sure we check the right PAC characteristic at pac_char_idx
@@ -842,7 +871,8 @@ TEST_F(PacsTests, RemoteReadSourcePacs) {
             log::info("Verify the response against the service descriptor values");
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view = pacs::PacCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view =
+                    bluetooth::pacs::PacCharValueView::Create(packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
 
             // Make sure we check the right PAC characteristic at pac_char_idx
@@ -936,8 +966,8 @@ TEST_F(PacsTests, RemoteReadAvailableContexts) {
 
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view =
-                    pacs::AudioContextsCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view = bluetooth::pacs::AudioContextsCharValueView::Create(
+                    packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
 
             // Make sure the right value for each device is provided
@@ -1083,8 +1113,8 @@ TEST_F(PacsTests, UpdateContextAvailability) {
 
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view =
-                    pacs::AudioContextsCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view = bluetooth::pacs::AudioContextsCharValueView::Create(
+                    packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
 
             // Make sure the right value for each device is provided
@@ -1141,31 +1171,31 @@ TEST_F(PacsTests, UpdateContextAvailability) {
                                     GATT_CLT_CONFIG_NOTIFICATION);
 
     // Check dev1 - expect no update when the same value is set
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
     pacs_->UpdateAvailableAudioContexts(test_dev1,
                                         audio_context_availability_by_device.at(test_dev1));
     // After that, send a different value and expect the notification
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(1);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(1);
     pacs_->UpdateAvailableAudioContexts(test_dev1,
                                         audio_context_availability_by_device.at(test_dev2));
 
     // Check dev2 - expect no update when the same value is set
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
     pacs_->UpdateAvailableAudioContexts(test_dev2,
                                         audio_context_availability_by_device.at(test_dev2));
     // After that, send a different value and expect the notification
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(1);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(1);
     pacs_->UpdateAvailableAudioContexts(test_dev2,
                                         audio_context_availability_by_device.at(test_dev1));
 
     // Check dev3 (not subscribed to notifications) - expect no update when any value is set
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
     pacs_->UpdateAvailableAudioContexts(test_dev3,
                                         audio_context_availability_by_device.at(test_dev3));
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
     pacs_->UpdateAvailableAudioContexts(test_dev3,
                                         audio_context_availability_by_device.at(test_dev2));
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
     pacs_->UpdateAvailableAudioContexts(test_dev3,
                                         audio_context_availability_by_device.at(test_dev1));
   }
@@ -1180,7 +1210,7 @@ TEST_F(PacsTests, UnsubscribeFromNotifications) {
                                   GATT_CLT_CONFIG_NOTIFICATION);
 
   // Update should trigger a notification
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(1);
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(1);
   pacs_->UpdateAvailableAudioContexts(
           test_dev1, types::BidirectionalPair<types::AudioContexts>(
                              types::AudioContexts(types::LeAudioContextType::MEDIA),
@@ -1192,7 +1222,7 @@ TEST_F(PacsTests, UnsubscribeFromNotifications) {
                                   GATT_CLT_CONFIG_NONE);
 
   // Update should NOT trigger a notification
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
   pacs_->UpdateAvailableAudioContexts(
           test_dev1, types::BidirectionalPair<types::AudioContexts>(
                              types::AudioContexts(types::LeAudioContextType::GAME),
@@ -1213,8 +1243,11 @@ TEST_F(PacsTests, UpdatePacSetWithEmptyRecords) {
 
   // Expect one notification for dev1
   std::vector<uint8_t> sent_value;
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _))
-          .WillOnce(DoAll(SaveArg<2>(&sent_value), Return(GATT_SUCCESS)));
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _))
+          .WillOnce([&](uint16_t, uint16_t, std::vector<uint8_t> val) {
+            sent_value = std::move(val);
+            return GATT_SUCCESS;
+          });
 
   // Update sink PAC set with ID 0.
   pacs_->UpdatePacSet(0, empty_records);
@@ -1266,8 +1299,8 @@ TEST_F(PacsTests, UpdateAudioChannelLocations) {
 
             auto value = std::make_shared<std::vector<uint8_t>>(
                     p_msg->attr_value.value, p_msg->attr_value.value + p_msg->attr_value.len);
-            auto char_view =
-                    pacs::AudioLocationsCharValueView::Create(packet::PacketView<true>(value));
+            auto char_view = bluetooth::pacs::AudioLocationsCharValueView::Create(
+                    packet::PacketView<true>(value));
             ASSERT_TRUE(char_view.IsValid());
 
             // Make sure the right value for each device is provided
@@ -1329,11 +1362,11 @@ TEST_F(PacsTests, UpdateAudioChannelLocations) {
                                     GATT_CLT_CONFIG_NOTIFICATION);
 
     // Check dev1 - expect no update when the same value is set
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
     pacs_->UpdateAudioChannelLocations(svc_desc_.audio_locations);
 
     // After that, send a different values - expect only 2 devices notified with 2 char values each
-    EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(4);
+    EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(4);
 
     const types::BidirectionalPair<types::AudioLocations> new_locations = {
             .sink = codec_spec_conf::kLeAudioLocationBottomFrontCenter,
@@ -1364,41 +1397,40 @@ TEST_F(PacsTests, UpdatePacSet) {
 
   // Expect one notification for dev1
   std::vector<uint8_t> sent_value;
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _))
-          .WillOnce(DoAll(SaveArg<2>(&sent_value),
-                          [this, test_dev1](uint16_t conn_id, uint16_t handle,
-                                            const std::vector<uint8_t>& /*value*/,
-                                            bool indicated) -> tGATT_STATUS {
-                            EXPECT_EQ(conn_id, conn_id_by_address_.at(test_dev1));
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _))
+          .WillOnce([this, test_dev1, &sent_value](uint16_t conn_id, uint16_t handle,
+                                                   std::vector<uint8_t> value) -> tGATT_STATUS {
+            sent_value = std::move(value);
+            EXPECT_EQ(conn_id, conn_id_by_address_.at(test_dev1));
 
-                            // Find the handle for the first sink PAC
-                            uint16_t expected_handle = 0;
-                            for (const auto& el : service_db_) {
-                              if (el.uuid ==
-                                  uuid::kSinkPublishedAudioCapabilityCharacteristicUuid) {
-                                expected_handle = el.attribute_handle;
-                                break;
-                              }
-                            }
-                            EXPECT_NE(expected_handle, 0);
-                            EXPECT_EQ(handle, expected_handle);
-                            EXPECT_FALSE(indicated);
-                            return GATT_SUCCESS;
-                          }));
+            // Find the handle for the first sink PAC
+            uint16_t expected_handle = 0;
+            for (const auto& el : service_db_) {
+              if (el.uuid == uuid::kSinkPublishedAudioCapabilityCharacteristicUuid) {
+                expected_handle = el.attribute_handle;
+                break;
+              }
+            }
+            EXPECT_NE(expected_handle, 0);
+            EXPECT_EQ(handle, expected_handle);
+            return GATT_SUCCESS;
+          });
 
   // Update sink PAC set with ID 0. This corresponds to the first sink PAC set.
   pacs_->UpdatePacSet(0, new_records);
   Mock::VerifyAndClearExpectations(&gatt_server_interface_);
 
   // Verify the content of the notification
-  std::vector<pacs::PacRecord> pac_gatt_value;
+  std::vector<bluetooth::pacs::PacRecord> pac_gatt_value;
   for (auto const& record : new_records) {
-    pac_gatt_value.push_back(pacs::PacRecord(
-            pacs::CodecId(record.codec_id.coding_format, record.codec_id.vendor_company_id,
-                          record.codec_id.vendor_codec_id),
-            record.codec_spec_caps, record.metadata));
+    pac_gatt_value.push_back(
+            bluetooth::pacs::PacRecord(bluetooth::pacs::CodecId(record.codec_id.coding_format,
+                                                                record.codec_id.vendor_company_id,
+                                                                record.codec_id.vendor_codec_id),
+                                       record.codec_spec_caps, record.metadata));
   }
-  auto expected_pac_value = pacs::PacCharValueBuilder::Create(pac_gatt_value)->SerializeToBytes();
+  auto expected_pac_value =
+          bluetooth::pacs::PacCharValueBuilder::Create(pac_gatt_value)->SerializeToBytes();
   ASSERT_EQ(sent_value, expected_pac_value);
 
   // Now test with source PAC set
@@ -1408,14 +1440,14 @@ TEST_F(PacsTests, UpdatePacSet) {
                                   GATT_CLT_CONFIG_INDICATION, 0);
 
   // Expect one indication for dev1
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(1);
+  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _)).Times(1);
 
   // Update source PAC set with ID 2. This corresponds to the first source PAC set.
   pacs_->UpdatePacSet(2, new_records);
   Mock::VerifyAndClearExpectations(&gatt_server_interface_);
 
   // Test with non-existent PAC set ID
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _)).Times(0);
   pacs_->UpdatePacSet(99, new_records);
 }
 
@@ -1432,16 +1464,18 @@ TEST_F(PacsRegistrationFailureTests, AddServiceFailsDeathTest) {
 
 class PacsCustomDescriptorTests : public PacsTestsBase {
 protected:
-  const stack::tGATT_CBACK* p_gatt_event_source_cb_ = nullptr;
-  tGATT_IF server_if_ = 0xDE;
+  const stack::AppCallbacks* p_gatt_event_source_cb_ = nullptr;
+  AppId server_if_ = 0xDE;
 
   void SetUp() override {
     PacsTestsBase::SetUp();
 
     // Mock GATT application registration success
-    EXPECT_CALL(gatt_server_interface_,
-                AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
-            .WillRepeatedly(DoAll(SaveArg<1>(&p_gatt_event_source_cb_), Return(server_if_)));
+    EXPECT_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _))
+            .WillRepeatedly([this](const std::string&, const stack::AppCallbacks* cb, bool) {
+              p_gatt_event_source_cb_ = cb;
+              return server_if_;
+            });
   }
 };
 
@@ -1452,31 +1486,31 @@ TEST_F(PacsCustomDescriptorTests, RegisterGattServiceWithSourcePacsOnly) {
 
   // Mock GATT service registration success
   EXPECT_CALL(gatt_server_interface_, AddService(server_if_, _))
-          .WillOnce([](tGATT_IF /*server_if*/,
-                       std::vector<btgatt_db_element_t>* service) -> tGATT_STATUS {
-            // Verify that no Sink PAC characteristics were added, but Source are there
-            bool source_pac_found = false;
-            bool source_loc_found = false;
-            for (const auto& el : *service) {
-              EXPECT_NE(el.uuid, uuid::kSinkPublishedAudioCapabilityCharacteristicUuid);
-              EXPECT_NE(el.uuid, uuid::kSinkAudioLocationCharacteristicUuid);
-              if (el.uuid == uuid::kSourcePublishedAudioCapabilityCharacteristicUuid) {
-                source_pac_found = true;
-              }
-              if (el.uuid == uuid::kSourceAudioLocationCharacteristicUuid) {
-                source_loc_found = true;
-              }
-            }
-            EXPECT_TRUE(source_pac_found);
-            EXPECT_TRUE(source_loc_found);
+          .WillOnce(
+                  [](AppId /*app_id*/, std::vector<btgatt_db_element_t>* service) -> tGATT_STATUS {
+                    // Verify that no Sink PAC characteristics were added, but Source are there
+                    bool source_pac_found = false;
+                    bool source_loc_found = false;
+                    for (const auto& el : *service) {
+                      EXPECT_NE(el.uuid, uuid::kSinkPublishedAudioCapabilityCharacteristicUuid);
+                      EXPECT_NE(el.uuid, uuid::kSinkAudioLocationCharacteristicUuid);
+                      if (el.uuid == uuid::kSourcePublishedAudioCapabilityCharacteristicUuid) {
+                        source_pac_found = true;
+                      }
+                      if (el.uuid == uuid::kSourceAudioLocationCharacteristicUuid) {
+                        source_loc_found = true;
+                      }
+                    }
+                    EXPECT_TRUE(source_pac_found);
+                    EXPECT_TRUE(source_loc_found);
 
-            // Assign some dummy handles
-            uint16_t handle_idx = 0x2000;
-            for (auto& el : *service) {
-              el.attribute_handle = handle_idx++;
-            }
-            return GATT_SERVICE_STARTED;
-          });
+                    // Assign some dummy handles
+                    uint16_t handle_idx = 0x2000;
+                    for (auto& el : *service) {
+                      el.attribute_handle = handle_idx++;
+                    }
+                    return GATT_SERVICE_STARTED;
+                  });
 
   // Register GATT service instance
   EXPECT_CALL(pac_callbacks_, OnPacsRegistered());
@@ -1491,7 +1525,7 @@ TEST_F(PacsCustomDescriptorTests, RegisterGattServiceWithSinkPacsOnly) {
 
   // Mock GATT service registration success
   EXPECT_CALL(gatt_server_interface_, AddService(server_if_, _))
-          .WillOnce([](tGATT_IF, std::vector<btgatt_db_element_t>* service) -> tGATT_STATUS {
+          .WillOnce([](AppId, std::vector<btgatt_db_element_t>* service) -> tGATT_STATUS {
             // Verify that no Source PAC characteristics were added, but Sink are there
             bool sink_pac_found = false;
             bool sink_loc_found = false;
@@ -1531,8 +1565,7 @@ TEST_F(PacsCustomDescriptorTests, RegisterGattServiceWithNoPacsShouldFail) {
   service_descriptor.pac_sets.sink.clear();
   service_descriptor.pac_sets.source.clear();
 
-  EXPECT_CALL(gatt_server_interface_, AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, _, _))
-          .Times(0);
+  EXPECT_CALL(gatt_server_interface_, AppRegister("PacsServer", _, _)).Times(0);
   EXPECT_CALL(pac_callbacks_, OnPacsRegistered()).Times(0);
 
   pacs_->RegisterGattService(service_descriptor, &pac_callbacks_);
@@ -1608,7 +1641,129 @@ TEST_F(PacsTests, RemoteReadWithInvalidOffset) {
 }
 
 TEST_F(PacsTests, VerifyPersistentStorage) {
-  GTEST_SKIP() << "TODO: Persistent storage is not yet implemented";
+  set_com_android_bluetooth_flags_leaudio_peripheral_persistent_storage(true);
+  auto test_dev1 = GetTestAddress(0x10);
+
+  // Mock device as bonded
+  EXPECT_CALL(mock_btm_security_, BTM_IsBonded(test_dev1, BT_TRANSPORT_LE)).WillOnce(Return(true));
+
+  // Mock stored CCCD value for Available Audio Contexts
+  int stored_cccd = GATT_CLT_CONFIG_NOTIFICATION;
+  bool get_int_called = false;
+  ::test::mock::btif_config::btif_config_get_int.body = [&](const std::string& section,
+                                                            const std::string& key, int* val) {
+    if (section == test_dev1.ToString() && key == "Pacs_AvailableAudioContextsCccd") {
+      get_int_called = true;
+      *val = stored_cccd;
+      return true;
+    }
+    return false;
+  };
+
+  // Connect device
+  EXPECT_CALL(pac_callbacks_, OnDeviceConnected(test_dev1));
+  InjectGattConnectedEvent(test_dev1);
+  Mock::VerifyAndClearExpectations(&pac_callbacks_);
+
+  ASSERT_TRUE(get_int_called);
+
+  // Now update available contexts and expect a notification (because CCCD was restored as
+  // NOTIFICATION)
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(1);
+
+  pacs_->UpdateAvailableAudioContexts(
+          test_dev1, types::BidirectionalPair<types::AudioContexts>(
+                             types::AudioContexts(types::LeAudioContextType::MEDIA),
+                             types::AudioContexts(types::LeAudioContextType::MEDIA)));
+
+  Mock::VerifyAndClearExpectations(&gatt_server_interface_);
+
+  // Test persistence on write
+  bool set_int_called = false;
+  ::test::mock::btif_config::btif_config_set_int.body = [&](const std::string& section,
+                                                            const std::string& key, int val) {
+    if (section == test_dev1.ToString() && key == "Pacs_AvailableAudioContextsCccd") {
+      set_int_called = true;
+      EXPECT_EQ(val, GATT_CLT_CONFIG_INDICATION);
+    }
+    return true;
+  };
+
+  InjectCccDescriptorWriteRequest(test_dev1, uuid::kAvailableAudioContextsCharacteristicUuid,
+                                  GATT_CLT_CONFIG_INDICATION);
+
+  ASSERT_TRUE(set_int_called);
+
+  // Reset mock bodies
+  ::test::mock::btif_config::btif_config_get_int.body = [](const std::string&, const std::string&,
+                                                           int*) { return false; };
+  ::test::mock::btif_config::btif_config_set_int.body = [](const std::string&, const std::string&,
+                                                           int) { return false; };
+}
+
+TEST_F(PacsTests, ConnectBondedWithChangedPacsState) {
+  auto test_dev1 = GetTestAddress(0x10);
+
+  // Mock device as bonded
+  EXPECT_CALL(mock_btm_security_, BTM_IsBonded(test_dev1, BT_TRANSPORT_LE)).WillOnce(Return(true));
+
+  // Mock stored CCCD values and last notified values
+  std::map<std::string, int> mock_storage;
+  mock_storage["Pacs_AvailableAudioContextsCccd"] = GATT_CLT_CONFIG_NOTIFICATION;
+  mock_storage["Pacs_SinkAudioLocationCccd"] = GATT_CLT_CONFIG_NOTIFICATION;
+
+  // Old values stored in config
+  // Available contexts: old was MEDIA only (0x0004 sink, 0x0004 source)
+  // Encoded as (sink << 16) | source = (0x0004 << 16) | 0x0004 = 0x00040004
+  mock_storage["Pacs_LastNotified_AvailableContexts"] = 0x00040004;
+  // Sink locations: old was FrontLeft (0x00000001)
+  mock_storage["Pacs_LastNotified_SinkAudioLocations"] = 0x00000001;
+
+  ::test::mock::btif_config::btif_config_get_int.body =
+          [&mock_storage](const std::string& /*section*/, const std::string& key, int* val) {
+            if (mock_storage.count(key)) {
+              *val = mock_storage[key];
+              return true;
+            }
+            return false;
+          };
+
+  // Current values (what callbacks/globals will return)
+  auto new_contexts = types::BidirectionalPair<types::AudioContexts>(
+          types::AudioContexts(types::LeAudioContextType::CONVERSATIONAL),
+          types::AudioContexts(types::LeAudioContextType::CONVERSATIONAL));
+
+  EXPECT_CALL(pac_callbacks_, OnGetAvailableAudioContexts(test_dev1))
+          .WillRepeatedly(Return(new_contexts));
+
+  // Expect notifications upon connection
+  // 1 for Available Contexts, 1 for Sink Audio Locations
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(2);
+
+  // Connect device
+  EXPECT_CALL(pac_callbacks_, OnDeviceConnected(test_dev1));
+  InjectGattConnectedEvent(test_dev1);
+  Mock::VerifyAndClearExpectations(&pac_callbacks_);
+  Mock::VerifyAndClearExpectations(&gatt_server_interface_);
+
+  // Reset mock body
+  ::test::mock::btif_config::btif_config_get_int.body = [](const std::string&, const std::string&,
+                                                           int*) { return false; };
+}
+
+TEST_F(PacsTests, DisconnectCallbacks_NoUseAfterFree) {
+  auto test_dev = GetTestAddress(0x10);
+
+  EXPECT_CALL(pac_callbacks_, OnDeviceConnected(test_dev));
+  InjectGattConnectedEvent(test_dev);
+  Mock::VerifyAndClearExpectations(&pac_callbacks_);
+
+  // Disconnect callbacks (as if ~LeAudioServerImpl is called)
+  pacs_->DisconnectCallbacks();
+
+  // Subsequent GATT events should NOT invoke our callbacks because they are disconnected
+  EXPECT_CALL(pac_callbacks_, OnDeviceDisconnected(_)).Times(0);
+  InjectGattDisconnectedEvent(test_dev);
 }
 
 }  // namespace bluetooth::le_audio::test

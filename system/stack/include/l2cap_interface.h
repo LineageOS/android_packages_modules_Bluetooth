@@ -78,7 +78,7 @@ typedef void(tL2CA_DISCONNECT_IND_CB)(uint16_t, bool);
  *              Local CID
  *              Result
  */
-typedef void(tL2CA_DISCONNECT_CFM_CB)(uint16_t, uint16_t);
+typedef void(tL2CA_DISCONNECT_CFM_CB)(uint16_t, tL2CAP_CONN);
 
 /* Disconnect confirm callback prototype. Parameters are
  *              Local CID
@@ -109,7 +109,7 @@ typedef void(tL2CA_TX_COMPLETE_CB)(uint16_t, uint16_t);
  *              Local CID
  *              Error code
  */
-typedef void(tL2CA_ERROR_CB)(uint16_t, uint16_t);
+typedef void(tL2CA_ERROR_CB)(uint16_t, tL2CAP_CONN);
 
 /* Create credit based connection request callback prototype. Parameters are
  *              BD Address of remote
@@ -719,6 +719,21 @@ public:
    **
    ******************************************************************************/
   virtual bool L2CA_GetPeerLECocConfig(uint16_t cid, tL2CAP_LE_CFG_INFO* peer_cfg) = 0;
+
+  /*******************************************************************************
+   **
+   ** Function         L2CA_GetLocalLECocConfig
+   **
+   ** Description      Request local configuration for LE Connection Oriented
+   **                  Channel.
+   **
+   ** Parameters:      cid: Local channel id of L2CAP connection
+   **                  local_cfg: Local LE CoC configuration
+   **
+   ** Return value:    true if CCB is found for the given CID
+   **
+   ******************************************************************************/
+  virtual bool L2CA_GetLocalLECocConfig(uint16_t cid, tL2CAP_LE_CFG_INFO* local_cfg) = 0;
 
   /*******************************************************************************
    **

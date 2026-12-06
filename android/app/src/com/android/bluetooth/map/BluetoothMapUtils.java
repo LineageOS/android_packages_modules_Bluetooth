@@ -15,14 +15,13 @@
 
 package com.android.bluetooth.map;
 
-import static com.android.bluetooth.Utils.formatSimple;
+import static com.android.bluetooth.Util.formatSimple;
 
 import android.database.Cursor;
 import android.util.Base64;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
-import java.io.UnsupportedEncodingException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.Charset;
@@ -30,12 +29,12 @@ import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.Calendar;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,6 +42,14 @@ import java.util.regex.Pattern;
 /** Various utility methods and generic defines that can be used throughout MAPS */
 public class BluetoothMapUtils {
     private static final String TAG = BluetoothMapUtils.class.getSimpleName();
+
+    private static final DateTimeFormatter DATE_TIME_FORMATTER_WITH_OFFSET =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmssZ", Locale.ROOT)
+                    .withZone(ZoneId.systemDefault());
+
+    private static final DateTimeFormatter DATE_TIME_FORMATTER_LOCAL =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                    .withZone(ZoneId.systemDefault());
 
     /* We use the upper 4 bits for the type mask.
      * TODO: When more types are needed, consider just using a number
@@ -474,23 +481,20 @@ public class BluetoothMapUtils {
                                 + encodedText);
                 if (encoding.equalsIgnoreCase("Q")) {
                     // quoted printable
-                    Log.d(TAG, "StripEncoding: Quoted Printable string : " + encodedText);
+                    Log.v(TAG, "StripEncoding: Quoted Printable string : " + encodedText);
                     str = new String(quotedPrintableToUtf8(encodedText, charset));
                     in = in.replace(match, str);
                 } else if (encoding.equalsIgnoreCase("B")) {
                     // base64
                     try {
-
-                        Log.d(TAG, "StripEncoding: base64 string : " + encodedText);
+                        Log.v(TAG, "StripEncoding: base64 string : " + encodedText);
+                        final Charset cs = Charset.forName(charset);
                         str =
                                 new String(
-                                        Base64.decode(
-                                                encodedText.getBytes(charset), Base64.DEFAULT),
-                                        charset);
-                        Log.d(TAG, "StripEncoding: decoded string : " + str);
+                                        Base64.decode(encodedText.getBytes(cs), Base64.DEFAULT),
+                                        cs);
+                        Log.v(TAG, "StripEncoding: decoded string : " + str);
                         in = in.replace(match, str);
-                    } catch (UnsupportedEncodingException e) {
-                        Log.e(TAG, "stripEncoding: Unsupported charset: " + charset);
                     } catch (IllegalArgumentException e) {
                         Log.e(TAG, "stripEncoding: string not encoded as base64: " + encodedText);
                     }
@@ -575,33 +579,17 @@ public class BluetoothMapUtils {
             output[out++] = input[in++];
         }
 
-        String result = null;
         // Figure out if we support the charset, else fall back to UTF-8, as this is what
         // the MAP specification suggest to use, and is compatible with US-ASCII.
-        if (charset == null) {
-            charset = "UTF-8";
-        } else {
-            charset = charset.toUpperCase(Locale.ROOT);
+        Charset cs = StandardCharsets.UTF_8;
+        if (charset != null) {
             try {
-                if (!Charset.isSupported(charset)) {
-                    charset = "UTF-8";
-                }
+                cs = Charset.forName(charset.toUpperCase(Locale.ROOT));
             } catch (IllegalCharsetNameException e) {
                 Log.w(TAG, "Received unknown charset: " + charset + " - using UTF-8.");
-                charset = "UTF-8";
             }
         }
-        try {
-            result = new String(output, 0, out, charset);
-        } catch (UnsupportedEncodingException e) {
-            /* This cannot happen unless Charset.isSupported() is out of sync with String */
-            try {
-                result = new String(output, 0, out, "UTF-8");
-            } catch (UnsupportedEncodingException e2) {
-                Log.e(TAG, "quotedPrintableToUtf8: " + e);
-            }
-        }
-        return result.getBytes(); /* return the result as "UTF-8" bytes */
+        return new String(output, 0, out, cs).getBytes(StandardCharsets.UTF_8);
     }
 
     private static final byte ESCAPE_CHAR = '=';
@@ -647,28 +635,18 @@ public class BluetoothMapUtils {
                 buffer.write(hex2);
             }
         }
-        try {
-            return buffer.toString("UTF-8");
-        } catch (UnsupportedEncodingException e) {
-            // cannot happen
-            return "";
-        }
+        return buffer.toString(StandardCharsets.UTF_8);
     }
 
     static String getDateTimeString(long timestamp) {
-        SimpleDateFormat format =
-                (mPeerSupportUtcTimeStamp)
-                        ? new SimpleDateFormat("yyyyMMdd'T'HHmmssZ", Locale.ROOT)
-                        : new SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.ROOT);
-        Calendar cal = Calendar.getInstance();
-        cal.setTimeInMillis(timestamp);
-        Log.v(
-                TAG,
-                "getDateTimeString  timestamp :"
-                        + timestamp
-                        + " time:"
-                        + format.format(cal.getTime()));
-        return format.format(cal.getTime());
+        DateTimeFormatter format =
+                mPeerSupportUtcTimeStamp
+                        ? DATE_TIME_FORMATTER_WITH_OFFSET
+                        : DATE_TIME_FORMATTER_LOCAL;
+        Instant instant = Instant.ofEpochMilli(timestamp);
+        String formatted = format.format(instant);
+        Log.v(TAG, "getDateTimeString  timestamp :" + timestamp + " time:" + formatted);
+        return formatted;
     }
 
     static boolean isDateTimeOlderThanDuration(long timestamp, Duration duration) {

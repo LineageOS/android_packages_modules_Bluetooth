@@ -15,6 +15,7 @@
  */
 package com.android.bluetooth.vap
 
+import android.annotation.RequiresApi
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothLeAudio
 import android.bluetooth.BluetoothProfile
@@ -23,6 +24,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemProperties
@@ -30,10 +32,13 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
 import com.android.bluetooth.btservice.AdapterService
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.le_audio.ContentControlIdKeeper
 import com.android.bluetooth.profile.ProfileService
 import com.android.internal.annotations.VisibleForTesting
 import java.util.Objects
+
+private const val TAG = "VapServerService"
 
 /** Provides Bluetooth Voice Assistant profile, as a service. */
 class VapServerService
@@ -64,9 +69,7 @@ constructor(
         )
     }
 
-    override fun initBinder(): IProfileServiceBinder? {
-        return null
-    }
+    override fun initBinder() = null
 
     override fun cleanup() {
         Log.i(TAG, "Cleanup VapServer Service")
@@ -158,13 +161,13 @@ constructor(
         return true
     }
 
-    fun deactivateVoiceRecognition(device: BluetoothDevice): Boolean {
+    @RequiresApi(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    fun deactivateVoiceRecognition(device: BluetoothDevice) {
         Log.d(TAG, "deactivateVoiceRecognition: ")
         val intent = Intent(Intent.ACTION_STOP_VOICE_COMMAND)
         intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device)
         intent.putExtra(BluetoothProfile.EXTRA_PROFILE, BluetoothProfile.LE_AUDIO)
         adapterService.sendBroadcast(intent)
-        return true
     }
 
     /** The profile is initialized. */
@@ -182,8 +185,15 @@ constructor(
      */
     fun onStartVaSession(device: BluetoothDevice) {
         Log.d(TAG, "start VA session by remote Headset:$device")
+
+        if (shouldRejectVaSession(device)) {
+            mNativeInterface.rejectVaSession(device)
+            return
+        }
+
         if (!activateVoiceRecognition(device)) {
             Log.w(TAG, "start VA session by remote Headset: failed request from $device")
+            mNativeInterface.rejectVaSession(device)
         }
     }
 
@@ -194,14 +204,54 @@ constructor(
      */
     fun onStopVaSession(device: BluetoothDevice) {
         Log.d(TAG, "stop VA session by remote Headset:$device")
-        if (!deactivateVoiceRecognition(device)) {
-            Log.w(TAG, "stop VA session by remote Headset: failed request from $device")
+        if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            deactivateVoiceRecognition(device)
         }
     }
 
-    companion object {
-        private val TAG = VapServerService::class.java.simpleName
+    @VisibleForTesting
+    fun shouldRejectVaSession(device: BluetoothDevice): Boolean {
+        if (!Flags.leaudioVapMultiDeviceArbitration()) {
+            return false
+        }
 
+        // HFP Parity: Reject VA requests if the user is currently on a phone call.
+        val telecomManager = getSystemService(android.telecom.TelecomManager::class.java)
+        if (telecomManager != null && telecomManager.isInCall) {
+            Log.w(TAG, "start VA session rejected: User is in an active phone call")
+            return true
+        }
+
+        val leAudioService = adapterService.profileManager.leAudio
+        if (leAudioService == null) {
+            Log.e(TAG, "LeAudioService is not available, cannot process VA request for $device")
+            return true
+        }
+
+        val activeDevices = leAudioService.activeDevices
+        val isAlreadyActive =
+            activeDevices.contains(device) ||
+                (leAudioService.getGroupId(device) != BluetoothLeAudio.GROUP_ID_INVALID &&
+                    activeDevices.any {
+                        leAudioService.getGroupId(it) == leAudioService.getGroupId(device)
+                    })
+
+        if (!isAlreadyActive) {
+            Log.i(TAG, "Device $device is not the active LE Audio device. Setting it as active.")
+            val setActiveSuccess = leAudioService.setActiveDevice(device)
+            if (!setActiveSuccess) {
+                Log.w(
+                    TAG,
+                    "Failed to set $device as the active LE Audio device. Rejecting VA start.",
+                )
+                return true
+            }
+        }
+
+        return false
+    }
+
+    companion object {
         @JvmStatic
         fun isEnabled(): Boolean {
             return SystemProperties.getBoolean("bluetooth.profile.vap.server.enabled", false)

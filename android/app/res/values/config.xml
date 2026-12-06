@@ -92,9 +92,6 @@
     <!-- For enabling browsed cover art with the AVRCP Controller Cover Artwork feature -->
     <bool name="avrcp_controller_cover_art_browsed_images">false</bool>
 
-    <!-- For supporting emergency call through the hfp client connection service  -->
-    <bool name="hfp_client_connection_service_support_emergency_call">true</bool>
-
     <!-- Enabling autoconnect over pan -->
     <bool name="config_bluetooth_pan_enable_autoconnect">false</bool>
 
@@ -123,19 +120,8 @@
           - BluetoothDevice.ACTION_CONNECTION_ACCESS_CANCEL to cancel access requests -->
     <string name="pairing_ui_package">com.android.settings</string>
 
-    <!-- Flag whether or not to keep polling AG with CLCC for call information every 2 seconds -->
-    <bool name="hfp_clcc_poll_during_call">true</bool>
-
-    <!-- Time delay in milliseconds between consecutive polling AG with CLCC for call info -->
-    <integer name="hfp_clcc_poll_interval_during_call">2000</integer>
-
     <!-- Package that is providing the exposure notification service -->
     <string name="exposure_notification_package">com.google.android.gms</string>
-
-    <!-- Package of fastpair service -->
-    <string name="peripheral_link_package">com.google.android.gms</string>
-    <!-- Service name of fastpair-->
-    <string name="peripheral_link_service">.nearby.discovery.service.DiscoveryService</string>
 
     <!-- Max number of Bluetooth tethering connections allowed. If this is
          updated config_tether_dhcp_range has to be updated appropriately. -->

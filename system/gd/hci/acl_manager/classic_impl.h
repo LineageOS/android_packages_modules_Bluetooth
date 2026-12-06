@@ -16,10 +16,10 @@
 
 #pragma once
 
-#include <android_bluetooth_sysprop.h>
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/sysprop.h>
 #include <com_android_bluetooth_flags.h>
 
 #include <memory>
@@ -75,7 +75,7 @@ struct classic_impl {
     connections.reset();
   }
 
-  void on_classic_event(EventView event_packet) {
+  void on_classic_event(const EventView& event_packet) {
     EventCode event_code = event_packet.GetEventCode();
     switch (event_code) {
       case EventCode::CONNECTION_COMPLETE:
@@ -175,8 +175,9 @@ private:
       std::unique_lock<std::mutex> lock(acl_connections_guard_);
       remove(handle);
     }
+
     void execute(uint16_t handle,
-                 std::function<void(ConnectionManagementCallbacks* callbacks)> execute,
+                 const std::function<void(ConnectionManagementCallbacks* callbacks)>& execute,
                  bool remove_afterwards = false) {
       std::unique_lock<std::mutex> lock(acl_connections_guard_);
       auto callbacks = find_callbacks(handle);
@@ -191,15 +192,16 @@ private:
       }
     }
     void execute(const Address& address,
-                 std::function<void(ConnectionManagementCallbacks* callbacks)> execute) {
+                 const std::function<void(ConnectionManagementCallbacks* callbacks)>& execute) {
       std::unique_lock<std::mutex> lock(acl_connections_guard_);
       auto callbacks = find_callbacks(address);
       if (callbacks != nullptr) {
         execute(callbacks);
       }
     }
-    bool send_packet_upward(uint16_t handle,
-                            std::function<void(struct acl_manager::assembler* assembler)> cb) {
+    bool send_packet_upward(
+            uint16_t handle,
+            const std::function<void(struct acl_manager::assembler* assembler)>& cb) {
       std::unique_lock<std::mutex> lock(acl_connections_guard_);
       auto connection = acl_connections_.find(handle);
       if (connection != acl_connections_.end()) {
@@ -248,11 +250,11 @@ private:
 
 public:
   bool send_packet_upward(uint16_t handle,
-                          std::function<void(struct acl_manager::assembler* assembler)> cb) {
+                          const std::function<void(struct acl_manager::assembler* assembler)>& cb) {
     return connections.send_packet_upward(handle, cb);
   }
 
-  void on_incoming_connection(Address address, ClassOfDevice cod) {
+  void on_incoming_connection(Address address, const ClassOfDevice& cod) {
     if (client_callbacks_ == nullptr) {
       log::error("No callbacks to call");
       auto reason = RejectConnectionReason::LIMITED_RESOURCES;
@@ -287,7 +289,7 @@ public:
     PageScanRepetitionMode page_scan_repetition_mode = PageScanRepetitionMode::R1;
     uint16_t clock_offset = 0;
     ClockOffsetValid clock_offset_valid = ClockOffsetValid::INVALID;
-    if (com_android_bluetooth_flags_use_cached_clock_offset() && clk_offset != 0) {
+    if (clk_offset != 0) {
       clock_offset = clk_offset & 0x7FFF;
       clock_offset_valid = ClockOffsetValid::VALID;
     }
@@ -314,7 +316,7 @@ public:
             handler_->BindOnceOn(this, &classic_impl::on_create_connection_status, address));
   }
 
-  void on_create_connection_status(Address address, CommandStatusView status) {
+  void on_create_connection_status(Address address, const CommandStatusView& status) {
     log::assert_that(status.IsValid(), "assert failed: status.IsValid()");
     log::assert_that(status.GetCommandOpCode() == OpCode::CREATE_CONNECTION,
                      "assert failed: status.GetCommandOpCode() == OpCode::CREATE_CONNECTION");
@@ -337,6 +339,12 @@ public:
     REMOTE_INITIATED,
   };
 
+  struct PendingConnectionComplete {
+    ConnectionCompleteView view;
+    Role role;
+    Initiator initiator;
+  };
+
   void create_and_announce_connection(ConnectionCompleteView connection_complete, Role current_role,
                                       Initiator initiator) {
     auto status = connection_complete.GetStatus();
@@ -345,13 +353,41 @@ public:
       log::warn("No client callbacks registered for connection");
       return;
     }
+    uint16_t handle = connection_complete.GetConnectionHandle();
     if (status != ErrorCode::SUCCESS) {
+      if (com_android_bluetooth_flags_fix_classic_acl_conn_discon_race_2()) {
+        disconnecting_handles_.erase(handle);
+      }
       client_handler_->Post(common::BindOnce(&ConnectionCallbacks::OnConnectFail,
                                              common::Unretained(client_callbacks_), address, status,
                                              initiator == Initiator::LOCALLY_INITIATED));
       return;
     }
-    uint16_t handle = connection_complete.GetConnectionHandle();
+    if (com_android_bluetooth_flags_fix_classic_acl_conn_discon_race_2()) {
+      auto it = disconnecting_handles_.find(handle);
+      if (it != disconnecting_handles_.end()) {
+        log::warn(
+                "Disconnection sent from controller for handle 0x{:04x} with reason {}, "
+                "ignoring connection complete",
+                handle, ErrorCodeText(it->second));
+        disconnecting_handles_.erase(it);
+        return;
+      }
+    }
+
+    if (com_android_bluetooth_flags_fix_classic_acl_conn_discon_race()) {
+      if (round_robin_scheduler_.IsRegistered(handle)) {
+        log::warn("Connection for handle 0x{:04x} is already registered", handle);
+        if (pending_connection_complete_events_.find(handle) !=
+            pending_connection_complete_events_.end()) {
+          log::warn("Event already pending for handle: {}.", handle);
+        }
+        pending_connection_complete_events_.insert_or_assign(
+                handle,
+                PendingConnectionComplete{std::move(connection_complete), current_role, initiator});
+        return;
+      }
+    }
     auto queue = std::make_shared<AclConnection::Queue>(10);
     auto queue_down_end = queue->GetDownEnd();
     round_robin_scheduler_.Register(RoundRobinScheduler::ConnectionType::CLASSIC, handle, queue);
@@ -372,35 +408,38 @@ public:
 
     client_handler_->Post(common::BindOnce(&ConnectionCallbacks::OnConnectSuccess,
                                            common::Unretained(client_callbacks_),
-                                           std::move(connection), std::move(current_role)));
+                                           std::move(connection), current_role));
   }
 
-  void on_connection_complete(EventView packet) {
+  void handle_unknown_connection(uint16_t handle, Address address, ErrorCode status,
+                                 const std::string& valid_incoming_addresses) {
+    log::warn("No matching connection to {} ({})", address, ErrorCodeText(status));
+    if (status == ErrorCode::SUCCESS) {
+      pending_connection_complete_events_.erase(handle);
+      /* This state is considered unexpected in this fallback path.*/
+      log::error("No prior connection request for {} expecting:{}", address,
+                 valid_incoming_addresses.c_str());
+    }
+    remote_name_request_module_.ReportRemoteNameRequestCancellation(address);
+  }
+
+  void on_connection_complete(const EventView& packet) {
     ConnectionCompleteView connection_complete = ConnectionCompleteView::Create(packet);
     log::assert_that(connection_complete.IsValid(), "assert failed: connection_complete.IsValid()");
     auto status = connection_complete.GetStatus();
     auto address = connection_complete.GetBdAddr();
 
+    uint16_t handle = connection_complete.GetConnectionHandle();
+
     acl_scheduler_.ReportAclConnectionCompletion(
-            address,
+            connection_complete,
             handler_->BindOnceOn(this, &classic_impl::create_and_announce_connection,
                                  connection_complete, Role::CENTRAL, Initiator::LOCALLY_INITIATED),
             handler_->BindOnceOn(this, &classic_impl::create_and_announce_connection,
                                  connection_complete, Role::PERIPHERAL,
                                  Initiator::REMOTE_INITIATED),
-            handler_->BindOnce(
-                    [=](RemoteNameRequestModule* remote_name_request_module, Address address,
-                        ErrorCode status, std::string valid_incoming_addresses) {
-                      log::warn("No matching connection to {} ({})", address,
-                                ErrorCodeText(status));
-                      if (status == ErrorCode::SUCCESS) {
-                        /* This state is considered unexpected in this fallback path.*/
-                        log::error("No prior connection request for {} expecting:{}", address,
-                                   valid_incoming_addresses.c_str());
-                      }
-                      remote_name_request_module->ReportRemoteNameRequestCancellation(address);
-                    },
-                    base::Unretained(&remote_name_request_module_), address, status));
+            handler_->BindOnceOn(this, &classic_impl::handle_unknown_connection, handle, address,
+                                 status));
   }
 
   void cancel_connect(Address address) {
@@ -421,6 +460,12 @@ public:
 
   static constexpr bool kRemoveConnectionAfterwards = true;
   void on_classic_disconnect(uint16_t handle, ErrorCode reason) {
+    if (com_android_bluetooth_flags_fix_classic_acl_conn_discon_race_2() &&
+        !round_robin_scheduler_.IsRegistered(handle)) {
+      log::error("handle 0x{:04x} is not registered", handle);
+      disconnecting_handles_[handle] = reason;
+      return;
+    }
     bool event_also_routes_to_other_receivers = connections.crash_on_unknown_handle_;
     bluetooth::metrics::LogMetricBluetoothDisconnectionReasonReported(
             static_cast<uint32_t>(reason), connections.get_address(handle), handle);
@@ -433,9 +478,19 @@ public:
             },
             kRemoveConnectionAfterwards);
     connections.crash_on_unknown_handle_ = event_also_routes_to_other_receivers;
+    if (com_android_bluetooth_flags_fix_classic_acl_conn_discon_race()) {
+      auto it = pending_connection_complete_events_.find(handle);
+      if (it != pending_connection_complete_events_.end()) {
+        auto pending_event = std::move(it->second);
+        pending_connection_complete_events_.erase(it);
+        handler_->Post(common::BindOnce(&classic_impl::create_and_announce_connection,
+                                        common::Unretained(this), std::move(pending_event.view),
+                                        pending_event.role, pending_event.initiator));
+      }
+    }
   }
 
-  void on_connection_packet_type_changed(EventView packet) {
+  void on_connection_packet_type_changed(const EventView& packet) {
     ConnectionPacketTypeChangedView packet_type_changed =
             ConnectionPacketTypeChangedView::Create(packet);
     if (!packet_type_changed.IsValid()) {
@@ -453,7 +508,7 @@ public:
     });
   }
 
-  void on_central_link_key_complete(EventView packet) {
+  void on_central_link_key_complete(const EventView& packet) {
     CentralLinkKeyCompleteView complete_view = CentralLinkKeyCompleteView::Create(packet);
     if (!complete_view.IsValid()) {
       log::error("Received on_central_link_key_complete with invalid packet");
@@ -471,7 +526,7 @@ public:
     });
   }
 
-  void on_authentication_complete(EventView packet) {
+  void on_authentication_complete(const EventView& packet) {
     AuthenticationCompleteView authentication_complete = AuthenticationCompleteView::Create(packet);
     if (!authentication_complete.IsValid()) {
       log::error("Received on_authentication_complete with invalid packet");
@@ -483,7 +538,7 @@ public:
     });
   }
 
-  void on_change_connection_link_key_complete(EventView packet) {
+  void on_change_connection_link_key_complete(const EventView& packet) {
     ChangeConnectionLinkKeyCompleteView complete_view =
             ChangeConnectionLinkKeyCompleteView::Create(packet);
     if (!complete_view.IsValid()) {
@@ -501,7 +556,7 @@ public:
     });
   }
 
-  void on_read_clock_offset_complete(EventView packet) {
+  void on_read_clock_offset_complete(const EventView& packet) {
     ReadClockOffsetCompleteView complete_view = ReadClockOffsetCompleteView::Create(packet);
     if (!complete_view.IsValid()) {
       log::error("Received on_read_clock_offset_complete with invalid packet");
@@ -519,7 +574,7 @@ public:
     });
   }
 
-  void on_mode_change(EventView packet) {
+  void on_mode_change(const EventView& packet) {
     ModeChangeView mode_change_view = ModeChangeView::Create(packet);
     if (!mode_change_view.IsValid()) {
       log::error("Received on_mode_change with invalid packet");
@@ -532,7 +587,7 @@ public:
     });
   }
 
-  void on_sniff_subrating(EventView packet) {
+  void on_sniff_subrating(const EventView& packet) {
     SniffSubratingEventView sniff_subrating_view = SniffSubratingEventView::Create(packet);
     if (!sniff_subrating_view.IsValid()) {
       log::error("Received on_sniff_subrating with invalid packet");
@@ -548,7 +603,7 @@ public:
     });
   }
 
-  void on_qos_setup_complete(EventView packet) {
+  void on_qos_setup_complete(const EventView& packet) {
     QosSetupCompleteView complete_view = QosSetupCompleteView::Create(packet);
     if (!complete_view.IsValid()) {
       log::error("Received on_qos_setup_complete with invalid packet");
@@ -571,7 +626,7 @@ public:
     });
   }
 
-  void on_flow_specification_complete(EventView packet) {
+  void on_flow_specification_complete(const EventView& packet) {
     FlowSpecificationCompleteView complete_view = FlowSpecificationCompleteView::Create(packet);
     if (!complete_view.IsValid()) {
       log::error("Received on_flow_specification_complete with invalid packet");
@@ -595,7 +650,7 @@ public:
     });
   }
 
-  void on_flush_occurred(EventView packet) {
+  void on_flush_occurred(const EventView& packet) {
     FlushOccurredView flush_occurred_view = FlushOccurredView::Create(packet);
     if (!flush_occurred_view.IsValid()) {
       log::error("Received on_flush_occurred with invalid packet");
@@ -607,7 +662,7 @@ public:
     });
   }
 
-  void on_enhanced_flush_complete(EventView packet) {
+  void on_enhanced_flush_complete(const EventView& packet) {
     auto flush_complete = EnhancedFlushCompleteView::Create(packet);
     if (!flush_complete.IsValid()) {
       log::error("Received an invalid packet");
@@ -627,7 +682,7 @@ public:
     });
   }
 
-  void on_read_remote_supported_features_complete(EventView packet) {
+  void on_read_remote_supported_features_complete(const EventView& packet) {
     auto view = ReadRemoteSupportedFeaturesCompleteView::Create(packet);
     log::assert_that(view.IsValid(), "Read remote supported features packet invalid");
     uint16_t handle = view.GetConnectionHandle();
@@ -643,7 +698,7 @@ public:
     });
   }
 
-  void on_read_remote_extended_features_complete(EventView packet) {
+  void on_read_remote_extended_features_complete(const EventView& packet) {
     auto view = ReadRemoteExtendedFeaturesCompleteView::Create(packet);
     log::assert_that(view.IsValid(), "Read remote extended features packet invalid");
     uint16_t handle = view.GetConnectionHandle();
@@ -661,7 +716,7 @@ public:
     });
   }
 
-  void on_role_change(EventView packet) {
+  void on_role_change(const EventView& packet) {
     RoleChangeView role_change_view = RoleChangeView::Create(packet);
     if (!role_change_view.IsValid()) {
       log::error("Received on_role_change with invalid packet");
@@ -687,13 +742,13 @@ public:
     }
   }
 
-  void on_link_supervision_timeout_changed(EventView packet) {
+  void on_link_supervision_timeout_changed(const EventView& packet) {
     auto view = LinkSupervisionTimeoutChangedView::Create(packet);
     log::assert_that(view.IsValid(), "Link supervision timeout changed packet invalid");
     log::info("UNIMPLEMENTED called");
   }
 
-  void on_accept_connection_status(Address address, CommandStatusView status) {
+  void on_accept_connection_status(Address address, const CommandStatusView& status) {
     auto accept_status = AcceptConnectionRequestStatusView::Create(status);
     log::assert_that(accept_status.IsValid(), "assert failed: accept_status.IsValid()");
     if (status.GetStatus() != ErrorCode::SUCCESS) {
@@ -783,6 +838,19 @@ public:
   os::Handler* client_handler_ = nullptr;
 
   std::unique_ptr<RoleChangeView> delayed_role_change_ = nullptr;
+
+  // Due to unequal number of hops in connection and disconnection, we need the following two
+  // containers to address the race condition scenarios.
+
+  // To process connection complete events that have arrived for which the handle is already
+  // registered in the round-robin scheduler. This can happen if the disconnection for the old
+  // connection is delayed.
+  std::map<uint16_t, PendingConnectionComplete> pending_connection_complete_events_;
+
+  // To process disconnections that have arrived for which the handles are not registered in the
+  // round-robin scheduler. This can happen if the disconnection is processed before the connection
+  // complete event.
+  std::map<uint16_t, ErrorCode> disconnecting_handles_;
 };
 
 }  // namespace acl_manager

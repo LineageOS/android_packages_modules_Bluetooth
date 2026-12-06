@@ -34,8 +34,11 @@ void btm_ble_ltk_request_reply(const RawAddress& bda, bool use_stk, const Octet1
 tBTM_STATUS btm_proc_smp_cback(tSMP_EVT event, const RawAddress& bd_addr, tSMP_EVT_DATA* p_data);
 tBTM_STATUS btm_ble_set_encryption(const RawAddress& bd_addr, tBTM_BLE_SEC_ACT sec_act,
                                    uint8_t link_role);
+void btm_send_start_encryption_command_helper(uint16_t handle, Octet8 rand, uint16_t ediv,
+                                              Octet16 ltk);
 tBTM_STATUS btm_ble_start_encrypt(const RawAddress& bda, bool use_stk, Octet16* p_stk);
 void btm_ble_link_encrypted(const RawAddress& bd_addr, uint8_t encr_enable);
+void btm_ble_start_tak(const RawAddress& bd_addr, const Tak& key);
 
 void btm_ble_reset_id(void);
 
@@ -46,9 +49,6 @@ void btm_sec_save_le_key(const RawAddress& bd_addr, tBTM_LE_KEY_TYPE key_type,
                          const tBTM_LE_KEY_VALUE& key, bool pass_to_application);
 void btm_ble_update_sec_key_size(const RawAddress& bd_addr, uint8_t enc_key_size);
 uint8_t btm_ble_read_sec_key_size(const RawAddress& bd_addr);
-
-tBTM_STATUS btm_ble_start_sec_check(const RawAddress& bd_addr, uint16_t psm, bool outgoing,
-                                    tBTM_SEC_CALLBACK* p_callback, void* p_ref_data);
 
 // Added for API consistency
 void btm_ble_load_local_keys(uint8_t key_type, tBTM_BLE_LOCAL_KEYS* p_key);

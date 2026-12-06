@@ -151,8 +151,8 @@ void btsock_thread_init() {
       ts[h].used = 0;
       ts[h].thread_id = std::nullopt;
       ts[h].poll_count = 0;
-      ts[h].callback = NULL;
-      ts[h].cmd_callback = NULL;
+      ts[h].callback = nullptr;
+      ts[h].cmd_callback = nullptr;
     }
   }
 }
@@ -261,7 +261,7 @@ int btsock_thread_exit(int h) {
 
   if (ret == sizeof(cmd)) {
     if (ts[h].thread_id != std::nullopt) {
-      pthread_join(ts[h].thread_id.value(), 0);
+      pthread_join(ts[h].thread_id.value(), nullptr);
       ts[h].thread_id = std::nullopt;
     }
     free_thread_slot(h);
@@ -273,8 +273,8 @@ static void init_poll(int h) {
   int i;
   ts[h].poll_count = 0;
   ts[h].thread_id = std::nullopt;
-  ts[h].callback = NULL;
-  ts[h].cmd_callback = NULL;
+  ts[h].callback = nullptr;
+  ts[h].cmd_callback = nullptr;
   for (i = 0; i < MAX_POLL; i++) {
     ts[h].ps[i].pfd.fd = -1;
     ts[h].psi[i] = -1;
@@ -425,10 +425,8 @@ static void prepare_poll_fds(int h, struct pollfd* pfds) {
   asrt(ts[h].poll_count <= MAX_POLL);
   while (count < ts[h].poll_count) {
     if (ps_i >= MAX_POLL) {
-      log::error(
-              "exceed max poll range, ps_i:{}, MAX_POLL:{}, count:{}, "
-              "ts[h].poll_count:{}",
-              ps_i, MAX_POLL, count, ts[h].poll_count);
+      log::error("exceed max poll range, ps_i:{}, MAX_POLL:{}, count:{}, ts[h].poll_count:{}", ps_i,
+                 MAX_POLL, count, ts[h].poll_count);
       return;
     }
     if (ts[h].ps[ps_i].pfd.fd >= 0) {
@@ -477,5 +475,5 @@ static void* sock_poll_thread(void* arg) {
     };
   }
   log::info("socket poll thread exiting, h:{}", h);
-  return 0;
+  return nullptr;
 }

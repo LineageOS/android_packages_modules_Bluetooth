@@ -23,14 +23,16 @@
 
 #include <cstdint>
 #include <functional>
+#include <future>
 
 // Original included files, if any
 #include <bluetooth/types/acl_link_spec.h>
 #include <bluetooth/types/ble_address_with_type.h>
+#include <bluetooth/types/hci_role.h>
 
-#include "bta/dm/bta_dm_disc_int.h"
-#include "bta/dm/bta_dm_int.h"
 #include "bta/dm/bta_dm_sec_int.h"
+#include "bta/include/bta_api.h"
+#include "bta/sys/bta_sys.h"
 
 // Mocked compile conditionals, if any
 
@@ -107,8 +109,11 @@ extern struct BTA_dm_on_hw_off BTA_dm_on_hw_off;
 // Params:
 // Return: void
 struct BTA_dm_on_hw_on {
-  std::function<void(const std::string)> body{[](const std::string) {}};
-  void operator()(const std::string local_name) { body(local_name); }
+  std::function<void(const std::string, std::promise<void> enable_promise)> body{
+          [](const std::string, std::promise<void> enable_promise) { enable_promise.set_value(); }};
+  void operator()(const std::string local_name, std::promise<void> enable_promise) {
+    body(local_name, std::move(enable_promise));
+  }
 };
 extern struct BTA_dm_on_hw_on BTA_dm_on_hw_on;
 
@@ -296,11 +301,12 @@ struct bta_dm_confirm {
 extern struct bta_dm_confirm bta_dm_confirm;
 
 // Name: bta_dm_disable
-// Params:
+// Params: std::promise<void> disable_promise
 // Return: void
 struct bta_dm_disable {
-  std::function<void()> body{[]() {}};
-  void operator()() { body(); }
+  std::function<void(std::promise<void> disable_promise)> body{
+          [](std::promise<void> disable_promise) { disable_promise.set_value(); }};
+  void operator()(std::promise<void> disable_promise) { body(std::move(disable_promise)); }
 };
 extern struct bta_dm_disable bta_dm_disable;
 
@@ -323,16 +329,6 @@ struct bta_dm_eir_update_uuid {
   void operator()(uint16_t uuid16, bool adding) { body(uuid16, adding); }
 };
 extern struct bta_dm_eir_update_uuid bta_dm_eir_update_uuid;
-
-// Name: bta_dm_enable
-// Params: tBTA_DM_SEC_CBACK* p_sec_cback
-// Return: void
-struct bta_dm_enable {
-  std::function<void(tBTA_DM_SEC_CBACK* p_sec_cback)> body{
-          [](tBTA_DM_SEC_CBACK* /* p_sec_cback */) {}};
-  void operator()(tBTA_DM_SEC_CBACK* p_sec_cback) { body(p_sec_cback); }
-};
-extern struct bta_dm_enable bta_dm_enable;
 
 // Name: bta_dm_encrypt_cback
 // Params: const RawAddress* bd_addr, tBT_TRANSPORT transport, void* p_ref_data,
@@ -387,17 +383,15 @@ struct bta_dm_remove_device {
 };
 extern struct bta_dm_remove_device bta_dm_remove_device;
 
-// Name: bta_dm_remote_key_missing
-// Params: const RawAddress bd_addr
+// Name: bta_dm_remote_bond_loss
+// Params: const RawAddress& bd_addr
 // Return: void
-struct bta_dm_remote_key_missing {
-  std::function<void(const RawAddress bd_addr, tBTM_KEY_MISSING_REASON reason)> body{
-          [](const RawAddress /* bd_addr */, tBTM_KEY_MISSING_REASON /* reason */) {}};
-  void operator()(const RawAddress bd_addr, tBTM_KEY_MISSING_REASON reason) {
-    body(bd_addr, reason);
-  }
+struct bta_dm_remote_bond_loss {
+  std::function<void(const RawAddress& bd_addr, BondLossReason reason)> body{
+          [](const RawAddress& /* bd_addr */, BondLossReason /* reason */) {}};
+  void operator()(const RawAddress& bd_addr, BondLossReason reason) { body(bd_addr, reason); }
 };
-extern struct bta_dm_remote_key_missing bta_dm_remote_key_missing;
+extern struct bta_dm_remote_bond_loss bta_dm_remote_bond_loss;
 
 // Name: bta_dm_on_encryption_change
 // Params: bt_encryption_change_evt encryption_change

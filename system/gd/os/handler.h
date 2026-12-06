@@ -19,16 +19,22 @@
 #include <base/functional/bind.h>
 #include <base/functional/callback.h>
 #include <base/thread_annotations.h>
+#include <bluetooth/log.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 
 #include "common/postable_context.h"
 #include "os/alarm.h"
 #include "os/boottime_clock.h"
 #include "os/thread.h"
+#include "os/utils.h"
 
 namespace bluetooth {
 // Timeout for waiting for a handler to stop, used in Handler::WaitUntilStopped()
@@ -64,16 +70,13 @@ public:
 
   // Unregister this handler from the thread and release resource. Unhandled events will be
   // discarded and not executed.
-  virtual ~Handler();
+  ~Handler() override;
 
   // Enqueue a closure to the queue of this handler
-  virtual std::optional<base::OnceClosure> Post(base::OnceClosure closure) override;
+  std::optional<base::OnceClosure> Post(base::OnceClosure closure) override;
 
-  // Remove all pending events from the queue of this handler, and asynchronously stop the handler.
-  void Clear();
-
-  // Die if the current reactable doesn't stop before the timeout.  Must be called after Clear()
-  void WaitUntilStopped(std::chrono::milliseconds timeout);
+  // Remove all pending events from the queue of this handler, and wait synchronously
+  void ClearAndWaitUntilStopped(std::chrono::milliseconds timeout = kHandlerStopTimeout);
 
   template <typename Functor, typename... Args>
   void Call(Functor&& functor, Args&&... args) {
@@ -84,6 +87,83 @@ public:
   void CallOn(T* obj, Functor&& functor, Args&&... args) {
     Post(base::BindOnce(std::forward<Functor>(functor), base::Unretained(obj),
                         std::forward<Args>(args)...));
+  }
+
+  // Posts a task to run on this thread and waits for the task to complete. If the target thread is
+  // already blocked, or the handler is cleared, the functor will not be executed and this
+  // function will return the closure.
+  //
+  // @param functor the function to run
+  // @param args the arguments to pass to the function
+  // @return std::nullopt if the task completed, or the original closure if the target thread is
+  // blocked or the handler is cleared.
+  template <typename Functor, typename... Args,
+            typename = std::enable_if_t<std::is_invocable_v<Functor, Args...>>>
+  std::optional<base::OnceClosure> CallSynchronously(Functor&& functor, Args&&... args) {
+    using FunctorReturnType = std::invoke_result_t<Functor, Args...>;
+    static_assert(
+            std::is_void_v<FunctorReturnType>,
+            "Functors returning a value must capture the result using an out_result pointer.");
+    return CallSynchronously(
+            base::BindOnce(std::forward<Functor>(functor), std::forward<Args>(args)...));
+  }
+
+  // Overload of @ref CallSynchronously(Functor&&, Args&&...) that captures the return value of the
+  // functor in out_result.
+  //
+  // @param out_result pointer to the result of the function
+  // @param functor the function to run
+  // @param args the arguments to pass to the function
+  // @return std::nullopt if the task completed, or the original closure if the target thread is
+  // blocked or the handler is cleared.
+  template <typename ResultType, typename Functor, typename... Args,
+            typename = std::enable_if_t<std::is_invocable_v<Functor, Args...>>>
+  std::optional<base::OnceClosure> CallSynchronously(ResultType* out_result, Functor&& functor,
+                                                     Args&&... args) {
+    using FunctorReturnType = std::invoke_result_t<Functor, Args...>;
+    static_assert(!std::is_void_v<FunctorReturnType>,
+                  "Cannot pass an out_result pointer to a function returning void.");
+    static_assert(std::is_assignable_v<ResultType&, FunctorReturnType> ||
+                          std::is_convertible_v<FunctorReturnType, ResultType>,
+                  "Functor return type must be assignable to ResultType* target");
+    return CallSynchronously(base::BindOnce(
+            [](ResultType* out_res, Functor func, std::decay_t<Args>... a) {
+              if (out_res != nullptr) {
+                *out_res = std::invoke(std::move(func), std::move(a)...);
+              } else {
+                std::invoke(std::move(func), std::move(a)...);
+              }
+            },
+            out_result, std::forward<Functor>(functor), std::forward<Args>(args)...));
+  }
+
+  std::optional<base::OnceClosure> CallSynchronously(base::OnceClosure closure);
+
+  template <typename T, typename Functor, typename... Args,
+            typename = std::enable_if_t<std::is_invocable_v<Functor, T*, Args...>>>
+  std::optional<base::OnceClosure> CallOnSynchronously(T* obj, Functor&& functor, Args&&... args) {
+    using FunctorReturnType = std::invoke_result_t<Functor, T*, Args...>;
+    static_assert(
+            std::is_void_v<FunctorReturnType>,
+            "Functors returning a value must capture the result using an out_result pointer.");
+    return CallSynchronously(base::BindOnce(std::forward<Functor>(functor), base::Unretained(obj),
+                                            std::forward<Args>(args)...));
+  }
+
+  template <typename ResultType, typename T, typename Functor, typename... Args,
+            typename = std::enable_if_t<std::is_invocable_v<Functor, T*, Args...>>>
+  std::optional<base::OnceClosure> CallOnSynchronously(ResultType* out_result, T* obj,
+                                                       Functor&& functor, Args&&... args) {
+    using FunctorReturnType = std::invoke_result_t<Functor, T*, Args...>;
+    static_assert(!std::is_void_v<FunctorReturnType>,
+                  "Cannot pass an out_result pointer to a function returning void.");
+    static_assert(std::is_assignable_v<ResultType&, FunctorReturnType> ||
+                          std::is_convertible_v<FunctorReturnType, ResultType>,
+                  "Functor return type must be assignable to ResultType* target");
+    return CallSynchronously(
+            out_result, [](auto&& cb) { return std::move(cb).Run(); },
+            base::BindOnce(std::forward<Functor>(functor), base::Unretained(obj),
+                           std::forward<Args>(args)...));
   }
 
   Thread& thread() const { return *thread_; }
@@ -117,6 +197,9 @@ public:
   friend class RepeatingAlarm;
 
 private:
+  static BlockedThreads blocked_threads_;
+  static std::atomic<int> sync_task_posted_count_;
+
   inline bool was_cleared() const EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
     return tasks_ == nullptr || delayed_tasks_ == nullptr;
   }

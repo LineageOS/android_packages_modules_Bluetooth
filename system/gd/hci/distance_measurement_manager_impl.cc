@@ -23,9 +23,11 @@
 #include <math.h>
 #include <utils/SystemClock.h>
 
+#include <algorithm>
 #include <chrono>
 #include <complex>
 #include <unordered_map>
+#include <utility>
 
 #include "acl_manager/assembler.h"
 #include "channel_sounding/cs_metrics.h"
@@ -67,9 +69,7 @@ static constexpr CsSyncAntennaSelection kCsSyncAntennaSelection =
         CsSyncAntennaSelection::ANTENNAS_IN_ORDER;
 static constexpr uint8_t kMinMainModeSteps = 0x02;
 static constexpr uint8_t kMaxMainModeSteps = 0x05;
-static constexpr uint8_t kMainModeRepetition = 0x00;  // No repetition
-static constexpr uint8_t kMode0Steps =
-        0x03;  // Maximum number of mode-0 steps to increase success subevent rate
+static constexpr uint8_t kMainModeRepetition = 0x00;    // No repetition
 static constexpr uint8_t kChannelMapRepetition = 0x01;  // No repetition
 static constexpr uint8_t kCh3cJump = 0x03;              // Skip 3 Channels
 static constexpr uint16_t kMaxProcedureLen = 0x2710;    // 6.25s
@@ -85,17 +85,30 @@ static constexpr uint8_t kMinConfigId = 0;
 static constexpr uint8_t kMaxConfigId = 3;
 static constexpr uint16_t kDefaultIntervalMs = 1000;  // 1s
 static constexpr uint8_t kMaxRetryCounterForReadRemoteCapability = 0x03;
+static constexpr uint8_t kMaxRetryCounterForReadRemoteTransmitPowerLevel = 0x03;
 static constexpr uint8_t kMaxRetryCounterForCreateConfig = 0x03;
 static constexpr uint8_t kMaxRetryCounterForSetProcedureParameter = 0x0a;
-static constexpr uint8_t kMaxRetryCounterForCsEnable = 0x03;
+static constexpr uint32_t kCsEnableTimeoutMs = 5000;      // 5s
 static constexpr uint16_t kCommandRetryIntervalMs = 300;  // 300 ms
-static constexpr uint16_t kInvalidConnInterval = 0;  // valid value is from 0x0006 to 0x0C80
-static constexpr uint16_t kDefaultRasMtu = 247;      // Section 3.1.2 of RAP 1.0
-static constexpr uint8_t kAttHeaderSize = 5;         // Section 3.2.2.1 of RAS 1.0
+static constexpr uint16_t kInvalidConnInterval = 0;       // valid value is from 0x0006 to 0x0C80
+static constexpr uint16_t kDefaultRasMtu = 247;           // Section 3.1.2 of RAP 1.0
+static constexpr uint8_t kAttHeaderSize = 5;              // Section 3.2.2.1 of RAS 1.0
 static constexpr uint8_t kRasSegmentHeaderSize = 1;
 static constexpr uint16_t kEnableSecurityTimeoutMs = 10000;  // 10s
 static constexpr uint16_t kProcedureScheduleGuardMs = 1000;  // 1s
 static constexpr double kConnIntervalUnitMs = 1.25;          // 1.25 ms
+
+struct AntennaConfigCandidate {
+  uint8_t aci;
+  uint8_t paths;
+  uint8_t min_local_antennas;
+  uint8_t min_remote_antennas;
+};
+
+static constexpr AntennaConfigCandidate kAntennaConfigCandidates[] = {
+        {7, 4, 2, 2}, {3, 4, 4, 1}, {6, 4, 1, 4}, {2, 3, 3, 1},
+        {5, 3, 1, 3}, {1, 2, 2, 1}, {4, 2, 1, 2}, {0, 1, 1, 1},
+};
 
 struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback {
   struct CsProcedureData {
@@ -179,6 +192,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     uint8_t remote_tx_power;
     bool started;
     std::unique_ptr<os::RepeatingAlarm> repeating_alarm;
+    std::unique_ptr<os::Alarm> retry_alarm;
+    uint8_t retry_counter = 0;
   };
 
   // TODO: use state machine to manage the tracker.
@@ -205,6 +220,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     bool measurement_ongoing = false;
     bool ras_connected = false;
     bool setup_complete = false;
+    bool security_already_enabled = false;
     uint8_t retry_counter_for_read_remote_capability = 0;
     uint8_t retry_counter_for_create_config = 0;
     uint8_t retry_counter_for_set_procedure_parameter = 0;
@@ -241,6 +257,14 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     DistanceMeasurementLocationType location_type =
             DistanceMeasurementLocationType::LOCATION_TYPE_UNKNOWN;
     std::unique_ptr<cs::RequesterSessionMetrics> requester_metrics_ = nullptr;
+    bool last_bluetooth_audio_streaming = false;
+    bool send_data_to_responder = false;
+
+    uint8_t GetMaxRetryCounterForCsEnable() const {
+      uint16_t valid_interval = interval_ms > 0 ? interval_ms : kDefaultIntervalMs;
+      uint32_t max_retry = kCsEnableTimeoutMs / valid_interval;
+      return static_cast<uint8_t>(std::clamp(max_retry, 1u, 50u));
+    }
   };
 
   bool get_free_config_id(uint16_t connection_handle, uint8_t& config_id) {
@@ -263,9 +287,9 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     return false;
   }
 
-  void OnOpened(
-          uint16_t connection_handle,
-          const std::vector<bluetooth::hal::VendorSpecificCharacteristic>& vendor_specific_reply) {
+  void OnOpened(uint16_t connection_handle,
+                const std::vector<bluetooth::hal::VendorSpecificCharacteristic>&
+                        vendor_specific_reply) override {
     log::info("connection_handle:0x{:04x}, vendor_specific_reply size:{}", connection_handle,
               vendor_specific_reply.size());
     if (cs_requester_trackers_.find(connection_handle) == cs_requester_trackers_.end()) {
@@ -284,7 +308,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     start_distance_measurement_with_cs(tracker.address, connection_handle, false);
   }
 
-  void OnOpenFailed(uint16_t connection_handle) {
+  void OnOpenFailed(uint16_t connection_handle) override {
     log::info("connection_handle:0x{:04x}", connection_handle);
     if (cs_requester_trackers_.find(connection_handle) == cs_requester_trackers_.end()) {
       log::error("Can't find CS tracker for connection_handle {}", connection_handle);
@@ -296,7 +320,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                                    ChannelSoundingStopReason::REASON_HAL_OPEN_FAILED);
   }
 
-  void OnClosed(uint16_t connection_handle, hal::Reason reason) {
+  void OnClosed(uint16_t connection_handle, hal::Reason reason) override {
     if (cs_requester_trackers_.find(connection_handle) == cs_requester_trackers_.end()) {
       log::error("Can't find CS tracker for connection_handle {}", connection_handle);
       return;
@@ -316,7 +340,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                                    ChannelSoundingStopReason::REASON_UNSPECIFIED);
   }
 
-  void OnHandleVendorSpecificReplyComplete(uint16_t connection_handle, bool success) {
+  void OnHandleVendorSpecificReplyComplete(uint16_t connection_handle, bool success) override {
     log::info("connection_handle:0x{:04x}, success:{}", connection_handle, success);
     auto it = cs_responder_trackers_.find(connection_handle);
     if (it == cs_responder_trackers_.end()) {
@@ -327,7 +351,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                                                                          success);
   }
 
-  void OnResult(uint16_t connection_handle, const bluetooth::hal::RangingResult& ranging_result) {
+  void OnResult(uint16_t connection_handle,
+                const bluetooth::hal::RangingResult& ranging_result) override {
     if (cs_requester_trackers_.find(connection_handle) == cs_requester_trackers_.end()) {
       log::warn("Can't find CS tracker for connection_handle {}", connection_handle);
       return;
@@ -341,14 +366,12 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
               ranging_result.confidence_level_, elapsedRealtimeNanos);
 
     int reflector_rssi = kInvalidRssi;
-    if (com_android_bluetooth_flags_include_power_and_rssi_in_distance_measurement_result()) {
-      int rssi_count = cs_requester_trackers_[connection_handle].reflector_rssi_count;
-      if (rssi_count > 0) {
-        reflector_rssi = cs_requester_trackers_[connection_handle].reflector_rssi_sum / rssi_count;
-      }
-      cs_requester_trackers_[connection_handle].reflector_rssi_sum = 0;
-      cs_requester_trackers_[connection_handle].reflector_rssi_count = 0;
+    int rssi_count = cs_requester_trackers_[connection_handle].reflector_rssi_count;
+    if (rssi_count > 0) {
+      reflector_rssi = cs_requester_trackers_[connection_handle].reflector_rssi_sum / rssi_count;
     }
+    cs_requester_trackers_[connection_handle].reflector_rssi_sum = 0;
+    cs_requester_trackers_[connection_handle].reflector_rssi_count = 0;
 
     distance_measurement_callbacks_->OnDistanceMeasurementResult(
             cs_requester_trackers_[connection_handle].address, ranging_result.result_meters_ * 100,
@@ -384,9 +407,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
   }
 
-  ~impl() {
-    stop();
-  }
+  ~impl() override { stop(); }
 
   void stop() {
     hci_layer_->ReleaseDistanceMeasurementInterface();
@@ -406,11 +427,21 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
   }
 
+  void set_bluetooth_audio_streaming(bool streaming) {
+    log::info("set_bluetooth_audio_streaming:{}", streaming);
+    is_bluetooth_audio_streaming_ = streaming;
+  }
+
   void start_distance_measurement(int32_t app_uid, const Address address,
                                   uint16_t connection_handle, hci::Role local_hci_role,
                                   uint16_t interval, DistanceMeasurementMethod method,
+                                  CsRole cs_role, bool send_data_to_responder,
                                   DistanceMeasurementSightType sight_type,
                                   DistanceMeasurementLocationType location_type) {
+    if (!com_android_bluetooth_flags_channel_sounding_api_enhancements()) {
+      cs_role = CsRole::INITIATOR;
+      send_data_to_responder = false;
+    }
     log::info("app_uid: {}, Address:{}, method:{}", app_uid, address, method);
 
     // Remove this check if we support any connection less method
@@ -424,6 +455,13 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     switch (method) {
       case METHOD_AUTO:
       case METHOD_RSSI: {
+        if (!controller_->SupportsBlePowerControlRequest() ||
+            !controller_->IsSupported(OpCode::READ_RSSI)) {
+          log::warn("Controller does not support RSSI distance measurement");
+          distance_measurement_callbacks_->OnDistanceMeasurementStopped(
+                  address, REASON_FEATURE_NOT_SUPPORTED_LOCAL, method);
+          return;
+        }
         if (rssi_trackers.find(address) == rssi_trackers.end()) {
           rssi_trackers[address].handle = connection_handle;
           rssi_trackers[address].interval_ms = interval;
@@ -431,6 +469,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
           rssi_trackers[address].started = false;
           rssi_trackers[address].repeating_alarm =
                   std::make_unique<os::RepeatingAlarm>(&handler_->thread());
+          rssi_trackers[address].retry_alarm = std::make_unique<os::Alarm>(&handler_->thread());
           hci_layer_->EnqueueCommand(
                   LeReadRemoteTransmitPowerLevelBuilder::Create(connection_handle, 0x01),
                   handler_->BindOnceOn(this, &impl::on_read_remote_transmit_power_level_status,
@@ -442,7 +481,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       case METHOD_CS: {
         bool has_updated_procedure_params = false;
         if (init_cs_requester_tracker(app_uid, address, connection_handle, local_hci_role, interval,
-                                      &has_updated_procedure_params, sight_type, location_type)) {
+                                      &has_updated_procedure_params, cs_role,
+                                      send_data_to_responder, sight_type, location_type)) {
           start_distance_measurement_with_cs(address, connection_handle,
                                              has_updated_procedure_params);
         }
@@ -458,6 +498,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   bool init_cs_requester_tracker(int32_t app_uid, const Address& cs_remote_address,
                                  uint16_t connection_handle, hci::Role local_hci_role,
                                  uint16_t interval_ms, bool* has_updated_procedure_params,
+                                 CsRole cs_role, bool send_data_to_responder,
                                  DistanceMeasurementSightType sight_type,
                                  DistanceMeasurementLocationType location_type) {
     *has_updated_procedure_params = false;
@@ -490,6 +531,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
 
     it->second.address = cs_remote_address;
+    it->second.role = cs_role;
+    it->second.send_data_to_responder = send_data_to_responder;
     if (it->second.used_config_id == kInvalidConfigId) {
       uint8_t config_id;
       if (get_free_config_id(connection_handle, config_id)) {
@@ -568,8 +611,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
               connection_handle, cs_requester_trackers_[connection_handle].used_config_id,
               cs_requester_trackers_[connection_handle].remote_num_antennas_supported_,
               cs_requester_trackers_[connection_handle].remote_max_antenna_paths_supported_);
-    } else if (com_android_bluetooth_flags_channel_sounding_26q1_fix() &&
-               cs_requester_trackers_[connection_handle].local_hci_role == hci::Role::CENTRAL) {
+    } else if (cs_requester_trackers_[connection_handle].local_hci_role == hci::Role::CENTRAL) {
       cs_requester_trackers_[connection_handle].state = CsTrackerState::WAIT_FOR_SECURITY_ENABLED;
       send_le_cs_security_enable(connection_handle, true);
     } else {
@@ -593,6 +635,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                           check_complete<LeSetTransmitPowerReportingEnableCompleteView>));
           it->second.repeating_alarm->Cancel();
           it->second.repeating_alarm.reset();
+          it->second.retry_alarm->Cancel();
+          it->second.retry_alarm.reset();
           rssi_trackers.erase(address);
         }
       } break;
@@ -626,7 +670,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
 
   void handle_ras_client_connected_event(
           const Address address, uint16_t connection_handle, uint16_t att_handle,
-          const std::vector<hal::VendorSpecificCharacteristic> vendor_specific_data,
+          const std::vector<hal::VendorSpecificCharacteristic>& vendor_specific_data,
           uint16_t conn_interval) {
     log::info(
             "address:{}, connection_handle 0x{:04x}, att_handle 0x{:04x}, size of "
@@ -710,7 +754,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
 
   void handle_ras_server_vendor_specific_reply(
           const Address& address, uint16_t connection_handle,
-          const std::vector<hal::VendorSpecificCharacteristic> vendor_specific_reply) {
+          const std::vector<hal::VendorSpecificCharacteristic>& vendor_specific_reply) {
     auto it = cs_responder_trackers_.find(connection_handle);
     if (it == cs_responder_trackers_.end()) {
       log::info("no cs tracker found for {}", connection_handle);
@@ -822,7 +866,17 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                                handler_->BindOnceOn(this, &impl::on_read_rssi_complete, address));
   }
 
-  void handle_event(LeMetaEventView event) {
+  void send_read_remote_transmit_power_level(Address address, uint16_t connection_handle) {
+    if (rssi_trackers.find(address) == rssi_trackers.end()) {
+      log::warn("RSSI tracker for {} is gone, drop retry LeReadRemoteTransmitPowerLevel", address);
+      return;
+    }
+    hci_layer_->EnqueueCommand(
+            LeReadRemoteTransmitPowerLevelBuilder::Create(connection_handle, 0x01),
+            handler_->BindOnceOn(this, &impl::on_read_remote_transmit_power_level_status, address));
+  }
+
+  void handle_event(const LeMetaEventView& event) {
     if (!event.IsValid()) {
       log::error("Received invalid LeMetaEventView");
       return;
@@ -910,16 +964,34 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   }
 
   void send_le_cs_create_config(uint16_t connection_handle, uint8_t config_id) {
-    log::info("connection_handle:0x{:04x}, config_id:{}", connection_handle, config_id);
+    log::info(
+            "send_le_cs_create_config: connection_handle:0x{:04x}, config_id:{}, "
+            "audio_streaming:{}",
+            connection_handle, config_id, is_bluetooth_audio_streaming_);
     if (cs_requester_trackers_.find(connection_handle) == cs_requester_trackers_.end()) {
       log::warn("no cs tracker found for {}", connection_handle);
     }
     log::debug("send cs create config");
     cs_requester_trackers_[connection_handle].state = CsTrackerState::WAIT_FOR_CONFIG_COMPLETE;
-    auto channel_vector = common::FromHexString("1FFFFFFFFFFFFC7FFFFC");  // use all 72 Channels
-    // If the interval is less than or equal to 1 second, then use half channels
-    if (cs_requester_trackers_[connection_handle].interval_ms <= 1000) {
-      channel_vector = common::FromHexString("15555555555554555554");
+    CsRole role = cs_requester_trackers_[connection_handle].role;
+    std::optional<std::vector<uint8_t>> channel_vector;
+    uint8_t mode_0_steps;
+    if (com_android_bluetooth_flags_adapt_cs_config_for_audio()) {
+      cs_requester_trackers_[connection_handle].last_bluetooth_audio_streaming =
+              is_bluetooth_audio_streaming_;
+      if (is_bluetooth_audio_streaming_) {
+        channel_vector = common::FromHexString("01418103050910214184");
+        mode_0_steps = 2;
+      } else {
+        channel_vector = common::FromHexString("1935935935935835935C");
+        mode_0_steps = 3;
+      }
+    } else {
+      channel_vector = common::FromHexString("1FFFFFFFFFFFFC7FFFFC");
+      if (cs_requester_trackers_[connection_handle].interval_ms <= 1000) {
+        channel_vector = common::FromHexString("15555555555554555554");
+      }
+      mode_0_steps = 3;
     }
     std::array<uint8_t, 10> channel_map;
     std::copy(channel_vector->begin(), channel_vector->end(), channel_map.begin());
@@ -928,7 +1000,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
             LeCsCreateConfigBuilder::Create(
                     connection_handle, config_id, CsCreateContext::BOTH_LOCAL_AND_REMOTE_CONTROLLER,
                     CsMainModeType::MODE_2, CsSubModeType::UNUSED, kMinMainModeSteps,
-                    kMaxMainModeSteps, kMainModeRepetition, kMode0Steps, CsRole::INITIATOR,
+                    kMaxMainModeSteps, kMainModeRepetition, mode_0_steps, role,
                     CsConfigRttType::RTT_AA_ONLY, CsSyncPhy::LE_1M_PHY, channel_map,
                     kChannelMapRepetition, CsChannelSelectionType::TYPE_3B, CsCh3cShape::HAT_SHAPE,
                     kCh3cJump),
@@ -942,54 +1014,24 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
    * supported maximum number of antenna paths and the number of antennas
    * available on the local and remote devices.
    *
-   * The logic prioritizes configurations that use more paths. It uses fallthrough
-   * to check for less capable configurations if a more capable one isn't supported
-   * by the available antennas.
+   * The logic prioritizes configurations that use more paths. It iterates through
+   * candidates in descending order of path count to check for less capable configurations
+   * if a more capable one isn't supported by the available antennas.
    */
   uint8_t get_tone_antenna_config_selection(uint8_t remote_num_antennas_supported,
                                             uint8_t max_antenna_paths_supported) {
-    if (com_android_bluetooth_flags_channel_sounding_26q1_fix()) {
+    if (!com_android_bluetooth_flags_channel_sounding_aci_selection_with_max_path()) {
       return cs_tone_antenna_config_mapping_table_[num_antennas_supported_ - 1]
                                                   [remote_num_antennas_supported - 1];
     }
-    switch (max_antenna_paths_supported) {
-      case 4:
-        // Check for 4-path configurations first.
-        if (num_antennas_supported_ >= 2 && remote_num_antennas_supported >= 2) {
-          // Prefer the symmetric 2x2 configuration if both devices have at least 2 antennas.
-          return 7;  // ACI 7: 2x2 configuration
-        } else if (num_antennas_supported_ >= 4) {
-          // Check for 4x1 if the local device has 4+ antennas.
-          return 3;  // ACI 3: 4x1 configuration
-        } else if (remote_num_antennas_supported >= 4) {
-          // Check for 1x4 if the remote device has 4+ antennas.
-          return 6;  // ACI 6: 1x4 configuration
-        }
-        // If no 4-path configuration is possible with the available antennas,
-        // fall through to check for 3-path configurations.
-        ABSL_FALLTHROUGH_INTENDED;
-      case 3:
-        // Check for 3-path configurations.
-        if (num_antennas_supported_ >= 3) {
-          return 2;  // ACI 2: 3x1 configuration
-        } else if (remote_num_antennas_supported >= 3) {
-          return 5;  // ACI 5: 1x3 configuration
-        }
-        // Fall through to check for 2-path configurations.
-        ABSL_FALLTHROUGH_INTENDED;
-      case 2:
-        // Check for 2-path configurations.
-        if (num_antennas_supported_ >= 2) {
-          return 1;  // ACI 1: 2x1 configuration
-        } else if (remote_num_antennas_supported >= 2) {
-          return 4;  // ACI 4: 1x2 configuration
-        }
-        // Fall through to the default 1-path configuration.
-        ABSL_FALLTHROUGH_INTENDED;
-      default:
-        // This is the baseline 1-path configuration (1x1).
-        return 0;  // ACI 0: 1x1 configuration
+    for (const auto& candidate : kAntennaConfigCandidates) {
+      if (candidate.paths <= max_antenna_paths_supported &&
+          num_antennas_supported_ >= candidate.min_local_antennas &&
+          remote_num_antennas_supported >= candidate.min_remote_antennas) {
+        return candidate.aci;
+      }
     }
+    return 0;
   }
 
   void send_le_cs_set_procedure_parameters(uint16_t connection_handle, uint8_t config_id,
@@ -1072,12 +1114,27 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       return;
     }
 
+    if (it->second.used_config_id == kInvalidConfigId) {
+      log::warn("Cannot send procedure enable: invalid config_id for connection {}",
+                connection_handle);
+      return;
+    }
+
     if (enable == Enable::ENABLED) {
       if (it->second.state == CsTrackerState::STOPPED) {
         log::error("safe guard, error state, no local measurement request.");
         if (it->second.procedure_schedule_guard_alarm) {
           it->second.procedure_schedule_guard_alarm->Cancel();
         }
+        return;
+      }
+
+      if (com_android_bluetooth_flags_adapt_cs_config_for_audio() &&
+          it->second.last_bluetooth_audio_streaming != is_bluetooth_audio_streaming_) {
+        log::info("Bluetooth audio streaming state changed from {} to {}, recreating config",
+                  it->second.last_bluetooth_audio_streaming, is_bluetooth_audio_streaming_);
+        it->second.used_config_id = kInvalidConfigId;
+        send_le_cs_create_config(connection_handle, it->second.requesting_config_id);
         return;
       }
 
@@ -1099,7 +1156,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   }
 
   void on_cs_procedure_enable_command_status_cb(uint16_t connection_handle, Enable enable,
-                                                CommandStatusView status_view) {
+                                                const CommandStatusView& status_view) {
     ErrorCode status = status_view.GetStatus();
     // controller may send error if the procedure instance has finished all scheduled procedures.
     if (enable == Enable::DISABLED && status == ErrorCode::COMMAND_DISALLOWED) {
@@ -1115,9 +1172,11 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
         return;
       }
 
-      log::error("Error code {} for connection_handle {}. Retry counter {}", ErrorCodeText(status),
-                 connection_handle, req_it->second.retry_counter_for_cs_enable);
-      if (req_it->second.retry_counter_for_cs_enable++ >= kMaxRetryCounterForCsEnable) {
+      uint8_t max_retry = req_it->second.GetMaxRetryCounterForCsEnable();
+      log::error("Error code {} for connection_handle {}. Retry counter {}/{}",
+                 ErrorCodeText(status), connection_handle,
+                 req_it->second.retry_counter_for_cs_enable, max_retry);
+      if (req_it->second.retry_counter_for_cs_enable++ >= max_retry) {
         handle_cs_setup_failure(
                 connection_handle, REASON_INTERNAL_ERROR,
                 ChannelSoundingStopReason::REASON_PROCEDURE_ENABLE_COMMAND_STATUS_ERROR);
@@ -1127,14 +1186,14 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
         req_it->second.procedure_schedule_guard_alarm->Schedule(
                 common::Bind(&impl::send_le_cs_procedure_enable, common::Unretained(this),
                              connection_handle, Enable::ENABLED),
-                std::chrono::milliseconds(cs_requester_trackers_[connection_handle].interval_ms));
+                std::chrono::milliseconds(req_it->second.interval_ms));
       }
     }
   }
 
   void on_cs_setup_command_status_cb(uint16_t connection_handle,
                                      ChannelSoundingStopReason potential_stop_reason,
-                                     CommandStatusView status_view) {
+                                     const CommandStatusView& status_view) {
     ErrorCode status = status_view.GetStatus();
     OpCode op_code = status_view.GetCommandOpCode();
     if (status != ErrorCode::SUCCESS) {
@@ -1144,7 +1203,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
   }
 
-  void on_cs_read_local_supported_capabilities(CommandCompleteView view) {
+  void on_cs_read_local_supported_capabilities(const CommandCompleteView& view) {
     auto complete_view = LeCsReadLocalSupportedCapabilitiesCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::warn("Get invalid LeCsReadLocalSupportedCapabilitiesComplete");
@@ -1164,7 +1223,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   }
 
   void on_cs_read_remote_supported_capabilities_complete(
-          LeCsReadRemoteSupportedCapabilitiesCompleteView event_view) {
+          const LeCsReadRemoteSupportedCapabilitiesCompleteView& event_view) {
     if (!event_view.IsValid()) {
       log::warn("Get invalid LeCsReadRemoteSupportedCapabilitiesCompleteView");
       return;
@@ -1197,6 +1256,20 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       }
       return;
     }
+
+    // Validate remote supported antenna and path counts per BT Core Spec v6.3 (range 1 to 4)
+    // Abort CS setup if remote peer sends malformed or out-of-spec capability parameters
+    uint8_t remote_num_antennas = event_view.GetNumAntennasSupported();
+    uint8_t remote_max_antenna_paths = event_view.GetMaxAntennaPathsSupported();
+    if (remote_num_antennas < 1 || remote_num_antennas > 4 || remote_max_antenna_paths < 1 ||
+        remote_max_antenna_paths > 4) {
+      log::warn("Received invalid remote CS capabilities (antennas:{}, paths:{})",
+                remote_num_antennas, remote_max_antenna_paths);
+      handle_cs_setup_failure(connection_handle, REASON_INTERNAL_ERROR,
+                              ChannelSoundingStopReason::REASON_READ_REMOTE_CAP_COMPLETE_FAILED);
+      return;
+    }
+
     auto res_it = cs_responder_trackers_.find(connection_handle);
     if (res_it != cs_responder_trackers_.end()) {
       res_it->second.remote_support_phase_based_ranging =
@@ -1229,7 +1302,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   }
 
   void on_cs_set_default_settings_complete(CsSyncAntennaSelection selection,
-                                           CommandCompleteView view) {
+                                           const CommandCompleteView& view) {
     auto complete_view = LeCsSetDefaultSettingsCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::warn("Get invalid LeCsSetDefaultSettingsComplete");
@@ -1253,7 +1326,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
   }
 
-  static void on_cs_read_remote_fae_table_complete(LeCsReadRemoteFaeTableCompleteView event_view) {
+  static void on_cs_read_remote_fae_table_complete(
+          const LeCsReadRemoteFaeTableCompleteView& event_view) {
     if (!event_view.IsValid()) {
       log::warn("Get invalid LeCsReadRemoteFaeTableCompleteView");
       return;
@@ -1265,7 +1339,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
   }
 
-  void on_cs_security_enable_complete(LeCsSecurityEnableCompleteView event_view) {
+  void on_cs_security_enable_complete(const LeCsSecurityEnableCompleteView& event_view) {
     if (!event_view.IsValid()) {
       log::warn("Get invalid LeCsSecurityEnableCompleteView");
       return;
@@ -1293,23 +1367,37 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       return;
     }
 
+    if (req_it != cs_requester_trackers_.end()) {
+      req_it->second.security_already_enabled = true;
+    }
+
     if (is_expected_by_requester) {
-      send_le_cs_set_procedure_parameters(event_view.GetConnectionHandle(),
-                                          req_it->second.used_config_id,
-                                          req_it->second.remote_num_antennas_supported_,
-                                          req_it->second.remote_max_antenna_paths_supported_);
+      if (com_android_bluetooth_flags_adapt_cs_config_for_audio() &&
+          req_it->second.setup_complete) {
+        log::info(
+                "Setup already complete, skip setting procedure parameters and enable "
+                "procedure.");
+        send_le_cs_procedure_enable(connection_handle, Enable::ENABLED);
+      } else {
+        send_le_cs_set_procedure_parameters(event_view.GetConnectionHandle(),
+                                            req_it->second.used_config_id,
+                                            req_it->second.remote_num_antennas_supported_,
+                                            req_it->second.remote_max_antenna_paths_supported_);
+      }
     }
     auto res_it = cs_responder_trackers_.find(connection_handle);
-    if (res_it != cs_responder_trackers_.end() &&
-        res_it->second.state == CsTrackerState::WAIT_FOR_SECURITY_ENABLED) {
-      res_it->second.state = CsTrackerState::WAIT_FOR_PROCEDURE_ENABLED;
-      if (is_expected_by_requester) {
-        log::warn("both requester and responder were expecting the security_enable_complete!");
+    if (res_it != cs_responder_trackers_.end()) {
+      res_it->second.security_already_enabled = true;
+      if (res_it->second.state == CsTrackerState::WAIT_FOR_SECURITY_ENABLED) {
+        res_it->second.state = CsTrackerState::WAIT_FOR_PROCEDURE_ENABLED;
+        if (is_expected_by_requester) {
+          log::warn("both requester and responder were expecting the security_enable_complete!");
+        }
       }
     }
   }
 
-  void on_cs_config_complete(LeCsConfigCompleteView event_view) {
+  void on_cs_config_complete(const LeCsConfigCompleteView& event_view) {
     if (!event_view.IsValid()) {
       log::warn("Get invalid LeCsConfigCompleteView");
       return;
@@ -1352,6 +1440,33 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       on_cs_config_removed(connection_handle, config_id);
       return;
     }
+
+    auto req_it = cs_requester_trackers_.find(connection_handle);
+    if (req_it != cs_requester_trackers_.end()) {
+      auto& tracker = req_it->second;
+      if ((tracker.requesting_config_id == config_id || tracker.used_config_id == config_id) &&
+          tracker.role == event_view.GetRole()) {
+        if (tracker.state == CsTrackerState::STOPPED) {
+          log::info(
+                  "Updating used_config_id to {} for stopped requester tracker on "
+                  "connection_handle "
+                  "{}",
+                  config_id, connection_handle);
+          tracker.used_config_id = config_id;
+          tracker.role = event_view.GetRole();
+          tracker.main_mode_type = event_view.GetMainModeType();
+          tracker.sub_mode_type = event_view.GetSubModeType();
+          tracker.rtt_type = event_view.GetRttType();
+          if (tracker.local_start && is_hal_v2()) {
+            ranging_hal_->UpdateChannelSoundingConfig(
+                    connection_handle, event_view, local_supported_sw_time_,
+                    tracker.remote_supported_sw_time_, tracker.conn_interval_);
+          }
+          return;
+        }
+      }
+    }
+
     check_and_handle_conflict(connection_handle, config_id,
                               CsTrackerState::WAIT_FOR_CONFIG_COMPLETE);
     auto valid_requester_states = static_cast<uint8_t>(CsTrackerState::WAIT_FOR_CONFIG_COMPLETE);
@@ -1384,16 +1499,35 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       // send the cmd from the BLE central only.
       send_le_cs_security_enable(connection_handle, live_tracker->local_start);
     } else {
-      live_tracker->state = CsTrackerState::WAIT_FOR_SECURITY_ENABLED;
-      if (live_tracker->local_start) {
-        if (live_tracker->enable_security_timeout_alarm == nullptr) {
-          live_tracker->enable_security_timeout_alarm =
-                  std::make_unique<os::Alarm>(&handler_->thread());
+      if (live_tracker->security_already_enabled) {
+        log::info("Security enable already completed, skip WAIT_FOR_SECURITY_ENABLED.");
+        if (live_tracker->local_start) {
+          if (com_android_bluetooth_flags_adapt_cs_config_for_audio() &&
+              live_tracker->setup_complete) {
+            log::info(
+                    "Setup already complete, skip setting procedure parameters and enable "
+                    "procedure.");
+            send_le_cs_procedure_enable(connection_handle, Enable::ENABLED);
+          } else {
+            send_le_cs_set_procedure_parameters(connection_handle, live_tracker->used_config_id,
+                                                live_tracker->remote_num_antennas_supported_,
+                                                live_tracker->remote_max_antenna_paths_supported_);
+          }
+        } else {
+          live_tracker->state = CsTrackerState::WAIT_FOR_PROCEDURE_ENABLED;
         }
-        live_tracker->enable_security_timeout_alarm->Schedule(
-                common::Bind(&impl::le_cs_enable_security_timeout, common::Unretained(this),
-                             connection_handle),
-                std::chrono::milliseconds(kEnableSecurityTimeoutMs));
+      } else {
+        live_tracker->state = CsTrackerState::WAIT_FOR_SECURITY_ENABLED;
+        if (live_tracker->local_start) {
+          if (live_tracker->enable_security_timeout_alarm == nullptr) {
+            live_tracker->enable_security_timeout_alarm =
+                    std::make_unique<os::Alarm>(&handler_->thread());
+          }
+          live_tracker->enable_security_timeout_alarm->Schedule(
+                  common::Bind(&impl::le_cs_enable_security_timeout, common::Unretained(this),
+                               connection_handle),
+                  std::chrono::milliseconds(kEnableSecurityTimeoutMs));
+        }
       }
     }
   }
@@ -1423,7 +1557,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     log::warn("The removed config was not used, something was wrong.");
   }
 
-  void on_cs_set_procedure_parameters(CommandCompleteView view) {
+  void on_cs_set_procedure_parameters(const CommandCompleteView& view) {
     auto complete_view = LeCsSetProcedureParametersCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::warn("Get Invalid LeCsSetProcedureParametersCompleteView");
@@ -1531,7 +1665,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     it->second.used_config_id = kInvalidConfigId;
   }
 
-  void on_cs_procedure_enable_complete(LeCsProcedureEnableCompleteView event_view) {
+  void on_cs_procedure_enable_complete(const LeCsProcedureEnableCompleteView& event_view) {
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
     uint16_t connection_handle = event_view.GetConnectionHandle();
     log::debug("Procedure enabled, {}", event_view.ToString());
@@ -1591,9 +1725,11 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
 
       // maybe dead code, leave it here for safe. controller may never send 'ENABLED' with error.
       if (live_tracker->local_start && event_view.GetStatus() != ErrorCode::SUCCESS) {
-        log::warn("Received ENABLED procedure with error code {}. Retry counter {}",
-                  ErrorCodeText(event_view.GetStatus()), live_tracker->retry_counter_for_cs_enable);
-        if (live_tracker->retry_counter_for_cs_enable++ >= kMaxRetryCounterForCsEnable) {
+        uint8_t max_retry = live_tracker->GetMaxRetryCounterForCsEnable();
+        log::warn("Received ENABLED procedure with error code {}. Retry counter {}/{}",
+                  ErrorCodeText(event_view.GetStatus()), live_tracker->retry_counter_for_cs_enable,
+                  max_retry);
+        if (live_tracker->retry_counter_for_cs_enable++ >= max_retry) {
           handle_cs_setup_failure(connection_handle, REASON_INTERNAL_ERROR);
         } else {
           live_tracker->procedure_schedule_guard_alarm->Cancel();
@@ -1665,19 +1801,26 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
         if (req_it != cs_requester_trackers_.end() &&
             req_it->second.state == CsTrackerState::WAIT_FOR_PROCEDURE_ENABLED &&
             config_id == req_it->second.used_config_id) {
-          log::warn("Received DISABLED procedure with error code {}. Retry counter {}",
+          uint8_t max_retry = req_it->second.GetMaxRetryCounterForCsEnable();
+          log::warn("Received DISABLED procedure with error code {}. Retry counter {}/{}",
                     ErrorCodeText(event_view.GetStatus()),
-                    req_it->second.retry_counter_for_cs_enable);
-          if (req_it->second.retry_counter_for_cs_enable++ >= kMaxRetryCounterForCsEnable) {
+                    req_it->second.retry_counter_for_cs_enable, max_retry);
+          if (req_it->second.retry_counter_for_cs_enable++ >= max_retry) {
             handle_cs_setup_failure(
                     connection_handle, REASON_INTERNAL_ERROR,
                     ChannelSoundingStopReason::REASON_PROCEDURE_ENABLE_COMPLETE_FAILED);
           } else {
             req_it->second.procedure_schedule_guard_alarm->Cancel();
-            log::info("schedule next procedure enable after {} ms", req_it->second.interval_ms);
+            log::info(
+                    "Recreating config due to procedure enable failure. Schedule next setup after "
+                    "{} ms, "
+                    "retry counter {}",
+                    req_it->second.interval_ms, req_it->second.retry_counter_for_cs_enable);
+            req_it->second.setup_complete = false;
+            req_it->second.used_config_id = kInvalidConfigId;
             req_it->second.procedure_schedule_guard_alarm->Schedule(
-                    common::Bind(&impl::send_le_cs_procedure_enable, common::Unretained(this),
-                                 connection_handle, Enable::ENABLED),
+                    common::Bind(&impl::send_le_cs_read_remote_supported_capabilities,
+                                 common::Unretained(this), connection_handle),
                     std::chrono::milliseconds(req_it->second.interval_ms));
           }
         }
@@ -1707,7 +1850,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     valid_requester_states |= static_cast<uint8_t>(CsTrackerState::WAIT_FOR_PROCEDURE_ENABLED);
     uint8_t valid_responder_states = static_cast<uint8_t>(CsTrackerState::STARTED);
     if (event.GetSubeventCode() == SubeventCode::LE_CS_SUBEVENT_RESULT) {
-      auto cs_event_result = LeCsSubeventResultView::Create(event);
+      auto cs_event_result = LeCsSubeventResultView::Create(std::move(event));
       if (!cs_event_result.IsValid()) {
         log::warn("Get invalid LeCsSubeventResultView");
         return;
@@ -1732,7 +1875,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                 cs_event_result.GetFrequencyCompensation());
       }
       // RAS
-      log::debug("RAS Update subevent_header counter:{}", procedure_data->ras_subevent_counter_++);
+      log::verbose("RAS Update subevent_header counter:{}",
+                   procedure_data->ras_subevent_counter_++);
       auto& ras_subevent_header = procedure_data->ras_subevent_header_;
       ras_subevent_header.start_acl_conn_event_ = cs_event_result.GetStartAclConnEvent();
       ras_subevent_header.frequency_compensation_ = cs_event_result.GetFrequencyCompensation();
@@ -1752,7 +1896,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
         procedure_data->procedure_data_v2_.local_subevent_data_.emplace_back(subevent_result);
       }
     } else {
-      auto cs_event_result = LeCsSubeventResultContinueView::Create(event);
+      auto cs_event_result = LeCsSubeventResultContinueView::Create(std::move(event));
       if (!cs_event_result.IsValid()) {
         log::warn("Get invalid LeCsSubeventResultContinueView");
         return;
@@ -1779,9 +1923,6 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     // Update procedure status
     procedure_data->local_status = procedure_done_status;
     procedure_data->procedure_data_v2_.local_procedure_abort_reason_ = procedure_abort_reason;
-    post_handle_local_subevent_result(connection_handle, live_tracker, procedure_data,
-                                      result_data_structures, subevent_done_status,
-                                      subevent_abort_reason);
     if (live_tracker->local_start && is_hal_v2()) {
       if (procedure_data->procedure_data_v2_.local_subevent_data_.empty()) {
         log::error("no subevent result is available for subevent continue event");
@@ -1790,6 +1931,9 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
         last_subevent_result->subevent_abort_reason_ = subevent_abort_reason;
       }
     }
+    post_handle_local_subevent_result(connection_handle, live_tracker, procedure_data,
+                                      result_data_structures, subevent_done_status,
+                                      subevent_abort_reason);
   }
 
   void post_handle_local_subevent_result(
@@ -1817,7 +1961,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
     ProcedureAbortReason procedure_abort_reason =
             procedure_data->procedure_data_v2_.local_procedure_abort_reason_;
-    log::debug(
+    log::verbose(
             "Connection_handle {}, procedure_done_status: {}, subevent_done_status: {}, counter: "
             "{}",
             connection_handle, CsProcedureDoneStatusText(procedure_done_status),
@@ -1843,9 +1987,9 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
 
     parse_cs_result_data(result_data_structures, *procedure_data, live_tracker->role);
 
-    if (live_tracker->local_start) {
-      check_cs_procedure_complete(live_tracker, procedure_data, connection_handle);
+    if (live_tracker->local_start && !live_tracker->send_data_to_responder) {
       // Skip to send remote
+      check_cs_procedure_complete(live_tracker, procedure_data, connection_handle);
       return;
     }
 
@@ -1866,9 +2010,13 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
                             get_ras_raw_payload_size(connection_handle));
       }
       // remove procedure data sent previously
-      if (procedure_done_status != CsProcedureDoneStatus::PARTIAL_RESULTS) {
+      if (!live_tracker->local_start &&
+          procedure_done_status != CsProcedureDoneStatus::PARTIAL_RESULTS) {
         delete_consumed_procedure_data(live_tracker, live_tracker->procedure_counter);
       }
+    }
+    if (live_tracker->local_start) {
+      check_cs_procedure_complete(live_tracker, procedure_data, connection_handle);
     }
   }
 
@@ -1913,9 +2061,9 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   }
 
   void handle_remote_data(const Address address, uint16_t connection_handle,
-                          const std::vector<uint8_t> raw_data) {
-    log::debug("address:{}, connection_handle 0x{:04x}, size:{}", address.ToString(),
-               connection_handle, raw_data.size());
+                          const std::vector<uint8_t>& raw_data) {
+    log::verbose("address:{}, connection_handle 0x{:04x}, size:{}", address.ToString(),
+                 connection_handle, raw_data.size());
 
     if (cs_requester_trackers_.find(connection_handle) == cs_requester_trackers_.end()) {
       log::warn("can't find tracker for 0x{:04x}", connection_handle);
@@ -1937,8 +2085,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       return;
     }
 
-    log::debug("Receive segment for segment counter {}, size {}",
-               segmentation_header.rolling_segment_counter_, raw_data.size());
+    log::verbose("Receive segment for segment counter {}, size {}",
+                 segmentation_header.rolling_segment_counter_, raw_data.size());
 
     PacketView<kLittleEndian> segment_data(std::make_shared<std::vector<uint8_t>>(raw_data));
     if (segmentation_header.first_segment_) {
@@ -2032,8 +2180,8 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     return true;
   }
 
-  void parse_ras_segments(RangingHeader ranging_header, PacketViewForRecombination& segment_data,
-                          uint16_t connection_handle) {
+  void parse_ras_segments(const RangingHeader& ranging_header,
+                          PacketViewForRecombination& segment_data, uint16_t connection_handle) {
     log::debug("Data size {}, Ranging_header {}", segment_data.size(), ranging_header.ToString());
     auto procedure_data =
             get_procedure_data_for_ras(connection_handle, ranging_header.ranging_counter_);
@@ -2433,7 +2581,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
         }
       }
       remaining_data_size = std::distance(parse_index, segment_data.end());
-      log::debug("Parse subevent done with remaining data size {}", remaining_data_size);
+      log::verbose("Parse subevent done with remaining data size {}", remaining_data_size);
       procedure_data->remote_status = (CsProcedureDoneStatus)subevent_header.ranging_done_status_;
     }
     check_cs_procedure_complete(&cs_requester_trackers_[connection_handle], procedure_data,
@@ -2568,12 +2716,10 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
               live_tracker->procedure_sequence_after_enable;
     }
 
-    if (com_android_bluetooth_flags_include_power_and_rssi_in_distance_measurement_result()) {
-      for (size_t i = 0; i < procedure_data->rssi_reflector.size(); i++) {
-        live_tracker->reflector_rssi_sum += procedure_data->rssi_reflector[i];
-      }
-      live_tracker->reflector_rssi_count += procedure_data->rssi_reflector.size();
+    for (size_t i = 0; i < procedure_data->rssi_reflector.size(); i++) {
+      live_tracker->reflector_rssi_sum += procedure_data->rssi_reflector[i];
     }
+    live_tracker->reflector_rssi_count += procedure_data->rssi_reflector.size();
 
     try_send_data_to_hal(connection_handle, live_tracker, procedure_data);
 
@@ -2590,12 +2736,12 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
       // do this only for responder, as the procedure_counter for initiator could be rewind when it
       // was waiting for the remote data; and the data should be cleared on stop.
       while (data_list.size() > 0 && data_list.begin()->counter > current_counter) {
-        log::debug("remove the trailing procedures from the last session for safe.");
+        log::verbose("remove the trailing procedures from the last session for safe.");
         data_list.erase(data_list.begin());
       }
     }
     while (data_list.size() > 0 && data_list.begin()->counter <= current_counter) {
-      log::debug("Delete obsolete procedure data, counter:{}", data_list.begin()->counter);
+      log::verbose("Delete obsolete procedure data, counter:{}", data_list.begin()->counter);
       data_list.erase(data_list.begin());
     }
   }
@@ -2949,7 +3095,12 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     log::verbose("{}", raw_data_str);
   }
 
-  void on_read_remote_transmit_power_level_status(Address address, CommandStatusView view) {
+  void on_read_remote_transmit_power_level_status(Address address, const CommandStatusView& view) {
+    auto it = rssi_trackers.find(address);
+    if (it == rssi_trackers.end()) {
+      log::warn("Can't find rssi tracker for {}", address);
+      return;
+    }
     auto status_view = LeReadRemoteTransmitPowerLevelStatusView::Create(view);
     if (!status_view.IsValid()) {
       log::warn("Invalid LeReadRemoteTransmitPowerLevelStatus event");
@@ -2959,13 +3110,24 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     } else if (status_view.GetStatus() != ErrorCode::SUCCESS) {
       std::string error_code = ErrorCodeText(status_view.GetStatus());
       log::warn("Received LeReadRemoteTransmitPowerLevelStatus with error code {}", error_code);
-      distance_measurement_callbacks_->OnDistanceMeasurementStopped(address, REASON_INTERNAL_ERROR,
-                                                                    METHOD_RSSI);
-      rssi_trackers.erase(address);
+      if (it->second.retry_counter < kMaxRetryCounterForReadRemoteTransmitPowerLevel) {
+        it->second.retry_counter++;
+        log::info(
+                "Scheduling retry for LeReadRemoteTransmitPowerLevel after {} ms, retry counter {}",
+                kCommandRetryIntervalMs, it->second.retry_counter);
+        it->second.retry_alarm->Schedule(
+                common::Bind(&impl::send_read_remote_transmit_power_level, common::Unretained(this),
+                             address, it->second.handle),
+                std::chrono::milliseconds(kCommandRetryIntervalMs));
+      } else {
+        distance_measurement_callbacks_->OnDistanceMeasurementStopped(
+                address, REASON_INTERNAL_ERROR, METHOD_RSSI);
+        rssi_trackers.erase(address);
+      }
     }
   }
 
-  void on_transmit_power_reporting(LeMetaEventView event) {
+  void on_transmit_power_reporting(const LeMetaEventView& event) {
     auto event_view = LeTransmitPowerReportingView::Create(event);
     if (!event_view.IsValid()) {
       log::warn("Dropping invalid LeTransmitPowerReporting event");
@@ -3014,7 +3176,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   }
 
   void on_set_transmit_power_reporting_enable_complete(Address address, uint16_t connection_handle,
-                                                       CommandCompleteView view) {
+                                                       const CommandCompleteView& view) {
     auto complete_view = LeSetTransmitPowerReportingEnableCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::warn("Invalid LeSetTransmitPowerReportingEnableComplete event");
@@ -3048,7 +3210,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
     }
   }
 
-  void on_read_rssi_complete(Address address, CommandCompleteView view) {
+  void on_read_rssi_complete(Address address, const CommandCompleteView& view) {
     auto complete_view = ReadRssiCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::warn("Dropping invalid read RSSI complete event");
@@ -3096,6 +3258,7 @@ struct DistanceMeasurementManagerImpl::impl : bluetooth::hal::RangingHalCallback
   std::unordered_map<uint16_t, CsTracker> cs_responder_trackers_;
   std::unordered_map<uint16_t, uint16_t> gatt_mtus_;
   DistanceMeasurementCallbacks* distance_measurement_callbacks_ = nullptr;
+  bool is_bluetooth_audio_streaming_ = false;
   CsOptionalSubfeaturesSupported cs_subfeature_supported_;
   uint8_t num_antennas_supported_ = 0x01;
   bool local_support_phase_based_ranging_ = false;
@@ -3130,7 +3293,7 @@ DistanceMeasurementManagerImpl::DistanceMeasurementManagerImpl(os::Handler* hand
 
 DistanceMeasurementManagerImpl::~DistanceMeasurementManagerImpl() {
   log::verbose("DistanceMeasurementManager module stopped !!");
-};
+}
 
 void DistanceMeasurementManagerImpl::RegisterDistanceMeasurementCallbacks(
         DistanceMeasurementCallbacks* callbacks) {
@@ -3140,10 +3303,11 @@ void DistanceMeasurementManagerImpl::RegisterDistanceMeasurementCallbacks(
 void DistanceMeasurementManagerImpl::StartDistanceMeasurement(
         int32_t app_uid, const Address& address, uint16_t connection_handle,
         hci::Role local_hci_role, uint16_t interval, DistanceMeasurementMethod method,
-        DistanceMeasurementSightType sight_type, DistanceMeasurementLocationType location_type) {
+        DistanceMeasurementSightType sight_type, DistanceMeasurementLocationType location_type,
+        CsRole cs_role, bool send_data_to_responder) {
   pimpl_->handler_->CallOn(pimpl_.get(), &impl::start_distance_measurement, app_uid, address,
-                           connection_handle, local_hci_role, interval, method, sight_type,
-                           location_type);
+                           connection_handle, local_hci_role, interval, method, cs_role,
+                           send_data_to_responder, sight_type, location_type);
 }
 
 void DistanceMeasurementManagerImpl::StopDistanceMeasurement(const Address& address,
@@ -3151,6 +3315,10 @@ void DistanceMeasurementManagerImpl::StopDistanceMeasurement(const Address& addr
                                                              DistanceMeasurementMethod method) {
   pimpl_->handler_->CallOn(pimpl_.get(), &impl::stop_distance_measurement, address,
                            connection_handle, method);
+}
+
+void DistanceMeasurementManagerImpl::SetBluetoothAudioStreaming(bool streaming) {
+  pimpl_->handler_->CallOn(pimpl_.get(), &impl::set_bluetooth_audio_streaming, streaming);
 }
 
 void DistanceMeasurementManagerImpl::HandleRasClientConnectedEvent(

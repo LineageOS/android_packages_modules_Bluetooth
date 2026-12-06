@@ -44,22 +44,18 @@ import pandora.HostProto.OwnAddressType
 /** Test cases for [BluetoothGattServer]. */
 @RunWith(AndroidJUnit4::class)
 class GattServerConnectWithScanTest {
-    @get:Rule(order = 1) val permissionRule = AdoptShellPermissionsRule()
-
-    @get:Rule(order = 0) val bumble = PandoraDevice()
+    @get:Rule(order = 0) val permissionRule = AdoptShellPermissionsRule()
+    @get:Rule(order = 1) val bumble = PandoraDevice()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
-    @Ignore("b/343749428: Remove hidden api's dependencies to enable the test.")
     fun serverConnectToRandomAddress_withTransportAuto() {
         advertiseWithBumble(OwnAddressType.RANDOM)
         assertThat(scanBumbleDevice(Utils.BUMBLE_RANDOM_ADDRESS)).isNotNull()
 
         val mockGattServerCallback = mock<BluetoothGattServerCallback>()
-        val gattServer =
-            manager.openGattServer(context, mockGattServerCallback, BluetoothDevice.TRANSPORT_AUTO)
-
+        val gattServer = manager.openGattServer(context, mockGattServerCallback)
         assertThat(gattServer).isNotNull()
 
         try {
@@ -105,16 +101,13 @@ class GattServerConnectWithScanTest {
     }
 
     @Test
-    @Ignore("b/343749428: Remove hidden api's dependencies to enable the test.")
     fun serverConnectToPublicAddress_withTransportAuto() {
         val publicAddress = bumble.remoteDevice.address
         advertiseWithBumble(OwnAddressType.PUBLIC)
         assertThat(scanBumbleDevice(publicAddress)).isNotNull()
 
         val mockGattServerCallback = mock<BluetoothGattServerCallback>()
-        val gattServer =
-            manager.openGattServer(context, mockGattServerCallback, BluetoothDevice.TRANSPORT_AUTO)
-
+        val gattServer = manager.openGattServer(context, mockGattServerCallback)
         assertThat(gattServer).isNotNull()
 
         try {

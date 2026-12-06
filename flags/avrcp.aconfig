@@ -12,13 +12,6 @@ flag {
 }
 
 flag {
-    name: "avrcp_16_default"
-    namespace: "bluetooth"
-    description: "Set AVRCP 1.6 as default AVRCP version"
-    bug: "374271695"
-}
-
-flag {
     name: "use_returned_absolute_volume"
     namespace: "bluetooth"
     description: "Use the volume returned in an accepted SetAbsoluteVolume command"
@@ -83,8 +76,31 @@ flag {
 }
 
 flag {
-    name: "postpone_avrcp_play_until_a2dp_ready"
+    name: "avrcp_bip_l2cap_only"
     namespace: "bluetooth"
-    description: "Postpone the AVRCP play until A2DP is ready"
-    bug: "491970318"
+    description: "Use only L2CAP transport for AVRCP BIP OBEX server"
+    bug: "541059545"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "avrcp_use_independent_browse_timer"
+    namespace: "bluetooth"
+    description: "Provide independent browse and control response timers"
+    bug: "542682389"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "avrcp_timer_leak_fix"
+    namespace: "bluetooth"
+    description: "Fix memory leak of tle timer when AVRCP connection attempt fails"
+    bug: "543084070"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }

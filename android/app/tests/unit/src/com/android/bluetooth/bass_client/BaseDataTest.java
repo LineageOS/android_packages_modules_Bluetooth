@@ -22,9 +22,7 @@ import static org.junit.Assert.assertThrows;
 
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
-
-import com.android.bluetooth.flags.Flags;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 
 import com.google.common.primitives.Bytes;
 
@@ -35,14 +33,17 @@ import org.junit.runner.RunWith;
 import java.util.Random;
 
 /** Test cases for {@link BaseData}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BaseDataTest {
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Test
-    public void parseBaseData() {
+    public void parseBaseData_null_throwsException() {
         assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
+    }
 
+    @Test
+    public void parseBaseData() {
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -79,23 +80,19 @@ public class BaseDataTest {
         BaseData data = BaseData.parseBaseData(serviceData);
         BaseData.Base base = data.base();
         assertThat(base.mPresentationDelay).isEqualTo(197121);
-        assertThat(base.mSubgroups.size()).isEqualTo(1);
+        assertThat(base.mSubgroups).hasSize(1);
 
         BaseData.BaseSubgroup subgroup = base.mSubgroups.get(0);
 
-        assertThat(subgroup.mBises.size()).isEqualTo(1);
+        assertThat(subgroup.mBises).hasSize(1);
         assertThat(subgroup.mCodecId).isEqualTo(0);
         assertThat(subgroup.mCodecSpecificConfiguration.length).isEqualTo(2);
         assertThat(subgroup.mMetadata.length).isEqualTo(7);
-        if (Flags.leaudioBroadcastExtendAudioActiveState()) {
-            assertThat(subgroup.mLtvData).isNotNull();
-            assertThat(subgroup.mLtvData.getAudioActiveState())
-                    .isEqualTo(LtvData.AudioActiveState.TRUE);
-        }
-        if (Flags.leaudioBroadcastAutoSwitchAnnouncement()) {
-            assertThat(subgroup.mLtvData).isNotNull();
-            assertThat(subgroup.mLtvData.getStreamingAudioContexts()).isEqualTo(4);
-        }
+        assertThat(subgroup.mLtvData).isNotNull();
+        assertThat(subgroup.mLtvData.getAudioActiveState())
+                .isEqualTo(LtvData.AudioActiveState.TRUE);
+        assertThat(subgroup.mLtvData).isNotNull();
+        assertThat(subgroup.mLtvData.getStreamingAudioContexts()).isEqualTo(4);
 
         BaseData.BaseBis bis = subgroup.mBises.get(0);
         assertThat(bis.mIndex).isEqualTo(4);
@@ -104,8 +101,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseDataLvl2TruncatedConfig() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -130,8 +125,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseDataLvl2TruncatedMetadata() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -159,9 +152,32 @@ public class BaseDataTest {
     }
 
     @Test
-    public void parseBaseDataLvl3TruncatedConfig() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
+    public void parseBaseDataLvl2TruncatedMetadataLength() {
+        byte[] serviceData =
+                new byte[] {
+                    // LEVEL 1
+                    (byte) 0x01,
+                    (byte) 0x02,
+                    (byte) 0x03, // mPresentationDelay
+                    (byte) 0x01, // mNumSubGroups
+                    // LEVEL 2
+                    (byte) 0x01, // numBIS
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00, // UNKNOWN_CODEC
+                    (byte) 0x03, // mCodecConfigLength
+                    (byte) 0x01,
+                    (byte) 'A',
+                    (byte) 'B', // mCodecConfigInfo
+                };
 
+        assertThat(BaseData.parseBaseData(serviceData)).isNull();
+    }
+
+    @Test
+    public void parseBaseDataLvl3TruncatedConfig() {
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -196,8 +212,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseDataInvalidLtv() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -242,20 +256,14 @@ public class BaseDataTest {
         BaseData.BaseBis bis = subgroup.mBises.get(0);
         assertThat(bis.mIndex).isEqualTo(4);
         assertThat(bis.mCodecSpecificConfiguration.length).isEqualTo(3);
-        if (Flags.leaudioBroadcastExtendAudioActiveState()) {
-            assertThat(subgroup.mLtvData).isNotNull();
-            assertThat(subgroup.mLtvData.getAudioActiveState())
-                    .isEqualTo(LtvData.AudioActiveState.NONE);
-        }
-        if (Flags.leaudioBroadcastAutoSwitchAnnouncement()) {
-            assertThat(subgroup.mLtvData.getStreamingAudioContexts()).isNull();
-        }
+        assertThat(subgroup.mLtvData).isNotNull();
+        assertThat(subgroup.mLtvData.getAudioActiveState())
+                .isEqualTo(LtvData.AudioActiveState.NONE);
+        assertThat(subgroup.mLtvData.getStreamingAudioContexts()).isNull();
     }
 
     @Test
     public void parseBaseVendorCodecBaseData() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -307,8 +315,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseVendorCodecBaseDataMinimal() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -350,8 +356,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseVendorCodecBaseDataInvalid() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -371,8 +375,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseData_longMetaData() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         int mMetaDataLength = 142;
 
         byte[] serviceDataLevel1 =
@@ -445,8 +447,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseData_multiple_subgroup() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -573,8 +573,6 @@ public class BaseDataTest {
 
     @Test
     public void parseBaseData_multiple_bis() {
-        assertThrows(IllegalArgumentException.class, () -> BaseData.parseBaseData(null));
-
         byte[] serviceData =
                 new byte[] {
                     // LEVEL 1
@@ -684,5 +682,101 @@ public class BaseDataTest {
         bis = subgroup.mBises.get(3);
         assertThat(bis.mIndex).isEqualTo(6);
         assertThat(bis.mCodecSpecificConfiguration.length).isEqualTo(0);
+    }
+
+    @Test
+    public void parseBaseData_withExtraLeftoverBytes_returnsNull() {
+        byte[] serviceData =
+                new byte[] {
+                    // LEVEL 1
+                    (byte) 0x01,
+                    (byte) 0x02,
+                    (byte) 0x03, // mPresentationDelay
+                    (byte) 0x01, // mNumSubGroups
+                    // LEVEL 2
+                    (byte) 0x01, // mNumSubGroups
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00, // UNKNOWN_CODEC
+                    (byte) 0x02, // mCodecConfigLength
+                    (byte) 0x01,
+                    (byte) 'A', // mCodecConfigInfo
+                    (byte) 0x07, // mMetaDataLength
+                    (byte) 0x02, // Length
+                    (byte) 0x08, // Type: AUDIO_ACTIVE_STATE
+                    (byte) 0x01, // mMetaData: Audio Active State = TRUE
+                    (byte) 0x03, // Length
+                    (byte) 0x02, // Type: STREAMING_AUDIO_CONTEXTS
+                    (byte) 0x04, // Value LSB (Media)
+                    (byte) 0x00, // Value MSB
+                    // LEVEL 3
+                    (byte) 0x04, // mIndex
+                    (byte) 0x03, // mCodecConfigLength
+                    (byte) 0x02,
+                    (byte) 'B',
+                    (byte) 'C', // mCodecConfigInfo
+                    // EXTRA BYTES
+                    (byte) 0xFF
+                };
+
+        // Verifies that parsing fails and returns null when there are unconsumed bytes
+        assertThat(BaseData.parseBaseData(serviceData)).isNull();
+    }
+
+    @Test
+    public void parseBaseData_zeroBisSubgroup_returnsNull() {
+        byte[] serviceData =
+                new byte[] {
+                    // LEVEL 1
+                    (byte) 0x01,
+                    (byte) 0x02,
+                    (byte) 0x03, // mPresentationDelay
+                    (byte) 0x01, // mNumSubGroups
+                    // LEVEL 2
+                    (byte) 0x00, // numBis = 0 (invalid)
+                    (byte) 0x06,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00, // LC3
+                    (byte) 0x00, // mCodecConfigLength
+                    (byte) 0x00, // mMetaDataLength
+                };
+
+        assertThat(BaseData.parseBaseData(serviceData)).isNull();
+    }
+
+    @Test
+    public void parseBaseData_unsignedBisIndex() {
+        byte[] serviceData =
+                new byte[] {
+                    // LEVEL 1
+                    (byte) 0x01,
+                    (byte) 0x02,
+                    (byte) 0x03, // mPresentationDelay
+                    (byte) 0x01, // mNumSubGroups
+                    // LEVEL 2
+                    (byte) 0x01, // numBIS
+                    (byte) 0x06,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00,
+                    (byte) 0x00, // LC3
+                    (byte) 0x00, // mCodecConfigLength
+                    (byte) 0x00, // mMetaDataLength
+                    // LEVEL 3
+                    (byte) 0xFF, // mIndex (0xFF)
+                    (byte) 0x00, // mCodecConfigLength
+                };
+
+        BaseData data = BaseData.parseBaseData(serviceData);
+        BaseData.Base base = data.base();
+        assertThat(base.mSubgroups).hasSize(1);
+        BaseData.BaseSubgroup subgroup = base.mSubgroups.get(0);
+        assertThat(subgroup.mBises).hasSize(1);
+        BaseData.BaseBis bis = subgroup.mBises.get(0);
+        assertThat(bis.mIndex).isEqualTo(0xFF);
     }
 }

@@ -43,9 +43,6 @@
 #include "stack/mock/mock_stack_btm_iso.h"
 #include "test/common/mock_functions.h"
 #include "test/mock/mock_main_shim_entry.h"
-#include "test/mock/mock_osi_alarm.h"
-
-#define TEST_BT com::android::bluetooth::flags
 
 using namespace std::chrono_literals;
 
@@ -65,6 +62,7 @@ using testing::SaveArg;
 using testing::Test;
 
 using namespace bluetooth::le_audio;
+using namespace bluetooth::le_audio::broadcaster::testing;
 using namespace bluetooth;
 
 using bluetooth::hci::testing::mock_controller_;
@@ -80,21 +78,9 @@ using bluetooth::le_audio::broadcaster::BroadcastSubgroupCodecConfig;
 extern "C" const char* __asan_default_options();
 extern "C" const char* __asan_default_options() { return "detect_container_overflow=0"; }
 
-struct alarm_t {
-  alarm_callback_t cb;
-  void* data;
-
-  alarm_t(const char* /* name */) {
-    cb = nullptr;
-    data = nullptr;
-  }
-};
-
 static base::OnceCallback<void(Octet8)> generator_cb;
 
 void btsnd_hcic_ble_rand(base::OnceCallback<void(Octet8)> cb) { generator_cb = std::move(cb); }
-
-void invoke_switch_buffer_size_cb(bool /*is_low_latency_buffer_size*/) {}
 
 bool LeAudioClient::IsLeAudioClientRunning(void) { return false; }
 
@@ -183,9 +169,6 @@ static const std::vector<uint8_t> media_metadata = {
         media_context & 0x00FF, (media_context & 0xFF00) >> 8};
 static const std::string test_broadcast_name = "Test";
 
-static const std::string big_terminate_timer_name = "BigTerminateTimer";
-static const std::string broadcast_stop_timer_name = "BroadcastStopTimer";
-
 class MockLeAudioBroadcasterCallbacks : public bluetooth::le_audio::LeAudioBroadcasterCallbacks {
 public:
   MOCK_METHOD((void), OnBroadcastCreated, (uint32_t broadcast_id, bool success), (override));
@@ -224,6 +207,8 @@ public:
               (const override));
   MOCK_METHOD((void), UpdateBroadcastAudioConfigToHal,
               (const ::bluetooth::le_audio::broadcast_offload_config&), (override));
+  MOCK_METHOD((void), NotifyNonSuspendedReconfigInitiated, (), (override));
+  MOCK_METHOD((void), NotifyNonSuspendedReconfigComplete, (), (override));
   MOCK_METHOD((void), SuspendedForReconfiguration, (), (override));
   MOCK_METHOD((void), ReconfigurationComplete, (), (override));
 
@@ -235,40 +220,6 @@ class BroadcasterTest : public Test {
 protected:
   void SetUp() override {
     com_android_bluetooth_flags_reset_flags();
-    set_com_android_bluetooth_flags_leaudio_use_game_sonification_as_regular_sonification(true);
-    set_com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state(true);
-    set_com_android_bluetooth_flags_leaudio_fix_stream_confirm_datapath_race(true);
-
-    test::mock::osi_alarm::alarm_free.body = [](alarm_t* alarm) {
-      if (alarm) {
-        delete alarm;
-      }
-    };
-
-    test::mock::osi_alarm::alarm_new.body = [this](const char* name) {
-      if (std::string(name) == big_terminate_timer_name) {
-        this->big_terminate_timer_ = new alarm_t(name);
-        return this->big_terminate_timer_;
-      } else if (std::string(name) == broadcast_stop_timer_name) {
-        this->broadcast_stop_timer_ = new alarm_t(name);
-        return this->broadcast_stop_timer_;
-      } else {
-        return (alarm_t*)(nullptr);
-      }
-    };
-
-    test::mock::osi_alarm::alarm_set_on_mloop.body = [](alarm_t* alarm, uint64_t /*interval_ms*/,
-                                                        alarm_callback_t cb, void* data) {
-      alarm->cb = cb;
-      alarm->data = data;
-    };
-
-    test::mock::osi_alarm::alarm_cancel.body = [](alarm_t* alarm) {
-      if (alarm) {
-        alarm->cb = nullptr;
-        alarm->data = nullptr;
-      }
-    };
 
     init_message_loop_thread();
 
@@ -307,7 +258,7 @@ protected:
             .WillByDefault(Return(true));
     ON_CALL(*mock_codec_manager_, UpdateActiveBroadcastAudioHalClient(_, _))
             .WillByDefault(Return(true));
-    ON_CALL(*mock_codec_manager_, GetBroadcastConfig)
+    ON_CALL(*mock_codec_manager_, GetBroadcastSourceConfig)
             .WillByDefault(Invoke(
                     [](const bluetooth::le_audio::CodecManager::BroadcastConfigurationRequirements&
                                requirements) {
@@ -364,13 +315,6 @@ protected:
       codec_manager_->Stop();
       mock_codec_manager_ = nullptr;
     }
-
-    test::mock::osi_alarm::alarm_free = {};
-    test::mock::osi_alarm::alarm_new = {};
-    test::mock::osi_alarm::alarm_set_on_mloop = {};
-    test::mock::osi_alarm::alarm_cancel = {};
-    big_terminate_timer_ = nullptr;
-    broadcast_stop_timer_ = nullptr;
   }
 
   uint32_t InstantiateBroadcast(std::vector<uint8_t> metadata = default_metadata,
@@ -433,9 +377,6 @@ protected:
 
   le_audio::CodecManager* codec_manager_ = nullptr;
   MockCodecManager* mock_codec_manager_ = nullptr;
-
-  alarm_t* big_terminate_timer_ = nullptr;
-  alarm_t* broadcast_stop_timer_ = nullptr;
 };
 
 TEST_F(BroadcasterTest, Initialize) {
@@ -465,10 +406,8 @@ TEST_F(BroadcasterTest, CreateAudioBroadcast) {
   auto& instance_config = MockBroadcastStateMachine::GetLastInstance()->cfg;
   ASSERT_EQ(instance_config.broadcast_code, default_code);
   std::vector<uint8_t> expected_metadata(default_metadata);
-  if (com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state()) {
-    expected_metadata.insert(expected_metadata.end(), audio_active_state_false.begin(),
-                             audio_active_state_false.end());
-  }
+  expected_metadata.insert(expected_metadata.end(), audio_active_state_false.begin(),
+                           audio_active_state_false.end());
   for (auto& subgroup : instance_config.announcement.subgroup_configs) {
     ASSERT_EQ(types::LeAudioLtvMap(subgroup.metadata).RawPacket(), expected_metadata);
   }
@@ -524,10 +463,8 @@ TEST_F(BroadcasterTest, CreateAudioBroadcastMultiGroups) {
   ASSERT_EQ(instance_config.broadcast_code, default_code);
   ASSERT_EQ(instance_config.announcement.subgroup_configs.size(), (uint8_t)2);
   std::vector<uint8_t> expected_metadata(default_metadata);
-  if (com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state()) {
-    expected_metadata.insert(expected_metadata.end(), audio_active_state_false.begin(),
-                             audio_active_state_false.end());
-  }
+  expected_metadata.insert(expected_metadata.end(), audio_active_state_false.begin(),
+                           audio_active_state_false.end());
   for (auto& subgroup : instance_config.announcement.subgroup_configs) {
     ASSERT_EQ(types::LeAudioLtvMap(subgroup.metadata).RawPacket(), expected_metadata);
   }
@@ -582,8 +519,8 @@ TEST_F(BroadcasterTest, StartAudioBroadcast) {
               OnBroadcastStateChanged(broadcast_id, BroadcastState::STREAMING))
           .Times(1);
   // Timers not started
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 
   audio_receiver->OnAudioResume();
 
@@ -626,8 +563,8 @@ TEST_F(BroadcasterTest, StartAudioBroadcastMedia) {
           .Times(1);
 
   // Timers not started
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 
   EXPECT_CALL(*mock_codec_manager_, UpdateActiveBroadcastAudioHalClient(mock_audio_source_, true))
           .Times(0);
@@ -753,22 +690,22 @@ TEST_F(BroadcasterTest, UpdateMetadata) {
   std::vector<uint8_t> expected_public_meta;
   std::string expected_broadcast_name;
 
-  EXPECT_CALL(*MockBroadcastStateMachine::GetLastInstance(), UpdateBroadcastAnnouncement)
-          .WillOnce([&](bluetooth::le_audio::BasicAudioAnnouncementData announcement) {
-            for (auto subgroup : announcement.subgroup_configs) {
-              if (subgroup.metadata.count(types::kLeAudioMetadataTypeCcidList)) {
-                ccid_list = subgroup.metadata.at(types::kLeAudioMetadataTypeCcidList);
-                break;
-              }
-            }
-          });
-
-  EXPECT_CALL(*MockBroadcastStateMachine::GetLastInstance(), UpdatePublicBroadcastAnnouncement)
-          .WillOnce([&](uint32_t /*broadcast_id*/, const std::string& broadcast_name,
-                        const bluetooth::le_audio::PublicBroadcastAnnouncementData& announcement) {
-            expected_broadcast_name = broadcast_name;
-            expected_public_meta = types::LeAudioLtvMap(announcement.metadata).RawPacket();
-          });
+  EXPECT_CALL(*MockBroadcastStateMachine::GetLastInstance(), UpdateBroadcastInfo)
+          .WillOnce(
+                  [&](const std::string& broadcast_name,
+                      const bluetooth::le_audio::BasicAudioAnnouncementData& broadcast_announcement,
+                      const bluetooth::le_audio::PublicBroadcastAnnouncementData&
+                              public_announcement) {
+                    for (auto subgroup : broadcast_announcement.subgroup_configs) {
+                      if (subgroup.metadata.count(types::kLeAudioMetadataTypeCcidList)) {
+                        ccid_list = subgroup.metadata.at(types::kLeAudioMetadataTypeCcidList);
+                        break;
+                      }
+                    }
+                    expected_broadcast_name = broadcast_name;
+                    expected_public_meta =
+                            types::LeAudioLtvMap(public_announcement.metadata).RawPacket();
+                  });
 
   ContentControlIdKeeper::GetInstance()->SetCcid(LeAudioContextType::ALERTS, default_ccid);
 
@@ -853,18 +790,23 @@ TEST_F(BroadcasterTest, UpdateMetadataFromAudioTrackMetadata) {
   auto sm = MockBroadcastStateMachine::GetLastInstance();
   std::vector<uint8_t> ccid_list;
   std::vector<uint8_t> context_types_map;
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement)
-          .WillOnce([&](bluetooth::le_audio::BasicAudioAnnouncementData announcement) {
-            for (auto subgroup : announcement.subgroup_configs) {
-              if (subgroup.metadata.count(types::kLeAudioMetadataTypeCcidList)) {
-                ccid_list = subgroup.metadata.at(types::kLeAudioMetadataTypeCcidList);
-              }
-              if (subgroup.metadata.count(types::kLeAudioMetadataTypeStreamingAudioContext)) {
-                context_types_map =
-                        subgroup.metadata.at(types::kLeAudioMetadataTypeStreamingAudioContext);
-              }
-            }
-          });
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _))
+          .WillOnce(
+                  [&](const std::string& /*broadcast_name*/,
+                      const bluetooth::le_audio::BasicAudioAnnouncementData& broadcast_announcement,
+                      const bluetooth::le_audio::
+                              PublicBroadcastAnnouncementData& /*public_announcement*/) {
+                    for (auto subgroup : broadcast_announcement.subgroup_configs) {
+                      if (subgroup.metadata.count(types::kLeAudioMetadataTypeCcidList)) {
+                        ccid_list = subgroup.metadata.at(types::kLeAudioMetadataTypeCcidList);
+                      }
+                      if (subgroup.metadata.count(
+                                  types::kLeAudioMetadataTypeStreamingAudioContext)) {
+                        context_types_map = subgroup.metadata.at(
+                                types::kLeAudioMetadataTypeStreamingAudioContext);
+                      }
+                    }
+                  });
 
   std::map<uint8_t, std::vector<uint8_t>> meta = {};
   auto codec_config = broadcaster::lc3_mono_16_2;
@@ -1027,10 +969,8 @@ TEST_F(BroadcasterTest, QueuedBroadcast) {
   auto& instance_config = MockBroadcastStateMachine::GetLastInstance()->cfg;
   ASSERT_EQ(instance_config.broadcast_code, default_code);
   std::vector<uint8_t> expected_metadata(default_metadata);
-  if (com_android_bluetooth_flags_leaudio_broadcast_extend_audio_active_state()) {
-    expected_metadata.insert(expected_metadata.end(), audio_active_state_false.begin(),
-                             audio_active_state_false.end());
-  }
+  expected_metadata.insert(expected_metadata.end(), audio_active_state_false.begin(),
+                           audio_active_state_false.end());
   for (auto& subgroup : instance_config.announcement.subgroup_configs) {
     ASSERT_EQ(types::LeAudioLtvMap(subgroup.metadata).RawPacket(), expected_metadata);
   }
@@ -1112,7 +1052,7 @@ TEST_F(BroadcasterTest, SanityTest) {
 }
 
 TEST_F(BroadcasterTest, VendorCodecConfig) {
-  ON_CALL(*mock_codec_manager_, GetBroadcastConfig)
+  ON_CALL(*mock_codec_manager_, GetBroadcastSourceConfig)
           .WillByDefault(Invoke(
                   [](const bluetooth::le_audio::CodecManager::BroadcastConfigurationRequirements&) {
                     return std::make_unique<broadcaster::BroadcastConfiguration>(
@@ -1233,49 +1173,45 @@ TEST_F(BroadcasterTest, AudioActiveState) {
   auto created_public_meta = types::LeAudioLtvMap(pb_announcement.metadata).RawPacket();
   ASSERT_EQ(created_public_meta, public_metadata_audio_false);
 
-  ON_CALL(*sm, UpdateBroadcastAnnouncement(_))
-          .WillByDefault([&](const bluetooth::le_audio::BasicAudioAnnouncementData& announcement) {
-            base_announcement = announcement;
-            updated_base_meta =
-                    types::LeAudioLtvMap(announcement.subgroup_configs[0].metadata).RawPacket();
-          });
-  ON_CALL(*sm, GetBroadcastAnnouncement()).WillByDefault(ReturnRef(base_announcement));
-  ON_CALL(*sm, UpdatePublicBroadcastAnnouncement(broadcast_id, _, _))
+  ON_CALL(*sm, UpdateBroadcastInfo(_, _, _))
           .WillByDefault(
-                  [&](uint32_t /*broadcast_id*/, const std::string& /*broadcast_name*/,
-                      const bluetooth::le_audio::PublicBroadcastAnnouncementData& announcement) {
-                    pb_announcement = announcement;
-                    updated_public_meta = types::LeAudioLtvMap(announcement.metadata).RawPacket();
+                  [&](const std::string& /*broadcast_name*/,
+                      const bluetooth::le_audio::BasicAudioAnnouncementData& broadcast_announcement,
+                      const bluetooth::le_audio::PublicBroadcastAnnouncementData&
+                              public_announcement) {
+                    base_announcement = broadcast_announcement;
+                    updated_base_meta = types::LeAudioLtvMap(
+                                                broadcast_announcement.subgroup_configs[0].metadata)
+                                                .RawPacket();
+                    pb_announcement = public_announcement;
+                    updated_public_meta =
+                            types::LeAudioLtvMap(public_announcement.metadata).RawPacket();
                   });
+  ON_CALL(*sm, GetBroadcastAnnouncement()).WillByDefault(ReturnRef(base_announcement));
   ON_CALL(*sm, GetPublicBroadcastAnnouncement()).WillByDefault(ReturnRef(pb_announcement));
 
   // Update to true Audio Active State while audio resumed
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _));
   audio_receiver->OnAudioResume();
   ASSERT_EQ(updated_base_meta, base_metadata_audio_true);
   ASSERT_EQ(updated_public_meta, public_metadata_audio_true);
 
   // No update Audio Active State if the same value
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement).Times(0);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement).Times(0);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _)).Times(0);
   audio_receiver->OnAudioResume();
 
   // Updated to false Audio Active State while audio suspended
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _));
   audio_receiver->OnAudioSuspend();
   ASSERT_EQ(updated_base_meta, base_metadata_audio_false);
   ASSERT_EQ(updated_public_meta, public_metadata_audio_false);
 
   // No update Audio Active State if the same value
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement).Times(0);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement).Times(0);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _)).Times(0);
   audio_receiver->OnAudioSuspend();
 
   // Update to false Audio Active State while metada updated
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _));
   LeAudioBroadcaster::Get()->UpdateMetadata(broadcast_id, test_broadcast_name,
                                             default_public_metadata,
                                             {std::vector<uint8_t>({default_metadata})});
@@ -1283,15 +1219,13 @@ TEST_F(BroadcasterTest, AudioActiveState) {
   ASSERT_EQ(updated_public_meta, public_metadata_audio_false);
 
   // Update to true Audio Active State while audio resumed
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _));
   audio_receiver->OnAudioResume();
   ASSERT_EQ(updated_base_meta, base_metadata_audio_true);
   ASSERT_EQ(updated_public_meta, public_metadata_audio_true);
 
   // Update to true Audio Active State while metada updated
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _));
   LeAudioBroadcaster::Get()->UpdateMetadata(broadcast_id, test_broadcast_name,
                                             default_public_metadata,
                                             {std::vector<uint8_t>({default_metadata})});
@@ -1299,18 +1233,13 @@ TEST_F(BroadcasterTest, AudioActiveState) {
   ASSERT_EQ(updated_public_meta, public_metadata_audio_true);
 
   // Updated to false Audio Active State while broadcast suspended
-  EXPECT_CALL(*sm, UpdateBroadcastAnnouncement);
-  EXPECT_CALL(*sm, UpdatePublicBroadcastAnnouncement);
+  EXPECT_CALL(*sm, UpdateBroadcastInfo(_, _, _));
   LeAudioBroadcaster::Get()->SuspendAudioBroadcast(broadcast_id);
   ASSERT_EQ(updated_base_meta, base_metadata_audio_false);
   ASSERT_EQ(updated_public_meta, public_metadata_audio_false);
 }
 
 TEST_F(BroadcasterTest, BigTerminationAndBroadcastStopWhenNoSoundFromTheBeginning) {
-  // Timers created
-  ASSERT_TRUE(big_terminate_timer_ != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_ != nullptr);
-
   LeAudioSourceAudioHalClient::Callbacks* audio_receiver;
   EXPECT_CALL(*mock_audio_source_, Start)
           .WillOnce(DoAll(SaveArg<1>(&audio_receiver), Return(true)))
@@ -1320,17 +1249,12 @@ TEST_F(BroadcasterTest, BigTerminationAndBroadcastStopWhenNoSoundFromTheBeginnin
               OnBroadcastStateChanged(broadcast_id, BroadcastState::STREAMING))
           .Times(0);
   // Timers not started
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
-  ASSERT_EQ(0, get_func_call_count("alarm_set_on_mloop"));
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
   ASSERT_NE(audio_receiver, nullptr);
 }
 
 TEST_F(BroadcasterTest, BigTerminationAndBroadcastStopWhenNoSoundAfterSuspend) {
-  // Timers created
-  ASSERT_TRUE(big_terminate_timer_ != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_ != nullptr);
-
   LeAudioSourceAudioHalClient::Callbacks* audio_receiver;
   EXPECT_CALL(*mock_audio_source_, Start)
           .WillOnce(DoAll(SaveArg<1>(&audio_receiver), Return(true)))
@@ -1340,52 +1264,45 @@ TEST_F(BroadcasterTest, BigTerminationAndBroadcastStopWhenNoSoundAfterSuspend) {
               OnBroadcastStateChanged(broadcast_id, BroadcastState::STREAMING))
           .Times(1);
   // Timers not started
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 
   // Start Broadcast
   audio_receiver->OnAudioResume();
 
   // OnAudioSuspend cause starting the BIG termination timer
   audio_receiver->OnAudioSuspend();
-  ASSERT_EQ(2, get_func_call_count("alarm_set_on_mloop"));
-  ASSERT_TRUE(big_terminate_timer_->cb != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb != nullptr);
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
 
   // OnAudioResume before timer execution cancel them and not change the broadcast state
   EXPECT_CALL(mock_broadcaster_callbacks_, OnBroadcastStateChanged(broadcast_id, _)).Times(0);
   audio_receiver->OnAudioResume();
   // Timers cancelled
-  ASSERT_EQ(4, get_func_call_count("alarm_cancel"));
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 
   // OnAudioSuspend cause starting the BIG termination timer
   audio_receiver->OnAudioSuspend();
-  ASSERT_EQ(4, get_func_call_count("alarm_set_on_mloop"));
-  ASSERT_TRUE(big_terminate_timer_->cb != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb != nullptr);
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
 
   // BIG termination timer execution, state machine go to CONFIGURED state so BIG terminated
   EXPECT_CALL(mock_broadcaster_callbacks_,
               OnBroadcastStateChanged(broadcast_id, BroadcastState::CONFIGURED))
           .Times(1);
   // Imitate execution of BIG termination timer
-  big_terminate_timer_->cb(big_terminate_timer_->data);
+  TriggerBigTerminateTimer();
 
   // Broadcast stop timer execution, state machine go to STOPPED state
   EXPECT_CALL(mock_broadcaster_callbacks_,
               OnBroadcastStateChanged(broadcast_id, BroadcastState::STOPPED))
           .Times(1);
   // Imitate execution of BIG termination timer
-  broadcast_stop_timer_->cb(broadcast_stop_timer_->data);
+  TriggerBroadcastStopTimer();
 }
 
 TEST_F(BroadcasterTest, BigCreationTerminationDependsOnAudioResumeSuspend) {
-  // Timers created
-  ASSERT_TRUE(big_terminate_timer_ != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_ != nullptr);
-
   LeAudioSourceAudioHalClient::Callbacks* audio_receiver;
   EXPECT_CALL(*mock_audio_source_, Start)
           .WillOnce(DoAll(SaveArg<1>(&audio_receiver), Return(true)))
@@ -1395,38 +1312,35 @@ TEST_F(BroadcasterTest, BigCreationTerminationDependsOnAudioResumeSuspend) {
               OnBroadcastStateChanged(broadcast_id, BroadcastState::STREAMING))
           .Times(1);
   // Timers not started
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 
   // Start Broadcast
   audio_receiver->OnAudioResume();
 
   // OnAudioSuspend cause starting the BIG termination timer
   audio_receiver->OnAudioSuspend();
-  ASSERT_EQ(2, get_func_call_count("alarm_set_on_mloop"));
-  ASSERT_TRUE(big_terminate_timer_->cb != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb != nullptr);
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
 
   // OnAudioResume before timer execution cancel them and not change the broadcast state
   EXPECT_CALL(mock_broadcaster_callbacks_, OnBroadcastStateChanged(broadcast_id, _)).Times(0);
   audio_receiver->OnAudioResume();
   // Timers cancelled
-  ASSERT_EQ(4, get_func_call_count("alarm_cancel"));
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 
   // OnAudioSuspend cause starting the BIG termination timer
   audio_receiver->OnAudioSuspend();
-  ASSERT_EQ(4, get_func_call_count("alarm_set_on_mloop"));
-  ASSERT_TRUE(big_terminate_timer_->cb != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb != nullptr);
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
 
   // BIG termination timer execution, state machine go to CONFIGURED state so BIG terminated
   EXPECT_CALL(mock_broadcaster_callbacks_,
               OnBroadcastStateChanged(broadcast_id, BroadcastState::CONFIGURED))
           .Times(1);
   // Imitate execution of BIG termination timer
-  big_terminate_timer_->cb(big_terminate_timer_->data);
+  TriggerBigTerminateTimer();
 
   // onAudioResume cause state machine go to STREAMING state so BIG creation
   EXPECT_CALL(mock_broadcaster_callbacks_,
@@ -1434,9 +1348,8 @@ TEST_F(BroadcasterTest, BigCreationTerminationDependsOnAudioResumeSuspend) {
           .Times(1);
   audio_receiver->OnAudioResume();
   // Timers Cancelled
-  ASSERT_EQ(6, get_func_call_count("alarm_cancel"));
-  ASSERT_TRUE(big_terminate_timer_->cb == nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb == nullptr);
+  ASSERT_FALSE(IsBigTerminateTimerScheduled());
+  ASSERT_FALSE(IsBroadcastStopTimerScheduled());
 }
 
 TEST_F(BroadcasterTest, AudioResumeWhileStreaming) {
@@ -1490,16 +1403,15 @@ TEST_F(BroadcasterTest, AudioResumeAfterSuspend) {
 
   // OnAudioSuspend cause starting the BIG termination timer
   audio_receiver->OnAudioSuspend();
-  ASSERT_EQ(2, get_func_call_count("alarm_set_on_mloop"));
-  ASSERT_TRUE(big_terminate_timer_->cb != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb != nullptr);
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
 
   // BIG termination timer execution, state machine go to CONFIGURED state so BIG terminated
   EXPECT_CALL(mock_broadcaster_callbacks_,
               OnBroadcastStateChanged(broadcast_id, BroadcastState::CONFIGURED))
           .Times(1);
   // Imitate execution of BIG termination timer
-  big_terminate_timer_->cb(big_terminate_timer_->data);
+  TriggerBigTerminateTimer();
   Mock::VerifyAndClearExpectations(&mock_broadcaster_callbacks_);
 
   // OnAudioResume cause state machine go to STREAMING state so BIG creation
@@ -1511,16 +1423,35 @@ TEST_F(BroadcasterTest, AudioResumeAfterSuspend) {
 
   // OnAudioSuspend cause starting the BIG termination timer
   audio_receiver->OnAudioSuspend();
-  ASSERT_EQ(4, get_func_call_count("alarm_set_on_mloop"));
-  ASSERT_TRUE(big_terminate_timer_->cb != nullptr);
-  ASSERT_TRUE(broadcast_stop_timer_->cb != nullptr);
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
 
   // BIG termination timer execution, state machine go to CONFIGURED state so BIG terminated
   EXPECT_CALL(mock_broadcaster_callbacks_,
               OnBroadcastStateChanged(broadcast_id, BroadcastState::CONFIGURED))
           .Times(1);
   // Imitate execution of BIG termination timer
-  big_terminate_timer_->cb(big_terminate_timer_->data);
+  TriggerBigTerminateTimer();
+  Mock::VerifyAndClearExpectations(&mock_broadcaster_callbacks_);
+
+  // OnAudioResume cause state machine go to STREAMING state so BIG creation
+  EXPECT_CALL(mock_broadcaster_callbacks_,
+              OnBroadcastStateChanged(broadcast_id, BroadcastState::STREAMING))
+          .Times(1);
+  audio_receiver->OnAudioResume();
+  Mock::VerifyAndClearExpectations(&mock_broadcaster_callbacks_);
+
+  // OnAudioSuspend cause starting the BIG termination timer
+  audio_receiver->OnAudioSuspend();
+  ASSERT_TRUE(IsBigTerminateTimerScheduled());
+  ASSERT_TRUE(IsBroadcastStopTimerScheduled());
+
+  // BIG termination timer execution, state machine go to CONFIGURED state so BIG terminated
+  EXPECT_CALL(mock_broadcaster_callbacks_,
+              OnBroadcastStateChanged(broadcast_id, BroadcastState::CONFIGURED))
+          .Times(1);
+  // Imitate execution of BIG termination timer
+  TriggerBigTerminateTimer();
 
   // Imitate busy ISO
   iso_active_callback(true);

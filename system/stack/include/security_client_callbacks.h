@@ -19,8 +19,10 @@
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/bt_octets.h>
 #include <bluetooth/types/bt_transport.h>
+#include <hardware/bluetooth.h>
 
 #include <cstdint>
+#include <optional>
 
 #include "stack/include/bt_dev_class.h"
 #include "stack/include/bt_device_type.h"
@@ -51,7 +53,8 @@ typedef tBTM_STATUS(BtmPinCallback)(const RawAddress& bd_addr, const DEV_CLASS& 
  *              Key Type: Combination, Local Unit, or Remote Unit
  */
 typedef tBTM_STATUS(BtmLinkKeyCallback)(const RawAddress& bd_addr, const BD_NAME& bd_name,
-                                        const LinkKey& key, uint8_t key_type, bool is_ctkd);
+                                        const LinkKey& key, uint8_t key_type,
+                                        std::optional<PairingVariant> pairing_variant);
 
 /* Authentication complete for the connection.  Parameters are
  *              BD Address of remote
@@ -93,6 +96,13 @@ typedef tBTM_STATUS(BtmSirkVerificationCallback)(const RawAddress& bd_addr);
  */
 typedef void(BtmRemoteNameCallback)(const RawAddress& bd_addr, const BD_NAME& bd_name);
 
+/* TAK Callback. Parameters are
+ *              BD Address of remote device
+ *              TAK state
+ *              tBTM_STATUS
+ */
+typedef void(BtmTakCallback)(const RawAddress& bd_addr, TakState state, tBTM_STATUS status);
+
 struct BtmAppReg {
   BtmPinCallback& pin_callback;
   BtmLinkKeyCallback& link_key_callback;
@@ -102,4 +112,5 @@ struct BtmAppReg {
   BtmLeCallback& le_callback;
   BtmLeKeyCallback& le_key_callback;
   BtmSirkVerificationCallback& sirk_verification_callback;
+  BtmTakCallback& tak_callback;
 };

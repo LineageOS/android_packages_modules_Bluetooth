@@ -21,7 +21,6 @@ import android.bluetooth.BluetoothProfile.STATE_CONNECTED
 import android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
 import android.bluetooth.test_utils.EnableBluetoothRule
 import android.content.Context
-import android.platform.test.annotations.RequiresFlagsEnabled
 import android.platform.test.flag.junit.DeviceFlagsValueProvider
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
@@ -74,7 +73,7 @@ import pandora.l2cap.L2CAPProto.WaitDisconnectionRequest
 /** DCK L2CAP Tests */
 @RunWith(TestParameterInjector::class)
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class DckL2capTest() : Closeable {
+class DckL2capTest : Closeable {
 
     @get:Rule(order = 0) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
 
@@ -403,7 +402,7 @@ class DckL2capTest() : Closeable {
         val readThread = Thread {
             Log.d(TAG, "testReadReturnOnRemoteSocketDisconnect: Receive data on Android")
             val ret = inputStream.read()
-            Log.d(TAG, "testReadReturnOnRemoteSocketDisconnect: read returns : " + ret)
+            Log.d(TAG, "testReadReturnOnRemoteSocketDisconnect: Read returns: $ret")
             Log.d(
                 TAG,
                 "testReadReturnOnRemoteSocketDisconnect: isConnected() : " +
@@ -539,8 +538,9 @@ class DckL2capTest() : Closeable {
     }
 
     @Test
-    @Ignore
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.lecoc_with_fixed_psm")
+    @Ignore(
+        "Test f/w don't have permission to set system property bluetooth.ble.lecoc.fixed_psm_slots.config"
+    )
     /**
      * Test:
      * - Create insecure L2CAP Socket server on Phone with given Fixed PSM (0xFD)
@@ -583,8 +583,9 @@ class DckL2capTest() : Closeable {
     }
 
     @Test
-    @Ignore
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.lecoc_with_fixed_psm")
+    @Ignore(
+        "Test f/w don't have permission to set system property bluetooth.ble.lecoc.fixed_psm_slots.config"
+    )
     /**
      * Test:
      * - Create insecure L2CAP Socket server on Phone with given Fixed PSM (0xFD)
@@ -629,8 +630,9 @@ class DckL2capTest() : Closeable {
     }
 
     @Test
-    @Ignore
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.lecoc_with_fixed_psm")
+    @Ignore(
+        "Test f/w don't have permission to set system property bluetooth.ble.lecoc.fixed_psm_slots.config"
+    )
     /**
      * Test:
      * - Create insecure L2CAP Socket server on Phone with given Fixed invalid PSM (0x88, which is
@@ -771,7 +773,7 @@ class DckL2capTest() : Closeable {
     @Test
     @VirtualOnly
     fun testBluetoothSocketReadOoB() {
-        Log.d(TAG, "testBluetoothSockeReadtOoB: Connect L2CAP")
+        Log.d(TAG, "testBluetoothSocketReadtOoB: Connect L2CAP")
         val (l2capServer, bluetoothSocket, channel) =
             l2capServerOnPhoneAndConnectionFromBumbleUtil(false)
 
@@ -1107,7 +1109,7 @@ class DckL2capTest() : Closeable {
         isAuthenticated: Boolean = false,
         psm: Int = -1,
     ): BluetoothServerSocket {
-        Log.i(TAG, "psm: " + psm)
+        Log.i(TAG, "psm: $psm")
         var socket: BluetoothServerSocket
         var socketSettings: BluetoothSocketSettings
 
@@ -1221,7 +1223,9 @@ class DckL2capTest() : Closeable {
                 }
             }
 
-        return remoteDevice.connectGatt(context, false, gattCallback)
+        val gatt = remoteDevice.connectGatt(context, false, gattCallback)
+        assertThat(gatt).isNotNull()
+        return gatt!!
     }
 
     fun byteArrayToInt(byteArray: ByteArray, order: ByteOrder): Int {

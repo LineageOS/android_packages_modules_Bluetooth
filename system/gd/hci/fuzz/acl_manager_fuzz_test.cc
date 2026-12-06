@@ -14,9 +14,12 @@
  * limitations under the License.
  */
 
+#include <bluetooth/storage/storage_module.h>
 #include <fuzzer/FuzzedDataProvider.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include <chrono>
 
 #include "fuzz/helpers.h"
 #include "hci/acl_manager/acl_manager_classic_impl.h"
@@ -45,6 +48,8 @@ using bluetooth::os::fake_timer::fake_timerfd_cap_at;
 using bluetooth::os::fake_timer::fake_timerfd_reset;
 using bluetooth::storage::StorageModule;
 
+using namespace std::chrono_literals;
+
 constexpr int32_t kMinTimeAdvanced = 0;
 /**
  * kMaxTotalTimeAdvanced value is referenced from
@@ -52,11 +57,17 @@ constexpr int32_t kMinTimeAdvanced = 0;
  */
 constexpr int32_t kMaxTotalTimeAdvanced = 3000;
 
+static Thread* thread_ = nullptr;
+
+extern "C" int LLVMFuzzerInitialize(int* /* argc */, char*** /* argv */) {
+  thread_ = new Thread("test_thread", Thread::Priority::NORMAL);
+  return 0;
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   FuzzedDataProvider dataProvider(data, size);
 
-  Thread thread_ = Thread("test_thread", Thread::Priority::NORMAL);
-  Handler client_handler_ = Handler(&thread_);
+  Handler client_handler_ = Handler(thread_);
 
   std::unique_ptr<FuzzHciLayer> fuzzHci = std::make_unique<FuzzHciLayer>(&client_handler_);
   fuzzHci->TurnOnAutoReply(&dataProvider);
@@ -66,7 +77,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           std::make_unique<AclScheduler>(&client_handler_);
   std::unique_ptr<RemoteNameRequestModule> test_rnr_ =
           std::make_unique<RemoteNameRequestModuleMock>();
-  std::unique_ptr<StorageModule> test_storage_ = std::make_unique<StorageModule>(&client_handler_);
+  std::unique_ptr<StorageModule> test_storage_ = StorageModule::Create(&client_handler_);
   std::unique_ptr<RoundRobinScheduler> test_round_robin_scheduler_ =
           std::make_unique<RoundRobinScheduler>(&client_handler_, *test_controller_,
                                                 fuzzHci->GetAclQueueEnd());
@@ -110,8 +121,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   fuzzHci.reset();
 
-  client_handler_.Clear();
-  client_handler_.WaitUntilStopped(bluetooth::kHandlerStopTimeout);
+  client_handler_.ClearAndWaitUntilStopped();
+
+  thread_->GetReactor()->WaitForIdle(100ms);
 
   fake_timerfd_reset();
   return 0;

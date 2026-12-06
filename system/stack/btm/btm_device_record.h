@@ -20,7 +20,9 @@
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/remote_version.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "stack/btm/btm_security_record.h"
@@ -74,11 +76,21 @@ class BtmDevice {
 public:
   RawAddress RemoteAddress() const { return bd_addr; }
 
+  bool MatchesAddress(const RawAddress& address) const {
+    return address == bd_addr || address == ble.pseudo_addr ||
+           address == ble.identity_address_with_type.bda;
+  }
+
   /* Data length extension */
   void set_suggested_tx_octect(uint16_t octets) { suggested_tx_octets = octets; }
 
   uint16_t get_suggested_tx_octets() const { return suggested_tx_octets; }
   bool IsLocallyInitiated() const { return outgoing; }
+
+  uint32_t get_recency_index() const {
+    return std::max(recency.creation_index,
+                    std::max(recency.bredr_conn_index, recency.le_conn_index));
+  }
 
   uint16_t get_br_edr_hci_handle() const { return hci_handle; }
   uint16_t get_ble_hci_handle() const { return ble_hci_handle; }
@@ -103,12 +115,14 @@ public:
   std::string ToString() const {
     return std::format(
             "{} {:6s} cod:{} remote_info:{:<14s} sm4:0x{:02x} SecureConn:{:c} "
-            "name:\"{}\" sec_prop:{}, in_resolving_list: {}",
+            "name:\"{}\" sec_prop:{}, in_resolving_list: {} recency.creation_index: {} "
+            "recency.le_conn_index: {} recency.bredr_conn_index: {}",
             bd_addr, DeviceTypeText(device_type), dev_class_text(dev_class),
             remote_version_info.ToString(), sm4,
             remote_host_supports_secure_connections ? 'T' : 'F',
             reinterpret_cast<char const*>(sec_bd_name), sec_rec.ToString(),
-            (ble.in_controller_list & BTM_RESOLVING_LIST_BIT) ? 'T' : 'F');
+            (ble.in_controller_list & BTM_RESOLVING_LIST_BIT) ? 'T' : 'F', recency.creation_index,
+            recency.le_conn_index, recency.bredr_conn_index);
   }
 
 public:
@@ -119,15 +133,20 @@ public:
   DEV_CLASS dev_class; /* DEV_CLASS of the device */
   tBT_DEVICE_TYPE device_type;
 
-  uint32_t timestamp;      /* Timestamp of the last connection */
-  uint16_t hci_handle;     /* Handle to BR/EDR ACL connection when exists */
-  uint16_t ble_hci_handle; /* use in DUMO connection */
+  struct {
+    uint32_t creation_index{0};   /* Used to track the recency of the device record */
+    uint32_t le_conn_index{0};    /* Used to track the recency of the LE connection */
+    uint32_t bredr_conn_index{0}; /* Used to track the recency of the BR/EDR connection */
+  } recency;
+
+  uint16_t hci_handle = HCI_INVALID_HANDLE;     /* Handle to BR/EDR ACL connection when exists */
+  uint16_t ble_hci_handle = HCI_INVALID_HANDLE; /* use in DUMO connection */
 
   uint16_t suggested_tx_octets; /* Recently suggested tx octets for data length
                                    extension */
   uint16_t clock_offset;        /* Latest known clock offset          */
-  // whether the peer device can read GAP characteristics only visible in
-  // "discoverable" mode
+
+  // Whether the peer device can read GAP characteristics only visible in "discoverable" mode
   bool can_read_discoverable{true};
 
   bool remote_features_needed; /* set to true if the local device is in */
@@ -148,12 +167,18 @@ public:
   bool outgoing;     /* true if device is originating ACL connection */
   enum class RoleSwitchPending { kNone = 0, kAfterEnc, kAfterCtkd } role_switch_pending;
 
-  // BLE connection parameters
-  tBTM_LE_CONN_PRAMS conn_params;
+  // BLE Peripheral Preferred Connection Parameters (PPCP)
+  tBTM_LE_CONN_PRAMS ppcp;
+
+  // BLE app-requested connection parameters
+  bool has_app_pref_conn_params = false;
+  tBTM_LE_CONN_PRAMS app_pref_conn_params;
+
   // security related properties
   BtmSecurityRecord sec_rec;
 
-  bool bond_lost;  /* indicates if the bond is lost */
+  std::optional<BondLossReason> bond_loss_reason; /* Holds the remote bond loss reason, if any */
+  void Consolidate(const BtmDevice& other);
 };
 
 namespace std {

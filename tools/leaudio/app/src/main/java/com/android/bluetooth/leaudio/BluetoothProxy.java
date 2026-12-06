@@ -22,19 +22,31 @@ import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_FORBIDDEN;
 import static android.bluetooth.BluetoothProfile.STATE_CONNECTED;
 import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTED;
 
+import android.annotation.FlaggedApi;
 import android.app.Application;
 import android.bluetooth.*;
+import android.bluetooth.BluetoothLeAudioPeripheral;
+import android.bluetooth.le.AdvertiseCallback;
+import android.bluetooth.le.AdvertiseData;
+import android.bluetooth.le.AdvertiseSettings;
+import android.bluetooth.le.AdvertisingSet;
+import android.bluetooth.le.AdvertisingSetCallback;
+import android.bluetooth.le.AdvertisingSetParameters;
+import android.bluetooth.le.BluetoothLeAdvertiser;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.ParcelUuid;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.core.util.Pair;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
+
+import com.android.bluetooth.flags.Flags;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -58,6 +70,7 @@ public class BluetoothProxy {
     private static BluetoothProxy INSTANCE;
     private final Application application;
     private final BluetoothAdapter bluetoothAdapter;
+    private BluetoothLeAudioPeripheral mLeAudioPeripheral = null;
     private BluetoothLeAudio bluetoothLeAudio = null;
     private BluetoothLeBroadcast mBluetoothLeBroadcast = null;
     private BluetoothLeBroadcastAssistant mBluetoothLeBroadcastAssistant = null;
@@ -77,10 +90,39 @@ public class BluetoothProxy {
 
     private final Map<Integer, UUID> mGroupLocks = new HashMap<>();
 
+    private static final ParcelUuid TMAP_UUID =
+            ParcelUuid.fromString("00001855-0000-1000-8000-00805f9b34fb");
+
     private int GROUP_NODE_ADDED = 1;
     private int GROUP_NODE_REMOVED = 2;
 
     private boolean mLeAudioCallbackRegistered = false;
+    private boolean mLeAudioPeripheralCallbackRegistered = false;
+    private BluetoothLeAudioPeripheral.Callback mLeAudioPeripheralCallback =
+            new BluetoothLeAudioPeripheral.Callback() {
+                @Override
+                public void onStreamTypesChanged(BluetoothDevice device, int streamTypes) {
+                    if (allLeAudioDevicesMutable.getValue() != null) {
+                        Optional<LeAudioDeviceStateWrapper> valid_device_opt =
+                                allLeAudioDevicesMutable.getValue().stream()
+                                        .filter(
+                                                state ->
+                                                        state.device
+                                                                .getAddress()
+                                                                .equals(device.getAddress()))
+                                        .findAny();
+
+                        if (valid_device_opt.isPresent()) {
+                            LeAudioDeviceStateWrapper valid_device = valid_device_opt.get();
+                            if (valid_device.leAudioPeripheralData != null) {
+                                valid_device.leAudioPeripheralData.activeStreamTypesMutable
+                                        .postValue(streamTypes);
+                            }
+                        }
+                    }
+                }
+            };
+
     private BluetoothLeAudio.Callback mLeAudioCallbacks =
             new BluetoothLeAudio.Callback() {
                 @Override
@@ -186,11 +228,128 @@ public class BluetoothProxy {
                             enabledBluetoothMutable.postValue(true);
                         } else if (toState == BluetoothAdapter.STATE_OFF) {
                             enabledBluetoothMutable.postValue(false);
+                            isLeAudioAdvertisingMutable.postValue(false);
+                            isBapGeneralAnnouncementMutable.postValue(false);
+                            isBapTargetedAnnouncementMutable.postValue(false);
                         }
+                    } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
+                        queryLeAudioDevices();
                     }
                 }
             };
     private final MutableLiveData<List<LeAudioDeviceStateWrapper>> allLeAudioDevicesMutable;
+
+    private final MutableLiveData<Boolean> isLeAudioAdvertisingMutable =
+            new MutableLiveData<>(false);
+    private final MutableLiveData<Boolean> isBapGeneralAnnouncementMutable =
+            new MutableLiveData<>(false);
+    private final MutableLiveData<Boolean> isBapTargetedAnnouncementMutable =
+            new MutableLiveData<>(false);
+    private final MutableLiveData<Boolean> showAllBondedDevicesMutable =
+            new MutableLiveData<>(false);
+
+    public LiveData<Boolean> getLeAudioAdvertisingState() {
+        return isLeAudioAdvertisingMutable;
+    }
+
+    public LiveData<Boolean> getShowAllBondedDevicesState() {
+        return showAllBondedDevicesMutable;
+    }
+
+    public void setShowAllBondedDevices(boolean showAll) {
+        showAllBondedDevicesMutable.postValue(showAll);
+    }
+
+    public LiveData<Boolean> getBapGeneralAnnouncementState() {
+        return isBapGeneralAnnouncementMutable;
+    }
+
+    public LiveData<Boolean> getBapTargetedAnnouncementState() {
+        return isBapTargetedAnnouncementMutable;
+    }
+
+    private final BroadcastReceiver leAudioPeripheralIntentReceiver =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String action = intent.getAction();
+                    final BluetoothDevice device =
+                            intent.getParcelableExtra(
+                                    BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+
+                    if (allLeAudioDevicesMutable.getValue() != null) {
+                        if (device != null) {
+                            Optional<LeAudioDeviceStateWrapper> valid_device_opt =
+                                    allLeAudioDevicesMutable.getValue().stream()
+                                            .filter(
+                                                    state ->
+                                                            state.device
+                                                                    .getAddress()
+                                                                    .equals(device.getAddress()))
+                                            .findAny();
+
+                            if (valid_device_opt.isPresent()) {
+                                LeAudioDeviceStateWrapper valid_device = valid_device_opt.get();
+                                LeAudioDeviceStateWrapper.LeAudioPeripheralData svc_data =
+                                        valid_device.leAudioPeripheralData;
+                                if (svc_data != null) {
+                                    switch (action) {
+                                        case "android.bluetooth.le-audio-peripheral.profile.action.CONNECTION_STATE_CHANGED":
+                                            {
+                                                final int toState =
+                                                        intent.getIntExtra(
+                                                                BluetoothProfile.EXTRA_STATE, -1);
+                                                if (toState == BluetoothProfile.STATE_CONNECTED) {
+                                                    svc_data.isConnectedMutable.postValue(true);
+
+                                                    getPeripheralEnabledStreamTypes(device);
+                                                    boolean wasAdvertising =
+                                                            Boolean.TRUE.equals(
+                                                                            isLeAudioAdvertisingMutable
+                                                                                    .getValue())
+                                                                    || Boolean.TRUE.equals(
+                                                                            isBapGeneralAnnouncementMutable
+                                                                                    .getValue())
+                                                                    || Boolean.TRUE.equals(
+                                                                            isBapTargetedAnnouncementMutable
+                                                                                    .getValue());
+
+                                                    // Stop LE Audio peripheral advertising on
+                                                    // connection
+                                                    setAdvertising(false);
+
+                                                    // Stop BAP Announcement on connection
+                                                    startBapAnnouncement(false, false, null);
+
+                                                    if (wasAdvertising) {
+                                                        Toast.makeText(
+                                                                        context,
+                                                                        "Turning the advertisements"
+                                                                                + " off",
+                                                                        Toast.LENGTH_SHORT)
+                                                                .show();
+                                                    }
+                                                    queryLeAudioDevices();
+                                                } else if (toState
+                                                        == BluetoothProfile.STATE_DISCONNECTED) {
+                                                    svc_data.isConnectedMutable.postValue(false);
+                                                    if (device.getBondState()
+                                                            != BluetoothDevice.BOND_BONDED) {
+                                                        queryLeAudioDevices();
+                                                    }
+                                                }
+                                                break;
+                                            }
+                                    }
+                                }
+                            } else {
+                                queryLeAudioDevices();
+                            }
+                        }
+                    }
+                }
+            };
+
     private final BroadcastReceiver leAudioIntentReceiver =
             new BroadcastReceiver() {
                 @Override
@@ -223,13 +382,25 @@ public class BluetoothProxy {
                                             final int toState =
                                                     intent.getIntExtra(
                                                             BluetoothLeAudio.EXTRA_STATE, -1);
-                                            if (toState == BluetoothLeAudio.STATE_CONNECTED
-                                                    || toState
-                                                            == BluetoothLeAudio.STATE_DISCONNECTED)
-                                                svc_data.isConnectedMutable.postValue(
-                                                        toState
-                                                                == BluetoothLeAudio
-                                                                        .STATE_CONNECTED);
+                                            if (toState == BluetoothLeAudio.STATE_CONNECTED) {
+                                                svc_data.isConnectedMutable.postValue(true);
+                                                // Stop BAP announcement on connection
+                                                if (mBapAdvertisingSet != null) {
+                                                    mAdvertiser.stopAdvertisingSet(
+                                                            mBapAdvertisingSetCallback);
+                                                    mBapAdvertisingSet = null;
+                                                }
+                                                isBapGeneralAnnouncementMutable.postValue(false);
+                                                isBapTargetedAnnouncementMutable.postValue(false);
+                                                queryLeAudioDevices();
+                                            } else if (toState
+                                                    == BluetoothLeAudio.STATE_DISCONNECTED) {
+                                                svc_data.isConnectedMutable.postValue(false);
+                                                if (device.getBondState()
+                                                        != BluetoothDevice.BOND_BONDED) {
+                                                    queryLeAudioDevices();
+                                                }
+                                            }
 
                                             group_id = bluetoothLeAudio.getGroupId(device);
                                             svc_data.nodeStatusMutable.postValue(
@@ -239,6 +410,8 @@ public class BluetoothProxy {
                                             break;
                                         }
                                 }
+                            } else {
+                                queryLeAudioDevices();
                             }
                         }
                     }
@@ -576,7 +749,8 @@ public class BluetoothProxy {
         this.application = application;
         bluetoothAdapter = BluetoothAdapter.getDefaultAdapter();
 
-        enabledBluetoothMutable = new MutableLiveData<>();
+        enabledBluetoothMutable =
+                new MutableLiveData<>(bluetoothAdapter != null && bluetoothAdapter.isEnabled());
         allLeAudioDevicesMutable = new MutableLiveData<>();
 
         mBroadcastUpdateMutableLive = new MutableLiveData<>();
@@ -594,6 +768,7 @@ public class BluetoothProxy {
         adapterIntentFilter = new IntentFilter();
         adapterIntentFilter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
         adapterIntentFilter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        adapterIntentFilter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         application.registerReceiver(
                 adapterIntentReceiver, adapterIntentFilter, Context.RECEIVER_EXPORTED);
 
@@ -766,6 +941,7 @@ public class BluetoothProxy {
         profileListener =
                 new BluetoothProfile.ServiceListener() {
                     @Override
+                    @FlaggedApi(Flags.FLAG_LEAUDIO_PERIPHERAL_FEATURE)
                     public void onServiceConnected(int i, BluetoothProfile bluetoothProfile) {
                         Log.d(
                                 "BluetoothProxy",
@@ -776,6 +952,22 @@ public class BluetoothProxy {
                         switch (i) {
                             case BluetoothProfile.CSIP_SET_COORDINATOR:
                                 bluetoothCsis = (BluetoothCsipSetCoordinator) bluetoothProfile;
+                                break;
+                            case BluetoothProfile.LE_AUDIO_PERIPHERAL:
+                                mLeAudioPeripheral = (BluetoothLeAudioPeripheral) bluetoothProfile;
+                                if (!mLeAudioPeripheralCallbackRegistered) {
+                                    try {
+                                        mLeAudioPeripheral.registerCallback(
+                                                mExecutor, mLeAudioPeripheralCallback);
+                                        mLeAudioPeripheralCallbackRegistered = true;
+                                    } catch (Exception e) {
+                                        Log.e(
+                                                "LeAudioPeripheral:",
+                                                " Probably not supported: Exception on registering"
+                                                        + " callbacks: "
+                                                        + e);
+                                    }
+                                }
                                 break;
                             case BluetoothProfile.LE_AUDIO:
                                 bluetoothLeAudio = (BluetoothLeAudio) bluetoothProfile;
@@ -836,6 +1028,7 @@ public class BluetoothProxy {
 
         initCsisProxy();
         initLeAudioProxy();
+        initLeAudioPeripheralProxy();
         initVolumeControlProxy();
         initHapProxy();
         initLeAudioBroadcastProxy();
@@ -847,6 +1040,7 @@ public class BluetoothProxy {
 
         cleanupCsisProxy();
         cleanupLeAudioProxy();
+        cleanupLeAudioPeripheralProxy();
         cleanupVolumeControlProxy();
         cleanupHapProxy();
         cleanupLeAudioBroadcastProxy();
@@ -889,6 +1083,31 @@ public class BluetoothProxy {
         if (bluetoothLeAudio != null) {
             bluetoothAdapter.closeProfileProxy(BluetoothProfile.LE_AUDIO, bluetoothLeAudio);
             application.unregisterReceiver(leAudioIntentReceiver);
+        }
+    }
+
+    private void initLeAudioPeripheralProxy() {
+        if (!isLeAudioUnicastSupported()) return;
+        if (mLeAudioPeripheral == null) {
+            bluetoothAdapter.getProfileProxy(
+                    this.application, profileListener, BluetoothProfile.LE_AUDIO_PERIPHERAL);
+        }
+
+        IntentFilter filter = new IntentFilter();
+        filter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
+        filter.addAction(
+                "android.bluetooth.le-audio-peripheral.profile.action.CONNECTION_STATE_CHANGED");
+        application.registerReceiver(
+                leAudioPeripheralIntentReceiver, filter, Context.RECEIVER_EXPORTED);
+    }
+
+    private void cleanupLeAudioPeripheralProxy() {
+        if (!isLeAudioUnicastSupported()) return;
+        if (mLeAudioPeripheral != null) {
+            mLeAudioPeripheral.unregisterCallback(mLeAudioPeripheralCallback);
+            bluetoothAdapter.closeProfileProxy(
+                    BluetoothProfile.LE_AUDIO_PERIPHERAL, mLeAudioPeripheral);
+            application.unregisterReceiver(leAudioPeripheralIntentReceiver);
         }
     }
 
@@ -961,125 +1180,225 @@ public class BluetoothProxy {
     }
 
     public void queryLeAudioDevices() {
-        if (checkForEnabledBluetooth()) {
-            // Consider those with the ASC service as valid devices
-            List<LeAudioDeviceStateWrapper> validDevices = new ArrayList<>();
-            for (BluetoothDevice dev : bluetoothAdapter.getBondedDevices()) {
-                LeAudioDeviceStateWrapper state_wrapper = new LeAudioDeviceStateWrapper(dev);
-                Boolean valid_device = false;
+        if (!checkForEnabledBluetooth()) {
+            return;
+        }
+        // Consider those with the ASC service as valid devices
+        List<LeAudioDeviceStateWrapper> validDevices = new ArrayList<>();
+        Set<BluetoothDevice> allDevices = new HashSet<>();
+        if (bluetoothAdapter.getBondedDevices() != null) {
+            allDevices.addAll(bluetoothAdapter.getBondedDevices());
+        }
+        if (mLeAudioPeripheral != null) {
+            allDevices.addAll(
+                    mLeAudioPeripheral.getDevicesMatchingConnectionStates(
+                            new int[] {
+                                BluetoothProfile.STATE_CONNECTED,
+                                BluetoothProfile.STATE_CONNECTING,
+                                BluetoothProfile.STATE_DISCONNECTED,
+                                BluetoothProfile.STATE_DISCONNECTING
+                            }));
+        }
 
-                if (Arrays.asList(dev.getUuids() != null ? dev.getUuids() : new ParcelUuid[0])
-                        .contains(
-                                ParcelUuid.fromString(
-                                        application.getString(R.string.svc_uuid_le_audio)))) {
+        for (BluetoothDevice dev : allDevices) {
+            LeAudioDeviceStateWrapper state_wrapper = new LeAudioDeviceStateWrapper(dev);
+            Boolean valid_device = false;
+            final List uuidList =
+                    Arrays.asList(dev.getUuids() != null ? dev.getUuids() : new ParcelUuid[0]);
+
+            boolean hasLeAudioUuid =
+                    uuidList.contains(
+                            ParcelUuid.fromString(
+                                    application.getString(R.string.svc_uuid_le_audio)));
+
+            boolean isKnownToLeAudioPeripheral =
+                    mLeAudioPeripheral != null
+                            && mLeAudioPeripheral
+                                    .getDevicesMatchingConnectionStates(
+                                            new int[] {
+                                                BluetoothProfile.STATE_CONNECTED,
+                                                BluetoothProfile.STATE_CONNECTING,
+                                                BluetoothProfile.STATE_DISCONNECTED,
+                                                BluetoothProfile.STATE_DISCONNECTING
+                                            })
+                                    .contains(dev);
+            boolean hasTmapUuid = uuidList.contains(TMAP_UUID);
+            boolean isLikelyCentral =
+                    hasTmapUuid
+                            && !hasLeAudioUuid
+                            && (dev.getBondState() == BluetoothDevice.BOND_BONDED);
+
+            if (hasLeAudioUuid
+                    || isKnownToLeAudioPeripheral
+                    || isLikelyCentral
+                    || Boolean.TRUE.equals(showAllBondedDevicesMutable.getValue())) {
+                if (hasLeAudioUuid) {
                     if (state_wrapper.leAudioData == null)
                         state_wrapper.leAudioData = new LeAudioDeviceStateWrapper.LeAudioData();
-                    valid_device = true;
+                }
+                if (isKnownToLeAudioPeripheral || isLikelyCentral) {
+                    if (state_wrapper.leAudioPeripheralData == null) {
+                        state_wrapper.leAudioPeripheralData =
+                                new LeAudioDeviceStateWrapper.LeAudioPeripheralData();
+                    }
 
-                    if (bluetoothLeAudio != null) {
-                        state_wrapper.leAudioData.isConnectedMutable.postValue(
-                                bluetoothLeAudio.getConnectionState(dev)
-                                        == BluetoothLeAudio.STATE_CONNECTED);
-                        int group_id = bluetoothLeAudio.getGroupId(dev);
-                        state_wrapper.leAudioData.nodeStatusMutable.setValue(
-                                new Pair<>(group_id, GROUP_NODE_ADDED));
-                        state_wrapper.leAudioData.groupStatusMutable.setValue(
-                                new Pair<>(group_id, new Pair<>(-1, -1)));
+                    // Set default connection state to disconnected to avoid null pointer in
+                    // observer
+                    if (state_wrapper.leAudioPeripheralData.isConnectedMutable.getValue() == null) {
+                        state_wrapper.leAudioPeripheralData.isConnectedMutable.postValue(false);
                     }
                 }
+                valid_device = true;
 
-                if (Arrays.asList(dev.getUuids() != null ? dev.getUuids() : new ParcelUuid[0])
-                        .contains(
-                                ParcelUuid.fromString(
-                                        application.getString(R.string.svc_uuid_volume_control)))) {
-                    if (state_wrapper.volumeControlData == null)
-                        state_wrapper.volumeControlData =
-                                new LeAudioDeviceStateWrapper.VolumeControlData();
-                    valid_device = true;
-
-                    if (bluetoothVolumeControl != null) {
-                        state_wrapper.volumeControlData.isConnectedMutable.postValue(
-                                bluetoothVolumeControl.getConnectionState(dev)
-                                        == BluetoothVolumeControl.STATE_CONNECTED);
-                        // FIXME: We don't have the api to get the volume and mute states? :(
-                    }
+                if (hasLeAudioUuid && bluetoothLeAudio != null) {
+                    state_wrapper.leAudioData.isConnectedMutable.postValue(
+                            bluetoothLeAudio.getConnectionState(dev)
+                                    == BluetoothLeAudio.STATE_CONNECTED);
+                    int group_id = bluetoothLeAudio.getGroupId(dev);
+                    state_wrapper.leAudioData.nodeStatusMutable.setValue(
+                            new Pair<>(group_id, GROUP_NODE_ADDED));
+                    state_wrapper.leAudioData.groupStatusMutable.setValue(
+                            new Pair<>(group_id, new Pair<>(-1, -1)));
                 }
+                if ((isKnownToLeAudioPeripheral || isLikelyCentral) && mLeAudioPeripheral != null) {
+                    boolean isConnected =
+                            mLeAudioPeripheral.getConnectionState(dev)
+                                    == BluetoothProfile.STATE_CONNECTED;
+                    state_wrapper.leAudioPeripheralData.isConnectedMutable.postValue(isConnected);
 
-                if (Arrays.asList(dev.getUuids() != null ? dev.getUuids() : new ParcelUuid[0])
-                        .contains(
-                                ParcelUuid.fromString(
-                                        application.getString(R.string.svc_uuid_has)))) {
-                    if (state_wrapper.hapData == null)
-                        state_wrapper.hapData = new LeAudioDeviceStateWrapper.HapData();
-                    valid_device = true;
+                    int enabledStreams = getLocalEnabledStreamTypes(dev);
+                    if (mLeAudioPeripheral != null) {
+                        enabledStreams = mLeAudioPeripheral.getEnabledStreamTypes(dev);
+                        mLocalEnabledStreamTypes.put(dev.getAddress(), enabledStreams);
+                    }
+                    state_wrapper.leAudioPeripheralData.enabledStreamTypesMutable.postValue(
+                            enabledStreams);
+                }
+            }
 
-                    if (bluetoothHapClient != null) {
-                        state_wrapper.hapData.hapStateMutable.postValue(
-                                bluetoothHapClient.getConnectionState(dev));
-                        boolean is_connected =
-                                bluetoothHapClient.getConnectionState(dev)
-                                        == BluetoothHapClient.STATE_CONNECTED;
-                        if (is_connected) {
-                            // Use hidden API
-                            try {
-                                Method getFeaturesMethod =
-                                        BluetoothHapClient.class.getDeclaredMethod(
-                                                "getFeatures", BluetoothDevice.class);
-                                getFeaturesMethod.setAccessible(true);
-                                state_wrapper.hapData.hapFeaturesMutable.postValue(
-                                        (Integer)
-                                                getFeaturesMethod.invoke(bluetoothHapClient, dev));
-                            } catch (NoSuchMethodException
-                                    | IllegalAccessException
-                                    | InvocationTargetException e) {
-                                state_wrapper.hapData.hapStatusMutable.postValue(
-                                        "Hidden API for getFeatures not accessible.");
-                            }
+            if (uuidList.contains(
+                    ParcelUuid.fromString(
+                            application.getString(R.string.svc_uuid_volume_control)))) {
+                if (state_wrapper.volumeControlData == null) {
+                    state_wrapper.volumeControlData =
+                            new LeAudioDeviceStateWrapper.VolumeControlData();
+                }
+                valid_device = true;
 
-                            state_wrapper.hapData.hapPresetsMutable.postValue(
-                                    bluetoothHapClient.getAllPresetInfo(dev));
-                            try {
-                                Method getActivePresetIndexMethod =
-                                        BluetoothHapClient.class.getDeclaredMethod(
-                                                "getActivePresetIndex", BluetoothDevice.class);
-                                getActivePresetIndexMethod.setAccessible(true);
-                                state_wrapper.hapData.hapActivePresetIndexMutable.postValue(
-                                        (Integer)
-                                                getActivePresetIndexMethod.invoke(
-                                                        bluetoothHapClient, dev));
-                            } catch (NoSuchMethodException
-                                    | IllegalAccessException
-                                    | InvocationTargetException e) {
-                                state_wrapper.hapData.hapStatusMutable.postValue(
-                                        "Hidden API for getFeatures not accessible.");
-                            }
+                if (bluetoothVolumeControl != null) {
+                    state_wrapper.volumeControlData.isConnectedMutable.postValue(
+                            bluetoothVolumeControl.getConnectionState(dev)
+                                    == BluetoothVolumeControl.STATE_CONNECTED);
+                    // FIXME: We don't have the api to get the volume and mute states? :(
+                }
+            }
+
+            if (uuidList.contains(
+                    ParcelUuid.fromString(application.getString(R.string.svc_uuid_has)))) {
+                if (state_wrapper.hapData == null) {
+                    state_wrapper.hapData = new LeAudioDeviceStateWrapper.HapData();
+                }
+                valid_device = true;
+
+                if (bluetoothHapClient != null) {
+                    state_wrapper.hapData.hapStateMutable.postValue(
+                            bluetoothHapClient.getConnectionState(dev));
+                    boolean is_connected =
+                            bluetoothHapClient.getConnectionState(dev)
+                                    == BluetoothHapClient.STATE_CONNECTED;
+                    if (is_connected) {
+                        // Use hidden API
+                        try {
+                            Method getFeaturesMethod =
+                                    BluetoothHapClient.class.getDeclaredMethod(
+                                            "getFeatures", BluetoothDevice.class);
+                            getFeaturesMethod.setAccessible(true);
+                            state_wrapper.hapData.hapFeaturesMutable.postValue(
+                                    (Integer) getFeaturesMethod.invoke(bluetoothHapClient, dev));
+                        } catch (NoSuchMethodException
+                                | IllegalAccessException
+                                | InvocationTargetException e) {
+                            state_wrapper.hapData.hapStatusMutable.postValue(
+                                    "Hidden API for getFeatures not accessible.");
+                        }
+
+                        state_wrapper.hapData.hapPresetsMutable.postValue(
+                                bluetoothHapClient.getAllPresetInfo(dev));
+                        try {
+                            Method getActivePresetIndexMethod =
+                                    BluetoothHapClient.class.getDeclaredMethod(
+                                            "getActivePresetIndex", BluetoothDevice.class);
+                            getActivePresetIndexMethod.setAccessible(true);
+                            state_wrapper.hapData.hapActivePresetIndexMutable.postValue(
+                                    (Integer)
+                                            getActivePresetIndexMethod.invoke(
+                                                    bluetoothHapClient, dev));
+                        } catch (NoSuchMethodException
+                                | IllegalAccessException
+                                | InvocationTargetException e) {
+                            state_wrapper.hapData.hapStatusMutable.postValue(
+                                    "Hidden API for getFeatures not accessible.");
                         }
                     }
                 }
-
-                if (Arrays.asList(dev.getUuids() != null ? dev.getUuids() : new ParcelUuid[0])
-                        .contains(
-                                ParcelUuid.fromString(
-                                        application.getString(
-                                                R.string.svc_uuid_broadcast_audio)))) {
-                    if (state_wrapper.bassData == null)
-                        state_wrapper.bassData = new LeAudioDeviceStateWrapper.BassData();
-                    valid_device = true;
-
-                    if (mBluetoothLeBroadcastAssistant != null) {
-                        boolean is_connected =
-                                mBluetoothLeBroadcastAssistant.getConnectionState(dev)
-                                        == STATE_CONNECTED;
-                        state_wrapper.bassData.isConnectedMutable.setValue(is_connected);
-                    }
-                }
-
-                if (valid_device) validDevices.add(state_wrapper);
             }
 
-            // Async update
-            allLeAudioDevicesMutable.postValue(validDevices);
+            if (uuidList.contains(
+                    ParcelUuid.fromString(
+                            application.getString(R.string.svc_uuid_broadcast_audio)))) {
+                if (state_wrapper.bassData == null) {
+                    state_wrapper.bassData = new LeAudioDeviceStateWrapper.BassData();
+                }
+                valid_device = true;
+
+                if (mBluetoothLeBroadcastAssistant != null) {
+                    boolean is_connected =
+                            mBluetoothLeBroadcastAssistant.getConnectionState(dev)
+                                    == STATE_CONNECTED;
+                    state_wrapper.bassData.isConnectedMutable.setValue(is_connected);
+                }
+            }
+
+            if (valid_device) validDevices.add(state_wrapper);
         }
+
+        // Sort devices: Connected devices first, then alphabetically by device name.
+        validDevices.sort(
+                (d1, d2) -> {
+                    boolean c1 = false;
+                    if (bluetoothLeAudio != null && d1.leAudioData != null) {
+                        c1 =
+                                bluetoothLeAudio.getConnectionState(d1.device)
+                                        == BluetoothProfile.STATE_CONNECTED;
+                    }
+                    if (!c1 && mLeAudioPeripheral != null && d1.leAudioPeripheralData != null) {
+                        c1 =
+                                mLeAudioPeripheral.getConnectionState(d1.device)
+                                        == BluetoothProfile.STATE_CONNECTED;
+                    }
+
+                    boolean c2 = false;
+                    if (bluetoothLeAudio != null && d2.leAudioData != null) {
+                        c2 =
+                                bluetoothLeAudio.getConnectionState(d2.device)
+                                        == BluetoothProfile.STATE_CONNECTED;
+                    }
+                    if (!c2 && mLeAudioPeripheral != null && d2.leAudioPeripheralData != null) {
+                        c2 =
+                                mLeAudioPeripheral.getConnectionState(d2.device)
+                                        == BluetoothProfile.STATE_CONNECTED;
+                    }
+
+                    if (c1 != c2) {
+                        return c1 ? -1 : 1;
+                    }
+                    String name1 = d1.device.getName() != null ? d1.device.getName() : "";
+                    String name2 = d2.device.getName() != null ? d2.device.getName() : "";
+                    return name1.compareToIgnoreCase(name2);
+                });
+
+        // Async update
+        allLeAudioDevicesMutable.postValue(validDevices);
     }
 
     public void connectLeAudio(BluetoothDevice device, boolean connect) {
@@ -1107,6 +1426,63 @@ public class BluetoothProxy {
                         | IllegalAccessException
                         | InvocationTargetException e) {
                     // Do nothing
+                }
+            }
+        }
+    }
+
+    private Map<String, Integer> mLocalEnabledStreamTypes = new HashMap<>();
+
+    public int getLocalEnabledStreamTypes(BluetoothDevice device) {
+        return mLocalEnabledStreamTypes.getOrDefault(
+                device.getAddress(), 31); // 31 is all stream types
+    }
+
+    public void setPeripheralStreamTypesEnabled(
+            BluetoothDevice device, int streamTypes, boolean enabled) {
+        int current = getLocalEnabledStreamTypes(device);
+        int newTypes = enabled ? (current | streamTypes) : (current & ~streamTypes);
+        mLocalEnabledStreamTypes.put(device.getAddress(), newTypes);
+
+        if (mLeAudioPeripheral != null
+                && mLeAudioPeripheral.getConnectionState(device)
+                        == BluetoothProfile.STATE_CONNECTED) {
+            mLeAudioPeripheral.setStreamTypesEnabled(device, streamTypes, enabled);
+        }
+
+        if (allLeAudioDevicesMutable.getValue() != null) {
+            Optional<LeAudioDeviceStateWrapper> valid_device_opt =
+                    allLeAudioDevicesMutable.getValue().stream()
+                            .filter(state -> state.device.getAddress().equals(device.getAddress()))
+                            .findAny();
+            if (valid_device_opt.isPresent()
+                    && valid_device_opt.get().leAudioPeripheralData != null) {
+                valid_device_opt
+                        .get()
+                        .leAudioPeripheralData
+                        .enabledStreamTypesMutable
+                        .postValue(newTypes);
+            }
+        }
+    }
+
+    public void getPeripheralEnabledStreamTypes(BluetoothDevice device) {
+        if (allLeAudioDevicesMutable.getValue() != null) {
+            Optional<LeAudioDeviceStateWrapper> valid_device_opt =
+                    allLeAudioDevicesMutable.getValue().stream()
+                            .filter(state -> state.device.getAddress().equals(device.getAddress()))
+                            .findAny();
+
+            if (valid_device_opt.isPresent()) {
+                LeAudioDeviceStateWrapper valid_device = valid_device_opt.get();
+                if (valid_device.leAudioPeripheralData != null) {
+                    int enabledStreams = getLocalEnabledStreamTypes(device);
+                    if (mLeAudioPeripheral != null) {
+                        enabledStreams = mLeAudioPeripheral.getEnabledStreamTypes(device);
+                        mLocalEnabledStreamTypes.put(device.getAddress(), enabledStreams);
+                    }
+                    valid_device.leAudioPeripheralData.enabledStreamTypesMutable.postValue(
+                            enabledStreams);
                 }
             }
         }
@@ -1689,5 +2065,214 @@ public class BluetoothProxy {
         void onBroadcastUpdated(int broadcastId);
 
         void onBroadcastMetadataChanged(int broadcastId, BluetoothLeBroadcastMetadata metadata);
+    }
+
+    private BluetoothLeAdvertiser mAdvertiser;
+    private AdvertiseCallback mAdvertiseCallback =
+            new AdvertiseCallback() {
+                @Override
+                public void onStartSuccess(AdvertiseSettings settingsInEffect) {
+                    super.onStartSuccess(settingsInEffect);
+                    Log.d("BluetoothProxy", "LE Audio Advertising started successfully");
+                    isLeAudioAdvertisingMutable.postValue(true);
+                }
+
+                @Override
+                public void onStartFailure(int errorCode) {
+                    super.onStartFailure(errorCode);
+                    Log.e(
+                            "BluetoothProxy",
+                            "LE Audio Advertising failed. Error code: " + errorCode);
+                    isLeAudioAdvertisingMutable.postValue(false);
+                }
+            };
+
+    public void setAdvertising(boolean enable) {
+        if (mAdvertiser == null) {
+            mAdvertiser = bluetoothAdapter.getBluetoothLeAdvertiser();
+        }
+        if (mAdvertiser == null) {
+            Log.e("BluetoothProxy", "BluetoothLeAdvertiser is null");
+            return;
+        }
+
+        if (enable) {
+            AdvertiseSettings settings =
+                    new AdvertiseSettings.Builder()
+                            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+                            .setConnectable(true)
+                            .setTimeout(0)
+                            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+                            .build();
+
+            AdvertiseData data =
+                    new AdvertiseData.Builder()
+                            .setIncludeDeviceName(true)
+                            .addServiceUuid(
+                                    new android.os.ParcelUuid(
+                                            java.util.UUID.fromString(
+                                                    "0000184E-0000-1000-8000-00805F9B34FB"))) // LE
+                            // Audio UUID
+                            .addServiceUuid(
+                                    new android.os.ParcelUuid(
+                                            java.util.UUID.fromString(
+                                                    "00001850-0000-1000-8000-00805F9B34FB"))) // PACS UUID
+                            .build();
+
+            mAdvertiser.startAdvertising(settings, data, mAdvertiseCallback);
+        } else {
+            mAdvertiser.stopAdvertising(mAdvertiseCallback);
+            isLeAudioAdvertisingMutable.postValue(false);
+        }
+    }
+
+    private AdvertisingSet mBapAdvertisingSet;
+    private boolean mIsBapTargeted = false;
+    private AdvertisingSetCallback mBapAdvertisingSetCallback =
+            new AdvertisingSetCallback() {
+                @Override
+                public void onAdvertisingSetStarted(
+                        AdvertisingSet advertisingSet, int txPower, int status) {
+                    super.onAdvertisingSetStarted(advertisingSet, txPower, status);
+                    if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                        mBapAdvertisingSet = advertisingSet;
+                        Log.d("BluetoothProxy", "BAP Announcement started successfully");
+                        if (mIsBapTargeted) {
+                            isBapTargetedAnnouncementMutable.postValue(true);
+                        } else {
+                            isBapGeneralAnnouncementMutable.postValue(true);
+                        }
+                    } else {
+                        Log.e("BluetoothProxy", "BAP Announcement failed. Status: " + status);
+                        isBapTargetedAnnouncementMutable.postValue(false);
+                        isBapGeneralAnnouncementMutable.postValue(false);
+                    }
+                }
+
+                @Override
+                public void onAdvertisingSetStopped(AdvertisingSet advertisingSet) {
+                    super.onAdvertisingSetStopped(advertisingSet);
+                    mBapAdvertisingSet = null;
+                    Log.d("BluetoothProxy", "BAP Announcement stopped.");
+                    isBapTargetedAnnouncementMutable.postValue(false);
+                    isBapGeneralAnnouncementMutable.postValue(false);
+                }
+            };
+
+    public void startBapAnnouncement(
+            boolean enable, boolean isTargeted, BluetoothDevice directedAdvTarget) {
+        if (mAdvertiser == null) {
+            mAdvertiser = bluetoothAdapter.getBluetoothLeAdvertiser();
+        }
+        if (mAdvertiser == null) {
+            Log.e("BluetoothProxy", "BluetoothLeAdvertiser is null");
+            return;
+        }
+
+        mIsBapTargeted = isTargeted;
+
+        if (enable) {
+            if (mBapAdvertisingSet != null) {
+                Log.w("BluetoothProxy", "BAP Announcement already running. Stopping it first.");
+                mAdvertiser.stopAdvertisingSet(mBapAdvertisingSetCallback);
+                mBapAdvertisingSet = null;
+                isBapTargetedAnnouncementMutable.postValue(false);
+                isBapGeneralAnnouncementMutable.postValue(false);
+            }
+
+            AdvertisingSetParameters.Builder parametersBuilder =
+                    new AdvertisingSetParameters.Builder()
+                            .setLegacyMode(false)
+                            .setConnectable(true)
+                            .setScannable(false)
+                            .setInterval(AdvertisingSetParameters.INTERVAL_MEDIUM)
+                            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_MEDIUM)
+                            .setOwnAddressType(AdvertisingSetParameters.ADDRESS_TYPE_RANDOM);
+
+            int availableContexts = 0;
+
+            if (directedAdvTarget != null) {
+                parametersBuilder.setDirected(true);
+                parametersBuilder.setPeerAddress(directedAdvTarget.getAddress());
+                parametersBuilder.setPeerAddressType(BluetoothDevice.ADDRESS_TYPE_RANDOM);
+
+                int enabledStreams = getLocalEnabledStreamTypes(directedAdvTarget);
+                availableContexts = streamTypesToContexts(enabledStreams);
+            } else {
+                // If not targeted, use all available contexts minus the currently streamed ones
+                int allStreamsMask = 31; // all streams
+                int activeStreamsMask = 0;
+                if (allLeAudioDevicesMutable.getValue() != null) {
+                    for (LeAudioDeviceStateWrapper wrapper : allLeAudioDevicesMutable.getValue()) {
+                        if (wrapper.leAudioPeripheralData != null
+                                && wrapper.leAudioPeripheralData.activeStreamTypesMutable.getValue()
+                                        != null) {
+                            activeStreamsMask |=
+                                    wrapper.leAudioPeripheralData.activeStreamTypesMutable
+                                            .getValue();
+                        }
+                    }
+                }
+                int availableStreamsMask = allStreamsMask & ~activeStreamsMask;
+                availableContexts = streamTypesToContexts(availableStreamsMask);
+            }
+            byte[] serviceData =
+                    new byte[] {
+                        (byte) (isTargeted ? 0x01 : 0x00), // Announcement Type
+                        (byte) (availableContexts & 0xFF),
+                        (byte) ((availableContexts >> 8) & 0xFF), // Available Audio Contexts (Sink)
+                        (byte) (availableContexts & 0xFF),
+                        (byte)
+                                ((availableContexts >> 8)
+                                        & 0xFF), // Available Audio Contexts (Source)
+                        (byte) 0x00 // Metadata Length
+                    };
+
+            AdvertiseData data =
+                    new AdvertiseData.Builder()
+                            .setIncludeDeviceName(true)
+                            .addServiceData(
+                                    new android.os.ParcelUuid(
+                                            java.util.UUID.fromString(
+                                                    "0000184E-0000-1000-8000-00805F9B34FB")),
+                                    serviceData) // ASCS UUID
+                            .build();
+
+            mAdvertiser.startAdvertisingSet(
+                    parametersBuilder.build(), data, null, null, null, mBapAdvertisingSetCallback);
+        } else {
+            if (mBapAdvertisingSet != null) {
+                mAdvertiser.stopAdvertisingSet(mBapAdvertisingSetCallback);
+                mBapAdvertisingSet = null;
+            }
+            isBapTargetedAnnouncementMutable.postValue(false);
+            isBapGeneralAnnouncementMutable.postValue(false);
+        }
+    }
+
+    private int streamTypesToContexts(int streamTypes) {
+        int contextTypes = 0;
+        if ((streamTypes & BluetoothLeAudioPeripheral.STREAM_TYPE_CALL) != 0) {
+            contextTypes |= 0x0002; // CONTEXT_TYPE_CONVERSATIONAL
+            contextTypes |= 0x0200; // CONTEXT_TYPE_RINGTONE
+        }
+        if ((streamTypes & BluetoothLeAudioPeripheral.STREAM_TYPE_MEDIA) != 0) {
+            contextTypes |= 0x0004; // CONTEXT_TYPE_MEDIA
+            contextTypes |= 0x0010; // CONTEXT_TYPE_INSTRUCTIONAL
+            contextTypes |= 0x0080; // CONTEXT_TYPE_SOUND_EFFECTS
+            contextTypes |= 0x0100; // CONTEXT_TYPE_NOTIFICATIONS
+            contextTypes |= 0x0400; // CONTEXT_TYPE_ALERTS
+            contextTypes |= 0x0800; // CONTEXT_TYPE_EMERGENCY_ALARM
+        }
+        if ((streamTypes & BluetoothLeAudioPeripheral.STREAM_TYPE_GAME) != 0) {
+            contextTypes |= 0x0008; // CONTEXT_TYPE_GAME
+        }
+        if ((streamTypes & BluetoothLeAudioPeripheral.STREAM_TYPE_VOICE_ASSISTANT) != 0) {
+            contextTypes |= 0x0020; // CONTEXT_TYPE_VOICE_ASSISTANTS
+        }
+        if ((streamTypes & BluetoothLeAudioPeripheral.STREAM_TYPE_RECORDING) != 0) {
+            contextTypes |= 0x0040; // CONTEXT_TYPE_LIVE
+        }
+        return contextTypes;
     }
 }

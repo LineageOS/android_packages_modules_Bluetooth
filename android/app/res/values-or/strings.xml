@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"ଫାଇଲ୍‌ \"<xliff:g id="RECIPIENT">%1$s</xliff:g>\"ଙ୍କୁ ପଠାଯାଇନଥିଲା।"</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"ଫାଇଲ୍‌: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"ବନ୍ଦ କରନ୍ତୁ"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"ବ୍ଲୁଟୁଥ OBEX ସେୟାରିଂ"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"ବେଟେରୀ ସର୍ଭିସ"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"BassClient ସର୍ଭିସ"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"ଠିକ ଅଛି"</string>
     <string name="unknown_file" msgid="3719981572107052685">"ଅଜଣା ଫାଇଲ୍‌"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"ଏହିଭଳି ଫାଇଲ୍‌କୁ ସମ୍ଭାଳିବା ପାଇଁ କୌଣସି ଆପ୍‌ ନାହିଁ। \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE ଅଡିଓ"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"ଶୁଣିବା ଆରମ୍ଭ କରିବାକୁ ଏକ LE ଅଡିଓ ଡିଭାଇସ କନେକ୍ଟ କରନ୍ତୁ"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"ଆପଣଙ୍କ <xliff:g id="DEVICE_NAME">%2$s</xliff:g>ରେ <xliff:g id="STREAM_NAME">%1$s</xliff:g> ଅଡିଓ ଷ୍ଟ୍ରିମ ଶୁଣନ୍ତୁ"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"ଉପଲବ୍ଧ ଅଡିଓ ଷ୍ଟ୍ରିମ ଖୋଲନ୍ତୁ"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"ଆପଣଙ୍କ <xliff:g id="DEVICE_NAME">%1$s</xliff:g>ରେ ଶୁଣିବା ପାଇଁ ଏକ ଅଡିଓ ଷ୍ଟ୍ରିମ ଚୟନ କରନ୍ତୁ"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"କନେକ୍ଟ କରନ୍ତୁ"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"ଆପଣଙ୍କ <xliff:g id="DEVICE_NAME">%2$s</xliff:g>ରେ <xliff:g id="STREAM_NAME">%1$s</xliff:g> ଅଡିଓ ଷ୍ଟ୍ରିମ ସହ କନେକ୍ଟ କରିବାରେ ବିଫଳ ହୋଇଛି।"</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"ସିଗନାଲ କ୍ଷମତା କମ ଥିବା ଯୋଗୁଁ ଅଡିଓ ଷ୍ଟ୍ରିମ ଡିସକନେକ୍ଟ ହୋଇଯାଇଛି"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"ସିଗନାଲ କ୍ଷମତା କମ ଥିବା ଯୋଗୁଁ ଅଡିଓ ଷ୍ଟ୍ରିମ ଅସ୍ଥିର ହୋଇପାରେ"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"ଆଖପାଖର"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"ଅଜଣା ଷ୍ଟ୍ରିମ"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"ଡିଭାଇସ"</string>
 </resources>

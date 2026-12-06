@@ -87,14 +87,18 @@ public:
   }
 
   void OnAudioChannelRemoved(RawAddress pseudo_address, uint16_t cis_conn_handle) {
-    stream_config_.stream_map.erase(
-            std::find_if(stream_config_.stream_map.begin(), stream_config_.stream_map.end(),
-                         [&cis_conn_handle](auto const& map_entry) {
-                           return map_entry.stream_handle == cis_conn_handle;
-                         }));
-    streaming_devices_.erase(
-            std::remove(streaming_devices_.begin(), streaming_devices_.end(), pseudo_address),
-            streaming_devices_.end());
+    std::erase_if(stream_config_.stream_map, [cis_conn_handle](auto const& map_entry) {
+      return map_entry.stream_handle == cis_conn_handle;
+    });
+
+    auto const has_more_streams =
+            std::any_of(stream_config_.stream_map.begin(), stream_config_.stream_map.end(),
+                        [&pseudo_address](auto const& map_entry) {
+                          return map_entry.address == pseudo_address;
+                        });
+    if (!has_more_streams) {
+      std::erase(streaming_devices_, pseudo_address);
+    }
   }
 
   const ::bluetooth::le_audio::stream_config& GetConfig() const { return stream_config_; }
@@ -152,6 +156,12 @@ public:
   void ConfirmStreamingRequest() {
     if (session_) {
       session_->ConfirmStreamingRequest();
+    }
+  }
+
+  void CancelStreamingRequest() {
+    if (session_) {
+      session_->CancelStreamingRequest();
     }
   }
 
@@ -213,6 +223,12 @@ void PeripheralAudioHalDecoder::Stop() {
 void PeripheralAudioHalDecoder::ConfirmStreamingRequest() {
   if (pimpl_) {
     pimpl_->ConfirmStreamingRequest();
+  }
+}
+
+void PeripheralAudioHalDecoder::CancelStreamingRequest() {
+  if (pimpl_) {
+    pimpl_->CancelStreamingRequest();
   }
 }
 
@@ -297,6 +313,12 @@ public:
     }
   }
 
+  void CancelStreamingRequest() {
+    if (session_) {
+      session_->CancelStreamingRequest();
+    }
+  }
+
   void OnAudioChannelParametersChanged(RawAddress pseudo_address, uint16_t cis_conn_handle,
                                        const audio_channel_info& channel_info) {
     stream_manager_.OnAudioChannelParametersChanged(pseudo_address, cis_conn_handle, channel_info);
@@ -354,6 +376,12 @@ void PeripheralAudioHalEncoder::Stop() {
 void PeripheralAudioHalEncoder::ConfirmStreamingRequest() {
   if (pimpl_) {
     pimpl_->ConfirmStreamingRequest();
+  }
+}
+
+void PeripheralAudioHalEncoder::CancelStreamingRequest() {
+  if (pimpl_) {
+    pimpl_->CancelStreamingRequest();
   }
 }
 

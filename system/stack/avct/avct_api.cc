@@ -31,7 +31,6 @@
 
 #include <cstdint>
 
-#include "bta/include/bta_sec_api.h"
 #include "internal_include/bt_target.h"
 #include "main/shim/dumpsys.h"
 #include "osi/include/allocator.h"
@@ -39,6 +38,7 @@
 #include "stack/avct/avct_int.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_psm_types.h"
+#include "stack/include/btm_sec_api_types.h"
 #include "stack/include/l2cap_interface.h"
 #include "stack/include/l2cap_types.h"
 #include "stack/include/l2cdefs.h"
@@ -69,7 +69,7 @@ void AVCT_Register() {
   /* initialize AVCTP data structures */
   memset(&avct_cb, 0, sizeof(tAVCT_CB));
 
-  uint16_t sec = BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT;
+  uint16_t sec = BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT;
 
   /* register PSM with L2CAP */
   if (!stack::l2cap::get_interface().L2CA_RegisterWithSecurity(
@@ -98,7 +98,7 @@ void AVCT_Register() {
  *                  It is called when AVCTP is no longer being used by any
  *                  application in the system.  Before this function can be
  *                  called, all connections must be removed with
- *                  AVCT_RemoveConn().
+ *                  AVCT_RemoveConnection().
  *
  *
  * Returns          void
@@ -122,61 +122,53 @@ void AVCT_Deregister(void) {
   }
 }
 
-/*******************************************************************************
- *
- * Function         AVCT_CreateConn
- *
- * Description      Create an AVCTP connection.  There are two types of
- *                  connections, initiator and acceptor, as determined by
- *                  the p_cc->role parameter.  When this function is called to
- *                  create an initiator connection, an AVCTP connection to
- *                  the peer device is initiated if one does not already exist.
- *                  If an acceptor connection is created, the connection waits
- *                  passively for an incoming AVCTP connection from a peer
- *                  device.
- *
- *
- * Returns          AVCT_SUCCESS if successful, otherwise error.
- *
- ******************************************************************************/
-uint16_t AVCT_CreateConn(uint8_t* p_handle, tAVCT_CC* p_cc, const RawAddress& peer_addr) {
-  if (p_handle == nullptr || p_cc == nullptr) {
-    return AVCT_RESULT_FAIL;
+// See avct_api.h for documentation.
+AvctResult AVCT_CreateConnection(const RawAddress& peer_addr, const tAVCT_CC& cc,
+                                 uint8_t* p_handle) {
+  if (p_handle == nullptr) {
+    return AvctResult::kFail;
   }
 
-  log::verbose("AVCT_CreateConn:{}, control:0x{:x} peer:{}", avct_role_text(p_cc->role),
-               p_cc->control, peer_addr);
+  log::verbose("avct_role:{}, target:{}, controller:{} peer_addr:{}", avct_role_text(cc.role),
+               cc.is_target, cc.is_controller, peer_addr);
 
-  /* Allocate ccb; if no ccbs, return failure */
-  tAVCT_CCB* p_ccb = avct_ccb_alloc(p_cc);
+  // Connection Context Management:
+  // Allocate Connection Control Block (CCB) to manage the connection context.
+  // If no resources are available, return failure.
+  tAVCT_CCB* p_ccb = avct_ccb_alloc(cc);
   if (p_ccb == nullptr) {
-    return AVCT_NO_RESOURCES;
+    return AvctResult::kNoResources;
   }
 
-  /* get handle */
+  // Get the handle associated with this connection context
   *p_handle = avct_ccb_to_idx(p_ccb);
 
-  /* if acceptor connection, we are done */
-  if (p_cc->role != AVCT_ROLE_INITIATOR) {
-    return AVCT_SUCCESS;
+  // If acceptor connection, we are done for now. The connection context is
+  // established, but the physical channel is not created until the remote
+  // initiator connects.
+  if (cc.role != AVCT_ROLE_INITIATOR) {
+    return AvctResult::kSuccess;
   }
 
-  /* find link; if none allocate a new one */
+  // Physical Channel Establishment (Initiator):
+  // We need to set up the control channel for this connection.
+
+  // Find existing link control block (LCB) for the peer; if none, allocate a new one.
   tAVCT_LCB* p_lcb = avct_lcb_by_bd(peer_addr);
   if (p_lcb == nullptr) {
     p_lcb = avct_lcb_alloc(peer_addr);
     if (p_lcb == nullptr) {
-      /* no link resources; free ccb as well */
-      avct_ccb_dealloc(p_ccb, AVCT_NO_EVT, 0, nullptr);
-      return AVCT_NO_RESOURCES;
+      // Free the allocated connection context if link resources are unavailable
+      avct_ccb_dealloc(p_ccb);
+      return AvctResult::kNoResources;
     }
-  } else if (avct_lcb_has_pid(p_lcb, p_cc->pid)) {
-    /* check if PID already in use */
-    avct_ccb_dealloc(p_ccb, AVCT_NO_EVT, 0, nullptr);
-    return AVCT_PID_IN_USE;
+  } else if (avct_lcb_has_profile_id(p_lcb, cc.profile_id)) {
+    // Check if the Profile ID is already in use on this link
+    avct_ccb_dealloc(p_ccb);
+    return AvctResult::kProfileIdInUse;
   }
 
-  /* bind lcb to ccb */
+  // Bind the link to the connection context
   p_ccb->p_lcb = p_lcb;
   log::verbose("ch_state:{}", avct_ch_state_text(p_lcb->ch_state));
   tAVCT_LCB_EVT avct_lcb_evt = {
@@ -184,34 +176,22 @@ uint16_t AVCT_CreateConn(uint8_t* p_handle, tAVCT_CC* p_cc, const RawAddress& pe
   };
   avct_lcb_event(p_lcb, AVCT_LCB_UL_BIND_EVT, &avct_lcb_evt);
 
-  return AVCT_SUCCESS;
+  return AvctResult::kSuccess;
 }
 
-/*******************************************************************************
- *
- * Function         AVCT_RemoveConn
- *
- * Description      Remove an AVCTP connection.  This function is called when
- *                  the application is no longer using a connection.  If this
- *                  is the last connection to a peer the L2CAP channel for AVCTP
- *                  will be closed.
- *
- *
- * Returns          AVCT_SUCCESS if successful, otherwise error.
- *
- ******************************************************************************/
-uint16_t AVCT_RemoveConn(uint8_t handle) {
-  log::verbose("AVCT_RemoveConn");
+// See avct_api.h for documentation.
+AvctResult AVCT_RemoveConnection(uint8_t handle) {
+  log::verbose("handle:{}", handle);
 
   /* map handle to ccb */
   tAVCT_CCB* p_ccb = avct_ccb_by_idx(handle);
   if (p_ccb == nullptr) {
-    return AVCT_BAD_HANDLE;
+    return AvctResult::kBadHandle;
   }
 
   /* if connection not bound to lcb, dealloc */
   if (p_ccb->p_lcb == nullptr) {
-    avct_ccb_dealloc(p_ccb, AVCT_NO_EVT, 0, NULL);
+    avct_ccb_dealloc(p_ccb);
   } else {
     /* send unbind event to lcb */
     tAVCT_LCB_EVT avct_lcb_evt = {
@@ -219,7 +199,7 @@ uint16_t AVCT_RemoveConn(uint8_t handle) {
     };
     avct_lcb_event(p_ccb->p_lcb, AVCT_LCB_UL_UNBIND_EVT, &avct_lcb_evt);
   }
-  return AVCT_SUCCESS;
+  return AvctResult::kSuccess;
 }
 
 /*******************************************************************************
@@ -236,70 +216,67 @@ uint16_t AVCT_RemoveConn(uint8_t handle) {
  *                  device.
  *
  *
- * Returns          AVCT_SUCCESS if successful, otherwise error.
+ * Returns          AvctResult::kSuccess if successful, otherwise error.
  *
  ******************************************************************************/
-uint16_t AVCT_CreateBrowse(uint8_t handle, tAVCT_ROLE role) {
-  uint16_t result = AVCT_SUCCESS;
-  tAVCT_CCB* p_ccb;
-  tAVCT_BCB* p_bcb;
-  tL2C_LCB* p_l2c_lcb;
-  int index;
+AvctResult AVCT_CreateBrowse(uint8_t handle, tAVCT_ROLE role) {
+  log::verbose("handle:{} role:{}", handle, avct_role_text(role));
 
-  log::verbose("AVCT_CreateBrowse: role:{}", avct_role_text(role));
-
-  /* map handle to ccb */
-  p_ccb = avct_ccb_by_idx(handle);
-  if (p_ccb == NULL) {
-    return AVCT_BAD_HANDLE;
-  } else {
-    /* mark this CCB as supporting browsing channel */
-    if ((p_ccb->allocated & AVCT_ALOC_BCB) == 0) {
-      p_ccb->allocated |= AVCT_ALOC_BCB;
-    }
+  tAVCT_CCB* p_ccb = avct_ccb_by_idx(handle);
+  if (p_ccb == nullptr) {
+    log::warn("No ccb mapped to handle:{}", handle);
+    return AvctResult::kBadHandle;
   }
 
-  /* if initiator connection */
-  if (role == AVCT_ROLE_INITIATOR) {
-    /* the link control block must exist before this function is called as INT.
-     */
+  // mark this CCB as supporting browsing channel
+  p_ccb->allocated |= AVCT_ALOC_BCB;
 
-    if (p_ccb->p_lcb == NULL) {
-      return AVCT_NOT_OPEN;
-    }
-    p_l2c_lcb = l2cu_find_lcb_by_bd_addr(p_ccb->p_lcb->peer_addr, BT_TRANSPORT_BR_EDR);
-    if (p_l2c_lcb == NULL) {
-      log::warn("AVCT_CreateBrowse: l2cap lcb for peer does not exist");
-      return AVCT_BAD_HANDLE;
-    } else if (!(p_l2c_lcb->peer_ext_fea & L2CAP_EXTFEA_ENH_RETRANS)) {
-      log::warn("AVCT_CreateBrowse: peer did not support ENH_RETRANS");
-      return AVCT_BAD_HANDLE;
-    }
-    if (p_ccb->p_lcb->allocated == 0) {
-      result = AVCT_NOT_OPEN;
-    } else {
-      /* find link; if none allocate a new one */
-      index = p_ccb->p_lcb->allocated;
-      if (index > AVCT_NUM_LINKS) {
-        result = AVCT_BAD_HANDLE;
-      } else {
-        p_bcb = &avct_cb.bcb[index - 1];
-        p_bcb->allocated = index;
-      }
-    }
-
-    if (result == AVCT_SUCCESS) {
-      /* bind bcb to ccb */
-      p_ccb->p_bcb = p_bcb;
-      p_bcb->peer_addr = p_ccb->p_lcb->peer_addr;
-      log::verbose("Created BCB ch_state:{}", avct_ch_state_text(p_bcb->ch_state));
-      tAVCT_LCB_EVT avct_lcb_evt;
-      avct_lcb_evt.p_ccb = p_ccb;
-      avct_bcb_event(p_bcb, AVCT_LCB_UL_BIND_EVT, &avct_lcb_evt);
-    }
+  if (role != AVCT_ROLE_INITIATOR) {
+    return AvctResult::kSuccess;
   }
 
-  return result;
+  // the link control block must exist before this function is called as INT
+  if (p_ccb->p_lcb == nullptr) {
+    log::warn("Link control block (LCB) does not exist for handle:{}", handle);
+    return AvctResult::kNotOpen;
+  }
+
+  tL2C_LCB* p_l2c_lcb = l2cu_find_lcb_by_bd_addr(p_ccb->p_lcb->peer_addr, BT_TRANSPORT_BR_EDR);
+  if (p_l2c_lcb == nullptr) {
+    log::warn("L2CAP LCB for peer:{} does not exist, handle:{}", p_ccb->p_lcb->peer_addr, handle);
+    return AvctResult::kBadHandle;
+  }
+
+  if (!(p_l2c_lcb->peer_ext_fea & L2CAP_EXTFEA_ENH_RETRANS)) {
+    log::warn("Peer:{} does not support ENH_RETRANS, handle:{}", p_ccb->p_lcb->peer_addr, handle);
+    return AvctResult::kBadHandle;
+  }
+
+  uint8_t index = p_ccb->p_lcb->allocated;
+  if (index == 0) {
+    log::warn("Link control block is not allocated, peer:{} handle:{}", p_ccb->p_lcb->peer_addr,
+              handle);
+    return AvctResult::kNotOpen;
+  }
+
+  if (index > AVCT_NUM_LINKS) {
+    log::warn("Link index:{} exceeds max allowed peer:{} max_links:{} handle:{}", index,
+              p_ccb->p_lcb->peer_addr, AVCT_NUM_LINKS, handle);
+    return AvctResult::kBadHandle;
+  }
+
+  tAVCT_BCB* p_bcb = &avct_cb.bcb[index - 1];
+  p_bcb->allocated = index;
+
+  // bind bcb to ccb
+  p_ccb->p_bcb = p_bcb;
+  p_bcb->peer_addr = p_ccb->p_lcb->peer_addr;
+  log::verbose("Created BCB for peer:{}, ch_state:{}", p_bcb->peer_addr,
+               avct_ch_state_text(p_bcb->ch_state));
+  tAVCT_LCB_EVT avct_lcb_evt = {.p_ccb = p_ccb};
+  avct_bcb_event(p_bcb, AVCT_LCB_UL_BIND_EVT, &avct_lcb_evt);
+
+  return AvctResult::kSuccess;
 }
 
 /*******************************************************************************
@@ -312,16 +289,16 @@ uint16_t AVCT_CreateBrowse(uint8_t handle, tAVCT_ROLE role) {
  *                  AVCTP will be closed.
  *
  *
- * Returns          AVCT_SUCCESS if successful, otherwise error.
+ * Returns          AvctResult::kSuccess if successful, otherwise error.
  *
  ******************************************************************************/
-uint16_t AVCT_RemoveBrowse(uint8_t handle) {
+AvctResult AVCT_RemoveBrowse(uint8_t handle) {
   log::verbose("AVCT_RemoveBrowse");
 
   /* map handle to ccb */
   tAVCT_CCB* p_ccb = avct_ccb_by_idx(handle);
   if (p_ccb == nullptr) {
-    return AVCT_BAD_HANDLE;
+    return AvctResult::kBadHandle;
   }
 
   if (p_ccb->p_bcb != nullptr) {
@@ -331,7 +308,7 @@ uint16_t AVCT_RemoveBrowse(uint8_t handle) {
     };
     avct_bcb_event(p_ccb->p_bcb, AVCT_LCB_UL_UNBIND_EVT, &avct_lcb_evt);
   }
-  return AVCT_SUCCESS;
+  return AvctResult::kSuccess;
 }
 
 /*******************************************************************************
@@ -349,7 +326,7 @@ uint16_t AVCT_GetBrowseMtu(uint8_t handle) {
 
   tAVCT_CCB* p_ccb = avct_ccb_by_idx(handle);
 
-  if (p_ccb != NULL && p_ccb->p_bcb != NULL) {
+  if (p_ccb != nullptr && p_ccb->p_bcb != nullptr) {
     peer_mtu = p_ccb->p_bcb->peer_mtu;
   }
 
@@ -372,7 +349,7 @@ uint16_t AVCT_GetPeerMtu(uint8_t handle) {
 
   /* map handle to ccb */
   p_ccb = avct_ccb_by_idx(handle);
-  if (p_ccb != NULL) {
+  if (p_ccb != nullptr) {
     if (p_ccb->p_lcb) {
       peer_mtu = p_ccb->p_lcb->peer_mtu;
     }
@@ -381,78 +358,84 @@ uint16_t AVCT_GetPeerMtu(uint8_t handle) {
   return peer_mtu;
 }
 
-/*******************************************************************************
- *
- * Function         AVCT_MsgReq
- *
- * Description      Send an AVCTP message to a peer device.  In calling
- *                  AVCT_MsgReq(), the application should keep track of the
- *                  congestion state of AVCTP as communicated with events
- *                  AVCT_CONG_IND_EVT and AVCT_UNCONG_IND_EVT.   If the
- *                  application calls AVCT_MsgReq() when AVCTP is congested
- *                  the message may be discarded.  The application may make its
- *                  first call to AVCT_MsgReq() after it receives an
- *                  AVCT_CONNECT_CFM_EVT or AVCT_CONNECT_IND_EVT on control
- *                  channel or AVCT_BROWSE_CONN_CFM_EVT or
- *                  AVCT_BROWSE_CONN_IND_EVT on browsing channel.
- *
- *                  p_msg->layer_specific must be set to
- *                  AVCT_DATA_CTRL for control channel traffic;
- *                  AVCT_DATA_BROWSE for for browse channel traffic.
- *
- * Returns          AVCT_SUCCESS if successful, otherwise error.
- *
- ******************************************************************************/
-uint16_t AVCT_MsgReq(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_msg) {
-  uint16_t result = AVCT_SUCCESS;
-  tAVCT_CCB* p_ccb;
-  tAVCT_UL_MSG ul_msg;
+static AvctResult avct_validate_msg_req(uint8_t handle, BT_HDR* p_buf, const char* log_label,
+                                        tAVCT_CCB** pp_ccb) {
+  log::assert_that(pp_ccb != nullptr, "pp_ccb should not be nullptr");
 
-  log::verbose("");
-
-  /* verify p_msg parameter */
-  if (p_msg == NULL) {
-    return AVCT_NO_RESOURCES;
-  }
-  log::verbose("msg_len:{} msg_layer_specific:{}", p_msg->len, p_msg->layer_specific);
-
-  /* map handle to ccb */
-  p_ccb = avct_ccb_by_idx(handle);
-  if (p_ccb == NULL) {
-    result = AVCT_BAD_HANDLE;
-    osi_free(p_msg);
-  } else if (p_ccb->p_lcb == NULL) {
-    /* verify channel is bound to link */
-    result = AVCT_NOT_OPEN;
-    osi_free(p_msg);
+  if (p_buf == nullptr) {
+    log::warn("No data to send to handle:{}", handle);
+    return AvctResult::kNoResources;
   }
 
-  if (result == AVCT_SUCCESS) {
-    ul_msg.p_buf = p_msg;
-    ul_msg.p_ccb = p_ccb;
-    ul_msg.label = label;
-    ul_msg.cr = cr;
-
-    /* send msg event to bcb */
-    if (p_msg->layer_specific == AVCT_DATA_BROWSE) {
-      if (p_ccb->p_bcb == NULL && (p_ccb->allocated & AVCT_ALOC_BCB) == 0) {
-        /* BCB channel is not open and not allocated */
-        result = AVCT_BAD_HANDLE;
-        osi_free(p_msg);
-      } else {
-        p_ccb->p_bcb = avct_bcb_by_lcb(p_ccb->p_lcb);
-        tAVCT_LCB_EVT avct_lcb_evt;
-        avct_lcb_evt.ul_msg = ul_msg;
-        avct_bcb_event(p_ccb->p_bcb, AVCT_LCB_UL_MSG_EVT, &avct_lcb_evt);
-      }
-    } else {
-      /* send msg event to lcb */
-      tAVCT_LCB_EVT avct_lcb_evt;
-      avct_lcb_evt.ul_msg = ul_msg;
-      avct_lcb_event(p_ccb->p_lcb, AVCT_LCB_UL_MSG_EVT, &avct_lcb_evt);
-    }
+  tAVCT_CCB* p_ccb = avct_ccb_by_idx(handle);
+  if (p_ccb == nullptr) {
+    log::warn("Channel not found handle:{} {}", handle, log_label);
+    return AvctResult::kBadHandle;
   }
-  return result;
+
+  if (p_ccb->p_lcb == nullptr) {
+    log::warn("Channel is not bound to link handle:{} {}", handle, log_label);
+    return AvctResult::kNotOpen;
+  }
+
+  *pp_ccb = p_ccb;
+  return AvctResult::kSuccess;
+}
+
+// See header for documentation.
+AvctResult AVCT_ControlMsgReq(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_buf) {
+  tAVCT_CCB* p_ccb = nullptr;
+  AvctResult result = avct_validate_msg_req(handle, p_buf, "control", &p_ccb);
+  if (result != AvctResult::kSuccess) {
+    osi_free(p_buf);
+    return result;
+  }
+  log::verbose("handle:{} msg_len:{} control", handle, p_buf->len);
+
+  tAVCT_LCB_EVT avct_lcb_evt = {
+          .ul_msg =
+                  {
+                          .p_buf = p_buf,
+                          .p_ccb = p_ccb,
+                          .label = label,
+                          .cr = cr,
+                  },
+  };
+
+  // Send msg event to control state machine
+  avct_lcb_event(p_ccb->p_lcb, AVCT_LCB_UL_MSG_EVT, &avct_lcb_evt);
+  return AvctResult::kSuccess;
+}
+
+// See header for documentation.
+AvctResult AVCT_BrowseMsgReq(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_buf) {
+  tAVCT_CCB* p_ccb = nullptr;
+  AvctResult result = avct_validate_msg_req(handle, p_buf, "browse", &p_ccb);
+  if (result != AvctResult::kSuccess) {
+    osi_free(p_buf);
+    return result;
+  }
+  log::verbose("handle:{} msg_len:{} browse", handle, p_buf->len);
+
+  if (p_ccb->p_bcb == nullptr && (p_ccb->allocated & AVCT_ALOC_BCB) == 0) {
+    log::warn("Browse channel is not open and not allocated handle:{}", handle);
+    osi_free(p_buf);
+    return AvctResult::kBadHandle;
+  }
+  // Save away the browse control block
+  p_ccb->p_bcb = avct_bcb_by_lcb(p_ccb->p_lcb);
+
+  tAVCT_LCB_EVT avct_lcb_evt = {
+          .ul_msg =
+                  {
+                          .p_buf = p_buf,
+                          .p_ccb = p_ccb,
+                          .label = label,
+                          .cr = cr,
+                  },
+  };
+  avct_bcb_event(p_ccb->p_bcb, AVCT_LCB_UL_MSG_EVT, &avct_lcb_evt);
+  return AvctResult::kSuccess;
 }
 
 #define DUMPSYS_TAG "stack::avct"
@@ -464,8 +447,9 @@ void AVCT_Dumpsys(int fd) {
     if (!ccb.allocated) {
       continue;
     }
-    LOG_DUMPSYS(fd, " Id:%2u profile_uuid:0x%04x role:%s control:0x%2x", i, ccb.cc.pid,
-                avct_role_text(ccb.cc.role).c_str(), ccb.cc.control);
+    LOG_DUMPSYS(fd, " Id:%2u profile_id:0x%04x role:%s target:%d controller:%d", i,
+                ccb.cc.profile_id, avct_role_text(ccb.cc.role).c_str(), ccb.cc.is_target,
+                ccb.cc.is_controller);
     if (ccb.p_lcb) {  // tAVCT_LCB
       LOG_DUMPSYS(fd,
                   "  Link  : peer:%s lcid:0x%04x sm_state:%-24s ch_state:%s conflict_lcid:0x%04x",

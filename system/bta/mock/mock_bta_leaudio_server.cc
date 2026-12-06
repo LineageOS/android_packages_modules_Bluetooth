@@ -34,40 +34,53 @@
 #include "test/common/mock_functions.h"
 
 namespace bluetooth::le_audio {
-std::shared_ptr<Pacs> InstantiatePacs() {
+std::shared_ptr<Pacs> Pacs::Get() {
   inc_func_call_count(__func__);
   return nullptr;
 }
-void ReleasePacs(std::shared_ptr<Pacs>) { inc_func_call_count(__func__); }
 
-std::shared_ptr<Ascs> InstantiateAscs() {
+std::shared_ptr<Ascs> Ascs::Get() {
   inc_func_call_count(__func__);
   return nullptr;
 }
-void ReleaseAscs(const std::shared_ptr<Ascs>) { inc_func_call_count(__func__); }
 
-void LeAudioServer::Initialize(le_audio::LeAudioServerCallbacks*,
-                               std::unique_ptr<LeAudioServerDependencies>) {
+class MockLeAudioServer : public LeAudioServer {
+public:
+  void Dump(int /*fd*/) override { inc_func_call_count(__func__); }
+  void ConfirmStreamStartRequest(const RawAddress&, bool) override {
+    inc_func_call_count(__func__);
+  }
+  void StopStream(const RawAddress&, uint8_t) override { inc_func_call_count(__func__); }
+  void SetAvailableAudioContexts(const RawAddress&, uint16_t) override {
+    inc_func_call_count(__func__);
+  }
+  void RemoveDevice(const RawAddress&) override { inc_func_call_count(__func__); }
+};
+
+std::unique_ptr<LeAudioServer> LeAudioServer::Initialize(
+        le_audio::LeAudioServerCallbacks*, std::unique_ptr<LeAudioServerDependencies>) {
   inc_func_call_count(__func__);
+  return std::make_unique<MockLeAudioServer>();
 }
 
-void LeAudioServer::Cleanup(void) { inc_func_call_count(__func__); }
-LeAudioServer* LeAudioServer::Get(void) {
-  inc_func_call_count(__func__);
-  return nullptr;
-}
-void LeAudioServer::DebugDump(int) { inc_func_call_count(__func__); }
-void LeAudioServer::ConfirmStreamStartRequest(const RawAddress&, bool) {
-  inc_func_call_count(__func__);
-}
-void LeAudioServer::StopStream(const RawAddress&, uint8_t) { inc_func_call_count(__func__); }
+void LeAudioServer::DebugDump(int /*fd*/) { inc_func_call_count(__func__); }
 
+bool LeAudioServer::IsRunning() { return false; }
 struct AseManager::AseManager::manager_impl {};
 
 le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>
 LeAudioServerConfigManager::GetAvailableAudioContexts(const RawAddress&) {
   inc_func_call_count(__func__);
   return le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>();
+}
+
+void LeAudioServerConfigManager::SetAvailableAudioContexts(
+        const RawAddress&, const types::BidirectionalPair<types::AudioContexts>&) {
+  inc_func_call_count(__func__);
+}
+
+void LeAudioServerConfigManager::EraseAvailableAudioContexts(const RawAddress&) {
+  inc_func_call_count(__func__);
 }
 
 LeAudioServerConfigManager::LeAudioServerConfigManager() {}
@@ -90,17 +103,19 @@ LeAudioCodecConfiguration LeAudioServerConfigManager::GetAudioSessionConfig() {
   return {};
 }
 
-std::map<uint8_t, std::variant<ascs::DataPathConfiguration,
-                               std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+std::map<uint8_t, std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>
 LeAudioServerConfigManager::VerifyQosParameters(
-        std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
-                                     ascs::AseStateQosConfiguration>>) {
+        const std::map<uint8_t,
+                       std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
+                                  ascs::AseStateQosConfiguration,
+                                  std::optional<ascs::AseStateCodecConfiguration>>>& /*params*/) {
   inc_func_call_count(__func__);
   return {};
 }
 
 AseManager::~AseManager() = default;
-AseManager::AseManager(std::shared_ptr<Ascs>, AscsAseStateMachineFactory, IsoAppProxyFactory) {
+AseManager::AseManager(std::shared_ptr<Ascs>, AscsAseStateMachineFactory,
+                       const IsoAppProxyFactory&) {
   inc_func_call_count(__func__);
 }
 void AseManager::Initialize(Ascs::ServiceDescriptor const&, Callbacks*) {
@@ -116,6 +131,11 @@ bool AseManager::IsActiveSinkStream(const RawAddress&) const { return false; }
 bool AseManager::IsActiveSourceStream(const RawAddress&) const { return false; }
 bool AseManager::IsSinkAse(uint8_t) const { return false; }
 bool AseManager::IsSourceAse(uint8_t) const { return false; }
+std::optional<ascs::AseStateCodecConfiguration> AseManager::GetCachedCodecConfiguration(
+        const RawAddress&, uint8_t) const {
+  inc_func_call_count(__func__);
+  return std::nullopt;
+}
 void AseManager::OnDecodingSessionReady(const RawAddress&) { inc_func_call_count(__func__); }
 void AseManager::OnEncodingSessionReady(const RawAddress&) { inc_func_call_count(__func__); }
 bool AseManager::ConsumeAudioData(const RawAddress&, uint8_t, uint8_t*, uint16_t) {
@@ -155,7 +175,7 @@ class IsoAppProxy::impl {};
 
 IsoAppProxy::~IsoAppProxy() = default;
 IsoAppProxy::IsoAppProxy(hci::iso_manager::CigCallbacks*, hci::iso_manager::BigCallbacks*,
-                         std::function<void(bool)>) {
+                         const std::function<void(bool)>&) {
   inc_func_call_count(__func__);
 }
 void IsoAppProxy::AddIncomingCisEventsListener(const RawAddress&, uint8_t, uint8_t) {
@@ -164,7 +184,7 @@ void IsoAppProxy::AddIncomingCisEventsListener(const RawAddress&, uint8_t, uint8
 void IsoAppProxy::RemoveIncomingCisEventsListener(const RawAddress&, uint8_t, uint8_t) {
   inc_func_call_count(__func__);
 }
-void IsoAppProxy::SetupIsoDataPath(uint16_t, hci::iso_manager::iso_data_path_params) {
+void IsoAppProxy::SetupIsoDataPath(uint16_t, const hci::iso_manager::iso_data_path_params&) {
   inc_func_call_count(__func__);
 }
 void IsoAppProxy::RemoveIsoDataPath(uint16_t, uint8_t) { inc_func_call_count(__func__); }

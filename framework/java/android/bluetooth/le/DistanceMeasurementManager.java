@@ -57,7 +57,6 @@ import java.util.stream.Collectors;
  * <p>Use {@link BluetoothAdapter#getDistanceMeasurementManager()} to get an instance of {@link
  * DistanceMeasurementManager}.
  */
-@Hide
 @SystemApi
 public final class DistanceMeasurementManager {
     private static final String TAG = DistanceMeasurementManager.class.getSimpleName();
@@ -65,14 +64,14 @@ public final class DistanceMeasurementManager {
     private final ConcurrentHashMap<BluetoothDevice, DistanceMeasurementSession> mSessionMap =
             new ConcurrentHashMap<>();
     private final BluetoothAdapter mAdapter;
-    private final AttributionSource mAttributionSource;
+    private final AttributionSource mSource;
     private final ParcelUuid mUuid;
 
     /** Use {@link BluetoothAdapter#getDistanceMeasurementManager()} instead. */
     @Hide
     public DistanceMeasurementManager(BluetoothAdapter bluetoothAdapter) {
         mAdapter = requireNonNull(bluetoothAdapter);
-        mAttributionSource = mAdapter.getAttributionSource();
+        mSource = mAdapter.getAttributionSource();
         mUuid = new ParcelUuid(UUID.randomUUID());
     }
 
@@ -83,7 +82,6 @@ public final class DistanceMeasurementManager {
      *
      * @return a list of {@link DistanceMeasurementMethod}
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -95,7 +93,7 @@ public final class DistanceMeasurementManager {
                 Log.e(TAG, "Distance Measurement is null");
                 return supportedMethods;
             }
-            return distanceMeasurement.getSupportedDistanceMeasurementMethods(mAttributionSource);
+            return distanceMeasurement.getSupportedDistanceMeasurementMethods(mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "Failed to get supported methods - ", e);
         }
@@ -121,7 +119,6 @@ public final class DistanceMeasurementManager {
      * @throws NullPointerException if any input parameter is null
      * @throws IllegalStateException if the session is already registered
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -140,12 +137,7 @@ public final class DistanceMeasurementManager {
             }
             DistanceMeasurementSession session =
                     new DistanceMeasurementSession(
-                            distanceMeasurement,
-                            mUuid,
-                            params,
-                            executor,
-                            mAttributionSource,
-                            callback);
+                            distanceMeasurement, mUuid, params, executor, mSource, callback);
             CancellationSignal cancellationSignal = new CancellationSignal();
             cancellationSignal.setOnCancelListener(() -> session.stopSession());
 
@@ -155,8 +147,7 @@ public final class DistanceMeasurementManager {
             }
 
             mSessionMap.put(params.getDevice(), session);
-            distanceMeasurement.startDistanceMeasurement(
-                    mUuid, params, mCallbackWrapper, mAttributionSource);
+            distanceMeasurement.startDistanceMeasurement(mUuid, params, mCallbackWrapper, mSource);
             return cancellationSignal;
         } catch (RemoteException e) {
             Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
@@ -192,7 +183,7 @@ public final class DistanceMeasurementManager {
                 return defaultValue;
             }
             return distanceMeasurement.getChannelSoundingMaxSupportedSecurityLevel(
-                    remoteDevice, mAttributionSource);
+                    remoteDevice, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "Failed to get supported security Level - ", e);
         }
@@ -222,8 +213,7 @@ public final class DistanceMeasurementManager {
                 Log.e(TAG, "Distance Measurement is null");
                 return defaultValue;
             }
-            return distanceMeasurement.getLocalChannelSoundingMaxSupportedSecurityLevel(
-                    mAttributionSource);
+            return distanceMeasurement.getLocalChannelSoundingMaxSupportedSecurityLevel(mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "Failed to get supported security Level - ", e);
         }
@@ -241,7 +231,6 @@ public final class DistanceMeasurementManager {
      *     android.content.pm.PackageManager#FEATURE_BLUETOOTH_LE_CHANNEL_SOUNDING} is not
      *     supported.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -253,8 +242,7 @@ public final class DistanceMeasurementManager {
                 return Collections.emptySet();
             }
             return Arrays.stream(
-                            distanceMeasurement.getChannelSoundingSupportedSecurityLevels(
-                                    mAttributionSource))
+                            distanceMeasurement.getChannelSoundingSupportedSecurityLevels(mSource))
                     .boxed()
                     .collect(Collectors.toUnmodifiableSet());
         } catch (RemoteException e) {

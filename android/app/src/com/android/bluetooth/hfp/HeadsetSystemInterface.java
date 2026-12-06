@@ -16,16 +16,19 @@
 
 package com.android.bluetooth.hfp;
 
+import android.annotation.RequiresApi;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothSinkAudioPolicy;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.AudioDeviceInfo;
 import android.media.AudioDeviceVolumeManager;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.telecom.PhoneAccount;
@@ -36,6 +39,7 @@ import android.util.Log;
 
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.telephony.BluetoothInCallService;
+import com.android.modules.utils.build.SdkLevel;
 
 import java.util.List;
 import java.util.Optional;
@@ -70,7 +74,11 @@ class HeadsetSystemInterface {
         mVoiceRecognitionWakeLock =
                 powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG + ":VoiceRecognition");
         mVoiceRecognitionWakeLock.setReferenceCounted(false);
-        mHeadsetPhoneState = new HeadsetPhoneState(mAdapterService, mHeadsetService, looper);
+        PackageManager pm = mAdapterService.getPackageManager();
+        mHeadsetPhoneState =
+                pm.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+                        ? new CellularPhoneState(mAdapterService, mHeadsetService, looper)
+                        : new NetworkPhoneState(mAdapterService, mHeadsetService, looper);
         mTelephonyManager = mAdapterService.getSystemService(TelephonyManager.class);
         mTelecomManager = mAdapterService.getSystemService(TelecomManager.class);
     }
@@ -275,7 +283,6 @@ class HeadsetSystemInterface {
         BluetoothInCallService bluetoothInCallService = getBluetoothInCallServiceInstance();
         if (bluetoothInCallService == null) {
             Log.e(TAG, "getSubscriberNumber() failed: mBluetoothInCallService is null");
-            Log.i(TAG, "Try to get phone number without mBluetoothInCallService.");
             return getNumberWithoutInCallService();
         }
         return bluetoothInCallService.getSubscriberNumber();
@@ -364,20 +371,13 @@ class HeadsetSystemInterface {
         return true;
     }
 
-    /**
-     * Deactivate voice recognition on Android system
-     *
-     * @return true if activation succeeds, caller should wait for {@link
-     *     BluetoothHeadset#stopVoiceRecognition(BluetoothDevice)} callback that will then trigger
-     *     {@link HeadsetService#stopVoiceRecognition(BluetoothDevice)}, false if failed to activate
-     */
-    boolean deactivateVoiceRecognition(BluetoothDevice device) {
+    @RequiresApi(Build.VERSION_CODES_FULL.BAKLAVA_1)
+    void deactivateVoiceRecognition(BluetoothDevice device) {
         Intent intent = new Intent(Intent.ACTION_STOP_VOICE_COMMAND);
         intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device);
         intent.putExtra(BluetoothProfile.EXTRA_PROFILE, BluetoothProfile.HEADSET);
         Log.d(TAG, "deactivateVoiceRecognition, device: " + device);
         mHeadsetService.sendBroadcast(intent);
-        return true;
     }
 
     /**
@@ -386,8 +386,7 @@ class HeadsetSystemInterface {
      * @return true if SCO creation is managed by the audio service, false if it's done by Bluetooth
      */
     boolean isScoManagedByAudioEnabled() {
-        // TODO(b/437953494) Replace with SDK check when flag is fully rolled out
-        if (android.media.audio.Flags.amscoAvailableApi()) {
+        if (SdkLevel.isAtLeastC()) {
             boolean isScoManagedByAudio = mAudioManager.isScoManagedByAudio();
             Log.d(TAG, "isScoManagedByAudioEnabled state is: " + isScoManagedByAudio);
             return isScoManagedByAudio;

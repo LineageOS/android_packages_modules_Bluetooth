@@ -91,6 +91,7 @@ public:
    * We are making active attempt to connect to this device, 'direct connect'.
    */
   bool connecting_actively = false;
+  bool is_autoconnect_allowed = true;
 
   tCONN_ID conn_id = GATT_INVALID_CONN_ID;
   uint16_t service_handle = GAP_INVALID_HANDLE;
@@ -259,7 +260,7 @@ public:
     return (hdl > 0) ? csis_instances_.at(hdl) : nullptr;
   }
 
-  void SetCsisInstance(uint16_t handle, std::shared_ptr<CsisInstance> csis_instance) {
+  void SetCsisInstance(uint16_t handle, const std::shared_ptr<CsisInstance>& csis_instance) {
     if (csis_instances_.count(handle)) {
       log::debug("instance is already here: {}", csis_instance->GetUuid().ToString());
       return;
@@ -284,7 +285,7 @@ public:
 
   int GetNumberOfCsisInstances(void) { return csis_instances_.size(); }
 
-  void ForEachCsisInstance(std::function<void(const std::shared_ptr<CsisInstance>&)> cb) {
+  void ForEachCsisInstance(const std::function<void(const std::shared_ptr<CsisInstance>&)>& cb) {
     for (auto const& kv_pair : csis_instances_) {
       cb(kv_pair.second);
     }

@@ -31,36 +31,38 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.permission.PermissionManager
 import android.sysprop.BluetoothProperties
-import com.android.bluetooth.flags.Flags
+import com.android.modules.utils.build.SdkLevel
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import kotlin.text.Charsets.UTF_8
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 
 private const val TAG = "ServerBinder"
 
-private fun getCallerIdentity(source: AttributionSource): String =
-    if (!Flags.rejectEnableFromUnknownRequester()) {
-        requireNotNull(source.packageName) { "Unknown package caller. Identify yourself" }
+private val SYSTEM_CALLER_ERROR_MSG =
+    """
+    Missing attribution tag for system component.
+    Because the package name is "android", an attribution tag is required to identify the caller.
+
+    To resolve this issue, please do the following:
+        1. Create a tagged Context:
+            val contextWithTag = context.createAttributionContext("<YOUR_TAG>")
+        2. Retrieve the BluetoothAdapter using that tagged Context:
+            contextWithTag.getSystemService(BluetoothManager::class.java).adapter
+    """
+        .trimIndent()
+
+private fun AttributionSource.getCallerIdentity(): String {
+    val pkg = requireNotNull(packageName) { "packageName is null in $this" }
+    val tag = attributionTag
+
+    return if ("android" == pkg && SdkLevel.isAtLeastC()) {
+        "$pkg/" + requireNotNull(tag) { SYSTEM_CALLER_ERROR_MSG }
     } else {
-        val pkg = requireNotNull(source.packageName) { "Unknown package caller. Identify yourself" }
-        val tag = source.attributionTag
-
-        // When called from android system, we must set an attribution tag to allow tracking.
-        //      Ex: context.createAttributionContext(SERVICE_NAME)
-
-        if (
-            "android" == pkg &&
-                android.bluetooth.platform.flags.Flags.strictConfigurationInSystemServer()
-        ) {
-            "$pkg/" + requireNotNull(tag) { "System generic caller must set the Attribution tag" }
-        } else {
-            tag?.let { "$pkg/$it" } ?: pkg
-        }
+        tag?.let { "$pkg/$it" } ?: pkg
     }
+}
 
 class ServerBinder(
     looper: Looper,
@@ -73,22 +75,16 @@ class ServerBinder(
     private val checker = PermissionChecker(context, permissionManager)
 
     private fun <T> runOnServerThread(block: suspend () -> T): T {
-        // Blocks the current Binder thread  until the coroutine completes
-        return runBlocking {
-            // Any method should most likely be done in under 1 seconds.
-            // But real life shows that the system server thread may sometimes be unwillingly busy.
-            // By putting a 10 seconds timeout we make sure this will generate an ANR (on purpose).
-            // ANR will be investigated and fixed
-            withTimeout(10_000L) { withContext(serviceDispatcher) { block() } }
-        }
+        // Blocks the current Binder thread  until the coroutine completes on the correct thread
+        return runBlocking(serviceDispatcher) { block() }
     }
 
-    override fun registerAdapter(callback: IBluetoothManagerCallback): IBinder? {
-        return runOnServerThread { api.registerAdapter(callback) }
+    override fun registerAdapter(callback: IBluetoothManagerCallback) = runOnServerThread {
+        api.registerAdapter(callback)
     }
 
-    override fun unregisterAdapter(callback: IBluetoothManagerCallback) {
-        runOnServerThread { api.unregisterAdapter(callback) }
+    override fun unregisterAdapter(callback: IBluetoothManagerCallback) = runOnServerThread {
+        api.unregisterAdapter(callback)
     }
 
     override fun getState() = api.getState() // This method is designed to work concurrently
@@ -132,7 +128,7 @@ class ServerBinder(
     override fun enable(source: AttributionSource): Boolean {
         return try {
             checker.enableAllowed(source, foregroundRequired = true)
-            val callerIdentity = getCallerIdentity(source)
+            val callerIdentity = source.getCallerIdentity()
             runOnServerThread {
                 api.enable(ENABLE_DISABLE_REASON_APPLICATION_REQUEST, callerIdentity)
             }
@@ -145,7 +141,7 @@ class ServerBinder(
     override fun enableBle(source: AttributionSource, token: IBinder): Boolean {
         return try {
             checker.enableAllowed(source, foregroundRequired = false)
-            val callerIdentity = getCallerIdentity(source)
+            val callerIdentity = source.getCallerIdentity()
             runOnServerThread { api.enableBle(callerIdentity, token) }
         } catch (e: PermissionChecker.BluetoothPermissionException) {
             Log.e(TAG, "Not allowed for enableBle: ", e)
@@ -159,7 +155,7 @@ class ServerBinder(
             if (!source.isCallingFromNfc()) {
                 throw SecurityException("Only NFC is allowed to call enableNoAutoConnect")
             }
-            val callerIdentity = getCallerIdentity(source)
+            val callerIdentity = source.getCallerIdentity()
             runOnServerThread { api.enableNoAutoConnect(callerIdentity) }
         } catch (e: PermissionChecker.BluetoothPermissionException) {
             Log.e(TAG, "Not allowed for enableNoAutoConnect: ", e)
@@ -173,7 +169,7 @@ class ServerBinder(
         }
         return try {
             checker.disableAllowed(source, foregroundRequired = true)
-            val callerIdentity = getCallerIdentity(source)
+            val callerIdentity = source.getCallerIdentity()
             runOnServerThread { api.disable(callerIdentity, persist) }
         } catch (e: PermissionChecker.BluetoothPermissionException) {
             Log.e(TAG, "Not allowed for disable: ", e)
@@ -184,7 +180,7 @@ class ServerBinder(
     override fun disableBle(source: AttributionSource, token: IBinder): Boolean {
         return try {
             checker.disableAllowed(source, foregroundRequired = false)
-            val callerIdentity = getCallerIdentity(source)
+            val callerIdentity = source.getCallerIdentity()
             runOnServerThread { api.disableBle(callerIdentity, token) }
         } catch (e: PermissionChecker.BluetoothPermissionException) {
             Log.e(TAG, "Not allowed for disableBle: ", e)
@@ -260,10 +256,9 @@ class ServerBinder(
         out: ParcelFileDescriptor,
         err: ParcelFileDescriptor,
         args: Array<String>,
-    ): Int {
-        return ShellCommand(this, api::waitForState)
+    ) =
+        ShellCommand(this, api::waitForState)
             .exec(this, `in`.fileDescriptor, out.fileDescriptor, err.fileDescriptor, args)
-    }
 
     override fun dump(fd: FileDescriptor, writer: PrintWriter, args: Array<String?>?) {
         checker.enforceDump()

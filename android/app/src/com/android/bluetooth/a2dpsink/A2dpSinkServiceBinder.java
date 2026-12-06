@@ -26,6 +26,7 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.IBluetoothA2dpSink;
 import android.content.AttributionSource;
 
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder;
 
@@ -55,8 +56,8 @@ class A2dpSinkServiceBinder extends IBluetoothA2dpSink.Stub implements IProfileS
         }
 
         if (!Util.checkProfileAvailable(service, TAG)
-                || !Util.checkCallerIsSystemOrActiveOrManagedUser(service, TAG)
-                || !Util.enforceConnectPermissionForDataDelivery(service, source, TAG)) {
+                || !PermissionUtil.callerIsSystemOrActiveOrManagedUser(service, TAG)
+                || !PermissionUtil.enforceConnectForDataDelivery(service, source, TAG)) {
             return null;
         }
 
@@ -100,6 +101,7 @@ class A2dpSinkServiceBinder extends IBluetoothA2dpSink.Stub implements IProfileS
         }
 
         service.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null);
+        service.associateDevice(device, source);
         return service.setConnectionPolicy(device, connectionPolicy);
     }
 

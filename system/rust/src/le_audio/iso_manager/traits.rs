@@ -14,17 +14,53 @@
  * limitations under the License.
  */
 
-//! ISO manager traits and event definitions.
+//! High-level abstractions for Bluetooth LE Isochronous (ISO) communication.
+//!
+//! This module defines the traits and data structures used to manage isochronous
+//! resources in LE Audio. It provides a platform-agnostic interface for both
+//! **Connected Isochronous Channels (CIS)** and **Broadcast Isochronous Channels (BIS)**.
+//!
+//! ## Key Concepts
+//!
+//! ### Groups and Streams
+//! ISO resources are organized into groups, which contain one or more streams:
+//! *   **CIG (Connected Isochronous Group)**:
+//!     Contains multiple **CIS (Connected Isochronous Streams)**. These are used for
+//!     point-to-point communication (e.g., Unicast Audio).
+//! *   **BIG (Broadcast Isochronous Group)**:
+//!     Contains multiple **BIS (Broadcast Isochronous Streams)**. These are used for
+//!     one-to-many communication (e.g., Broadcast Audio).
+//!
+//! ### Resource Lifecycle
+//! The [`IsoManager`] trait acts as a factory to create or synchronize to these groups.
+//! Once a group is established, individual streams can be accessed to perform data I/O.
+//!
+//! ### Data Paths
+//! Before audio data can be transmitted or received, a **Data Path** must be configured
+//! for each stream using [`IsoDataStream::setup_iso_data_path`]. This links the Bluetooth
+//! controller's ISO endpoint to a specific host or platform-specific data source/sink
+//! (e.g., HCI, hardware offload).
+//!
+//! ## Architecture
+//!
+//! The traits in this module use an **Entity-Resource** pattern:
+//! 1.  **Manager Entity**: [`IsoManager`] handles allocation and discovery.
+//! 2.  **Group Resources**: [`Cig`], [`BigSource`], and [`BigSync`] handle group-level
+//!     configuration and lifecycle.
+//! 3.  **Stream Resources**: [`Cis`] and [`Bis`] (extending [`IsoDataStream`])
+//!     handle individual stream data transfer and link quality monitoring.
 
 use bluetooth_macros::bt_handle;
 use futures::Stream;
-use std::fmt;
 use std::future::Future;
 use std::time::Duration;
+use std::{fmt, result};
 use thiserror::Error;
 #[cfg(test)]
 use tokio_stream::wrappers::ReceiverStream;
 
+use crate::le_audio::periodic_advertising_sync::traits::SyncHandle;
+use crate::le_audio::types::BroadcastCode;
 use crate::pdl::hci::HciStatus;
 
 /// Identifier for a CIS.
@@ -73,7 +109,7 @@ pub struct CisConfiguration {
     pub phy_p_to_c: u8,
     /// Number of retransmissions from Central to Peripheral.
     pub rtn_c_to_p: u8,
-    /// Number of retransmissions from Peripheral to Master.
+    /// Number of retransmissions from Peripheral to Central.
     pub rtn_p_to_c: u8,
 }
 
@@ -85,7 +121,7 @@ pub struct CigParameters {
     /// SDU interval from Peripheral to Central.
     pub sdu_interval_p_to_c: u32,
     /// Worst-case sleep clock accuracy.
-    pub worse_cast_sca: u8,
+    pub worst_case_sca: u8,
     /// Packing method.
     pub packing: bool,
     /// Framing method.
@@ -113,7 +149,7 @@ pub struct CreateBigParameters {
     /// Number of BIS.
     pub num_bis: u8,
     /// SDU interval.
-    pub sdu_itv: u32,
+    pub sdu_interval: u32,
     /// Maximum SDU size.
     pub max_sdu_size: u16,
     /// Maximum transport latency.
@@ -129,18 +165,18 @@ pub struct CreateBigParameters {
     /// Encryption.
     pub encryption: bool,
     /// Broadcast code.
-    pub broadcast_code: [u8; 16],
+    pub broadcast_code: BroadcastCode,
 }
 
 /// Parameters for synchronizing to a Broadcast Isochronous Group (BIG).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BigCreateSyncParameters {
     /// Sync handle.
-    pub sync_handle: u8,
+    pub sync_handle: SyncHandle,
     /// Encryption.
     pub encryption: bool,
     /// Broadcast code.
-    pub broadcast_code: [u8; 16],
+    pub broadcast_code: BroadcastCode,
     /// Maximum number of subevents.
     pub mse: u8,
     /// BIG sync timeout.
@@ -151,7 +187,7 @@ pub struct BigCreateSyncParameters {
 
 /// Codec ID.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct CodecId {
     /// Coding format.
     pub coding_format: u8,
@@ -159,6 +195,41 @@ pub struct CodecId {
     pub company_id: u16,
     /// Vendor-specific codec_ID.
     pub vendor_specific_codec_id: u16,
+}
+
+impl From<CodecId> for u64 {
+    fn from(id: CodecId) -> Self {
+        (id.coding_format as u64)
+            | ((id.company_id as u64) << 8)
+            | ((id.vendor_specific_codec_id as u64) << 24)
+    }
+}
+
+impl From<u64> for CodecId {
+    fn from(val: u64) -> Self {
+        Self {
+            coding_format: (val & 0xFF) as u8,
+            company_id: ((val >> 8) & 0xFFFF) as u16,
+            vendor_specific_codec_id: ((val >> 24) & 0xFFFF) as u16,
+        }
+    }
+}
+
+// SAFETY: CodecId is a simple struct that matches the C++ definition.
+unsafe impl cxx::ExternType for CodecId {
+    type Id = cxx::type_id!("bluetooth::le_audio::types::LeAudioCodecId");
+    type Kind = cxx::kind::Trivial;
+}
+
+/// Parameters for configuring a data path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigureDataPathParameters {
+    /// Data path direction.
+    pub data_path_dir: DataPathDirection,
+    /// Data path ID.
+    pub data_path_id: DataPathId,
+    /// Vendor specific configuration.
+    pub vendor_specific_config: Vec<u8>,
 }
 
 /// Parameters for setting up an ISO data path.
@@ -238,7 +309,7 @@ pub struct IsoDataPacket {
 }
 
 /// Result type for ISO manager operations.
-pub type Result<T> = std::result::Result<T, IsoManagerError>;
+pub type Result<T> = result::Result<T, IsoManagerError>;
 
 /// Error type for ISO Manager operations.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -316,6 +387,9 @@ pub trait Cig: Clone + fmt::Debug {
 
     /// Returns the CIS connections in this CIG.
     fn cis_connections(&self) -> Vec<Self::Cis>;
+
+    /// Returns the CIS connection handles allocated for this CIG.
+    fn cis_handles(&self) -> Vec<IsoConnectionHandle>;
 
     /// Returns a specific CIS connection from this group.
     fn get_cis_connection(&self, cis_conn_handle: IsoConnectionHandle) -> Option<Self::Cis>;
@@ -450,6 +524,7 @@ mockall::mock! {
 
         fn cig_id(&self) -> CigId;
         fn cis_connections(&self) -> Vec<MockCis>;
+        fn cis_handles(&self) -> Vec<IsoConnectionHandle>;
         fn get_cis_connection(&self, cis_conn_handle: IsoConnectionHandle) -> Option<MockCis>;
         fn reconfigure(
             &self,

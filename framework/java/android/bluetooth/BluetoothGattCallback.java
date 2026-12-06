@@ -17,7 +17,7 @@
 package android.bluetooth;
 
 import android.annotation.FlaggedApi;
-import android.annotation.Hide;
+import android.annotation.IntRange;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.SystemApi;
@@ -244,14 +244,18 @@ public abstract class BluetoothGattCallback {
      *     6 (7.5ms) to 3200 (4000ms).
      * @param latency Worker latency for the connection in number of connection events. Valid range
      *     is from 0 to 499
-     * @param timeout Supervision timeout for this connection, in 10ms unit. Valid range is from 10
-     *     (0.1s) to 3200 (32s)
+     * @param supervisionTimeout Supervision timeout for this connection, in 10ms unit. Valid range
+     *     is from 10 (0.1s) to 3200 (32s)
      * @param status {@link BluetoothGatt#GATT_SUCCESS} if the connection has been updated
      *     successfully
      */
-    @Hide
+    @FlaggedApi(Flags.FLAG_GATT_CONNECTION_UPDATE)
     public void onConnectionUpdated(
-            BluetoothGatt gatt, int interval, int latency, int timeout, int status) {}
+            @NonNull BluetoothGatt gatt,
+            @IntRange(from = 6, to = 3200) int interval,
+            @IntRange(from = 0, to = 499) int latency,
+            @IntRange(from = 10, to = 3200) int supervisionTimeout,
+            @BluetoothGatt.GattStatus int status) {}
 
     /**
      * Callback indicating service changed event is received
@@ -294,9 +298,7 @@ public abstract class BluetoothGattCallback {
      *     GattOffloadSession#STATUS_SUCCESS}.
      * @param status The result of the offload operation.
      */
-    @Hide
     @SystemApi
-    @FlaggedApi(Flags.FLAG_GATT_OFFLOAD_API)
     public void onCharacteristicsOffloaded(
             @NonNull BluetoothGatt gatt,
             @Nullable GattOffloadSession session,
@@ -314,9 +316,7 @@ public abstract class BluetoothGattCallback {
      *     BluetoothGatt#offloadCharacteristics}.
      * @param status An status code indicating why the offload session was terminated.
      */
-    @Hide
     @SystemApi
-    @FlaggedApi(Flags.FLAG_GATT_OFFLOAD_API)
     public void onCharacteristicsUnoffloaded(
             @NonNull BluetoothGatt gatt, int sessionId, @GattOffloadSession.Status int status) {}
 }

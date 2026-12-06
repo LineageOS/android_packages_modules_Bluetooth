@@ -38,21 +38,15 @@ namespace mock {
 namespace btif_bluetooth {
 
 // Function state capture and return values, if needed
-struct is_atv_device is_atv_device;
 struct is_common_criteria_mode is_common_criteria_mode;
 struct is_restricted_mode is_restricted_mode;
 struct get_common_criteria_config_compare_result get_common_criteria_config_compare_result;
-struct invoke_switch_buffer_size_cb invoke_switch_buffer_size_cb;
 
 }  // namespace btif_bluetooth
 }  // namespace mock
 }  // namespace test
 
 // Mocked functions, if any
-bool is_atv_device() {
-  inc_func_call_count(__func__);
-  return test::mock::btif_bluetooth::is_atv_device();
-}
 bool is_common_criteria_mode() {
   inc_func_call_count(__func__);
   return test::mock::btif_bluetooth::is_common_criteria_mode();
@@ -64,10 +58,6 @@ bool is_restricted_mode() {
 int get_common_criteria_config_compare_result() {
   inc_func_call_count(__func__);
   return test::mock::btif_bluetooth::get_common_criteria_config_compare_result();
-}
-void invoke_switch_buffer_size_cb(bool invoke_switch_buffer_size_cb) {
-  inc_func_call_count(__func__);
-  test::mock::btif_bluetooth::invoke_switch_buffer_size_cb(invoke_switch_buffer_size_cb);
 }
 
 // END mockcify generation

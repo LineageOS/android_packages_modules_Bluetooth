@@ -23,11 +23,13 @@ import static android.bluetooth.BluetoothProfile.STATE_CONNECTED;
 import static android.bluetooth.BluetoothProfile.STATE_CONNECTING;
 import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTED;
 import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTING;
+import static android.platform.test.flag.junit.DeviceFlagsValueProvider.createCheckFlagsRule;
 
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasAction;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -46,6 +48,7 @@ import android.bluetooth.BluetoothCodecConfig;
 import android.bluetooth.BluetoothCodecStatus;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.BluetoothUuid;
 import android.companion.CompanionDeviceManager;
 import android.content.Intent;
@@ -53,6 +56,7 @@ import android.media.AudioManager;
 import android.media.BluetoothProfileConnectionInfo;
 import android.os.Looper;
 import android.os.ParcelUuid;
+import android.platform.test.flag.junit.CheckFlagsRule;
 import android.platform.test.flag.junit.SetFlagsRule;
 
 import androidx.test.filters.MediumTest;
@@ -60,10 +64,12 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.TestUtils;
+import com.android.bluetooth.avrcp.AvrcpTargetService;
 import com.android.bluetooth.btservice.ActiveDeviceManager;
-import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.btservice.SilenceDeviceManager;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.flags.Flags;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.MockitoRule;
 
@@ -79,7 +85,6 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
 import java.time.Duration;
@@ -88,16 +93,16 @@ import java.util.List;
 
 /** Test cases for {@link A2dpService}. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
-public class A2dpServiceTest {
+@RunWith(BluetoothTestRunner.class)
+public class A2dpServiceTest extends BaseRealStorageManagerTest {
+    @Rule public final CheckFlagsRule mCheckFlagsRule = createCheckFlagsRule();
     @Rule public final SetFlagsRule mSetFlagsRule;
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
     @Mock private A2dpNativeInterface mMockNativeInterface;
     @Mock private ActiveDeviceManager mActiveDeviceManager;
-    @Mock private AdapterService mAdapterService;
     @Mock private AudioManager mAudioManager;
-    @Mock private BluetoothStorageManager mStorage;
+    @Mock private AvrcpTargetService mAvrcpTargetService;
     @Mock private SilenceDeviceManager mSilenceDeviceManager;
 
     private static final int MAX_CONNECTED_AUDIO_DEVICES = 5;
@@ -112,6 +117,8 @@ public class A2dpServiceTest {
     private InOrder mInOrder;
     private TestLooper mLooper;
     private A2dpService mA2dpService;
+    private int mExpectedEnableStorageCalls;
+    private int mExpectedDisableStorageCalls;
 
     @Parameters(name = "{0}")
     public static List<FlagsWrapper> getParams() {
@@ -131,6 +138,7 @@ public class A2dpServiceTest {
         doReturn(InstrumentationRegistry.getInstrumentation().getContext().getResources())
                 .when(mAdapterService)
                 .getResources();
+        mockProfiles(mAdapterService, mAvrcpTargetService);
 
         if (Looper.myLooper() == null) {
             Looper.prepare();
@@ -178,6 +186,16 @@ public class A2dpServiceTest {
                 hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
                 hasExtra(BluetoothProfile.EXTRA_STATE, newState),
                 hasExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, prevState));
+    }
+
+    private void verifyConnectionStateIntentWithReason(
+            BluetoothDevice device, int newState, int prevState, int reason) {
+        verifyIntentSent(
+                hasAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED),
+                hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
+                hasExtra(BluetoothProfile.EXTRA_STATE, newState),
+                hasExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, prevState),
+                hasExtra(BluetoothA2dp.EXTRA_DISCONNECTED_REASON, reason));
     }
 
     @Test
@@ -305,6 +323,36 @@ public class A2dpServiceTest {
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTED);
     }
 
+    @Test
+    public void testConnectionFailedWithReason() {
+        // Update the device priority so okToConnect() returns true
+        doReturn(CONNECTION_POLICY_ALLOWED)
+                .when(mAdapterService)
+                .getProfileConnectionPolicy(mDevice, BluetoothProfile.A2DP);
+        doReturn(true).when(mMockNativeInterface).connectA2dp(any(BluetoothDevice.class));
+        doReturn(true).when(mMockNativeInterface).disconnectA2dp(any(BluetoothDevice.class));
+
+        // Send a connect request
+        assertThat(mA2dpService.connect(mDevice)).isTrue();
+        dispatchAtLeastOneMessage();
+
+        // Verify the connection state broadcast, and that we are in Connecting state
+        verifyConnectionStateIntent(mDevice, STATE_CONNECTING, STATE_DISCONNECTED);
+        assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_CONNECTING);
+
+        // Send a connection failure message from native stack with a specific reason
+        int nativeReason = 3; // BTA_AV_FAIL_STREAM
+        int expectedReason = BluetoothStatusCodes.ERROR_STREAM_CONNECTION_FAILED;
+
+        mA2dpService.onConnectionStateChangedFromNative(mDevice, STATE_DISCONNECTED, nativeReason);
+        dispatchAtLeastOneMessage();
+
+        // Verify the connection state broadcast with reason, and that we are in Disconnected state
+        verifyConnectionStateIntentWithReason(
+                mDevice, STATE_DISCONNECTED, STATE_CONNECTING, expectedReason);
+        assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTED);
+    }
+
     /** Test that an outgoing connection/disconnection succeeds */
     @Test
     public void testOutgoingConnectDisconnectSuccess() {
@@ -418,7 +466,8 @@ public class A2dpServiceTest {
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTED);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
 
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         dispatchAtLeastOneMessage();
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
 
@@ -442,7 +491,8 @@ public class A2dpServiceTest {
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTED);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
 
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         dispatchAtLeastOneMessage();
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
 
@@ -534,7 +584,8 @@ public class A2dpServiceTest {
         generateConnectionMessageFromNative(mDevice, STATE_DISCONNECTED, STATE_CONNECTED);
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTED);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         dispatchAtLeastOneMessage();
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
     }
@@ -554,41 +605,47 @@ public class A2dpServiceTest {
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_CONNECTING);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
         // Device unbond - state machine is not removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         // Verify that the intent CONNECTION_STATE_CHANGED is generated
         // for the existing connections.
         verifyConnectionStateIntent(mDevice, STATE_DISCONNECTED, STATE_CONNECTING);
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
 
         // A2DP stack event: CONNECTION_STATE_CONNECTED - state machine is not removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_BONDED);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_BREDR);
         generateConnectionMessageFromNative(mDevice, STATE_CONNECTING, STATE_DISCONNECTED);
         generateConnectionMessageFromNative(mDevice, STATE_CONNECTED, STATE_CONNECTING);
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_CONNECTED);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
         // Device unbond - state machine is not removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         // Verify that the intent CONNECTION_STATE_CHANGED is generated
         // for the existing connections.
         verifyConnectionStateIntent(mDevice, STATE_DISCONNECTED, STATE_CONNECTED);
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
 
         // A2DP stack event: CONNECTION_STATE_DISCONNECTING - state machine is not removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_BONDED);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_BREDR);
         generateConnectionMessageFromNative(mDevice, STATE_CONNECTING, STATE_DISCONNECTED);
         generateConnectionMessageFromNative(mDevice, STATE_CONNECTED, STATE_CONNECTING);
         generateConnectionMessageFromNative(mDevice, STATE_DISCONNECTING, STATE_CONNECTED);
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTING);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
         // Device unbond - state machine is not removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         // Verify that the intent CONNECTION_STATE_CHANGED is generated
         // for the existing connections.
         verifyConnectionStateIntent(mDevice, STATE_DISCONNECTED, STATE_DISCONNECTING);
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
 
         // A2DP stack event: CONNECTION_STATE_DISCONNECTED - state machine is not removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_BONDED);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_BREDR);
         generateConnectionMessageFromNative(mDevice, STATE_CONNECTING, STATE_DISCONNECTED);
         generateConnectionMessageFromNative(mDevice, STATE_CONNECTED, STATE_CONNECTING);
         generateConnectionMessageFromNative(mDevice, STATE_DISCONNECTING, STATE_CONNECTED);
@@ -596,7 +653,8 @@ public class A2dpServiceTest {
         assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_DISCONNECTED);
         assertThat(mA2dpService.getDevices()).contains(mDevice);
         // Device unbond - state machine is removed
-        mA2dpService.bondStateChanged(mDevice, BluetoothDevice.BOND_NONE);
+        mA2dpService.bondStateChanged(
+                mDevice, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_BREDR);
         dispatchAtLeastOneMessage();
         assertThat(mA2dpService.getDevices()).doesNotContain(mDevice);
     }
@@ -700,6 +758,7 @@ public class A2dpServiceTest {
         verifyConnectionStateIntent(mDevice, STATE_DISCONNECTING, STATE_CONNECTED);
         mA2dpService.removeActiveDevice(false);
 
+        verify(mAvrcpTargetService).handleA2dpActiveDeviceChanged(isNull());
         ArgumentCaptor<BluetoothProfileConnectionInfo> connectionInfoArgumentCaptor =
                 ArgumentCaptor.forClass(BluetoothProfileConnectionInfo.class);
         verify(mAudioManager)
@@ -727,6 +786,7 @@ public class A2dpServiceTest {
         verifyConnectionStateIntent(mDevice, STATE_DISCONNECTING, STATE_CONNECTED);
         mA2dpService.removeActiveDevice(true);
 
+        verify(mAvrcpTargetService).handleA2dpActiveDeviceChanged(isNull());
         ArgumentCaptor<BluetoothProfileConnectionInfo> connectionInfoArgumentCaptor =
                 ArgumentCaptor.forClass(BluetoothProfileConnectionInfo.class);
         verify(mAudioManager)
@@ -743,73 +803,65 @@ public class A2dpServiceTest {
      */
     @Test
     public void testUpdateOptionalCodecsSupport() {
+        mExpectedEnableStorageCalls = 0;
+        mExpectedDisableStorageCalls = 0;
         int verifySupportTime = 0;
         int verifyNotSupportTime = 0;
-        int verifyEnabledTime = 0;
         // Test for device supports optional codec
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORT_UNKNOWN,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN,
                 ++verifySupportTime,
-                verifyNotSupportTime,
-                ++verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORT_UNKNOWN,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED,
                 ++verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORT_UNKNOWN,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED,
                 ++verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN,
                 verifySupportTime,
-                verifyNotSupportTime,
-                ++verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED,
                 verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED,
                 verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN,
                 ++verifySupportTime,
-                verifyNotSupportTime,
-                ++verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED,
                 ++verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED,
                 true,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED,
                 ++verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
 
         // Test for device not supports optional codec
         testUpdateOptionalCodecsSupportCase(
@@ -817,64 +869,55 @@ public class A2dpServiceTest {
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN,
                 verifySupportTime,
-                ++verifyNotSupportTime,
-                verifyEnabledTime);
+                ++verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORT_UNKNOWN,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED,
                 verifySupportTime,
-                ++verifyNotSupportTime,
-                verifyEnabledTime);
+                ++verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORT_UNKNOWN,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED,
                 verifySupportTime,
-                ++verifyNotSupportTime,
-                verifyEnabledTime);
+                ++verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN,
                 verifySupportTime,
-                ++verifyNotSupportTime,
-                verifyEnabledTime);
+                ++verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED,
                 verifySupportTime,
-                ++verifyNotSupportTime,
-                verifyEnabledTime);
+                ++verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED,
                 verifySupportTime,
-                ++verifyNotSupportTime,
-                verifyEnabledTime);
+                ++verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN,
                 verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED,
                 verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
         testUpdateOptionalCodecsSupportCase(
                 BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED,
                 false,
                 BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED,
                 verifySupportTime,
-                verifyNotSupportTime,
-                verifyEnabledTime);
+                verifyNotSupportTime);
     }
 
     /**
@@ -925,6 +968,7 @@ public class A2dpServiceTest {
         verifyIntentSent(
                 hasAction(BluetoothA2dp.ACTION_ACTIVE_DEVICE_CHANGED),
                 hasExtra(BluetoothDevice.EXTRA_DEVICE, mDevice));
+        verify(mAvrcpTargetService).handleA2dpActiveDeviceChanged(mDevice);
     }
 
     private void connectDeviceWithCodecStatus(
@@ -1053,8 +1097,13 @@ public class A2dpServiceTest {
         // Test when the AdapterService is in quiet mode: the result should always be
         // false when the connection request is incoming.
         doReturn(true).when(mAdapterService).isQuietModeEnabled();
-        assertThat(mA2dpService.okToConnect(device, true)).isEqualTo(expected); // Outgoing
-        assertThat(mA2dpService.okToConnect(device, false)).isFalse(); // Incoming
+        if (Flags.limitQuietModeToAutoconnect()) {
+            assertThat(mA2dpService.okToConnect(device, true)).isEqualTo(expected); // Outgoing
+            assertThat(mA2dpService.okToConnect(device, false)).isEqualTo(expected); // Incoming
+        } else {
+            assertThat(mA2dpService.okToConnect(device, true)).isEqualTo(expected); // Outgoing
+            assertThat(mA2dpService.okToConnect(device, false)).isFalse(); // Incoming
+        }
     }
 
     /**
@@ -1065,15 +1114,13 @@ public class A2dpServiceTest {
      * @param previousEnabled previous optional codec enable status
      * @param verifySupportTime verify times of optional codec set to support
      * @param verifyNotSupportTime verify times of optional codec set to not support
-     * @param verifyEnabledTime verify times of optional codec set to enabled
      */
     private void testUpdateOptionalCodecsSupportCase(
             int previousSupport,
             boolean support,
             int previousEnabled,
             int verifySupportTime,
-            int verifyNotSupportTime,
-            int verifyEnabledTime) {
+            int verifyNotSupportTime) {
         doReturn(true).when(mMockNativeInterface).setActiveDevice(any(BluetoothDevice.class));
 
         BluetoothCodecConfig codecConfigSbc =
@@ -1146,8 +1193,27 @@ public class A2dpServiceTest {
                         mDevice, BluetoothA2dp.OPTIONAL_CODECS_NOT_SUPPORTED);
         verify(mStorage, times(verifySupportTime))
                 .setA2dpOptionalCodecsSupported(mDevice, BluetoothA2dp.OPTIONAL_CODECS_SUPPORTED);
-        verify(mStorage, times(verifyEnabledTime))
+        if (support) {
+            if (Flags.a2dpMergeOptionalCodecsEnableDisableApi()) {
+                if (previousEnabled == BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED) {
+                    mExpectedDisableStorageCalls++;
+                } else {
+                    mExpectedEnableStorageCalls++;
+                }
+            } else {
+                if (previousEnabled == BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN) {
+                    mExpectedEnableStorageCalls++;
+                }
+            }
+        }
+
+        verify(mStorage, times(mExpectedEnableStorageCalls))
                 .setA2dpOptionalCodecsEnabled(mDevice, BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED);
+        if (Flags.a2dpMergeOptionalCodecsEnableDisableApi()) {
+            verify(mStorage, times(mExpectedDisableStorageCalls))
+                    .setA2dpOptionalCodecsEnabled(
+                            mDevice, BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED);
+        }
     }
 
     private static BluetoothCodecConfig buildBluetoothCodecConfig(

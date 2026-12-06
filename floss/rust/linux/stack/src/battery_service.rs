@@ -7,7 +7,7 @@ use crate::bluetooth_gatt::{
     IBluetoothGattCallback,
 };
 use crate::callbacks::Callbacks;
-use crate::{uuid, APIMessage, BluetoothAPI, Message, RPCProxy};
+use crate::{APIMessage, BluetoothAPI, Message, RPCProxy, uuid};
 use bt_topshim::btif::{BtTransport, DisplayAddress, RawAddress, Uuid};
 use bt_topshim::profiles::gatt::{GattStatus, LePhy};
 use log::{debug, info};
@@ -89,6 +89,12 @@ pub trait IBatteryServiceCallback: RPCProxy {
 
     /// Invoked when battery level for a device has been changed due to notification.
     fn on_battery_info_updated(&mut self, remote_address: RawAddress, battery_info: BatterySet);
+}
+
+impl bt_logger::LoggerFormatter for Box<dyn IBatteryServiceCallback + Send> {
+    fn log(_data: &Self) -> String {
+        String::from("Box<dyn IBatteryServiceCallback>")
+    }
 }
 
 impl BatteryService {

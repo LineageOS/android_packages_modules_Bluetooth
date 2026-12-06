@@ -48,6 +48,7 @@ import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTING;
 import static android.bluetooth.BluetoothProfile.getConnectionStateName;
 
 import android.bluetooth.BluetoothA2dp;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothCodecConfig;
 import android.bluetooth.BluetoothCodecStatus;
 import android.bluetooth.BluetoothDevice;
@@ -699,14 +700,28 @@ final class A2dpStateMachine extends StateMachine {
         intent.putExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, prevState);
         intent.putExtra(BluetoothProfile.EXTRA_STATE, newState);
         intent.putExtra(BluetoothDevice.EXTRA_DEVICE, mDevice);
-        if (Flags.a2dpDisconnectReasonApi()
-                && newState == BluetoothProfile.STATE_DISCONNECTED
+        if (newState == BluetoothProfile.STATE_DISCONNECTED
                 && prevState == BluetoothProfile.STATE_CONNECTING) {
             intent.putExtra(BluetoothA2dp.EXTRA_DISCONNECTED_REASON, mReason);
+        }
+        if (Flags.reportLeAppearanceToApps() && newState == BluetoothProfile.STATE_CONNECTED) {
+            int deviceClass = mA2dpService.getAdapterService().getRemoteClass(mDevice);
+            if (deviceClass != 0) {
+                intent.putExtra(BluetoothDevice.EXTRA_CLASS, new BluetoothClass(deviceClass));
+            }
+            int appearance = mA2dpService.getAdapterService().getRemoteLeAppearance(mDevice);
+            if (appearance != 0) {
+                intent.putExtra(BluetoothDevice.EXTRA_LE_APPEARANCE, appearance);
+            }
         }
         intent.addFlags(
                 Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT
                         | Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
+
+        if (mA2dpService.useForegroundPriority()) {
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        }
+
         mA2dpService.handleConnectionStateChanged(mDevice, prevState, newState);
         mA2dpService.sendBroadcast(intent, BLUETOOTH_CONNECT, Util.getTempBroadcastBundle());
 

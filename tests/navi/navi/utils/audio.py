@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -80,8 +80,9 @@ try:
       The sine tone PCM buffer.
     """
         t = np.linspace(0, duration, int(sample_rate * duration), endpoint=False)
-        return ((np.sin(2 * np.pi * frequency * t) *
-                 np.iinfo(data_type).max).astype(data_type).tobytes())
+        return ((np.sin(2 * np.pi * frequency * t) * np.iinfo(data_type).max
+                )  # pyrefly: ignore[no-matching-overload]
+                .astype(data_type).tobytes())
 
     SUPPORT_AUDIO_PROCESSING = True
 except ImportError:

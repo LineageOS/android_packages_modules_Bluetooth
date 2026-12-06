@@ -19,6 +19,9 @@
 #include "bta_hh_co.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
 #include <fcntl.h>
@@ -38,9 +41,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "bta_hh_api.h"
-#include "btif_config.h"
 #include "btif_hh.h"
 #include "hardware/bt_hh.h"
 #include "hci/controller.h"
@@ -50,8 +53,112 @@
 #include "osi/include/compat.h"
 #include "osi/include/fixed_queue.h"
 #include "osi/include/osi.h"
-#include "osi/include/properties.h"
-#include "storage/config_keys.h"
+
+namespace {
+class HidProbeWakeLock {
+public:
+  static HidProbeWakeLock& Get() {
+    static HidProbeWakeLock instance;
+    return instance;
+  }
+
+  void Acquire() {
+    if (!com_android_bluetooth_flags_hid_probe_wakelock()) {
+      return;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!timer_) {
+      timer_ = alarm_new("bta_hh_probe_wakelock");
+      if (!timer_) {
+        bluetooth::log::error("Failed to allocate wakelock timer");
+        return;
+      }
+    }
+
+    uint32_t generation = ++generation_;
+
+    if (!is_held_) {
+      if (SetWakeLockState(true)) {
+        is_held_ = true;
+        bluetooth::log::info("Holding native sysfs wakelock ({}) for HID probe", kWakeLockId);
+      }
+    }
+    if (is_held_) {
+      alarm_set_on_mloop(timer_, kDurationMs, OnTimeout,
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(generation)));
+    }
+  }
+
+  void Cleanup() {
+    if (!com_android_bluetooth_flags_hid_probe_wakelock()) {
+      return;
+    }
+    alarm_t* timer_to_free = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      generation_++;
+      if (is_held_) {
+        is_held_ = false;
+        SetWakeLockState(false);
+        bluetooth::log::info("Released native sysfs wakelock ({}) on cleanup", kWakeLockId);
+      }
+      timer_to_free = timer_;
+      timer_ = nullptr;
+    }
+    if (timer_to_free) {
+      alarm_free(timer_to_free);
+    }
+  }
+
+private:
+  HidProbeWakeLock() = default;
+  ~HidProbeWakeLock() = default;
+
+  static void OnTimeout(void* data) {
+    uint32_t generation = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(data));
+    auto& self = HidProbeWakeLock::Get();
+    std::lock_guard<std::mutex> lock(self.mutex_);
+    if (self.is_held_ && self.generation_ == generation) {
+      self.is_held_ = false;
+      self.SetWakeLockState(false);
+      bluetooth::log::info("Released native sysfs wakelock ({})", kWakeLockId);
+    }
+  }
+
+  bool SetWakeLockState(bool acquire) {
+    const char* path = acquire ? "/sys/power/wake_lock" : "/sys/power/wake_unlock";
+    int fd;
+    OSI_NO_INTR(fd = open(path, O_WRONLY | O_CLOEXEC));
+    if (fd >= 0) {
+      ssize_t ret;
+      size_t len = strlen(kWakeLockId);
+      OSI_NO_INTR(ret = write(fd, kWakeLockId, len));
+      if (ret != static_cast<ssize_t>(len)) {
+        bluetooth::log::error("Failed to write full wakelock id to {}: ret={}, expected={}", path,
+                              ret, len);
+        close(fd);
+        return false;
+      }
+      close(fd);
+      return true;
+    } else {
+      bluetooth::log::error("Failed to open {}: {}", path, strerror(errno));
+      return false;
+    }
+  }
+
+  std::mutex mutex_;
+  alarm_t* timer_ = nullptr;
+  bool is_held_ = false;
+  uint32_t generation_ = 0;
+
+  static constexpr char kWakeLockId[] = "bt_hid_probe";
+  static constexpr uint64_t kDurationMs = 2000;
+};
+}  // namespace
+
+void bta_hh_co_cleanup() { HidProbeWakeLock::Get().Cleanup(); }
 
 #define BTA_HH_NV_LOAD_MAX 16
 static tBTA_HH_RPT_CACHE_ENTRY sReportCache[BTA_HH_NV_LOAD_MAX];
@@ -84,12 +191,15 @@ static void uhid_set_non_blocking(int fd) {
   opts |= O_NONBLOCK;
 
   if (fcntl(fd, F_SETFL, opts) < 0) {
-    log::verbose("Setting non-blocking flag failed ({})", strerror(errno));
+    log::warn("Setting non-blocking flag failed ({})", strerror(errno));
   }
 }
 
 static bool uhid_get_report_req_handler(btif_hh_uhid_t* p_uhid, struct uhid_get_report_req& req) {
   log::debug("Report type = {}, id = {}", req.rtype, req.rnum);
+
+  // Extend probe wakelock lease while driver queries are actively being processed
+  HidProbeWakeLock::Get().Acquire();
 
   if (req.rtype > UHID_INPUT_REPORT) {
     log::error("Invalid report type {}", req.rtype);
@@ -117,6 +227,9 @@ static bool uhid_get_report_req_handler(btif_hh_uhid_t* p_uhid, struct uhid_get_
 #if ENABLE_UHID_SET_REPORT
 static bool uhid_set_report_req_handler(btif_hh_uhid_t* p_uhid, struct uhid_set_report_req& req) {
   log::debug("Report type = {}, id = {}", req.rtype, req.rnum);
+
+  // Extend probe wakelock lease while driver queries are actively being processed
+  HidProbeWakeLock::Get().Acquire();
 
   if (req.rtype > UHID_INPUT_REPORT) {
     log::error("Invalid report type {}", req.rtype);
@@ -219,7 +332,7 @@ static void uhid_delayed_ready_cback(void* data) {
   tBTA_HH_TO_UHID_EVT ev = {};
 
   // Notify the UHID thread that the timer has expired.
-  log::verbose("UHID delayed ready evt");
+  log::debug("UHID delayed ready evt");
   ev.type = BTA_HH_UHID_INBOUND_READY_EVT;
   to_uhid_thread(send_fd, &ev, 0);
 }
@@ -245,7 +358,7 @@ static void uhid_on_open(btif_hh_uhid_t* p_uhid) {
   // On some platforms delay is required, because even though UHID has indicated
   // ready, the input events might still not be processed, and therefore lost.
   // If it's not required, immediately set UHID as ready.
-  int ready_delay_ms = osi_property_get_int32(kPropertyWaitMsAfterUhidOpen, 0);
+  int ready_delay_ms = bluetooth::os::GetSystemPropertyUint32(kPropertyWaitMsAfterUhidOpen, 0);
   if (ready_delay_ms == 0) {
     uhid_set_ready(p_uhid);
     return;
@@ -287,17 +400,17 @@ static int uhid_read_outbound_event(btif_hh_uhid_t* p_uhid) {
 
   switch (ev.type) {
     case UHID_START:
-      log::verbose("UHID_START from uhid-dev\n");
+      log::info("UHID_START from uhid-dev\n");
       break;
     case UHID_STOP:
-      log::verbose("UHID_STOP from uhid-dev\n");
+      log::info("UHID_STOP from uhid-dev\n");
       break;
     case UHID_OPEN:
-      log::verbose("UHID_OPEN from uhid-dev\n");
+      log::info("UHID_OPEN from uhid-dev\n");
       uhid_on_open(p_uhid);
       break;
     case UHID_CLOSE:
-      log::verbose("UHID_CLOSE from uhid-dev\n");
+      log::info("UHID_CLOSE from uhid-dev\n");
       p_uhid->ready_for_data = false;
       if (alarm_is_scheduled(p_uhid->delayed_ready_timer)) {
         alarm_cancel(p_uhid->delayed_ready_timer);
@@ -467,8 +580,8 @@ static void uhid_fd_close(btif_hh_uhid_t* p_uhid) {
     p_uhid->internal_recv_fd = -1;
     /* Clear the queues */
     fixed_queue_flush(p_uhid->get_rpt_id_queue, osi_free);
-    fixed_queue_free(p_uhid->get_rpt_id_queue, NULL);
-    p_uhid->get_rpt_id_queue = NULL;
+    fixed_queue_free(p_uhid->get_rpt_id_queue, nullptr);
+    p_uhid->get_rpt_id_queue = nullptr;
 #if ENABLE_UHID_SET_REPORT
     fixed_queue_flush(p_uhid->set_rpt_id_queue, osi_free);
     fixed_queue_free(p_uhid->set_rpt_id_queue, nullptr);
@@ -554,7 +667,7 @@ static void uhid_start_polling(btif_hh_uhid_t* p_uhid) {
     }
 
     if (pfds[1].revents & POLLHUP) {
-      log::error("inbound fd hangup, disconnect UHID");
+      log::info("inbound fd hangup, disconnect UHID");
       break;
     }
   }
@@ -573,8 +686,8 @@ static bool uhid_configure_thread(btif_hh_uhid_t* p_uhid) {
 
   // Change the name of thread
   char thread_name[16] = {};
-  sprintf(thread_name, BT_HH_THREAD_PREFIX "%02x:%02x", p_uhid->link_spec.addrt.bda.address[4],
-          p_uhid->link_spec.addrt.bda.address[5]);
+  snprintf(thread_name, sizeof(thread_name), BT_HH_THREAD_PREFIX "%02x:%02x",
+           p_uhid->link_spec.addrt.bda.address[4], p_uhid->link_spec.addrt.bda.address[5]);
   pthread_setname_np(pthread_self(), thread_name);
   log::debug("Host hid polling thread created name:{} pid:{} fd:{}", thread_name, pid, p_uhid->fd);
 
@@ -601,7 +714,7 @@ static void* btif_hh_poll_event_thread(void* arg) {
     log::error("Failed to open uhid, err:{}", strerror(errno));
     close(p_uhid->internal_recv_fd);
     p_uhid->internal_recv_fd = -1;
-    return 0;
+    return nullptr;
   }
   p_uhid->ready_for_data = false;
   p_uhid->delayed_ready_timer = alarm_new("uhid_delayed_ready_timer");
@@ -625,7 +738,7 @@ static void* btif_hh_poll_event_thread(void* arg) {
   /* Todo: Disconnect if loop exited due to a failure */
   log::info("Polling thread stopped for device {}", p_uhid->link_spec);
   uhid_fd_close(p_uhid);
-  return 0;
+  return nullptr;
 }
 
 /* Pass messages to be handled by uhid_read_inbound_event in the UHID thread */
@@ -658,7 +771,7 @@ int bta_hh_co_write(int fd, uint8_t* rpt, uint16_t len) {
   ev.type = UHID_INPUT2;
   ev.u.input2.size = len;
   if (len > sizeof(ev.u.input2.data)) {
-    log::warn("Report size greater than allowed size");
+    log::error("Report size greater than allowed size");
     return -1;
   }
   memcpy(ev.u.input2.data, rpt, len);
@@ -682,7 +795,7 @@ bool bta_hh_co_open(uint8_t dev_handle, uint8_t sub_class, tBTA_HH_ATTR_MASK att
   bool new_device = false;
 
   if (dev_handle == BTA_HH_INVALID_HANDLE) {
-    log::warn("dev_handle ({}) is invalid", dev_handle);
+    log::error("dev_handle ({}) is invalid", dev_handle);
     return false;
   }
 
@@ -691,14 +804,13 @@ bool bta_hh_co_open(uint8_t dev_handle, uint8_t sub_class, tBTA_HH_ATTR_MASK att
   if (p_dev != nullptr) {
     log::info(
             "Found an existing device with the same handle dev_status={}, "
-            "device={}, attr_mask=0x{:04x}, sub_class=0x{:02x}, app_id={}, "
-            "dev_handle={}",
+            "device={}, attr_mask=0x{:04x}, sub_class=0x{:02x}, app_id={}, dev_handle={}",
             p_dev->state, p_dev->link_spec, p_dev->attr_mask, p_dev->sub_class, p_dev->app_id,
             dev_handle);
   } else {  // Use an empty slot
     p_dev = btif_hh_find_empty_dev();
     if (p_dev == nullptr) {
-      log::error("Too many HID devices are connected");
+      log::warn("Too many HID devices are connected");
       return false;
     }
 
@@ -747,7 +859,7 @@ void bta_hh_co_close(btif_hh_device_t* p_dev) {
     tBTA_HH_TO_UHID_EVT to_uhid = {};
     to_uhid.type = BTA_HH_UHID_INBOUND_CLOSE_EVT;
     to_uhid_thread(p_dev->internal_send_fd, &to_uhid, 0);
-    pthread_join(p_dev->hh_poll_thread_id, NULL);
+    pthread_join(p_dev->hh_poll_thread_id, nullptr);
     p_dev->hh_poll_thread_id = -1;
 
     close(p_dev->internal_send_fd);
@@ -774,7 +886,7 @@ void bta_hh_co_data(uint8_t dev_handle, uint8_t* p_rpt, uint16_t len) {
   log::verbose("dev_handle = {}", dev_handle);
 
   p_dev = btif_hh_find_connected_dev_by_handle(dev_handle);
-  if (p_dev == NULL) {
+  if (p_dev == nullptr) {
     log::warn("Error: unknown HID device handle {}", dev_handle);
     return;
   }
@@ -806,10 +918,12 @@ void bta_hh_co_send_hid_info(btif_hh_device_t* p_dev, const char* dev_name, uint
     return;
   }
 
-  log::info(
-          "vendor_id = 0x{:04x}, product_id = 0x{:04x}, version= "
-          "0x{:04x},ctry_code=0x{:02x}",
-          vendor_id, product_id, version, ctry_code);
+  log::info("vendor_id = 0x{:04x}, product_id = 0x{:04x}, version= 0x{:04x},ctry_code=0x{:02x}",
+            vendor_id, product_id, version, ctry_code);
+
+  // Acquire native sysfs wakelock before creating UHID device to prevent kernel PM freeze
+  // during driver probe
+  HidProbeWakeLock::Get().Acquire();
 
   // Create and send hid descriptor to kernel
   ev.type = UHID_CREATE2;
@@ -836,7 +950,7 @@ void bta_hh_co_send_hid_info(btif_hh_device_t* p_dev, const char* dev_name, uint
   size_t mlen = uhid_calc_msg_len(&ev, dscp_len);
   to_uhid.type = BTA_HH_UHID_INBOUND_DSCP_EVT;
   if (!to_uhid_thread(p_dev->internal_send_fd, &to_uhid, mlen)) {
-    log::warn("Error: failed to send DSCP");
+    log::error("Error: failed to send DSCP");
     if (p_dev->internal_send_fd >= 0) {
       // Detach the uhid thread. It will exit by itself upon receiving hangup.
       pthread_detach(p_dev->hh_poll_thread_id);
@@ -981,7 +1095,7 @@ tBTA_HH_RPT_CACHE_ENTRY* bta_hh_le_co_cache_load(const AclLinkSpec& link_spec, u
 
   size_t len = btif_config_get_bin_length(bdstr, BTIF_STORAGE_KEY_HOGP_REPORT);
   if (!p_num_rpt || len < sizeof(tBTA_HH_RPT_CACHE_ENTRY)) {
-    return NULL;
+    return nullptr;
   }
 
   if (len > sizeof(sReportCache)) {
@@ -994,7 +1108,7 @@ tBTA_HH_RPT_CACHE_ENTRY* bta_hh_le_co_cache_load(const AclLinkSpec& link_spec, u
 
   if (cache_version != BTA_HH_CACHE_REPORT_VERSION) {
     bta_hh_le_co_reset_rpt_cache(link_spec, app_id);
-    return NULL;
+    return nullptr;
   }
 
   *p_num_rpt = len / sizeof(tBTA_HH_RPT_CACHE_ENTRY);

@@ -24,6 +24,7 @@
 
 #include "include/macros.h"
 #include "os/rand.h"
+using namespace std::chrono_literals;
 
 // TODO(b/378143579) For peer address not in resolving list
 
@@ -69,6 +70,10 @@ LeAddressManager::LeAddressManager(
       public_address_(public_address),
       accept_list_size_(accept_list_size),
       resolving_list_size_(resolving_list_size),
+      proximity_thresholds_supported_(
+              com_android_bluetooth_flags_rssi_threshold_for_le_conn_impl() &&
+              controller->IsSupported(
+                      OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST_WITH_PROXIMITY_THRESHOLD)),
       controller_(controller) {}
 
 LeAddressManager::~LeAddressManager() {
@@ -145,7 +150,7 @@ void LeAddressManager::SetPrivacyPolicyForInitiatorAddress(
     case AddressPolicy::USE_RESOLVABLE_ADDRESS:
       le_address_ = fixed_address;
       rotation_irk_ = rotation_irk;
-      if (controller_->IsRpaGenerationSupported()) {
+      if (ShouldOffloadAddressRotation()) {
         auto min_seconds = std::chrono::duration_cast<std::chrono::seconds>(minimum_rotation_time_);
         auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(maximum_rotation_time_);
         log::info("Support RPA offload, set min_seconds={}s, max_seconds={}s", min_seconds.count(),
@@ -205,7 +210,7 @@ void LeAddressManager::SetPrivacyPolicyForInitiatorAddressForTest(
       maximum_rotation_time_ = maximum_rotation_time;
       log::info("minimum_rotation_time_={}ms, maximum_rotation_time_={}ms",
                 minimum_rotation_time_.count(), maximum_rotation_time_.count());
-      if (controller_->IsRpaGenerationSupported()) {
+      if (ShouldOffloadAddressRotation()) {
         auto min_seconds = std::chrono::duration_cast<std::chrono::seconds>(minimum_rotation_time_);
         auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(maximum_rotation_time_);
         log::info("Support RPA offload, set min_seconds={}s, max_seconds={}s", min_seconds.count(),
@@ -230,6 +235,11 @@ bool LeAddressManager::RotatingAddress() {
   return address_policy_ == AddressPolicy::USE_RESOLVABLE_ADDRESS ||
          address_policy_ == AddressPolicy::USE_NON_RESOLVABLE_ADDRESS;
 }
+bool LeAddressManager::ShouldOffloadAddressRotation() const {
+  return controller_->IsRpaGenerationSupported() &&
+         (!com_android_bluetooth_flags_rotate_nrpa_on_rpa_offload() ||
+          address_policy_ == AddressPolicy::USE_RESOLVABLE_ADDRESS);
+}
 LeAddressManager::AddressPolicy LeAddressManager::Register(LeAddressManagerCallback* callback) {
   handler_->BindOnceOn(this, &LeAddressManager::register_client, callback)();
   return address_policy_;
@@ -245,7 +255,7 @@ void LeAddressManager::register_client(LeAddressManagerCallback* callback) {
   } else if (address_policy_ == AddressPolicy::USE_RESOLVABLE_ADDRESS ||
              address_policy_ == AddressPolicy::USE_NON_RESOLVABLE_ADDRESS) {
     if (registered_clients_.size() == 1) {
-      if (!controller_->IsRpaGenerationSupported()) {
+      if (!ShouldOffloadAddressRotation()) {
         schedule_rotate_random_address();
         log::info("Scheduled address rotation for first client registered");
       }
@@ -287,11 +297,15 @@ void LeAddressManager::unregister_client(LeAddressManagerCallback* callback) {
 
 bool LeAddressManager::UnregisterSync(LeAddressManagerCallback* callback,
                                       std::chrono::milliseconds timeout) {
-  handler_->BindOnceOn(this, &LeAddressManager::unregister_client, callback)();
   std::promise<void> promise;
   auto future = promise.get_future();
-  handler_->Post(base::BindOnce([](std::promise<void> promise) { promise.set_value(); },
-                                std::move(promise)));
+
+  handler_->Post(base::BindOnce(
+          [](LeAddressManager* manager, LeAddressManagerCallback* cb, std::promise<void> promise) {
+            manager->unregister_client(cb);
+            promise.set_value();
+          },
+          base::Unretained(this), callback, std::move(promise)));
 
   return future.wait_for(timeout) == std::future_status::ready;
 }
@@ -539,7 +553,7 @@ PrivateAddressIntervalRange LeAddressManager::GetNextPrivateAddressIntervalRange
   // - Wake      : Random between [(maximum_rotation_time_ - 2 min), maximum_rotation_time_]
   // - Ensure that delays are in the given range [minimum_rotation_time_, maximum_rotation_time_]
   // - Ensure that the non-wake alarm's delay is not greater than wake alarm's delay.
-  auto random_part_max_length = std::chrono::minutes(2);
+  auto random_part_max_length = 2min;
 
   auto nonwake_delay = minimum_rotation_time_ +
                        (std::chrono::milliseconds(os::GenerateRandom()) % random_part_max_length);
@@ -566,8 +580,8 @@ void LeAddressManager::CheckAddressRotationHappenedInExpectedTimeInterval(
         const std::chrono::time_point<std::chrono::system_clock>& event_time,
         const std::string& client_name) {
   // Give some tolerance since alarms may ring a little bit early or late.
-  auto lower_limit_tolerance = std::chrono::seconds(2);
-  auto upper_limit_tolerance = std::chrono::seconds(5);
+  auto lower_limit_tolerance = 2s;
+  auto upper_limit_tolerance = 5s;
 
   if (event_time < interval_min - lower_limit_tolerance ||
       event_time > interval_max + upper_limit_tolerance) {
@@ -616,9 +630,18 @@ void LeAddressManager::handle_next_command() {
 }
 
 void LeAddressManager::AddDeviceToFilterAcceptList(
-        FilterAcceptListAddressType accept_list_address_type, bluetooth::hci::Address address) {
-  auto packet_builder =
-          hci::LeAddDeviceToFilterAcceptListBuilder::Create(accept_list_address_type, address);
+        FilterAcceptListAddressType accept_list_address_type, bluetooth::hci::Address address,
+        int8_t path_loss_threshold, int8_t rssi_threshold) {
+  std::unique_ptr<hci::CommandBuilder> packet_builder;
+  if (proximity_thresholds_supported_ && (path_loss_threshold != kPathLossThresholdNoFiltering ||
+                                          rssi_threshold != kRssiThresholdNoFiltering)) {
+    packet_builder = hci::LeAddDeviceToFilterAcceptListWithProximityThresholdBuilder::Create(
+            accept_list_address_type, address, static_cast<uint8_t>(path_loss_threshold),
+            static_cast<uint8_t>(rssi_threshold));
+  } else {
+    packet_builder =
+            hci::LeAddDeviceToFilterAcceptListBuilder::Create(accept_list_address_type, address);
+  }
   Command command = {CommandType::ADD_DEVICE_TO_ACCEPT_LIST, HCICommand{std::move(packet_builder)}};
   handler_->BindOnceOn(this, &LeAddressManager::push_command, std::move(command))();
 }
@@ -734,7 +757,7 @@ void LeAddressManager::ClearResolvingList() {
 }
 
 template <class View>
-void LeAddressManager::on_command_complete(CommandCompleteView view) {
+void LeAddressManager::on_command_complete(const CommandCompleteView& view) {
   auto op_code = view.GetCommandOpCode();
 
   auto complete_view = View::Create(view);
@@ -749,7 +772,7 @@ void LeAddressManager::on_command_complete(CommandCompleteView view) {
   }
 }
 
-void LeAddressManager::OnCommandComplete(bluetooth::hci::CommandCompleteView view) {
+void LeAddressManager::OnCommandComplete(const bluetooth::hci::CommandCompleteView& view) {
   if (!view.IsValid()) {
     log::error("Received command complete with invalid packet");
     return;
@@ -801,6 +824,10 @@ void LeAddressManager::OnCommandComplete(bluetooth::hci::CommandCompleteView vie
       on_command_complete<LeAddDeviceToFilterAcceptListCompleteView>(view);
       break;
 
+    case OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST_WITH_PROXIMITY_THRESHOLD:
+      on_command_complete<LeAddDeviceToFilterAcceptListWithProximityThresholdCompleteView>(view);
+      break;
+
     case OpCode::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST:
       on_command_complete<LeRemoveDeviceFromFilterAcceptListCompleteView>(view);
       break;
@@ -826,8 +853,12 @@ void LeAddressManager::OnCommandComplete(bluetooth::hci::CommandCompleteView vie
 }
 
 void LeAddressManager::PrepareToRotateAddress() {
-  if (controller_->IsRpaGenerationSupported()) {
-    log::warn("Should not be called when RPA generation is supported");
+  if (!RotatingAddress()) {
+    log::warn("Should not be called when address policy does not support rotation");
+    return;
+  }
+  if (ShouldOffloadAddressRotation()) {
+    log::warn("Should not be called when RPA generation is offloaded");
     return;
   }
 

@@ -26,15 +26,19 @@ import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.IBluetoothActivityEnergyInfoListener
 import android.bluetooth.IBluetoothHciVendorSpecificCallback
 import android.bluetooth.IBluetoothOobDataCallback
+import android.companion.CompanionDeviceManager
 import android.content.AttributionSource
 import android.content.Context
 import android.os.Bundle
 import android.os.ParcelUuid
 import android.os.UserManager
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.platform.test.annotations.EnableFlags
+import android.platform.test.flag.junit.SetFlagsRule
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.TestUtils.mockGetSystemService
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.mockGetSystemService
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import java.io.FileDescriptor
@@ -59,15 +63,17 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [AdapterServiceBinder]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class AdapterServiceBinderTest {
     @get:Rule val mockitoRule = MockitoRule()
+    @get:Rule val setFlagsRule = SetFlagsRule()
 
     @Mock private lateinit var source: AttributionSource
     @Mock private lateinit var service: AdapterService
     @Mock private lateinit var adapterProperties: AdapterProperties
     @Mock private lateinit var device: BluetoothDevice
     @Mock private lateinit var remoteDevices: RemoteDevices
+    @Mock private lateinit var serviceDiscovery: ServiceDiscovery
     @Mock private lateinit var userManager: UserManager
     @Mock private lateinit var dispatcher: BluetoothHciVendorSpecificDispatcher
 
@@ -77,7 +83,9 @@ class AdapterServiceBinderTest {
     fun setUp() {
         doReturn(adapterProperties).whenever(service).adapterProperties
         doReturn(remoteDevices).whenever(service).remoteDevices
+        doReturn(serviceDiscovery).whenever(service).serviceDiscovery
         doReturn(dispatcher).whenever(service).bluetoothHciVendorSpecificDispatcher
+        doReturn(mock<CompanionDeviceManager>()).whenever(service).companionDeviceManager
         doReturn(true).whenever(service).isAvailable
         // Default for other permission checks if any
         doNothing().whenever(service).enforceCallingOrSelfPermission(any(), any())
@@ -88,6 +96,7 @@ class AdapterServiceBinderTest {
         // Default: Simulate caller is system/active
         mockCallerIsSystemOrActive(true)
 
+        doReturn(AdapterServiceBinderTest::class.java.packageName).whenever(source).packageName
         binder = AdapterServiceBinder(service)
     }
 
@@ -335,7 +344,7 @@ class AdapterServiceBinderTest {
     fun fetchRemoteUuidsWithSdp_serviceUnavailable_returnsFalse() {
         doReturn(false).whenever(service).isAvailable
         assertThat(binder.fetchRemoteUuidsWithSdp(device, TRANSPORT_AUTO, source)).isFalse()
-        verify(remoteDevices, never()).fetchUuids(any(), anyInt())
+        verify(serviceDiscovery, never()).fetchUuids(any(), anyInt())
     }
 
     @Test
@@ -346,7 +355,7 @@ class AdapterServiceBinderTest {
         assertThrows(SecurityException::class.java) {
             binder.fetchRemoteUuidsWithSdp(device, TRANSPORT_BREDR, source)
         }
-        verify(remoteDevices, never()).fetchUuids(any(), anyInt())
+        verify(serviceDiscovery, never()).fetchUuids(any(), anyInt())
     }
 
     @Test(expected = NullPointerException::class)
@@ -358,7 +367,7 @@ class AdapterServiceBinderTest {
     fun fetchRemoteUuids_serviceUnavailable_returnsFalse() {
         doReturn(false).whenever(service).isAvailable
         assertThat(binder.fetchRemoteUuids(device, TRANSPORT_AUTO, source)).isFalse()
-        verify(remoteDevices, never()).fetchUuids(any(), anyInt())
+        verify(serviceDiscovery, never()).fetchUuids(any(), anyInt())
     }
 
     @Test
@@ -373,8 +382,8 @@ class AdapterServiceBinderTest {
             binder.fetchRemoteUuids(device, INVALID_TRANSPORT_POSITIVE, source)
         }
 
-        // Verify that the call does not reach the RemoteDevices
-        verify(remoteDevices, never()).fetchUuids(any(), anyInt())
+        // Verify that the call does not reach the ServiceDiscovery
+        verify(serviceDiscovery, never()).fetchUuids(any(), anyInt())
     }
 
     @Test
@@ -383,18 +392,18 @@ class AdapterServiceBinderTest {
 
         // Call with TRANSPORT_AUTO
         binder.fetchRemoteUuids(device, TRANSPORT_AUTO, source)
-        verify(remoteDevices).fetchUuids(eq(device), eq(TRANSPORT_AUTO))
-        Mockito.reset(remoteDevices)
+        verify(serviceDiscovery).fetchUuids(eq(device), eq(TRANSPORT_AUTO))
+        Mockito.reset(serviceDiscovery)
 
         // Call with TRANSPORT_BREDR
         binder.fetchRemoteUuids(device, TRANSPORT_BREDR, source)
-        verify(remoteDevices).fetchUuids(eq(device), eq(TRANSPORT_BREDR))
-        Mockito.reset(remoteDevices)
+        verify(serviceDiscovery).fetchUuids(eq(device), eq(TRANSPORT_BREDR))
+        Mockito.reset(serviceDiscovery)
 
         // Call with TRANSPORT_LE
         binder.fetchRemoteUuids(device, TRANSPORT_LE, source)
-        verify(remoteDevices).fetchUuids(eq(device), eq(TRANSPORT_LE))
-        Mockito.reset(remoteDevices)
+        verify(serviceDiscovery).fetchUuids(eq(device), eq(TRANSPORT_LE))
+        Mockito.reset(serviceDiscovery)
     }
 
     @Test
@@ -449,6 +458,56 @@ class AdapterServiceBinderTest {
         val expectedEventCodes = setOf(0x01, 0x02)
         val expectedAclHandles = setOf(0x01, 0x02)
         verify(dispatcher).register(eq(callback), eq(expectedEventCodes), eq(expectedAclHandles))
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    fun startTakSession_invalidKeyLength_throwsIllegalArgumentException() {
+        val key = ByteArray(10)
+        val uuid = ParcelUuid(java.util.UUID.randomUUID())
+        val callback = mock<android.bluetooth.IBluetoothTakCallback>()
+        assertThrows(IllegalArgumentException::class.java) {
+            binder.startTakSession(device, key, uuid, callback, source)
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    fun startTakSession_validArgs_success() {
+        val key = ByteArray(16)
+        val uuid = ParcelUuid(java.util.UUID.randomUUID())
+        val callback = mock<android.bluetooth.IBluetoothTakCallback>()
+        doReturn(BluetoothStatusCodes.SUCCESS)
+            .whenever(service)
+            .startTakSession(device, key, uuid, callback)
+
+        val result = binder.startTakSession(device, key, uuid, callback, source)
+        assertThat(result).isEqualTo(BluetoothStatusCodes.SUCCESS)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    fun getTakStatus_success() {
+        val uuid = ParcelUuid(java.util.UUID.randomUUID())
+        val status =
+            android.bluetooth.TakStatus(
+                uuid,
+                BluetoothDevice.TAK_STATE_NONE,
+                BluetoothStatusCodes.SUCCESS,
+            )
+        doReturn(status).whenever(service).getTakStatus(device)
+
+        val result = binder.getTakStatus(device, source)
+        assertThat(result).isNotNull()
+        assertThat(result).isSameInstanceAs(status.parcel)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    fun getTakStatus_returnsNull() {
+        doReturn(null).whenever(service).getTakStatus(device)
+        val result = binder.getTakStatus(device, source)
+        assertThat(result).isNull()
     }
 
     companion object {

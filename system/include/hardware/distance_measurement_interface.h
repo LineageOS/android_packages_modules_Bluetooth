@@ -44,9 +44,11 @@ public:
   virtual ~DistanceMeasurementInterface() = default;
   virtual void RegisterDistanceMeasurementCallbacks(DistanceMeasurementCallbacks* callbacks) = 0;
   virtual void StartDistanceMeasurement(int32_t app_uid, RawAddress raw_address, uint16_t interval,
-                                        uint8_t method, uint8_t sight_type,
-                                        uint8_t locationType) = 0;
+                                        uint8_t method, uint8_t sight_type, uint8_t locationType,
+                                        uint8_t cs_role = 0,
+                                        bool send_data_to_responder = false) = 0;
   virtual void StopDistanceMeasurement(RawAddress raw_address, uint8_t method) = 0;
+  virtual void SetBluetoothAudioStreaming(bool streaming) = 0;
 };
 
 #endif /* ANDROID_INCLUDE_DISTANCE_MEASUREMENT_INTERFACE_H */

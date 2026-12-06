@@ -46,6 +46,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import com.android.bluetooth.BluetoothMethodProxy;
+import com.android.bluetooth.flags.Flags;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.obex.ClientOperation;
@@ -84,11 +85,25 @@ public class BluetoothOppObexClientSession implements BluetoothOppObexSession {
     @Override
     public void stop() {
         Log.d(TAG, "Stop!");
-        if (mThread != null) {
+        ClientThread thread = mThread;
+        mThread = null;
+        if (thread != null) {
+            // Let thread stop gracefully by setting mInterrupted
             mInterrupted = true;
-            Log.v(TAG, "Interrupt thread to terminate it");
-            mThread.interrupt();
-            mThread = null;
+            if (Flags.oppWaitForThreadTermination()) {
+                Log.v(TAG, "Shutdown transport and wait for thread to terminate");
+                thread.shutdown();
+                try {
+                    thread.join(500);
+                } catch (InterruptedException e) {
+                    Log.e(TAG, "Interrupted while waiting for thread to join", e);
+                }
+                thread.interrupt();
+            } else {
+                Log.v(TAG, "Interrupt thread to terminate it");
+                thread.interrupt();
+                thread.shutdown();
+            }
         }
         BluetoothOppUtility.cancelNotification(mContext);
     }
@@ -573,12 +588,10 @@ public class BluetoothOppObexClientSession implements BluetoothOppObexSession {
             mCallbackHandler.removeMessages(BluetoothOppObexSession.MSG_CONNECT_TIMEOUT);
         }
 
-        @Override
-        public void interrupt() {
-            super.interrupt();
+        public void shutdown() {
             synchronized (this) {
                 if (mWaitingForRemote) {
-                    Log.v(TAG, "Interrupted when waitingForRemote");
+                    Log.d(TAG, "Interrupted when waitingForRemote");
                     try {
                         mTransport.close();
                     } catch (IOException e) {

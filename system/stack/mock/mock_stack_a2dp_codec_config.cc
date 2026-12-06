@@ -24,11 +24,14 @@
 #include "bta/include/bta_av_api.h"
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_ext.h"
+#include "stack/include/a2dp_vendor.h"
 #include "stack/include/bt_hdr.h"
 #include "test/common/mock_functions.h"
 
-A2dpCodecConfig* A2dpCodecConfig::createCodec(btav_a2dp_codec_index_t /* codec_index */,
-                                              btav_a2dp_codec_priority_t /* codec_priority */) {
+A2dpCodecConfig* A2dpCodecConfig::createCodec(
+        btav_a2dp_codec_index_t /* codec_index */, btav_a2dp_codec_priority_t /* codec_priority */,
+        btav_a2dp_codec_sample_rate_t /* supported_pcm_sample_rates */,
+        std::optional<btav_a2dp_codec_info_t> /* codec_info */) {
   inc_func_call_count(__func__);
   return nullptr;
 }
@@ -55,10 +58,6 @@ A2dpCodecs::A2dpCodecs(const std::vector<btav_a2dp_codec_config_t>& /* codec_pri
   inc_func_call_count(__func__);
 }
 A2dpCodecs::~A2dpCodecs() { inc_func_call_count(__func__); }
-bool A2DP_AdjustCodec(uint8_t* /* p_codec_info */) {
-  inc_func_call_count(__func__);
-  return false;
-}
 bool A2DP_BuildCodecHeader(const uint8_t* /* p_codec_info */, BT_HDR* /* p_buf */,
                            uint16_t /* frames_per_packet */) {
   inc_func_call_count(__func__);
@@ -78,7 +77,8 @@ bool A2DP_GetPacketTimestamp(const uint8_t* /* p_codec_info */, const uint8_t* /
   inc_func_call_count(__func__);
   return false;
 }
-bool A2DP_InitCodecConfig(btav_a2dp_codec_index_t /* codec_index */, AvdtpSepConfig* /* p_cfg */) {
+bool A2DP_InitCodecConfig(btav_a2dp_codec_index_t /* codec_index */, AvdtpSepConfig* /* p_cfg */,
+                          btav_a2dp_codec_sample_rate_t /* supported_pcm_sample_rates */) {
   inc_func_call_count(__func__);
   return false;
 }
@@ -139,7 +139,7 @@ bool A2dpCodecs::getCodecConfigAndCapabilities(
   inc_func_call_count(__func__);
   return false;
 }
-bool A2dpCodecs::init() {
+bool A2dpCodecs::init(btav_a2dp_codec_sample_rate_t /* supported_pcm_sample_rates */) {
   inc_func_call_count(__func__);
   return false;
 }
@@ -225,9 +225,9 @@ btav_a2dp_codec_index_t A2DP_SourceCodecIndex(const uint8_t* /* p_codec_info */)
   inc_func_call_count(__func__);
   return BTAV_A2DP_CODEC_INDEX_MAX;
 }
-const char* A2DP_CodecIndexStr(btav_a2dp_codec_index_t /* codec_index */) {
+std::string A2DP_CodecIndexStr(btav_a2dp_codec_index_t /* codec_index */) {
   inc_func_call_count(__func__);
-  return nullptr;
+  return "";
 }
 const char* A2DP_CodecName(const uint8_t* /* p_codec_info */) {
   inc_func_call_count(__func__);
@@ -316,6 +316,12 @@ void A2dpCodecConfigExt::setCodecConfig(
         uint8_t const /*codec_config*/[AVDT_CODEC_SIZE],
         std::vector<uint8_t> const& /*vendor_specific_parameters*/) {
   inc_func_call_count(__func__);
+}
+std::optional<A2dpBitrateRange> A2DP_VendorGetBitRateRange(
+        bluetooth::a2dp::CodecId /* codec_id */,
+        const btav_a2dp_codec_config_t& /* codec_config */) {
+  inc_func_call_count(__func__);
+  return std::nullopt;
 }
 
 namespace bluetooth::a2dp {

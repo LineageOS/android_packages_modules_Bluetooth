@@ -62,7 +62,6 @@ import java.util.concurrent.Executor;
  *
  * <p>Each method is protected with its appropriate permission.
  */
-@Hide
 @SystemApi
 public final class BluetoothPan implements BluetoothProfile {
     private static final String TAG = BluetoothPan.class.getSimpleName();
@@ -261,7 +260,6 @@ public final class BluetoothPan implements BluetoothProfile {
         return mAdapter;
     }
 
-    @Hide
     @SuppressWarnings("Finalize") // TODO(b/314811467)
     protected void finalize() {
         close();
@@ -281,11 +279,7 @@ public final class BluetoothPan implements BluetoothProfile {
     @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public boolean connect(BluetoothDevice device) {
         log("connect(" + device + ")");
         final IBluetoothPan service = getService();
@@ -350,14 +344,9 @@ public final class BluetoothPan implements BluetoothProfile {
      * @param connectionPolicy is the connection policy to set to for this profile
      * @return true if connectionPolicy is set, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public boolean setConnectionPolicy(
             @NonNull BluetoothDevice device, @ConnectionPolicy int connectionPolicy) {
         log("setConnectionPolicy(" + device + ", " + connectionPolicy + ")");
@@ -378,15 +367,10 @@ public final class BluetoothPan implements BluetoothProfile {
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public @NonNull List<BluetoothDevice> getConnectedDevices() {
         if (VDBG) log("getConnectedDevices()");
         final IBluetoothPan service = getService();
@@ -405,15 +389,10 @@ public final class BluetoothPan implements BluetoothProfile {
     }
 
     /** {@inheritDoc} */
-    @Hide
     @Override
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(int[] states) {
         if (VDBG) log("getDevicesMatchingStates()");
         final IBluetoothPan service = getService();
@@ -433,15 +412,10 @@ public final class BluetoothPan implements BluetoothProfile {
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public int getConnectionState(@NonNull BluetoothDevice device) {
         if (VDBG) log("getState(" + device + ")");
         final IBluetoothPan service = getService();
@@ -465,15 +439,9 @@ public final class BluetoothPan implements BluetoothProfile {
      * @deprecated Use {@link #requestTetheredInterface} with {@link TetheredInterfaceCallback}
      *     instead.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-                TETHER_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED, TETHER_PRIVILEGED})
     @Deprecated
     public void setBluetoothTethering(boolean value) {
         String pkgName = mContext.getOpPackageName();
@@ -508,15 +476,9 @@ public final class BluetoothPan implements BluetoothProfile {
      * @return new instance of {@link TetheredInterfaceRequest} which can be used to turn off
      *     Bluetooth tethering or {@code null} if service is not enabled
      */
-    @Hide
     @SystemApi(client = MODULE_LIBRARIES)
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-                TETHER_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED, TETHER_PRIVILEGED})
     @Nullable
     public TetheredInterfaceRequest requestTetheredInterface(
             @NonNull final Executor executor, @NonNull final TetheredInterfaceCallback callback) {
@@ -558,7 +520,6 @@ public final class BluetoothPan implements BluetoothProfile {
      *
      * @return true if tethering is on, false if not or some error occurred
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)

@@ -8,7 +8,7 @@ use crate::dbus_iface::{
     export_qa_callback_dbus_intf, export_scanner_callback_dbus_intf,
     export_socket_callback_dbus_intf, export_suspend_callback_dbus_intf,
 };
-use crate::{console_red, console_yellow, print_error, print_info, ClientContext, GattRequest};
+use crate::{ClientContext, GattRequest, console_red, console_yellow, print_error, print_info};
 use bt_topshim::btif::{BtBondState, BtPropertyType, BtStatus, PairingVariant, RawAddress, Uuid};
 use bt_topshim::profiles::gatt::{AdvertisingStatus, GattStatus, LePhy};
 use bt_topshim::profiles::hfp::HfpCodecId;
@@ -229,16 +229,16 @@ impl IBluetoothCallback for BtCallback {
                     // Auto-confirm bonding attempts that were locally initiated.
                     // Ignore all other bonding attempts.
                     let bonding_device = context.lock().unwrap().bonding_attempt.as_ref().cloned();
-                    if let Some(bd) = bonding_device {
-                        if bd.address == rd.address {
-                            context
-                                .lock()
-                                .unwrap()
-                                .adapter_dbus
-                                .as_ref()
-                                .unwrap()
-                                .set_pairing_confirmation(rd.clone(), true);
-                        }
+                    if let Some(bd) = bonding_device
+                        && bd.address == rd.address
+                    {
+                        context
+                            .lock()
+                            .unwrap()
+                            .adapter_dbus
+                            .as_ref()
+                            .unwrap()
+                            .set_pairing_confirmation(rd.clone(), true);
                     }
                 }));
             }
@@ -285,10 +285,10 @@ impl IBluetoothCallback for BtCallback {
             BtBondState::NotBonded | BtBondState::Bonded => {
                 let bonding_attempt =
                     self.context.lock().unwrap().bonding_attempt.as_ref().cloned();
-                if let Some(bd) = bonding_attempt {
-                    if address == bd.address {
-                        self.context.lock().unwrap().bonding_attempt = None;
-                    }
+                if let Some(bd) = bonding_attempt
+                    && address == bd.address
+                {
+                    self.context.lock().unwrap().bonding_attempt = None;
                 }
             }
             BtBondState::Bonding => (),
@@ -1411,10 +1411,6 @@ impl IBluetoothQACallback for QACallback {
 
     fn on_send_hid_data_completed(&mut self, status: BtStatus) {
         print_info!("Send HID data: {:?}", status);
-    }
-
-    fn on_send_hid_virtual_unplug_completed(&mut self, status: BtStatus) {
-        print_info!("Send HID virtual unplug: {:?}", status);
     }
 }
 

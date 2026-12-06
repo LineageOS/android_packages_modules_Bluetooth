@@ -18,8 +18,11 @@
 #include <base/memory/weak_ptr.h>
 #include <bind_helpers.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
 #include <bluetooth/types/address.h>
+#include <com_android_bluetooth_flags.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -33,32 +36,28 @@
 #include "bta/le_audio/common/le_audio_event_tracker.h"
 #include "bta/le_audio/le_audio_types.h"
 #include "bta/le_audio/pacs/pacs.h"
-#include "bta_gatt_api.h"
 #include "bta_le_audio_server_api.h"
+#include "btif/include/btif_profile_storage.h"
 #include "hardware/bt_le_audio_server.h"
 #include "hci/controller.h"
 #include "le_audio_server_config_manager.h"
 #include "main/shim/entry.h"
-#include "main/shim/le_advertising_manager.h"
-#include "stack/include/acl_api.h"
 #include "stack/include/btm_client_interface.h"
-#include "stack/include/btm_iso_api.h"
+#include "stack/include/btm_iso_api_types.h"
 #include "stack/include/main_thread.h"
 
 using base::WeakPtrFactory;
 using bluetooth::bta::le_audio::PeripheralAudioHalDecoder;
 using bluetooth::bta::le_audio::PeripheralAudioHalEncoder;
 using bluetooth::common::MessageLoopThread;
-using bluetooth::hci::IsoManager;
 using bluetooth::le_audio::DsaMode;
-using bluetooth::le_audio::DsaModes;
 
 namespace bluetooth::le_audio {
 namespace {
 
 class LeAudioServerImpl;
-LeAudioServerImpl* instance;
-std::mutex instance_mutex;
+static LeAudioServerImpl* g_le_audio_server_instance = nullptr;
+static std::mutex g_instance_mutex;
 
 static const char* EVT_LOG_TAG = "BAP Peripheral";
 static const char* EVT_LOG_AUDIO_TAG = "Audio Session";
@@ -96,19 +95,42 @@ public:
             peripheral_audio_provider_factory_->GetRecordingSessionAudioProvider()
                     ->GetProviderCapabilities();
     pacs_->RegisterGattService(
-            config_manager_->GetPacsDescriptor(std::move(playaback_capabilities),
-                                               std::move(recording_capabilities)),
+            config_manager_->GetPacsDescriptor(playaback_capabilities, recording_capabilities),
             this);
 
     ase_manager_->Initialize(config_manager_->GetAscsDescriptor(), this);
 
     event_tracker_ = LeAudioEventTracker::GetLeAudioSinkInstance();
+
+    LoadBondedClients();
+
     event_tracker_->OnEvent(EVT_LOG_TAG, LeAudioEventTracker::EventType::CALLBACK,
                             "Calling callback OnInitialized");
+
+    {
+      std::scoped_lock<std::mutex> lock(g_instance_mutex);
+      g_le_audio_server_instance = this;
+    }
+
     callbacks_->OnInitialized();
   }
 
-  ~LeAudioServerImpl() {
+  ~LeAudioServerImpl() override {
+    {
+      std::scoped_lock<std::mutex> lock(g_instance_mutex);
+      if (g_le_audio_server_instance == this) {
+        g_le_audio_server_instance = nullptr;
+      }
+    }
+
+    // Explicitly unregister callbacks to prevent Use-After-Free from GATT events
+    if (pacs_) {
+      pacs_->DisconnectCallbacks();
+    }
+    if (ascs_) {
+      ascs_->DisconnectCallbacks();
+    }
+
     // Release the owned references
     config_manager_.reset();
     pacs_.reset();
@@ -116,8 +138,9 @@ public:
     ascs_.reset();
   }
 
-  std::map<uint8_t, std::variant<ascs::AseStateCodecConfiguration,
-                                 std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+  std::map<uint8_t,
+           std::variant<std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>,
+                        std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
   GetCodecConfig(const std::vector<ascs::AseCodecConfigurationReq>& requests) const {
     // Split the sink and source requests
     std::vector<bluetooth::audio::le_audio::endpoint_config_req> sink_req;
@@ -146,8 +169,9 @@ public:
     return response;
   }
 
-  std::map<uint8_t, std::variant<ascs::AseStateCodecConfiguration,
-                                 std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+  std::map<uint8_t,
+           std::variant<std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>,
+                        std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
   OnCodecConfigRequest(const RawAddress& pseudo_address,
                        const std::vector<ascs::AseCodecConfigurationReq>& requests) override {
     // We need an active session to request the configurations from the provider
@@ -172,14 +196,24 @@ public:
     return results;
   }
 
-  std::map<uint8_t, std::variant<ascs::DataPathConfiguration,
-                                 std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+  std::map<uint8_t, std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>
   OnSetQosParameters(const RawAddress& pseudo_address,
                      std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
                                                   ascs::AseStateQosConfiguration>>
                              params) override {
     log::debug("Address: {}", pseudo_address);
-    return config_manager_->VerifyQosParameters(params);
+    std::map<uint8_t,
+             std::tuple<types::LeAudioCodecId, std::vector<uint8_t>, ascs::AseStateQosConfiguration,
+                        std::optional<ascs::AseStateCodecConfiguration>>>
+            full_params;
+    for (auto& [ase_id, param_tuple] : params) {
+      full_params.emplace(
+              ase_id,
+              std::make_tuple(std::get<0>(param_tuple), std::move(std::get<1>(param_tuple)),
+                              std::get<2>(param_tuple),
+                              ase_manager_->GetCachedCodecConfiguration(pseudo_address, ase_id)));
+    }
+    return config_manager_->VerifyQosParameters(full_params);
   }
 
   std::map<uint8_t, std::variant<std::vector<uint8_t>,
@@ -192,8 +226,8 @@ public:
     std::map<uint8_t, std::variant<std::vector<uint8_t>,
                                    std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
             results;
-    for (auto const& [ase_id, param] : params) {
-      results[ase_id] = param;
+    for (auto& [ase_id, param] : params) {
+      results.emplace(ase_id, std::move(param));
     }
     return results;
   }
@@ -220,10 +254,33 @@ public:
 
   void OnDeviceConnected(const RawAddress& address) override {
     log::info("Address: {} connected to PACS", address);
+    if (!com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+      return;
+    }
+
+    auto& state = peer_connection_states_[address];
+    state.pacs_connected = true;
+    if (state.ascs_connected && !state.reported_connected) {
+      state.reported_connected = true;
+      callbacks_->OnConnectionStateChanged(address, GattConnectionState::CONNECTED);
+      if (get_security_client_interface().BTM_IsBonded(address, BT_TRANSPORT_LE)) {
+        RestoreTrustedClientAvailableAudioContexts(address);
+      }
+    }
   }
 
   void OnDeviceDisconnected(const RawAddress& address) override {
     log::info("Address: {} disconnected from PACS", address);
+    if (com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+      auto it = peer_connection_states_.find(address);
+      if (it != peer_connection_states_.end()) {
+        auto& state = it->second;
+        state.pacs_connected = false;
+        if (!state.ascs_connected) {
+          peer_connection_states_.erase(it);
+        }
+      }
+    }
   }
 
   void OnClientConnected(const RawAddress& address) override {
@@ -250,14 +307,101 @@ public:
       return;
     }
 
-    callbacks_->OnConnectionStateChanged(address, GattConnectionState::CONNECTED);
-    event_tracker_->OnEvent(EVT_LOG_TAG, LeAudioEventTracker::EventType::CALLBACK,
-                            "[{}] Calling callback OnConnectionStateChanged, state: CONNECTED",
-                            address);
+    if (com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+      auto& state = peer_connection_states_[address];
+      state.ascs_connected = true;
+      if (state.pacs_connected && !state.reported_connected) {
+        state.reported_connected = true;
+        callbacks_->OnConnectionStateChanged(address, GattConnectionState::CONNECTED);
+        event_tracker_->OnEvent(EVT_LOG_TAG, LeAudioEventTracker::EventType::CALLBACK,
+                                "[{}] Calling callback OnConnectionStateChanged, state: CONNECTED",
+                                address);
+
+        if (get_security_client_interface().BTM_IsBonded(address, BT_TRANSPORT_LE)) {
+          RestoreTrustedClientAvailableAudioContexts(address);
+        } else {
+          log::error("Unexpected, not trusted device: {}", address);
+        }
+      }
+    } else {
+      callbacks_->OnConnectionStateChanged(address, GattConnectionState::CONNECTED);
+      event_tracker_->OnEvent(EVT_LOG_TAG, LeAudioEventTracker::EventType::CALLBACK,
+                              "[{}] Calling callback OnConnectionStateChanged, state: CONNECTED",
+                              address);
+    }
+  }
+
+  void LoadBondedClients() {
+    log::verbose("");
+    for (auto const& addr : btif_config_get_paired_devices()) {
+      RestoreTrustedClientAvailableAudioContexts(addr);
+    }
+  }
+
+  void RestoreTrustedClientAvailableAudioContexts(const RawAddress& address) {
+    uint16_t sink_contexts_value = 0x0000;
+    uint16_t sink_contexts_value_notified = 0x0000;
+    uint16_t source_contexts_value = 0x0000;
+    uint16_t source_contexts_value_notified = 0x0000;
+
+    bool has_sink = btif_storage_get_leaudio_peripheral_sink_available_context_types(
+            address, sink_contexts_value);
+    bool has_source = btif_storage_get_leaudio_peripheral_source_available_context_types(
+            address, source_contexts_value);
+
+    if (!has_sink && !has_source) {
+      log::verbose("Skip device {} - missing available audio context value storage.", address);
+      return;
+    }
+    if (!btif_storage_get_leaudio_peripheral_sink_available_context_types_notified(
+                address, sink_contexts_value_notified)) {
+      log::warn("Failed loading sink_contexts_value_notified");
+    }
+    if (!btif_storage_get_leaudio_peripheral_source_available_context_types_notified(
+                address, source_contexts_value_notified)) {
+      log::warn("Failed loading source_context_value_notified");
+    }
+
+    const auto contexts_set = le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>{
+            .sink = le_audio::types::AudioContexts(sink_contexts_value),
+            .source = le_audio::types::AudioContexts(source_contexts_value),
+    };
+    const auto contexts_notified =
+            le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>{
+                    .sink = le_audio::types::AudioContexts(sink_contexts_value_notified),
+                    .source = le_audio::types::AudioContexts(source_contexts_value_notified),
+            };
+
+    if (contexts_set != contexts_notified) {
+      if (pacs_->UpdateAvailableAudioContexts(address, contexts_set)) {
+        log::verbose("Store the notified available context of {} for: {}",
+                     contexts_set.sink.to_string(), address);
+        // Store the last notified available audio contexts
+        btif_storage_set_leaudio_peripheral_sink_available_context_types_notified(
+                address, contexts_set.sink.value());
+        btif_storage_set_leaudio_peripheral_source_available_context_types_notified(
+                address, contexts_set.source.value());
+      }
+    }
+
+    config_manager_->SetAvailableAudioContexts(address, contexts_set);
+    callbacks_->OnRestoreAvailableAudioContexts(address, contexts_set.sink.value(),
+                                                contexts_set.source.value());
   }
 
   void OnClientDisconnected(const RawAddress& address) override {
-    log::info("Address: {} disconnected from PACS", address);
+    log::info("Address: {} disconnected from ASCS", address);
+    if (com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+      auto it = peer_connection_states_.find(address);
+      if (it != peer_connection_states_.end()) {
+        auto& state = it->second;
+        state.ascs_connected = false;
+        state.reported_connected = false;
+        if (!state.pacs_connected) {
+          peer_connection_states_.erase(it);
+        }
+      }
+    }
     callbacks_->OnConnectionStateChanged(address, GattConnectionState::DISCONNECTED);
     event_tracker_->OnEvent(EVT_LOG_TAG, LeAudioEventTracker::EventType::CALLBACK,
                             "[{}] Calling callback OnConnectionStateChanged, state: DISCONNECTED",
@@ -280,8 +424,8 @@ public:
     log::fatal("Software encoding in BT stack is not implemented - prefer software offloading");
   }
 
-  bool is_decoding_session_started_ = false;
-  bool is_decoding_session_resumed_ = false;
+  std::atomic<bool> is_decoding_session_started_ = false;
+  std::atomic<bool> is_decoding_session_resumed_ = false;
 
   void StartDecodingAudioSession() {
     log::debug("");
@@ -293,28 +437,59 @@ public:
     event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::START,
                             "Acquire DecodingAudioSession");
 
-    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+    auto resume_task = base::BindRepeating(
+            [](const base::WeakPtr<LeAudioServerImpl>& weak_server) {
+              if (weak_server) {
+                weak_server->OnDecodingAudioSessionResume();
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr());
+    auto suspend_task = base::BindRepeating(
+            [](const base::WeakPtr<LeAudioServerImpl>& weak_server) {
+              if (weak_server) {
+                weak_server->OnDecodingAudioSessionSuspend();
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr());
+    auto metadata_task = base::BindRepeating(
+            [](const base::WeakPtr<LeAudioServerImpl>& weak_server,
+               const source_metadata_v7_t& metadata) {
+              if (weak_server) {
+                weak_server->OnDecodingAudioSessionMetadataUpdate(metadata);
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr());
+
     audio::le_audio::PeripheralStreamCallbacks callbacks = {
             .OnStartRequest =
-                    [weak_this]() {
-                      if (!weak_this.get()) {
-                        return;
+                    [this, resume_task, message_loop = message_loop_]() {
+                      if (this->is_decoding_session_resumed_) {
+                        return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
                       }
-                      weak_this->OnDecodingAudioSessionResume();
+                      message_loop->DoInThread(base::BindOnce(
+                              [](const base::RepeatingClosure& c) { c.Run(); }, resume_task));
+                      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
                     },
             .OnSuspendRequest =
-                    [weak_this]() {
-                      if (!weak_this.get()) {
-                        return;
-                      }
-                      weak_this->OnDecodingAudioSessionSuspend();
+                    [suspend_task, message_loop = message_loop_]() {
+                      message_loop->DoInThread(base::BindOnce(
+                              [](const base::RepeatingClosure& c) { c.Run(); }, suspend_task));
+                      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
                     },
             .OnPlaybackMetadataUpdate =
-                    [weak_this](const source_metadata_v7_t& metadata) {
-                      if (!weak_this.get()) {
-                        return;
-                      }
-                      weak_this->OnDecodingAudioSessionMetadataUpdate(metadata);
+                    [metadata_task,
+                     message_loop = message_loop_](const source_metadata_v7_t& metadata) {
+                      // Prevent capturing dangling pointers by clearing the tracks pointer.
+                      // Only track_count is currently used by the callback anyway.
+                      source_metadata_v7_t safe_metadata = {};
+                      safe_metadata.track_count = metadata.track_count;
+                      safe_metadata.tracks = nullptr;
+
+                      message_loop->DoInThread(base::BindOnce(
+                              [](const base::RepeatingCallback<void(const source_metadata_v7_t&)>&
+                                         c,
+                                 source_metadata_v7_t m) { c.Run(m); },
+                              metadata_task, safe_metadata));
                     },
     };
 
@@ -348,8 +523,8 @@ public:
     return is_decoding_session_resumed_;
   }
 
-  bool is_encoding_session_started_ = false;
-  bool is_encoding_session_resumed_ = false;
+  std::atomic<bool> is_encoding_session_started_ = false;
+  std::atomic<bool> is_encoding_session_resumed_ = false;
 
   bool IsEncodingSessionReady() const override {
     log::debug("{}", is_encoding_session_started_);
@@ -366,28 +541,57 @@ public:
     event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::START,
                             "Acquire EncodingAudioSession");
 
-    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+    auto resume_task = base::BindRepeating(
+            [](const base::WeakPtr<LeAudioServerImpl>& weak_server) {
+              if (weak_server) {
+                weak_server->OnEncodingAudioSessionResume();
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr());
+    auto suspend_task = base::BindRepeating(
+            [](const base::WeakPtr<LeAudioServerImpl>& weak_server) {
+              if (weak_server) {
+                weak_server->OnEncodingAudioSessionSuspend();
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr());
+    auto metadata_task = base::BindRepeating(
+            [](const base::WeakPtr<LeAudioServerImpl>& weak_server,
+               const sink_metadata_v7_t& metadata) {
+              if (weak_server) {
+                weak_server->OnEncodingAudioSessionMetadataUpdate(metadata, DsaMode::DISABLED);
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr());
+
     audio::le_audio::PeripheralStreamCallbacks callbacks = {
             .OnStartRequest =
-                    [weak_this]() {
-                      if (!weak_this.get()) {
-                        return;
+                    [this, resume_task, message_loop = message_loop_]() {
+                      if (this->is_encoding_session_resumed_) {
+                        return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
                       }
-                      weak_this->OnEncodingAudioSessionResume();
+                      message_loop->DoInThread(base::BindOnce(
+                              [](const base::RepeatingClosure& c) { c.Run(); }, resume_task));
+                      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
                     },
             .OnSuspendRequest =
-                    [weak_this]() {
-                      if (!weak_this.get()) {
-                        return;
-                      }
-                      weak_this->OnEncodingAudioSessionSuspend();
+                    [suspend_task, message_loop = message_loop_]() {
+                      message_loop->DoInThread(base::BindOnce(
+                              [](const base::RepeatingClosure& c) { c.Run(); }, suspend_task));
+                      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
                     },
             .OnRecordingMetadataUpdate =
-                    [weak_this](const sink_metadata_v7_t& metadata) {
-                      if (!weak_this.get()) {
-                        return;
-                      }
-                      weak_this->OnEncodingAudioSessionMetadataUpdate(metadata, DsaMode::DISABLED);
+                    [metadata_task,
+                     message_loop = message_loop_](const sink_metadata_v7_t& metadata) {
+                      // Prevent capturing dangling pointers by clearing the tracks pointer.
+                      sink_metadata_v7_t safe_metadata = {};
+                      safe_metadata.track_count = metadata.track_count;
+                      safe_metadata.tracks = nullptr;
+
+                      message_loop->DoInThread(base::BindOnce(
+                              [](const base::RepeatingCallback<void(const sink_metadata_v7_t&)>& c,
+                                 sink_metadata_v7_t m) { c.Run(m); },
+                              metadata_task, safe_metadata));
                     },
     };
 
@@ -476,8 +680,8 @@ public:
 
     callbacks_->OnStreamStarted(pseudo_address, ase_id, audio_context_type);
     event_tracker_->OnEvent(EVT_LOG_TAG, LeAudioEventTracker::EventType::CALLBACK,
-                            "[{}] Calling callback OnStreamStarted, ase_id: {}", pseudo_address,
-                            ase_id);
+                            "[{}] Calling callback OnStreamStarted, ase_id: {}, context: {}",
+                            pseudo_address, ase_id, audio_context_type);
   }
 
   void OnAseStopped(const RawAddress& pseudo_address, uint8_t ase_id) override {
@@ -572,30 +776,34 @@ public:
     StopEncodingAudioSession();
   }
 
-  void OnDecodingAudioSessionSuspend() {
+  ::bluetooth::audio::le_audio::BluetoothAudioStatus OnDecodingAudioSessionSuspend() {
     log::debug("");
+    if (!is_decoding_session_resumed_) {
+      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
+    }
     is_decoding_session_resumed_ = false;
     event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::CALLBACK,
                             "Decoding: OnAudioSessionSuspend");
+    return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
   }
 
-  void OnDecodingAudioSessionResume() {
+  ::bluetooth::audio::le_audio::BluetoothAudioStatus OnDecodingAudioSessionResume() {
     log::debug("");
     event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::CALLBACK,
                             "OnDecodingAudioSessionResume");
+    if (is_decoding_session_resumed_) {
+      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
+    }
     is_decoding_session_resumed_ = true;
 
     if (decoding_session_) {
-      event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::POINT,
-                              "Decoding: ConfirmStreamingRequest");
-      decoding_session_->ConfirmStreamingRequest();
-
       // Notify the AseManager that we are ready to decode the incoming audio streams
       auto remote_streaming_devices = decoding_session_->GetStreamingDevices();
       for (auto const& address : remote_streaming_devices) {
         ase_manager_->OnDecodingSessionReady(address);
       }
     }
+    return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
   }
 
   void OnDecodingAudioSessionMetadataUpdate(const source_metadata_v7_t& metadata) {
@@ -611,30 +819,34 @@ public:
     log::warn("Non-offloaded audio data path not supported!");
   }
 
-  void OnEncodingAudioSessionSuspend(void) {
+  ::bluetooth::audio::le_audio::BluetoothAudioStatus OnEncodingAudioSessionSuspend(void) {
     log::debug("");
+    if (!is_encoding_session_resumed_) {
+      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
+    }
     is_encoding_session_resumed_ = false;
     event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::CALLBACK,
                             "Encoding: OnAudioSessionSuspend");
+    return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
   }
 
-  void OnEncodingAudioSessionResume(void) {
+  ::bluetooth::audio::le_audio::BluetoothAudioStatus OnEncodingAudioSessionResume(void) {
     log::debug("");
     event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::CALLBACK,
                             "OnEncodingAudioSessionResume");
+    if (is_encoding_session_resumed_) {
+      return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
+    }
     is_encoding_session_resumed_ = true;
 
     if (encoding_session_) {
-      event_tracker_->OnEvent(EVT_LOG_AUDIO_TAG, LeAudioEventTracker::EventType::POINT,
-                              "Encoding: ConfirmStreamingRequest");
-      encoding_session_->ConfirmStreamingRequest();
-
       // Notify the AseManager that we are ready to encode the incoming audio streams
       auto remote_streaming_devices = encoding_session_->GetStreamingDevices();
       for (auto const& address : remote_streaming_devices) {
         ase_manager_->OnEncodingSessionReady(address);
       }
     }
+    return ::bluetooth::audio::le_audio::BluetoothAudioStatus::SUCCESS;
   }
 
   void OnEncodingAudioSessionMetadataUpdate(const sink_metadata_v7_t& /*source_metadata*/,
@@ -646,7 +858,7 @@ public:
     }
   }
 
-  void Dump(int fd) {
+  void Dump(int fd) override {
     std::stringstream stream;
     ascs_->Dump(stream);
     stream << "\n";
@@ -662,23 +874,77 @@ public:
     pacs_->Dump(stream);
     stream << "\n";
 
-    event_tracker_->Dump(stream);
-    stream << "\n";
+    if (event_tracker_) {
+      event_tracker_->Dump(stream);
+      stream << "\n";
+    }
 
     dprintf(fd, "%s", stream.str().c_str());
   }
 
   void Cleanup(void) { log::info("LeAudioServerImpl cleanup."); }
 
-  void ConfirmStreamStartRequest(const RawAddress& peer_address, bool allowed) {
+  void ConfirmStreamStartRequest(const RawAddress& peer_address, bool allowed) override {
     ase_manager_->ConfirmAseEnableRequest(peer_address, allowed);
   }
 
-  void StopStream(const RawAddress& peer_address, uint8_t ase_id) {
+  void StopStream(const RawAddress& peer_address, uint8_t ase_id) override {
     ase_manager_->ReleaseAse(peer_address, ase_id);
   }
 
+  void SetAvailableAudioContexts(const RawAddress& peer_address, uint16_t context_type) override {
+    auto contexts = le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>{
+            .sink = le_audio::types::AudioContexts(context_type),
+            .source = le_audio::types::AudioContexts(context_type),
+    };
+    SetAvailableAudioContexts(peer_address, contexts);
+  }
+
+  void SetAvailableAudioContexts(
+          const RawAddress& peer_address,
+          const le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>& contexts) {
+    config_manager_->SetAvailableAudioContexts(peer_address, contexts);
+
+    // Store the last set available audio contexts
+    log::verbose("Store the set available context of {} for: {}", contexts.sink.to_string(),
+                 peer_address);
+    btif_storage_set_leaudio_peripheral_sink_available_context_types(peer_address,
+                                                                     contexts.sink.value());
+    btif_storage_set_leaudio_peripheral_source_available_context_types(peer_address,
+                                                                       contexts.source.value());
+
+    auto was_notified = pacs_->UpdateAvailableAudioContexts(peer_address, contexts);
+    if (was_notified) {
+      log::debug("Store the notified available context of {} for: {}", contexts.sink.to_string(),
+                 peer_address);
+      // Store the last notified available audio contexts
+      btif_storage_set_leaudio_peripheral_sink_available_context_types_notified(
+              peer_address, contexts.sink.value());
+      btif_storage_set_leaudio_peripheral_source_available_context_types_notified(
+              peer_address, contexts.source.value());
+    }
+  }
+
+  void RemoveDevice(const RawAddress& peer_address) override {
+    log::verbose("device: {}", peer_address);
+
+    // Erase the currently set available context entry in the config manager
+    config_manager_->EraseAvailableAudioContexts(peer_address);
+    callbacks_->OnDeviceRemoved(peer_address);
+
+    // Erase persistent storage for the available audio contexts
+    log::debug("Erase the notified available context for: {}", peer_address);
+    btif_storage_erase_all_leaudio_peripheral_available_context_types(peer_address);
+  }
+
 private:
+  struct DeviceConnectionState {
+    bool ascs_connected = false;
+    bool pacs_connected = false;
+    bool reported_connected = false;
+  };
+  std::map<RawAddress, DeviceConnectionState> peer_connection_states_;
+
   le_audio::LeAudioServerCallbacks* callbacks_;
 
   std::shared_ptr<LeAudioServerConfigManager> config_manager_;
@@ -698,23 +964,13 @@ private:
 
 }  // namespace
 
-LeAudioServer* LeAudioServer::Get() {
-  log::assert_that(instance != nullptr, "assert failed: instance != nullptr");
-  return instance;
-}
-
-void LeAudioServer::Initialize(le_audio::LeAudioServerCallbacks* callbacks,
-                               std::unique_ptr<LeAudioServerDependencies> dependencies) {
-  std::scoped_lock<std::mutex> lock(instance_mutex);
-  if (instance) {
-    log::error("Already initialized");
-    return;
-  }
-
+std::unique_ptr<LeAudioServer> LeAudioServer::Initialize(
+        le_audio::LeAudioServerCallbacks* callbacks,
+        std::unique_ptr<LeAudioServerDependencies> dependencies) {
   if (!shim::GetController()->SupportsBleConnectedIsochronousStreamCentral() &&
       !shim::GetController()->SupportsBleConnectedIsochronousStreamPeripheral()) {
     log::error("Controller reports no ISO support. LeAudioServer Init aborted.");
-    return;
+    return nullptr;
   }
 
   auto config_provider = dependencies->config_manager_factory();
@@ -724,49 +980,26 @@ void LeAudioServer::Initialize(le_audio::LeAudioServerCallbacks* callbacks,
   auto session_factory = dependencies->peripheral_audio_session_factory();
   auto provider_factory = dependencies->peripheral_audio_provider_factory();
 
-  instance = new LeAudioServerImpl(callbacks, config_provider, pacs, ascs, ase_manager,
-                                   get_main_thread(), session_factory, provider_factory);
+  auto instance = std::make_unique<LeAudioServerImpl>(
+          callbacks, std::move(config_provider), std::move(pacs), std::move(ascs),
+          std::move(ase_manager), get_main_thread(), session_factory, provider_factory);
   instance->Initialize();
-}
-
-void LeAudioServer::ConfirmStreamStartRequest(const RawAddress& peer_address, bool allowed) {
-  if (instance) {
-    instance->ConfirmStreamStartRequest(peer_address, allowed);
-  }
-}
-
-void LeAudioServer::StopStream(const RawAddress& peer_address, uint8_t ase_id) {
-  if (instance) {
-    instance->StopStream(peer_address, ase_id);
-  }
+  return instance;
 }
 
 void LeAudioServer::DebugDump(int fd) {
-  std::scoped_lock<std::mutex> lock(instance_mutex);
-
-  dprintf(fd, "LE Audio Server Manager: \n");
-  if (instance) {
-    instance->Dump(fd);
+  std::scoped_lock<std::mutex> lock(g_instance_mutex);
+  if (g_le_audio_server_instance) {
+    dprintf(fd, "  LE Audio Server Manager:\n");
+    g_le_audio_server_instance->Dump(fd);
   } else {
-    dprintf(fd, "  Not initialized \n");
+    dprintf(fd, "  LE Audio Server Manager is not running.\n");
   }
-
-  IsoManager::GetInstance()->Dump(fd);
-  dprintf(fd, "\n");
 }
 
-void LeAudioServer::Cleanup(void) {
-  std::scoped_lock<std::mutex> lock(instance_mutex);
-  if (!instance) {
-    log::error("Not initialized");
-    return;
-  }
-
-  LeAudioServerImpl* ptr = instance;
-  instance = nullptr;
-  ptr->Cleanup();
-  delete ptr;
-  ptr = nullptr;
+bool LeAudioServer::IsRunning() {
+  std::scoped_lock<std::mutex> lock(g_instance_mutex);
+  return g_le_audio_server_instance != nullptr;
 }
 
 }  // namespace bluetooth::le_audio

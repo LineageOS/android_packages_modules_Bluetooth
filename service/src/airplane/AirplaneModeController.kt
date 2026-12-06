@@ -23,6 +23,7 @@ import android.provider.Settings
 import com.android.bluetooth.BluetoothStatsLog
 import com.android.server.bluetooth.BackupHelper
 import com.android.server.bluetooth.BluetoothAdapterState
+import com.android.server.bluetooth.BluetoothComponent
 import com.android.server.bluetooth.Log
 import com.android.server.bluetooth.airplane.isOn as isSystemAirplaneModeOn
 import kotlin.time.Duration.Companion.minutes
@@ -46,6 +47,7 @@ private const val TAG = "AirplaneModeController"
 @kotlin.time.ExperimentalTime
 class AirplaneModeController(
     private val userContext: Context,
+    private val bluetoothComponent: BluetoothComponent,
     private val state: BluetoothAdapterState,
     private val triggerModeCallback: (m: Boolean) -> Unit,
     private val sendNotification: (state: String) -> Unit,
@@ -72,7 +74,7 @@ class AirplaneModeController(
             } else {
                 null
             }
-        Log.i(TAG, "Init completed. isOnForUser=$isOnForUser")
+        Log.i(TAG, "Initialized successfully with state: $isOnForUser")
     }
 
     fun onAirplaneModeChanged(newMode: Boolean) {
@@ -89,17 +91,15 @@ class AirplaneModeController(
                 null
             }
 
-        val description = "previous=$previous, isOnForUser=$isOnForUser"
-
         if (previous == isOnForUser) {
-            Log.d(TAG, "Ignore mode change to same state. $description")
+            Log.v(TAG, "Ignore change to same mode: $isOnForUser")
             return
         } else if (isOnForUser == false && state.oneOf(State.ON)) {
-            Log.d(TAG, "Ignore mode change as Bluetooth is ON. $description")
+            Log.v(TAG, "Ignore disabling mode as Bluetooth is ON")
             return
         }
 
-        Log.i(TAG, "Trigger callback. $description")
+        Log.i(TAG, "Trigger callback with mode: $isOnForUser")
         triggerModeCallback(isOnForUser)
     }
 
@@ -136,10 +136,10 @@ class AirplaneModeController(
                         if (isWifiOn) APM_WIFI_BT_NOTIFICATION else APM_BT_NOTIFICATION
                     )
                 }
-                Log.i(TAG, "Enhancement Mode: override and stays ON")
+                Log.i(TAG, "Enhancement Mode: override -> stays ON")
                 return false
             }
-            Log.i(TAG, "Enhancement Mode: override and turns OFF")
+            Log.i(TAG, "Enhancement Mode: override -> turns OFF")
             return true
         }
         // … Else, staying ON only depend on a media profile or a watch being connected or not
@@ -193,15 +193,15 @@ class AirplaneModeController(
                 userContext.setSettingsSecure(APM_USER_TOGGLED_BLUETOOTH, 1)
 
                 if (isBluetoothOn) {
-                    Log.i(TAG, "Enhancement Mode will keep Bluetooth ON when toggling Airplane")
+                    Log.i(TAG, "Enhancement Mode: will now keep Bluetooth ON")
                     sendNotification(APM_BT_ENABLED_NOTIFICATION)
                 } else {
-                    Log.i(TAG, "Enhancement Mode will turn Bluetooth OFF when toggling Airplane")
+                    Log.i(TAG, "Enhancement Mode: will now turn Bluetooth OFF")
                 }
-            }
 
-            Log.i(TAG, "Triggering data backup")
-            BackupHelper.sendBroadcast(userContext)
+                Log.d(TAG, "Settings change is triggering data backup")
+                BackupHelper.sendBroadcast(userContext, bluetoothComponent)
+            }
         }
 
         /** Log current airplaneSession. Session cannot be re-use */
@@ -222,7 +222,7 @@ class AirplaneModeController(
 
     fun hasUserToggledApm() = userContext.hasAirplaneModeEnhanced()
 
-    /** Enhancement Mode: Return true if the wifi should stays on during airplane mode */
+    /** Enhancement Mode: Return true if the Wi-Fi should stays on during airplane mode */
     private fun isWifiOnApm() =
         Settings.Global.getInt(userContext.contentResolver, Settings.Global.WIFI_ON, 0) != 0 &&
             Settings.Secure.getInt(userContext.contentResolver, WIFI_APM_STATE, 0) == 1
@@ -248,7 +248,7 @@ internal const val APM_BT_NOTIFICATION_DUE_TO_WATCH = "apm_bt_notification_due_t
 // Notification Id for when the airplane mode is turn on but a media profile is connected
 internal const val APM_BT_NOTIFICATION_DUE_TO_MEDIA = "apm_bt_notification_due_to_media"
 
-// Notification Id for when the airplane mode is turn on but Bluetooth and Wifi stay on
+// Notification Id for when the airplane mode is turn on but Bluetooth and Wi-Fi stay on
 internal const val APM_WIFI_BT_NOTIFICATION = "apm_wifi_bt_notification"
 
 // Notification Id for when the Bluetooth is turned back on during airplane mode
@@ -260,7 +260,7 @@ internal const val APM_USER_TOGGLED_BLUETOOTH = "apm_user_toggled_bluetooth"
 // Whether Bluetooth should remain on in airplane mode
 internal const val BLUETOOTH_APM_STATE = "bluetooth_apm_state"
 
-// Whether Wifi should remain on in airplane mode
+// Whether Wi-Fi should remain on in airplane mode
 internal const val WIFI_APM_STATE = "wifi_apm_state"
 
 private fun Context.setSettingsSecure(name: String, value: Int) =

@@ -71,7 +71,7 @@ typedef enum { BTIF_HD_DUMMY_REQ_EVT = 0 } btif_hd_req_evt_t;
 
 btif_hd_cb_t btif_hd_cb;
 
-static bthd_callbacks_t* bt_hd_callbacks = NULL;
+static bthd_callbacks_t* bt_hd_callbacks = nullptr;
 static tBTA_HD_APP_INFO app_info;
 static tBTA_HD_QOS_INFO in_qos;
 static tBTA_HD_QOS_INFO out_qos;
@@ -133,10 +133,10 @@ static void btif_hd_free_buf() {
   if (app_info.p_provider) {
     osi_free(app_info.p_provider);
   }
-  app_info.descriptor.dsc_list = NULL;
-  app_info.p_description = NULL;
-  app_info.p_name = NULL;
-  app_info.p_provider = NULL;
+  app_info.descriptor.dsc_list = nullptr;
+  app_info.p_description = nullptr;
+  app_info.p_name = nullptr;
+  app_info.p_provider = nullptr;
 }
 
 /*******************************************************************************
@@ -205,7 +205,7 @@ static void btif_hd_upstreams_evt(uint16_t event, char* p_param) {
       RawAddress* addr = &p_data->reg_status.bda;
 
       if (!p_data->reg_status.in_use) {
-        addr = NULL;
+        addr = nullptr;
       }
 
       log::info("Registering HID device app");
@@ -215,7 +215,7 @@ static void btif_hd_upstreams_evt(uint16_t event, char* p_param) {
 
     case BTA_HD_UNREGISTER_APP_EVT:
       btif_hd_cb.app_registered = FALSE;
-      HAL_CBACK(bt_hd_callbacks, application_state_cb, NULL, BTHD_APP_STATE_NOT_REGISTERED);
+      HAL_CBACK(bt_hd_callbacks, application_state_cb, nullptr, BTHD_APP_STATE_NOT_REGISTERED);
       if (btif_hd_cb.service_dereg_active) {
         log::warn("disabling hid device service now");
         BTA_HdDisable();
@@ -224,7 +224,7 @@ static void btif_hd_upstreams_evt(uint16_t event, char* p_param) {
 
     case BTA_HD_OPEN_EVT: {
       RawAddress addr = p_data->conn.bda;
-      log::warn("BTA_HD_OPEN_EVT, address={}", addr);
+      log::info("BTA_HD_OPEN_EVT, address={}", addr);
       /* Check if the connection is from hid host and not hid device */
       if (btif_check_cod_hid(addr)) {
         /* Incoming connection from hid device, reject it */
@@ -287,7 +287,7 @@ static void btif_hd_upstreams_evt(uint16_t event, char* p_param) {
       break;
 
     default:
-      log::warn("unknown event ({})", event);
+      log::error("unknown event ({})", event);
       break;
   }
 }
@@ -305,7 +305,7 @@ static void btif_hd_upstreams_evt(uint16_t event, char* p_param) {
 static void bte_hd_evt(tBTA_HD_EVT event, tBTA_HD* p_data) {
   BtStatus status = BtifStatus();
   int param_len = 0;
-  tBTIF_COPY_CBACK* p_copy_cback = NULL;
+  tBTIF_COPY_CBACK* p_copy_cback = nullptr;
 
   log::verbose("event={}", event);
 
@@ -388,7 +388,7 @@ static void cleanup(void) {
     /* update flag, not to enable hid host service now as BT is switching off */
     btif_hd_cb.service_dereg_active = FALSE;
     btif_disable_service(BTA_HIDD_SERVICE_ID);
-    bt_hd_callbacks = NULL;
+    bt_hd_callbacks = nullptr;
   }
 }
 
@@ -682,7 +682,7 @@ const bthd_interface_t* btif_hd_get_interface() {
 void btif_hd_service_registration() {
   log::verbose("");
   /* enable HD */
-  if (bt_hd_callbacks != NULL) {
+  if (bt_hd_callbacks != nullptr) {
     BTA_HdEnable(bte_hd_evt);
   }
 }

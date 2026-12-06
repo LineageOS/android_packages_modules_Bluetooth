@@ -18,6 +18,7 @@
 
 #include <bluetooth/log.h>
 #include <bluetooth/types/address.h>
+#include <com_android_bluetooth_flags.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
 #include <nativehelper/scoped_local_ref.h>
@@ -124,8 +125,8 @@ static void bta2dp_audio_state_callback(const RawAddress& bd_addr, btav_audio_st
 
 static void bta2dp_audio_config_callback(
         const RawAddress& bd_addr, btav_a2dp_codec_config_t codec_config,
-        std::vector<btav_a2dp_codec_config_t> codecs_local_capabilities,
-        std::vector<btav_a2dp_codec_config_t> codecs_selectable_capabilities) {
+        const std::vector<btav_a2dp_codec_config_t>& codecs_local_capabilities,
+        const std::vector<btav_a2dp_codec_config_t>& codecs_selectable_capabilities) {
   log::info("{}: codec: {}, local codecs: {}, selectable codecs: {}", bd_addr,
             codec_config.CodecNameStr(),
             btav_a2dp_codec_config_t::PrintCodecs(codecs_local_capabilities),
@@ -186,6 +187,9 @@ static void bta2dp_audio_config_callback(
 }
 
 static bool bta2dp_mandatory_codec_preferred_callback(const RawAddress& bd_addr) {
+  log::assert_that(
+          !com_android_bluetooth_flags_a2dp_store_optional_codecs_disabled_devices_in_native(),
+          "a2dp_store_optional_codecs_disabled_devices_in_native");
   log::info("{}", bd_addr);
 
   std::shared_lock<std::shared_timed_mutex> lock(callbacks_mutex);
@@ -275,7 +279,8 @@ static std::vector<btav_a2dp_codec_config_t> prepareCodecPreferences(
 }
 
 static void initNative(JNIEnv* env, jobject object, jint maxConnectedAudioDevices,
-                       jobjectArray codecConfigArray, jobjectArray codecOffloadingArray) {
+                       jobjectArray codecConfigArray, jobjectArray codecOffloadingArray,
+                       jbyteArray optionalCodecsDisabledAddresses) {
   std::unique_lock<std::shared_timed_mutex> interface_lock(interface_mutex);
   std::unique_lock<std::shared_timed_mutex> callbacks_lock(callbacks_mutex);
 
@@ -313,11 +318,15 @@ static void initNative(JNIEnv* env, jobject object, jint maxConnectedAudioDevice
   std::vector<btav_a2dp_codec_config_t> codec_priorities =
           prepareCodecPreferences(env, object, codecConfigArray);
 
-  std::vector<btav_a2dp_codec_config_t> codec_offloading =
+  const std::vector<btav_a2dp_codec_config_t> codec_offloading =
           prepareCodecPreferences(env, object, codecOffloadingArray);
 
-  BtStatus status = btif_av_source_init(&sBluetoothA2dpCallbacks, maxConnectedAudioDevices,
-                                        codec_priorities, codec_offloading, &supported_codecs);
+  std::vector<RawAddress> optional_codecs_disabled_devices =
+          addressListFromJByteArray(env, optionalCodecsDisabledAddresses);
+
+  BtStatus status = btif_av_source_init(
+          &sBluetoothA2dpCallbacks, maxConnectedAudioDevices, codec_priorities, codec_offloading,
+          std::move(optional_codecs_disabled_devices), &supported_codecs);
   if (!status) {
     log::error("Failed to initialize Bluetooth A2DP, status: {}", status);
     return;
@@ -428,18 +437,41 @@ static jboolean setCodecConfigPreferenceNative(JNIEnv* env, jobject object, jbyt
 
   log::info("{}: {}", bd_addr, btav_a2dp_codec_config_t::PrintCodecs(codec_preferences));
 
-  BtStatus status = btif_av_source_set_codec_config_preference(bd_addr, codec_preferences);
+  BtStatus status =
+          btif_av_source_set_codec_config_preference(bd_addr, std::move(codec_preferences));
   if (!status) {
     log::error("Failed codec configuration, status: {}", status);
   }
   return status ? JNI_TRUE : JNI_FALSE;
 }
 
+static void setOptionalCodecsEnabledNative(JNIEnv* env, jobject /* object */, jbyteArray address,
+                                           jboolean enabled) {
+  std::shared_lock<std::shared_timed_mutex> lock(interface_mutex);
+  RawAddress bd_addr = addressFromJByteArray(env, address);
+  BtStatus status = btif_av_source_set_optional_codecs_enabled(bd_addr, enabled);
+  if (!status) {
+    log::error("Set optional codecs failed, status: {}", status);
+  }
+}
+
+static jboolean setConnectionPolicyNative(JNIEnv* env, jobject /* object */, jbyteArray address,
+                                          jint connection_policy) {
+  std::shared_lock<std::shared_timed_mutex> lock(interface_mutex);
+  RawAddress bd_addr = addressFromJByteArray(env, address);
+
+  log::info("{}, policy={}", bd_addr, connection_policy);
+  btif_av_source_set_connection_policy(bd_addr,
+                                       static_cast<btav_connection_policy_t>(connection_policy));
+
+  return JNI_TRUE;
+}
+
 int register_com_android_bluetooth_a2dp(JNIEnv* env) {
   const JNINativeMethod methods[] = {
           {"initNative",
-           "(I[Landroid/bluetooth/BluetoothCodecConfig;"
-           "[Landroid/bluetooth/BluetoothCodecConfig;)V",
+           "(I[Landroid/bluetooth/BluetoothCodecConfig;[Landroid/bluetooth/"
+           "BluetoothCodecConfig;[B)V",
            (void*)initNative},
           {"cleanupNative", "()V", (void*)cleanupNative},
           {"getSupportedCodecTypesNative", "()[Landroid/bluetooth/BluetoothCodecType;",
@@ -450,6 +482,8 @@ int register_com_android_bluetooth_a2dp(JNIEnv* env) {
           {"setActiveDeviceNative", "([B)Z", (void*)setActiveDeviceNative},
           {"setCodecConfigPreferenceNative", "([B[Landroid/bluetooth/BluetoothCodecConfig;)Z",
            (void*)setCodecConfigPreferenceNative},
+          {"setOptionalCodecsEnabledNative", "([BZ)V", (void*)setOptionalCodecsEnabledNative},
+          {"setConnectionPolicyNative", "([BI)Z", (void*)setConnectionPolicyNative},
   };
   const int result =
           REGISTER_NATIVE_METHODS(env, "com/android/bluetooth/a2dp/A2dpNativeInterface", methods);
@@ -464,8 +498,7 @@ int register_com_android_bluetooth_a2dp(JNIEnv* env) {
            &android_bluetooth_A2dpNativeCallback.onAudioStateChanged},
           {"onCodecConfigChanged",
            "([BLandroid/bluetooth/BluetoothCodecConfig;"
-           "[Landroid/bluetooth/BluetoothCodecConfig;"
-           "[Landroid/bluetooth/BluetoothCodecConfig;)V",
+           "[Landroid/bluetooth/BluetoothCodecConfig;[Landroid/bluetooth/BluetoothCodecConfig;)V",
            &android_bluetooth_A2dpNativeCallback.onCodecConfigChanged},
           {"onAudioDelayReported", "([BI)V",
            &android_bluetooth_A2dpNativeCallback.onAudioDelayReported},

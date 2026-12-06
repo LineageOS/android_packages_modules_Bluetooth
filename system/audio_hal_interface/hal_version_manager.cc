@@ -19,10 +19,10 @@
 #include <android/binder_manager.h>
 #include <android/hidl/manager/1.2/IServiceManager.h>
 #include <bluetooth/log.h>
+#include <com_android_bluetooth_flags.h>
 #include <hidl/ServiceManagement.h>
 
 #include <memory>
-#include <mutex>
 #include <string>
 
 #include "aidl/audio_aidl_interfaces.h"
@@ -67,9 +67,10 @@ const BluetoothAudioHalVersion BluetoothAudioHalVersion::VERSION_AIDL_V5 =
 const BluetoothAudioHalVersion BluetoothAudioHalVersion::VERSION_AIDL_V6 =
         BluetoothAudioHalVersion(BluetoothAudioHalTransport::AIDL, 6, 0);
 
-// Ideally HalVersionManager can be a singleton class
-std::unique_ptr<HalVersionManager> HalVersionManager::instance_ptr =
-        std::make_unique<HalVersionManager>();
+HalVersionManager& HalVersionManager::GetInstance() {
+  static HalVersionManager instance;
+  return instance;
+}
 
 /**
  * A singleton implementation to get the AIDL interface version.
@@ -99,63 +100,30 @@ BluetoothAudioHalVersion GetAidlInterfaceVersion() {
 }
 
 BluetoothAudioHalTransport HalVersionManager::GetHalTransport() {
-  return instance_ptr->hal_version_.getTransport();
+  return GetInstance().hal_version_.getTransport();
 }
 
-BluetoothAudioHalVersion HalVersionManager::GetHalVersion() {
-  std::lock_guard<std::mutex> guard(instance_ptr->mutex_);
-  return instance_ptr->hal_version_;
-}
-
-android::sp<IBluetoothAudioProvidersFactory_2_1> HalVersionManager::GetProvidersFactory_2_1() {
-  std::lock_guard<std::mutex> guard(instance_ptr->mutex_);
-  if (instance_ptr->hal_version_ != BluetoothAudioHalVersion::VERSION_2_1) {
-    return nullptr;
-  }
-  android::sp<IBluetoothAudioProvidersFactory_2_1> providers_factory =
-          IBluetoothAudioProvidersFactory_2_1::getService();
-  log::assert_that(providers_factory != nullptr,
-                   "V2_1::IBluetoothAudioProvidersFactory::getService() failed");
-
-  log::info("V2_1::IBluetoothAudioProvidersFactory::getService() returned {}{}",
-            std::format_ptr(providers_factory.get()),
-            (providers_factory->isRemote() ? " (remote)" : " (local)"));
-  return providers_factory;
-}
-
-android::sp<IBluetoothAudioProvidersFactory_2_0> HalVersionManager::GetProvidersFactory_2_0() {
-  std::unique_lock<std::mutex> guard(instance_ptr->mutex_);
-  if (instance_ptr->hal_version_ == BluetoothAudioHalVersion::VERSION_2_1) {
-    guard.unlock();
-    return instance_ptr->GetProvidersFactory_2_1();
-  }
-  android::sp<IBluetoothAudioProvidersFactory_2_0> providers_factory =
-          IBluetoothAudioProvidersFactory_2_0::getService();
-  log::assert_that(providers_factory != nullptr,
-                   "V2_0::IBluetoothAudioProvidersFactory::getService() failed");
-
-  log::info("V2_0::IBluetoothAudioProvidersFactory::getService() returned {}{}",
-            std::format_ptr(providers_factory.get()),
-            (providers_factory->isRemote() ? " (remote)" : " (local)"));
-  guard.unlock();
-  return providers_factory;
-}
+BluetoothAudioHalVersion HalVersionManager::GetHalVersion() { return GetInstance().hal_version_; }
 
 HalVersionManager::HalVersionManager() {
-  hal_transport_ = BluetoothAudioHalTransport::UNKNOWN;
-  if (AServiceManager_checkService(kDefaultAudioProviderFactoryInterface.c_str()) != nullptr) {
-    hal_version_ = GetAidlInterfaceVersion();
-    hal_transport_ = BluetoothAudioHalTransport::AIDL;
-    return;
+  if (com_android_bluetooth_flags_lazy_hal_version_manager()) {
+    if (AServiceManager_isDeclared(kDefaultAudioProviderFactoryInterface.c_str())) {
+      hal_version_ = GetAidlInterfaceVersion();
+      return;
+    }
+  } else {
+    if (AServiceManager_checkService(kDefaultAudioProviderFactoryInterface.c_str()) != nullptr) {
+      hal_version_ = GetAidlInterfaceVersion();
+      return;
+    }
   }
 
   auto service_manager = android::hardware::defaultServiceManager1_2();
   log::assert_that(service_manager != nullptr, "assert failed: service_manager != nullptr");
   size_t instance_count = 0;
   auto listManifestByInterface_cb =
-          [&instance_count](const hidl_vec<android::hardware::hidl_string>& instanceNames) {
-            instance_count = instanceNames.size();
-          };
+          [&instance_count](const ::android::hardware::hidl_vec<android::hardware::hidl_string>&
+                                    instanceNames) { instance_count = instanceNames.size(); };
   auto hidl_retval = service_manager->listManifestByInterface(kFullyQualifiedInterfaceName_2_1,
                                                               listManifestByInterface_cb);
   if (!hidl_retval.isOk()) {
@@ -165,7 +133,6 @@ HalVersionManager::HalVersionManager() {
 
   if (instance_count > 0) {
     hal_version_ = BluetoothAudioHalVersion::VERSION_2_1;
-    hal_transport_ = BluetoothAudioHalTransport::HIDL;
     return;
   }
 
@@ -178,11 +145,9 @@ HalVersionManager::HalVersionManager() {
 
   if (instance_count > 0) {
     hal_version_ = BluetoothAudioHalVersion::VERSION_2_0;
-    hal_transport_ = BluetoothAudioHalTransport::HIDL;
     return;
   }
 
-  hal_version_ = BluetoothAudioHalVersion::VERSION_UNAVAILABLE;
   log::error("No supported HAL version");
 }
 

@@ -16,6 +16,8 @@
 
 #include "hci/hci_layer.h"
 
+#include <bluetooth/storage/storage_module.h>
+#include <bluetooth/sysprop.h>
 #include <com_android_bluetooth_flags.h>
 #include <gtest/gtest.h>
 
@@ -25,7 +27,7 @@
 
 #include "hal/hci_hal_fake.h"
 #include "hci/hci_packets.h"
-#include "os/thread.h"
+#include "os/fake_timer/fake_timerfd.h"
 #include "packet/bit_inserter.h"
 #include "packet/raw_builder.h"
 
@@ -33,6 +35,7 @@ using bluetooth::os::Thread;
 using bluetooth::packet::BitInserter;
 using bluetooth::packet::RawBuilder;
 using std::vector;
+using namespace std::chrono_literals;
 
 namespace {
 vector<uint8_t> information_request = {
@@ -55,11 +58,12 @@ constexpr std::chrono::milliseconds kTimeout = HciLayer::kHciTimeoutMs / 2;
 class DependsOnHci {
 public:
   DependsOnHci(os::Handler* handler, HciInterface* hci) : handler_(handler), hci_(hci) {
-    hci_->RegisterEventHandler(EventCode::CONNECTION_COMPLETE,
-                               handler_->BindOn(this, &DependsOnHci::handle_event<EventView>));
+    hci_->RegisterEventHandler(
+            EventCode::CONNECTION_COMPLETE,
+            handler_->BindOn(this, &DependsOnHci::handle_event<const EventView&>));
     hci_->RegisterLeEventHandler(
             SubeventCode::CONNECTION_COMPLETE,
-            handler_->BindOn(this, &DependsOnHci::handle_event<LeMetaEventView>));
+            handler_->BindOn(this, &DependsOnHci::handle_event<const LeMetaEventView&>));
     // We must unregister Dequeue registered by HciDataRouter for this tests
     hci_->GetAclQueueEnd()->UnregisterDequeue();
     hci_->GetAclQueueEnd()->RegisterDequeue(
@@ -77,33 +81,33 @@ public:
   void SendHciCommandExpectingStatus(std::unique_ptr<CommandBuilder> command) {
     hci_->EnqueueCommand(
             std::move(command),
-            handler_->BindOnceOn(this, &DependsOnHci::handle_event<CommandStatusView>));
+            handler_->BindOnceOn(this, &DependsOnHci::handle_event<const CommandStatusView&>));
   }
 
   void SendHciCommandExpectingComplete(std::unique_ptr<CommandBuilder> command) {
     hci_->EnqueueCommand(
             std::move(command),
-            handler_->BindOnceOn(this, &DependsOnHci::handle_event<CommandCompleteView>));
+            handler_->BindOnceOn(this, &DependsOnHci::handle_event<const CommandCompleteView&>));
   }
 
   void SendSecurityCommandExpectingComplete(std::unique_ptr<SecurityCommandBuilder> command) {
     if (security_interface_ == nullptr) {
       security_interface_ = hci_->GetSecurityInterface(
-              handler_->BindOn(this, &DependsOnHci::handle_event<EventView>));
+              handler_->BindOn(this, &DependsOnHci::handle_event<const EventView&>));
     }
     hci_->EnqueueCommand(
             std::move(command),
-            handler_->BindOnceOn(this, &DependsOnHci::handle_event<CommandCompleteView>));
+            handler_->BindOnceOn(this, &DependsOnHci::handle_event<const CommandCompleteView&>));
   }
 
   void SendLeSecurityCommandExpectingComplete(std::unique_ptr<LeSecurityCommandBuilder> command) {
     if (le_security_interface_ == nullptr) {
       le_security_interface_ = hci_->GetLeSecurityInterface(
-              handler_->BindOn(this, &DependsOnHci::handle_event<LeMetaEventView>));
+              handler_->BindOn(this, &DependsOnHci::handle_event<const LeMetaEventView&>));
     }
     hci_->EnqueueCommand(
             std::move(command),
-            handler_->BindOnceOn(this, &DependsOnHci::handle_event<CommandCompleteView>));
+            handler_->BindOnceOn(this, &DependsOnHci::handle_event<const CommandCompleteView&>));
   }
 
   void SendAclData(std::unique_ptr<AclBuilder> acl) {
@@ -129,8 +133,7 @@ public:
     return event;
   }
 
-  std::optional<AclView> GetReceivedAcl(
-          std::chrono::milliseconds timeout = std::chrono::seconds(1)) {
+  std::optional<AclView> GetReceivedAcl(std::chrono::milliseconds timeout = 1s) {
     if (!incoming_acl_.wait_to_take(timeout)) {
       return {};
     }
@@ -139,8 +142,7 @@ public:
     return acl;
   }
 
-  std::optional<IsoView> GetReceivedIso(
-          std::chrono::milliseconds timeout = std::chrono::seconds(1)) {
+  std::optional<IsoView> GetReceivedIso(std::chrono::milliseconds timeout = 1s) {
     if (!incoming_iso_.wait_to_take(timeout)) {
       return {};
     }
@@ -206,7 +208,7 @@ public:
     client_handler_ = new os::Handler(thread_);
 
     hal = std::make_unique<hal::TestHciHal>();
-    storage = std::make_unique<storage::StorageModule>(client_handler_);
+    storage = storage::StorageModule::Create(client_handler_);
 
     hci = std::make_unique<HciLayer>(client_handler_, hal.get(), storage.get());
     upper = std::make_unique<DependsOnHci>(client_handler_, hci.get());
@@ -225,16 +227,14 @@ public:
   }
 
   void TearDown() override {
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
 
     upper.reset();
     hci.reset();
     storage.reset();
     hal.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     delete client_handler_;
     delete thread_;
   }
@@ -332,7 +332,7 @@ TEST_F(HciTest, noOpCredits) {
   upper->SendHciCommandExpectingComplete(ReadLocalVersionInformationBuilder::Create());
 
   // Verify that nothing was sent
-  ASSERT_FALSE(hal->GetSentCommand(std::chrono::milliseconds(10)).has_value());
+  ASSERT_FALSE(hal->GetSentCommand(10ms).has_value());
 
   num_packets = 1;
   hal->callbacks->hciEventReceived(GetPacketBytes(NoCommandCompleteBuilder::Create(num_packets)));
@@ -362,7 +362,7 @@ TEST_F(HciTest, noOpCredits) {
 }
 
 TEST_F(HciTest, creditsTest) {
-  auto sent_command = hal->GetSentCommand(std::chrono::milliseconds(10));
+  auto sent_command = hal->GetSentCommand(10ms);
   ASSERT_FALSE(sent_command.has_value());
 
   // Send all three commands
@@ -377,7 +377,7 @@ TEST_F(HciTest, creditsTest) {
   ASSERT_TRUE(version_view.IsValid());
 
   // Verify that only one was sent
-  sent_command = hal->GetSentCommand(std::chrono::milliseconds(10));
+  sent_command = hal->GetSentCommand(10ms);
   ASSERT_FALSE(sent_command.has_value());
 
   // Send the response event
@@ -408,7 +408,7 @@ TEST_F(HciTest, creditsTest) {
   ASSERT_TRUE(supported_commands_view.IsValid());
 
   // Verify that only one was sent
-  sent_command = hal->GetSentCommand(std::chrono::milliseconds(10));
+  sent_command = hal->GetSentCommand(10ms);
   ASSERT_FALSE(sent_command.has_value());
 
   // Send the response event
@@ -432,7 +432,7 @@ TEST_F(HciTest, creditsTest) {
   ASSERT_TRUE(supported_features_view.IsValid());
 
   // Verify that only one was sent
-  sent_command = hal->GetSentCommand(std::chrono::milliseconds(10));
+  sent_command = hal->GetSentCommand(10ms);
   ASSERT_FALSE(sent_command.has_value());
 
   // Send the response event
@@ -926,15 +926,14 @@ TEST_F(HciTest, log_link_layer_command_status_RejectSynchronousConnection) {
 TEST_F(HciTest, log_link_layer_command_status_LeCreateConnection) {
   // 1. Create the LeCreateConnPhyScanParameters object
   vector<LeCreateConnPhyScanParameters> phy_params;
-  LeCreateConnPhyScanParameters le_phy_params(0x0123,  // scan_interval
-                                              0x4567,  // scan_window
-                                              0x0ABC,  // conn_interval_min
-                                              0x0DEF,  // conn_interval_max
-                                              0x0102,  // conn_latency
-                                              0x0304,  // supervision_timeout
-                                              0x0506,  // min_ce_length
-                                              0x0708   // max_ce_length
-  );
+  LeCreateConnPhyScanParameters le_phy_params(0x0123,   // scan_interval
+                                              0x4567,   // scan_window
+                                              0x0ABC,   // conn_interval_min
+                                              0x0DEF,   // conn_interval_max
+                                              0x0102,   // conn_latency
+                                              0x0304,   // supervision_timeout
+                                              0x0506,   // min_ce_length
+                                              0x0708);  // max_ce_length
   phy_params.push_back(le_phy_params);
 
   // 3. Send the command and expect a status response.
@@ -968,15 +967,14 @@ TEST_F(HciTest, log_link_layer_command_status_LeCreateConnection) {
 
 TEST_F(HciTest, log_link_layer_command_status_LeExtendedCreateConnection) {
   vector<LeCreateConnPhyScanParameters> phy_params;
-  LeCreateConnPhyScanParameters le_phy_params(0x0123,  // scan_interval
-                                              0x4567,  // scan_window
-                                              0x0ABC,  // conn_interval_min
-                                              0x0DEF,  // conn_interval_max
-                                              0x0102,  // conn_latency
-                                              0x0304,  // supervision_timeout
-                                              0x0506,  // min_ce_length
-                                              0x0708   // max_ce_length
-  );
+  LeCreateConnPhyScanParameters le_phy_params(0x0123,   // scan_interval
+                                              0x4567,   // scan_window
+                                              0x0ABC,   // conn_interval_min
+                                              0x0DEF,   // conn_interval_max
+                                              0x0102,   // conn_latency
+                                              0x0304,   // supervision_timeout
+                                              0x0506,   // min_ce_length
+                                              0x0708);  // max_ce_length
   phy_params.push_back(le_phy_params);
 
   Address peer_addr = Address::FromString("A1:A2:A3:A4:A5:A6").value();
@@ -1448,6 +1446,46 @@ TEST_F(HciTest, log_le_connection_command_status_LeCreateConnection) {
   auto status_view = CommandStatusView::Create(*event);
   ASSERT_TRUE(status_view.IsValid());
   ASSERT_EQ(status, status_view.GetStatus());
+}
+
+class HciLayerDegradedPerformanceFixture : public HciTest {
+protected:
+  void SetUp() override {
+    com_android_bluetooth_flags_reset_flags();
+    set_com_android_bluetooth_flags_improve_hci_event_response_handling(true);
+
+    bluetooth::os::SetSystemProperty("bluetooth.hardware.degraded_performance_mode.enabled",
+                                     "true");
+    bluetooth::os::SetSystemProperty("bluetooth.hci.timeout_milliseconds", "5000");
+
+    HciTest::SetUp();
+  }
+
+  void TearDown() override {
+    HciTest::TearDown();
+    set_com_android_bluetooth_flags_improve_hci_event_response_handling(false);
+  }
+};
+
+TEST_F(HciLayerDegradedPerformanceFixture, hciRetryAfterTimeout) {
+  // Send any simple command to trigger the timeout alarm
+  upper->SendHciCommandExpectingComplete(ResetBuilder::Create());
+
+  // Wait for the sent command to be handled by the HAL
+  auto cmd = hal->GetSentCommand();
+  ASSERT_TRUE(cmd.has_value());
+
+  // Since the method getHciTimeoutMs is static, max_retries can be 2
+  // or any other value than 5 in presubmits, even if we set through the system property.
+  client_handler_->Post(common::BindOnce(bluetooth::os::fake_timer::fake_timerfd_advance, 1000));
+  client_handler_->Synchronize(100ms);
+  // Now send the event response before the 2nd loop fires the crash!
+  hal->callbacks->hciEventReceived(
+          GetPacketBytes(ResetCompleteBuilder::Create(1 /* num_packets */, ErrorCode::SUCCESS)));
+
+  // Retrieve the completed event to verify the command completed correctly after rearming
+  auto event = upper->GetReceivedEvent();
+  ASSERT_TRUE(event.has_value());
 }
 
 }  // namespace

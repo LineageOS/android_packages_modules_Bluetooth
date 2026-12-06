@@ -30,15 +30,17 @@ namespace gatt {
 class BtaGattInterface {
 public:
   virtual void Disable() = 0;
-  virtual void AppRegister(const std::string& name, tBTA_GATTC_CBACK* p_client_cb,
-                           BtaAppRegisterCallback cb, bool eatt_support) = 0;
-  virtual void AppDeregister(tGATT_IF client_if) = 0;
-  virtual void Open(tGATT_IF client_if, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
+  virtual AppId AppRegister(const std::string& name, const tBTA_GATTC_CBACK* p_client_cb,
+                            bool eatt_support) = 0;
+  virtual void AppDeregister(AppId app_id) = 0;
+  virtual void Open(AppId app_id, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
                     tBTM_BLE_CONN_TYPE connection_type, tBT_TRANSPORT transport,
-                    uint16_t preferred_mtu, bool prefer_relax_mode, bool auto_mtu_enabled) = 0;
-  virtual void Open(tGATT_IF client_if, const RawAddress& remote_bda,
+                    bool prefer_relax_mode, bool auto_mtu_enabled,
+                    int8_t path_loss_threshold = BTGATT_PATH_LOSS_THRESHOLD_NO_FILTERING,
+                    int8_t rssi_threshold = BTGATT_RSSI_THRESHOLD_NO_FILTERING) = 0;
+  virtual void Open(AppId app_id, const RawAddress& remote_bda,
                     tBTM_BLE_CONN_TYPE connection_type) = 0;
-  virtual void CancelOpen(tGATT_IF client_if, const RawAddress& remote_bda, bool is_direct) = 0;
+  virtual void CancelOpen(AppId app_id, const RawAddress& remote_bda, bool is_direct) = 0;
   virtual void Close(uint16_t conn_id) = 0;
   virtual void ServiceSearchRequest(uint16_t conn_id) = 0;
   virtual void DiscoverServiceByUuid(tCONN_ID conn_id, const bluetooth::Uuid& srvc_uuid) = 0;
@@ -67,14 +69,12 @@ public:
   virtual void ReadMultiple(tCONN_ID conn_id, tBTA_GATTC_MULTI& p_read_multi, bool variable_len,
                             tGATT_AUTH_REQ auth_req, GATT_READ_MULTI_OP_CB callback,
                             void* cb_data) = 0;
-  virtual tGATT_STATUS RegisterForNotifications(tGATT_IF client_if, const RawAddress& remote_bda,
+  virtual tGATT_STATUS RegisterForNotifications(AppId app_id, const RawAddress& remote_bda,
                                                 uint16_t handle) = 0;
-  virtual tGATT_STATUS DeregisterForNotifications(tGATT_IF client_if, const RawAddress& remote_bda,
+  virtual tGATT_STATUS DeregisterForNotifications(AppId app_id, const RawAddress& remote_bda,
                                                   uint16_t handle) = 0;
   virtual void ConfigureMTU(tCONN_ID conn_id, uint16_t mtu) = 0;
-  virtual void ConfigureMTU(tCONN_ID conn_id, uint16_t mtu, GATT_CONFIGURE_MTU_OP_CB callback,
-                            void* cb_data) = 0;
-  virtual void Refresh(tGATT_IF client_if, const RawAddress& remote_bda) = 0;
+  virtual void Refresh(AppId app_id, const RawAddress& remote_bda) = 0;
   virtual void GetGattDb(tCONN_ID conn_id, uint16_t start_handle, uint16_t end_handle,
                          btgatt_db_element_t** db, int* count) = 0;
   virtual const gatt::Descriptor* GetDescriptor(tCONN_ID conn_id, uint16_t handle) = 0;
@@ -83,6 +83,8 @@ public:
                                       std::string attribution_tag,
                                       std::promise<btgatt_offload_result_t> promise) = 0;
   virtual void UnoffloadCharacteristics(tCONN_ID conn_id, int session_id) = 0;
+  virtual tGATT_STATUS PreloadGattDb(const std::vector<btgatt_db_element_t>& db,
+                                     Octet16* p_hash) = 0;
   virtual void InitGattPmCallbacks() = 0;
   virtual void LinkCacheForBondedDevice(const RawAddress& bd_addr) = 0;
   virtual void ClientDump(int fd) = 0;
@@ -93,21 +95,21 @@ class MockBtaGattInterface : public BtaGattInterface {
 public:
   // clang-format off
   MOCK_METHOD((void), Disable, (), (override));
-  MOCK_METHOD((void), AppRegister,
-              (const std::string& name, tBTA_GATTC_CBACK* p_client_cb, BtaAppRegisterCallback cb,
-               bool eatt_support),
+  MOCK_METHOD((AppId), AppRegister,
+              (const std::string& name, const tBTA_GATTC_CBACK* p_client_cb, bool eatt_support),
               (override));
-  MOCK_METHOD((void), AppDeregister, (tGATT_IF client_if), (override));
+  MOCK_METHOD((void), AppDeregister, (AppId app_id), (override));
   MOCK_METHOD((void), Open,
-              (tGATT_IF client_if, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
-               tBTM_BLE_CONN_TYPE connection_type, tBT_TRANSPORT transport, uint16_t preferred_mtu,
-               bool prefer_relax_mode, bool auto_mtu_enabled),
+              (AppId app_id, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
+               tBTM_BLE_CONN_TYPE connection_type, tBT_TRANSPORT transport,
+               bool prefer_relax_mode, bool auto_mtu_enabled,
+               int8_t path_loss_threshold, int8_t rssi_threshold),
               (override));
   MOCK_METHOD((void), Open,
-              (tGATT_IF client_if, const RawAddress& remote_bda,
+              (AppId app_id, const RawAddress& remote_bda,
                tBTM_BLE_CONN_TYPE connection_type),
               (override));
-  MOCK_METHOD((void), CancelOpen, (tGATT_IF client_if, const RawAddress& remote_bda,
+  MOCK_METHOD((void), CancelOpen, (AppId app_id, const RawAddress& remote_bda,
                bool is_direct), (override));
   MOCK_METHOD((void), Close, (uint16_t conn_id));
   MOCK_METHOD((void), ServiceSearchRequest, (uint16_t conn_id), (override));
@@ -151,14 +153,11 @@ public:
                tGATT_AUTH_REQ auth_req, GATT_READ_MULTI_OP_CB callback, void* cb_data),
               (override));
   MOCK_METHOD((tGATT_STATUS), RegisterForNotifications,
-              (tGATT_IF client_if, const RawAddress& remote_bda, uint16_t handle), (override));
+              (AppId app_id, const RawAddress& remote_bda, uint16_t handle), (override));
   MOCK_METHOD((tGATT_STATUS), DeregisterForNotifications,
-              (tGATT_IF client_if, const RawAddress& remote_bda, uint16_t handle), (override));
+              (AppId app_id, const RawAddress& remote_bda, uint16_t handle), (override));
   MOCK_METHOD((void), ConfigureMTU, (tCONN_ID conn_id, uint16_t mtu), (override));
-  MOCK_METHOD((void), ConfigureMTU,
-              (tCONN_ID conn_id, uint16_t mtu, GATT_CONFIGURE_MTU_OP_CB callback, void* cb_data),
-              (override));
-  MOCK_METHOD(void, Refresh, (tGATT_IF client_if, const RawAddress& remote_bda), (override));
+  MOCK_METHOD(void, Refresh, (AppId app_id, const RawAddress& remote_bda), (override));
   MOCK_METHOD(void, GetGattDb,
               (tCONN_ID conn_id, uint16_t start_handle, uint16_t end_handle,
                btgatt_db_element_t** db, int* count),
@@ -171,6 +170,8 @@ public:
                std::promise<btgatt_offload_result_t> promise),
               (override));
   MOCK_METHOD((void), UnoffloadCharacteristics, (tCONN_ID conn_id, int session_id), (override));
+  MOCK_METHOD((tGATT_STATUS), PreloadGattDb,
+              (const std::vector<btgatt_db_element_t>& db, Octet16* p_hash), (override));
   MOCK_METHOD((void), InitGattPmCallbacks, (), (override));
   MOCK_METHOD((void), LinkCacheForBondedDevice, (const RawAddress& bd_addr), (override));
   MOCK_METHOD((void), ClientDump, (int fd), (override));
@@ -188,16 +189,18 @@ void SetMockBtaGattInterface(MockBtaGattInterface* mock_bta_gatt_interface);
 class BtaGattServerInterface {
 public:
   virtual void Disable() = 0;
-  virtual tGATT_IF AppRegister(const bluetooth::Uuid& /* app_uuid */,
-                               const bluetooth::stack::tGATT_CBACK* /* p_cback */,
-                               bool /* eatt_support */) = 0;
-  virtual void AppDeregister(tGATT_IF server_if) = 0;
-  virtual tGATT_STATUS AddService(tGATT_IF /* server_if */,
+  virtual AppId AppRegister(const std::string& /* name */,
+                            const bluetooth::stack::AppCallbacks* /* p_cback */,
+                            bool /* eatt_support */) = 0;
+  virtual void AppDeregister(AppId app_id) = 0;
+  virtual tGATT_STATUS AddService(AppId /* app_id */,
                                   std::vector<btgatt_db_element_t>* /* service */) = 0;
-  virtual bool DeleteService(tGATT_IF /* server_if */, uint16_t /* service_id */) = 0;
+  virtual bool DeleteService(AppId /* app_id */, uint16_t /* service_id */,
+                             bool /* is_teardown */) = 0;
   virtual tGATT_STATUS HandleValueIndication(uint16_t /* conn_id */, uint16_t /* attr_id */,
-                                             std::vector<uint8_t> /* value */,
-                                             bool /* need_confirm */) = 0;
+                                             std::vector<uint8_t> /* value */) = 0;
+  virtual tGATT_STATUS HandleValueNotification(uint16_t /* conn_id */, uint16_t /* attr_id */,
+                                               std::vector<uint8_t> /* value */) = 0;
   virtual void SendRsp(uint16_t /* conn_id */, uint32_t /* trans_id */, tGATT_STATUS /* status */,
                        std::unique_ptr<tGATTS_RSP> /* p_msg */) = 0;
   virtual void InitBonded() = 0;
@@ -208,16 +211,18 @@ class MockBtaGattServerInterface : public BtaGattServerInterface {
 public:
   // clang-format off
   MOCK_METHOD((void), Disable, ());
-  MOCK_METHOD((tGATT_IF), AppRegister,
-              (const bluetooth::Uuid& uuid, const bluetooth::stack::tGATT_CBACK* cb,
-               bool eatt_support),
+  MOCK_METHOD((AppId), AppRegister,
+              (const std::string& name,
+               const bluetooth::stack::AppCallbacks* cb, bool eatt_support),
               (override));
-  MOCK_METHOD((void), AppDeregister, (tGATT_IF server_if), (override));
+  MOCK_METHOD((void), AppDeregister, (AppId app_id), (override));
   MOCK_METHOD((tGATT_STATUS), AddService,
-              (tGATT_IF server_if, std::vector<btgatt_db_element_t>* service), (override));
-  MOCK_METHOD(bool, DeleteService, (tGATT_IF server_if, uint16_t service_id));
-  MOCK_METHOD(tGATT_STATUS, HandleValueIndication,
-              (uint16_t conn_id, uint16_t attr_id, std::vector<uint8_t> value, bool need_confirm));
+              (AppId app_id, std::vector<btgatt_db_element_t>* service), (override));
+  MOCK_METHOD(bool, DeleteService, (AppId app_id, uint16_t service_id, bool is_teardown));
+  MOCK_METHOD((tGATT_STATUS), HandleValueIndication,
+              (uint16_t conn_id, uint16_t attr_id, std::vector<uint8_t> value));
+  MOCK_METHOD((tGATT_STATUS), HandleValueNotification,
+              (uint16_t conn_id, uint16_t attr_id, std::vector<uint8_t> value));
   MOCK_METHOD(void, SendRsp,
               (uint16_t conn_id, uint32_t trans_id, tGATT_STATUS status,
                std::unique_ptr<tGATTS_RSP> p_msg));

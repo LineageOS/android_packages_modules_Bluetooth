@@ -26,7 +26,6 @@ import android.bluetooth.BluetoothSinkAudioPolicy
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.TestUtils.getTestDevice
 import com.android.bluetooth.TestUtils.mockGetRemoteDevice
@@ -37,6 +36,7 @@ import com.android.bluetooth.storage.ActiveAudioPolicy.Type as ActiveAudioPolicy
 import com.android.bluetooth.storage.HfpClientSettings.SinkAudioPolicy
 import com.android.bluetooth.storage.MediaProfile.Type as MediaProfile
 import com.android.bluetooth.storage.VoiceProfile.Type as VoiceProfile
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import java.io.File
@@ -52,7 +52,7 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.whenever
 import org.mockito.quality.Strictness.STRICT_STUBS
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 @SmallTest
 class MigrationFromRoomDatabaseTest {
     @get:Rule val mockitoRule = MockitoRule().strictness(STRICT_STUBS)
@@ -62,9 +62,10 @@ class MigrationFromRoomDatabaseTest {
     @Mock private lateinit var adapterService: AdapterService
 
     private lateinit var context: Context
+    private val device = getTestDevice(85)
+
     private lateinit var migration: MigrationFromRoomDatabase
     private lateinit var dbFile: File
-    private val device = getTestDevice(85)
 
     @Before
     fun setUp() {

@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <com_android_bluetooth_flags.h>
+
 #include "osi/include/allocator.h"
 #include "stack/include/avrc_api.h"
 
@@ -156,24 +158,22 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
    */
   msg.hdr.ctype = data[0] % 4;
 
-  /* AVRC_Ctrl_ParsResponse handles opcode with AVRC_OP_VENDOR and
-   * AVRC_OP_BROWSE
-   * AVRC_ParsResponse handles opcode with AVRC_OP_VENDOR and
-   * AVRC_OP_PASS_THRU
-   * So we got 3 cases here */
+  /* AVRC_Ctrl_ParsResponse handles opcode with tAVRC_OP::VENDOR and
+   * tAVRC_OP::BROWSE.
+   * We keep tAVRC_OP::PASS_THRU to test unhandled opcodes. */
   switch (data[1] % 3) {
     case 0:
-      msg.hdr.opcode = AVRC_OP_PASS_THRU;
-      msg.pass.p_pass_data = (uint8_t*)&data[2];
-      msg.pass.pass_len = size - 2;
+      msg.hdr.opcode = tAVRC_OP::PASS_THRU;
+      msg.pass_thru.p_data = (uint8_t*)&data[2];
+      msg.pass_thru.len = size - 2;
       break;
     case 1:
-      msg.hdr.opcode = AVRC_OP_VENDOR;
+      msg.hdr.opcode = tAVRC_OP::VENDOR;
       msg.vendor.p_vendor_data = (uint8_t*)&data[2];
       msg.vendor.vendor_len = size - 2;
       break;
     case 2:
-      msg.hdr.opcode = AVRC_OP_BROWSE;
+      msg.hdr.opcode = tAVRC_OP::BROWSE;
       msg.browse.p_browse_data = (uint8_t*)&data[2];
       msg.browse.browse_len = size - 2;
       break;
@@ -182,9 +182,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   AVRC_Ctrl_ParsResponse(&msg, &result, scratch_buf, &scratch_buf_len);
   free_avrc_response(result);
 
-  memset(&result, 0, sizeof(result));
-  AVRC_ParsResponse(&msg, &result, scratch_buf, scratch_buf_len);
-  free_avrc_response(result);
+  return 0;
+}
 
+extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/) {
+  // Explicitly call a flag function here to ensure that bluetooth_flags_c_lib_for_test
+  // is linked and initialized before any static MessageLoopThread instances (such as
+  // main_thread and jni_thread). This guarantees that the flag provider outlives
+  // all MessageLoopThread instances during static deinitialization at fuzzer exit,
+  // preventing a null pointer dereference.
+  com_android_bluetooth_flags_reset_flags();
   return 0;
 }

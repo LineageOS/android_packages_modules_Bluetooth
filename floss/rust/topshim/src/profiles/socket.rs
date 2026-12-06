@@ -4,12 +4,13 @@ use std::ffi::CString;
 use std::fs::File;
 use std::os::unix::io::FromRawFd;
 
-use topshim_macros::{gen_cxx_extern_trivial_tuple, log_args};
+use bt_logger_attr::LogUseDebug;
+use topshim_macros::{gen_cxx_extern_trivial_tuple, log_topshim_out};
 
 use crate::bindings::root as bindings;
 use crate::btif::{BluetoothInterface, BtStatus, RawAddress, Uuid};
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, LogUseDebug)]
 #[repr(u32)]
 /// Socket interface type.
 pub enum SocketType {
@@ -215,7 +216,6 @@ mod ffi {
             endpoint_id: u64,
             max_rx_packet_size: i32,
         ) -> u32;
-        fn request_max_tx_data_length(self: &SocketIntf, bd_addr: RawAddress);
         #[allow(clippy::too_many_arguments)]
         fn control_req(
             self: &SocketIntf,
@@ -248,21 +248,16 @@ unsafe impl Send for BtSocket {}
 pub type FdError = &'static str;
 
 pub fn try_from_fd(fd: i32) -> Result<File, FdError> {
-    if fd >= 0 {
-        Ok(unsafe { File::from_raw_fd(fd) })
-    } else {
-        Err("Invalid FD")
-    }
+    if fd >= 0 { Ok(unsafe { File::from_raw_fd(fd) }) } else { Err("Invalid FD") }
 }
 
 impl BtSocket {
-    #[log_args]
     pub fn new(intf: &BluetoothInterface) -> Self {
         let sock_intf: cxx::UniquePtr<ffi::SocketIntf> = ffi::GetSocketProfile(intf.as_btif());
         BtSocket { internal: sock_intf }
     }
 
-    #[log_args]
+    #[log_topshim_out("BtSocket")]
     pub fn listen(
         &self,
         sock_type: SocketType,
@@ -305,7 +300,7 @@ impl BtSocket {
         (status, try_from_fd(sockfd))
     }
 
-    #[log_args]
+    #[log_topshim_out("BtSocket")]
     pub fn connect(
         &self,
         addr: RawAddress,
@@ -345,12 +340,7 @@ impl BtSocket {
         (status, try_from_fd(sockfd))
     }
 
-    #[log_args]
-    pub fn request_max_tx_data_length(&self, addr: RawAddress) {
-        self.internal.request_max_tx_data_length(addr);
-    }
-
-    #[log_args]
+    #[log_topshim_out("BtSocket")]
     pub fn send_msc(&self, dlci: u8, addr: RawAddress) -> BtStatus {
         // PORT_DTRDSR_ON | PORT_CTSRTS_ON | PORT_DCD_ON
         const DEFAULT_MODEM_SIGNAL: u8 = 0x01 | 0x02 | 0x08;
@@ -376,7 +366,7 @@ impl BtSocket {
             .into()
     }
 
-    #[log_args]
+    #[log_topshim_out("BtSocket")]
     pub fn disconnect_all(&self, addr: RawAddress) -> BtStatus {
         self.internal.disconnect_all(addr).into()
     }
@@ -392,19 +382,19 @@ mod tests {
         let small_input = [0u8; CONNECT_COMPLETE_SIZE - 1];
         let large_input = [0u8; CONNECT_COMPLETE_SIZE + 1];
 
-        assert_eq!(false, ConnectionComplete::try_from(&small_input[0..]).is_ok());
-        assert_eq!(false, ConnectionComplete::try_from(&large_input[0..]).is_ok());
+        assert!(ConnectionComplete::try_from(&small_input[0..]).is_err());
+        assert!(ConnectionComplete::try_from(&large_input[0..]).is_err());
 
         // Size param in slice doesn't match.
         let mut size_no_match: Vec<u8> = vec![];
         size_no_match.extend(i16::to_ne_bytes((CONNECT_COMPLETE_SIZE - 1) as i16));
         size_no_match.extend([0u8; CONNECT_COMPLETE_SIZE - 2]);
 
-        assert_eq!(false, ConnectionComplete::try_from(size_no_match.as_slice()).is_ok());
+        assert!(ConnectionComplete::try_from(size_no_match.as_slice()).is_err());
 
         let valid_signal = bindings::sock_connect_signal_t {
             size: CONNECT_COMPLETE_SIZE as i16,
-            bd_addr: RawAddress { address: [0x1, 0x2, 0x3, 0x4, 0x5, 0x6] },
+            bd_addr: RawAddress::from_bytes(&[0x1, 0x2, 0x3, 0x4, 0x5, 0x6]).unwrap(),
             channel: 1_i32,
             status: 5_i32,
             max_tx_packet_size: 16_u16,
@@ -421,11 +411,11 @@ mod tests {
         };
 
         let result = ConnectionComplete::try_from(valid_raw_data);
-        assert_eq!(true, result.is_ok());
+        assert!(result.is_ok());
 
         if let Ok(cc) = result {
             assert_eq!(cc.size, CONNECT_COMPLETE_SIZE as u16);
-            assert_eq!(cc.addr, RawAddress { address: [0x1, 0x2, 0x3, 0x4, 0x5, 0x6] });
+            assert_eq!(cc.addr, RawAddress::from_bytes(&[0x1, 0x2, 0x3, 0x4, 0x5, 0x6]).unwrap());
             assert_eq!(cc.channel, 1_i32);
             assert_eq!(cc.status, 5_i32);
             assert_eq!(cc.max_tx_packet_size, 16_u16);

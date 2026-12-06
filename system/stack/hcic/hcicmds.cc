@@ -29,6 +29,8 @@
 #include <bluetooth/types/bt_octets.h>
 #include <string.h>
 
+#include <utility>
+
 #include "device/include/esco_parameters.h"
 #include "hcimsgs.h"
 #include "internal_include/bt_target.h"
@@ -822,22 +824,6 @@ void btsnd_hcic_write_def_policy_set(uint16_t settings) {
   btu_hcif_send_cmd(LOCAL_BR_EDR_CONTROLLER_ID, p);
 }
 
-// TODO : Remove when the flag local_pin_key_type is shipped
-void btsnd_hcic_write_pin_type(uint8_t type) {
-  BT_HDR* p = (BT_HDR*)osi_malloc(HCI_CMD_BUF_SIZE);
-  uint8_t* pp = (uint8_t*)(p + 1);
-
-  p->len = HCIC_PREAMBLE_SIZE + HCIC_PARAM_SIZE_WRITE_PARAM1;
-  p->offset = 0;
-
-  UINT16_TO_STREAM(pp, HCI_WRITE_PIN_TYPE);
-  UINT8_TO_STREAM(pp, HCIC_PARAM_SIZE_WRITE_PARAM1);
-
-  UINT8_TO_STREAM(pp, type);
-
-  btu_hcif_send_cmd(LOCAL_BR_EDR_CONTROLLER_ID, p);
-}
-
 void btsnd_hcic_delete_stored_key(const RawAddress& bd_addr, bool delete_all_flag) {
   BT_HDR* p = (BT_HDR*)osi_malloc(HCI_CMD_BUF_SIZE);
   uint8_t* pp = (uint8_t*)(p + 1);
@@ -1313,7 +1299,7 @@ void btsnd_hcic_read_rssi(uint16_t handle) {
 }
 
 static void read_encryption_key_size_complete(ReadEncKeySizeCb cb,
-                                              bluetooth::hci::CommandCompleteView view) {
+                                              const bluetooth::hci::CommandCompleteView& view) {
   auto complete_view = bluetooth::hci::ReadEncryptionKeySizeCompleteView::Create(view);
   if (!complete_view.IsValid()) {
     bluetooth::log::error("Invalid ReadEncryptionKeySize command complete view");
@@ -1381,7 +1367,7 @@ void btsnd_hcic_write_pagescan_type(uint8_t type) {
 }
 
 static void btsnd_hcic_vendor_spec_complete(tBTM_VSC_CMPL_CB* p_vsc_cplt_cback, uint16_t opcode,
-                                            bluetooth::hci::CommandCompleteView view) {
+                                            const bluetooth::hci::CommandCompleteView& view) {
   /* If there was a callback address for vcs complete, call it */
   if (p_vsc_cplt_cback) {
     auto payload = view.GetPayload();
@@ -1427,6 +1413,7 @@ void btsnd_hcic_configure_data_path(hci_data_direction_t data_path_direction, ui
 
 namespace bluetooth::legacy::hci {
 class InterfaceImpl : public Interface {
+public:
   void Disconnect(uint16_t handle, uint8_t reason) const override {
     btsnd_hcic_disconnect(handle, reason);
   }

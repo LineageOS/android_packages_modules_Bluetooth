@@ -14,20 +14,20 @@
  * limitations under the License.
  */
 
+#include <bluetooth/sysprop_utils.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/uuid.h>
+#include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 
 #include <future>  // NOLINT
-#include <map>
 #include <memory>
 #include <string>
 
 #include "bta/include/bta_ag_api.h"
-#include "bta/include/bta_av_api.h"
 #include "bta/include/bta_hd_api.h"
 #include "bta/include/bta_hf_client_api.h"
 #include "bta/include/bta_hh_api.h"
@@ -38,28 +38,30 @@
 #include "btif/include/btif_jni_task.h"
 #include "btif/include/btif_sock.h"
 #include "btif/include/btif_util.h"
-#include "common/bind.h"
 #include "common/contextual_callback.h"
 #include "common/postable_context.h"
 #include "hci/controller_mock.h"
 #include "hci/hci_layer_mock.h"
 #include "include/hardware/bluetooth.h"
+#include "include/hardware/bluetooth_headset_interface.h"
 #include "include/hardware/bt_av.h"
+#include "metrics_mock.h"
+#include "osi/include/alarm.h"
+#include "osi/include/allocator.h"
 #include "packet/base_packet_builder.h"
 #include "packet/bit_inserter.h"
 #include "packet/packet_view.h"
 #include "packet/raw_builder.h"
+#include "stack/include/avrc_defs.h"
 #include "stack/include/bt_uuid16.h"
 #include "stack/include/gatt_api.h"
 #include "stack/include/main_thread.h"
 #include "stack/mock/mock_stack_btm_interface.h"
-#include "stack/mock/mock_stack_btm_sec.h"
 #include "stack/mock/mock_stack_security_client_interface.h"
 #include "test/common/core_interface.h"
-#include "test/fake/fake_osi.h"
 #include "test/mock/mock_main_shim_entry.h"
-#include "test/mock/mock_osi_properties.h"
-#include "test/mock/mock_osi_thread.h"
+
+using namespace std::chrono_literals;
 
 void gatt_set_debug_conn_state_cb(void (*)(const RawAddress&, bool, const tGATT_DISCONN_REASON)) {}
 
@@ -71,6 +73,10 @@ namespace bluetooth::legacy::testing {
 void bta_dm_acl_down(const AclLinkSpec& link_spec);
 void bta_dm_acl_up(const AclLinkSpec& acl_link_spec, uint16_t acl_handle, bool locally_initiated);
 }  // namespace bluetooth::legacy::testing
+
+namespace bluetooth::headset {
+Interface* GetInterface();
+}  // namespace bluetooth::headset
 
 const tBTA_AG_RES_DATA tBTA_AG_RES_DATA::kEmpty = {};
 
@@ -85,6 +91,7 @@ using bluetooth::hci::BqrLinkQualityEventBuilder;
 using bluetooth::hci::BqrLmpLlMessageTraceEventBuilder;
 using bluetooth::hci::BqrLogDumpEventBuilder;
 using bluetooth::hci::BqrPacketType;
+using bluetooth::hci::BqrRootInflammationEventBuilder;
 using bluetooth::hci::CommandBuilder;
 using bluetooth::hci::CommandCompleteBuilder;
 using bluetooth::hci::CommandCompleteView;
@@ -130,19 +137,24 @@ PacketView<kLittleEndian> BuilderToView(std::unique_ptr<BasePacketBuilder> build
 const RawAddress kRawAddress("11:22:33:44:55:66");
 const uint16_t kHciHandle = 123;
 
-auto timeout_time = std::chrono::seconds(3);
+auto timeout_time = 3s;
 
 std::map<std::string, std::function<void()>> callback_map_;
 #define TESTCB                                             \
   if (callback_map_.find(__func__) != callback_map_.end()) \
     callback_map_[__func__]();
 
-void adapter_state_changed_callback(bt_state_t /* state */) {}
 void adapter_properties_callback(bt_status_t /* status */, int /* num_properties */,
                                  bt_property_t* /* properties */) {}
+std::function<void(int, bt_property_t*)> g_remote_device_properties_cb;
+
 void remote_device_properties_callback(bt_status_t /* status */, RawAddress /* bd_addr */,
-                                       uint8_t /* address_type */, int /* num_properties */,
-                                       bt_property_t* /* properties */) {}
+                                       uint8_t /* address_type */, int num_properties,
+                                       bt_property_t* properties) {
+  if (g_remote_device_properties_cb) {
+    g_remote_device_properties_cb(num_properties, properties);
+  }
+}
 void device_found_callback(int /* num_properties */, bt_property_t* /* properties */) {}
 void discovery_state_changed_callback(bt_discovery_state_t /* state */) {}
 void pin_request_callback(RawAddress /* remote_bd_addr */, bt_bdname_t* /* bd_name */,
@@ -176,15 +188,12 @@ void energy_info_callback(bt_activity_energy_info* /* energy_info */,
                           bt_uid_traffic_t* /* uid_data */) {}
 void generate_local_oob_data_callback(tBT_TRANSPORT /* transport */, bt_oob_data_t /* oob_data */) {
 }
-void switch_buffer_size_callback(bool /* is_low_latency_buffer_size */) {}
-void switch_codec_callback(bool /* is_low_latency_buffer_size */) {}
 void le_rand_callback(uint64_t /* random */) {}
-void key_missing_callback(const RawAddress /* bd_addr */, uint8_t /* reason */) {}
+void bond_loss_callback(const RawAddress /* bd_addr */, uint8_t /* reason */) {}
 #undef TESTCB
 
 bt_callbacks_t callbacks = {
         .size = sizeof(bt_callbacks_t),
-        .adapter_state_changed_cb = adapter_state_changed_callback,
         .adapter_properties_cb = adapter_properties_callback,
         .remote_device_properties_cb = remote_device_properties_callback,
         .device_found_cb = device_found_callback,
@@ -201,10 +210,8 @@ bt_callbacks_t callbacks = {
         .energy_info_cb = energy_info_callback,
         .link_quality_report_cb = link_quality_report_callback,
         .generate_local_oob_data_cb = generate_local_oob_data_callback,
-        .switch_buffer_size_cb = switch_buffer_size_callback,
-        .switch_codec_cb = switch_codec_callback,
         .le_rand_cb = le_rand_callback,
-        .key_missing_cb = key_missing_callback,
+        .bond_loss_cb = bond_loss_callback,
 };
 
 }  // namespace
@@ -215,6 +222,8 @@ class BtifCoreTest : public ::testing::Test {
 protected:
   void SetUp() override {
     callback_map_.clear();
+    metrics_ = std::make_shared<NiceMock<bluetooth::metrics::MockMetrics>>();
+    bluetooth::metrics::MockMetrics::SetInstance(metrics_);
     bluetooth::hci::testing::mock_controller_ =
             std::make_unique<bluetooth::hci::testing::MockController>();
     bluetooth::testing::set_hal_cbacks(&callbacks);
@@ -237,10 +246,14 @@ protected:
     ASSERT_EQ(std::future_status::ready, future.wait_for(timeout_time));
     reset_mock_btm_client_interface();
     bluetooth::hci::testing::mock_controller_.reset();
+    bluetooth::metrics::MockMetrics::SetInstance(nullptr);
+    metrics_.reset();
     callback_map_.erase("callback_thread_event");
+    alarm_cleanup();
   }
 
   NiceMock<MockSecurityClientInterface> mock_btm_security_;
+  std::shared_ptr<NiceMock<bluetooth::metrics::MockMetrics>> metrics_;
 };
 
 class BtifCoreWithControllerTest : public BtifCoreTest {
@@ -309,6 +322,15 @@ TEST_F(BtifCoreTest, test_post_on_bt_jni_simple3) {
   post_on_bt_jni(closure);
   ASSERT_EQ(std::future_status::ready, future.wait_for(timeout_time));
   ASSERT_EQ(val, future.get());
+}
+
+TEST_F(BtifCoreTest, get_remote_device_properties_test) {
+  set_com_android_bluetooth_flags_report_le_appearance_to_apps(true);
+
+  // Note: btif_storage_get_remote_device_property will currently fail because
+  // the mock btif_config_get_int returns false by default, preventing
+  // property parsing via cfg2prop. We intentionally don't assert anything here.
+  btif_get_remote_device_properties(kRawAddress);
 }
 
 TEST_F(BtifUtilsTest, dump_dm_search_event) {
@@ -479,6 +501,13 @@ TEST_F(BtifCoreTest, bta_hh_event_text) {
   ASSERT_TRUE(bta_hh_event_text(std::numeric_limits<uint16_t>::max()).starts_with("Unknown"));
 }
 
+TEST_F(BtifCoreTest, HeadsetInterfaceSilenceRinger) {
+  auto* hf = bluetooth::headset::GetInterface();
+  if (hf) {
+    hf->SilenceRinger(RawAddress::kEmpty);
+  }
+}
+
 TEST_F(BtifUtilsTest, dump_hd_event) {
   std::vector<std::pair<uint16_t, std::string>> events = {
           std::make_pair(BTA_HD_ENABLE_EVT, "BTA_HD_ENABLE_EVT"),
@@ -569,26 +598,6 @@ TEST_F(BtifUtilsTest, dump_bt_status) {
                       .starts_with("Unknown"));
 }
 
-TEST_F(BtifUtilsTest, dump_rc_event) {
-  std::vector<std::pair<uint8_t, std::string>> events = {
-          std::make_pair(BTA_AV_RC_OPEN_EVT, "BTA_AV_RC_OPEN_EVT"),
-          std::make_pair(BTA_AV_RC_CLOSE_EVT, "BTA_AV_RC_CLOSE_EVT"),
-          std::make_pair(BTA_AV_RC_BROWSE_OPEN_EVT, "BTA_AV_RC_BROWSE_OPEN_EVT"),
-          std::make_pair(BTA_AV_RC_BROWSE_CLOSE_EVT, "BTA_AV_RC_BROWSE_CLOSE_EVT"),
-          std::make_pair(BTA_AV_REMOTE_CMD_EVT, "BTA_AV_REMOTE_CMD_EVT"),
-          std::make_pair(BTA_AV_REMOTE_RSP_EVT, "BTA_AV_REMOTE_RSP_EVT"),
-          std::make_pair(BTA_AV_VENDOR_CMD_EVT, "BTA_AV_VENDOR_CMD_EVT"),
-          std::make_pair(BTA_AV_VENDOR_RSP_EVT, "BTA_AV_VENDOR_RSP_EVT"),
-          std::make_pair(BTA_AV_META_MSG_EVT, "BTA_AV_META_MSG_EVT"),
-          std::make_pair(BTA_AV_RC_FEAT_EVT, "BTA_AV_RC_FEAT_EVT"),
-          std::make_pair(BTA_AV_RC_PSM_EVT, "BTA_AV_RC_PSM_EVT"),
-  };
-  for (const auto& event : events) {
-    ASSERT_TRUE(dump_rc_event(event.first).starts_with(event.second));
-  }
-  ASSERT_TRUE(dump_rc_event(std::numeric_limits<uint8_t>::max()).starts_with("Unknown"));
-}
-
 TEST_F(BtifUtilsTest, dump_rc_notification_event_id) {
   std::vector<std::pair<uint8_t, std::string>> events = {
           std::make_pair(AVRC_EVT_PLAY_STATUS_CHANGE, "AVRC_EVT_PLAY_STATUS_CHANGE"),
@@ -646,27 +655,135 @@ TEST_F(BtifUtilsTest, dump_rc_pdu) {
   ASSERT_TRUE(dump_rc_pdu(std::numeric_limits<uint8_t>::max()).starts_with("Unknown"));
 }
 
-auto get_properties = [](const char* key, char* value, const char* /* default_value */) -> size_t {
-  static bluetooth::bqr::BqrConfiguration config{
-          .report_action = bluetooth::bqr::REPORT_ACTION_ADD,
-          .quality_event_mask = 0x1ffff,  // Everything
-          .minimum_report_interval_ms = 1000,
-          .vnd_quality_mask = 29,
-          .vnd_trace_mask = 5,
-          .report_interval_multiple = 2,
+TEST_F(BtifUtilsTest, dump_rc_opcode) {
+  std::unordered_map<tAVRC_OP, std::string> opcodes = {
+          {tAVRC_OP::UNIT_INFO, "tAVRC_OP::UNIT_INFO"},
+          {tAVRC_OP::SUB_INFO, "tAVRC_OP::SUB_INFO"},
+          {tAVRC_OP::VENDOR, "tAVRC_OP::VENDOR"},
+          {tAVRC_OP::PASS_THRU, "tAVRC_OP::PASS_THRU"},
+          {tAVRC_OP::BROWSE, "tAVRC_OP::BROWSE"},
+          {tAVRC_OP::INVALID, "tAVRC_OP::INVALID"},
   };
-  if (std::string(key) == bluetooth::bqr::kpPropertyEventMask) {
-    std::string event_mask = std::to_string(config.quality_event_mask);
-    std::copy(event_mask.cbegin(), event_mask.cend(), value);
-    return event_mask.size();
+  for (const auto& opcode : opcodes) {
+    ASSERT_TRUE(dump_rc_opcode(opcode.first).starts_with(opcode.second));
   }
-  if (std::string(key) == bluetooth::bqr::kpPropertyMinReportIntervalMs) {
-    std::string interval = std::to_string(config.minimum_report_interval_ms);
-    std::copy(interval.cbegin(), interval.cend(), value);
-    return interval.size();
-  }
-  return 0;
-};
+  ASSERT_TRUE(dump_rc_opcode(static_cast<tAVRC_OP>(0x7F)).starts_with("Unknown"));
+}
+
+TEST_F(BtifUtilsTest, devclass_conversions) {
+  // Empty devclass converts to 0
+  EXPECT_EQ(0u, devclass2uint(kDevClassEmpty));
+
+  // Roundtrip conversion for specific class of device
+  DEV_CLASS dev_class = {0x12, 0x34, 0x56};
+  uint32_t cod = (0x56) | (0x34 << 8) | (0x12 << 16);
+  EXPECT_EQ(cod, devclass2uint(dev_class));
+  EXPECT_EQ(dev_class, uint2devclass(cod));
+
+  // Max 24-bit value
+  DEV_CLASS max_dev_class = {0xFF, 0xFF, 0xFF};
+  EXPECT_EQ(0x00FFFFFFu, devclass2uint(max_dev_class));
+  EXPECT_EQ(max_dev_class, uint2devclass(0x00FFFFFFu));
+}
+
+TEST_F(BtifUtilsTest, ascii_2_hex) {
+  std::vector<uint8_t> hex_buf(16, 0);
+
+  // Standard even-length hex string
+  int len = ascii_2_hex("1A2B3C", 3, hex_buf.data());
+  EXPECT_EQ(3, len);
+  EXPECT_EQ(0x1A, hex_buf[0]);
+  EXPECT_EQ(0x2B, hex_buf[1]);
+  EXPECT_EQ(0x3C, hex_buf[2]);
+
+  // Lowercase hex characters
+  hex_buf.assign(16, 0);
+  len = ascii_2_hex("4d5e6f", 3, hex_buf.data());
+  EXPECT_EQ(3, len);
+  EXPECT_EQ(0x4D, hex_buf[0]);
+  EXPECT_EQ(0x5E, hex_buf[1]);
+  EXPECT_EQ(0x6F, hex_buf[2]);
+
+  // Odd-length hex string (last half-byte padded with 0)
+  hex_buf.assign(16, 0);
+  len = ascii_2_hex("1A2B3", 3, hex_buf.data());
+  EXPECT_EQ(3, len);
+  EXPECT_EQ(0x1A, hex_buf[0]);
+  EXPECT_EQ(0x2B, hex_buf[1]);
+  EXPECT_EQ(0x30, hex_buf[2]);
+
+  // Truncated by output length buffer
+  hex_buf.assign(16, 0);
+  len = ascii_2_hex("1A2B3C4D", 2, hex_buf.data());
+  EXPECT_EQ(2, len);
+  EXPECT_EQ(0x1A, hex_buf[0]);
+  EXPECT_EQ(0x2B, hex_buf[1]);
+
+  // Empty string
+  hex_buf.assign(16, 0);
+  len = ascii_2_hex("", 5, hex_buf.data());
+  EXPECT_EQ(0, len);
+}
+
+TEST_F(BtifUtilsTest, compare_pairing_type_for_downgrade) {
+  PairingType sc_type = {.algorithm = PairingAlgorithm::SC,
+                         .variant = PairingVariant::PASSKEY_ENTRY};
+  PairingType ssp_type = {.algorithm = PairingAlgorithm::SSP,
+                          .variant = PairingVariant::PASSKEY_ENTRY};
+  PairingType bredr_legacy_pin16 = {.algorithm = PairingAlgorithm::BREDR_LEGACY,
+                                    .legacy_variant = LegacyPairingVariant::PIN_16};
+  PairingType bredr_legacy_pin = {.algorithm = PairingAlgorithm::BREDR_LEGACY,
+                                  .legacy_variant = LegacyPairingVariant::PIN};
+  PairingType le_legacy_type = {.algorithm = PairingAlgorithm::LE_LEGACY,
+                                .variant = PairingVariant::PASSKEY_ENTRY};
+  PairingType none_type = {.algorithm = PairingAlgorithm::NONE,
+                           .legacy_variant = LegacyPairingVariant::PIN};
+
+  // Algorithm downgrades (current > new) -> returns true (downgrade)
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(sc_type, ssp_type));
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(ssp_type, bredr_legacy_pin));
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(bredr_legacy_pin, le_legacy_type));
+
+  // Algorithm upgrades (current < new) -> returns false
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_type, sc_type));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(bredr_legacy_pin, ssp_type));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(le_legacy_type, sc_type));
+
+  // BREDR_LEGACY variant comparisons
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(bredr_legacy_pin16, bredr_legacy_pin));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(bredr_legacy_pin, bredr_legacy_pin16));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(bredr_legacy_pin, bredr_legacy_pin));
+
+  // SSP / SC / LE_LEGACY variant comparisons
+  PairingType ssp_consent = {.algorithm = PairingAlgorithm::SSP,
+                             .variant = PairingVariant::CONSENT};
+  PairingType ssp_passkey_entry = {.algorithm = PairingAlgorithm::SSP,
+                                   .variant = PairingVariant::PASSKEY_ENTRY};
+  PairingType ssp_passkey_notif = {.algorithm = PairingAlgorithm::SSP,
+                                   .variant = PairingVariant::PASSKEY_NOTIFICATION};
+  PairingType ssp_passkey_confirm = {.algorithm = PairingAlgorithm::SSP,
+                                     .variant = PairingVariant::PASSKEY_CONFIRMATION};
+
+  // Base case: same variant -> not downgrade
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_consent, ssp_consent));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_passkey_entry, ssp_passkey_entry));
+
+  // PASSKEY_* to CONSENT is a downgrade
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(ssp_passkey_entry, ssp_consent));
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(ssp_passkey_notif, ssp_consent));
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(ssp_passkey_confirm, ssp_consent));
+
+  // CONSENT to PASSKEY_* is not a downgrade
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_consent, ssp_passkey_entry));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_consent, ssp_passkey_notif));
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_consent, ssp_passkey_confirm));
+
+  // PASSKEY_* to PASSKEY_* is not considered downgrade
+  EXPECT_FALSE(compare_pairing_type_for_downgrade(ssp_passkey_entry, ssp_passkey_confirm));
+
+  // Unhandled/Default algorithm (e.g. NONE) -> returns true (rejected)
+  EXPECT_TRUE(compare_pairing_type_for_downgrade(none_type, none_type));
+}
 
 TEST_F(BtifCoreWithControllerTest, debug_dump_unconfigured) {
   int fds[2];
@@ -686,7 +803,7 @@ TEST_F(BtifCoreWithControllerTest, debug_dump_unconfigured) {
             done_promise->set_value();
           },
           std::move(reading_promise)));
-  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(std::chrono::seconds(1)));
+  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(1s));
   close(write_fd);
   close(read_fd);
 }
@@ -697,17 +814,20 @@ protected:
     BtifCoreWithControllerTest::SetUp();
     bluetooth::hci::testing::mock_hci_layer_ =
             std::make_unique<bluetooth::hci::testing::MockHciLayer>();
-    test::mock::osi_properties::osi_property_get.body = get_properties;
+
+    bluetooth::os::SetSystemProperty(bluetooth::bqr::kpPropertyEventMask, std::to_string(0x1ffff));
+    bluetooth::os::SetSystemProperty(bluetooth::bqr::kpPropertyMinReportIntervalMs, "1000");
 
     std::promise<void> configuration_promise;
     auto configuration_done = configuration_promise.get_future();
-    EXPECT_CALL(*bluetooth::hci::testing::mock_hci_layer_,
-                EnqueueCommand(_, Matcher<ContextualOnceCallback<void(CommandCompleteView)>>(_)))
+    EXPECT_CALL(
+            *bluetooth::hci::testing::mock_hci_layer_,
+            EnqueueCommand(_, Matcher<ContextualOnceCallback<void(const CommandCompleteView&)>>(_)))
             .WillOnce(
                     // Replace with real PDL for 0xfc17
                     [&configuration_promise](
                             std::unique_ptr<CommandBuilder> cmd,
-                            ContextualOnceCallback<void(CommandCompleteView)> callback) {
+                            ContextualOnceCallback<void(const CommandCompleteView&)> callback) {
                       auto cmd_view = VendorCommandView::Create(
                               CommandView::Create(BuilderToView(std::move(cmd))));
                       EXPECT_TRUE(cmd_view.IsValid());
@@ -719,10 +839,11 @@ protected:
                       configuration_promise.set_value();
                     })
             .RetiresOnSaturation();
-    EXPECT_CALL(*bluetooth::hci::testing::mock_hci_layer_,
-                EnqueueCommand(_, Matcher<ContextualOnceCallback<void(CommandCompleteView)>>(_)))
+    EXPECT_CALL(
+            *bluetooth::hci::testing::mock_hci_layer_,
+            EnqueueCommand(_, Matcher<ContextualOnceCallback<void(const CommandCompleteView&)>>(_)))
             .WillOnce([](std::unique_ptr<CommandBuilder> cmd,
-                         ContextualOnceCallback<void(CommandCompleteView)> callback) {
+                         ContextualOnceCallback<void(const CommandCompleteView&)> callback) {
               auto cmd_view = ControllerBqrView::Create(VendorCommandView::Create(
                       CommandView::Create(BuilderToView(std::move(cmd)))));
               EXPECT_TRUE(cmd_view.IsValid());
@@ -737,7 +858,7 @@ protected:
                 RegisterVendorSpecificEventHandler(VseSubeventCode::BQR_EVENT, _))
             .WillOnce(SaveArg<1>(&this->vse_callback_));
     do_in_main_thread(BindOnce([]() { bluetooth::bqr::EnableBtQualityReport(get_main()); }));
-    ASSERT_EQ(std::future_status::ready, configuration_done.wait_for(std::chrono::seconds(1)));
+    ASSERT_EQ(std::future_status::ready, configuration_done.wait_for(1s));
   }
 
   void TearDown() override {
@@ -746,17 +867,18 @@ protected:
     auto set_promise = [&disable_promise]() { disable_promise.set_value(); };
     EXPECT_CALL(*bluetooth::hci::testing::mock_hci_layer_,
                 UnregisterVendorSpecificEventHandler(VseSubeventCode::BQR_EVENT));
-    EXPECT_CALL(*bluetooth::hci::testing::mock_hci_layer_,
-                EnqueueCommand(_, Matcher<ContextualOnceCallback<void(CommandCompleteView)>>(_)))
+    EXPECT_CALL(
+            *bluetooth::hci::testing::mock_hci_layer_,
+            EnqueueCommand(_, Matcher<ContextualOnceCallback<void(const CommandCompleteView&)>>(_)))
             .WillOnce(Invoke(set_promise))
             .RetiresOnSaturation();
     do_in_main_thread(BindOnce([]() { bluetooth::bqr::DisableBtQualityReport(); }));
-    ASSERT_EQ(std::future_status::ready, disable_future.wait_for(std::chrono::seconds(1)));
+    ASSERT_EQ(std::future_status::ready, disable_future.wait_for(1s));
 
     bluetooth::hci::testing::mock_hci_layer_.reset();
     BtifCoreWithControllerTest::TearDown();
   }
-  ContextualCallback<void(VendorSpecificEventView)> vse_callback_;
+  ContextualCallback<void(const VendorSpecificEventView&)> vse_callback_;
 };
 
 TEST_F(BtifCoreWithVendorSupportTest, configure_bqr_test) {}
@@ -774,7 +896,7 @@ TEST_F(BtifCoreWithVendorSupportTest, send_a2dp_audio_choppy) {
                   std::make_unique<RawBuilder>()))));
   EXPECT_TRUE(view.IsValid());
   vse_callback_(view);
-  ASSERT_EQ(std::future_status::ready, event_reported.wait_for(std::chrono::seconds(1)));
+  ASSERT_EQ(std::future_status::ready, event_reported.wait_for(1s));
 }
 
 TEST_F(BtifCoreWithVendorSupportTest, send_lmp_ll_trace) {
@@ -784,6 +906,38 @@ TEST_F(BtifCoreWithVendorSupportTest, send_lmp_ll_trace) {
           BuilderToView(BqrLmpLlMessageTraceEventBuilder::Create(0x123, std::move(payload)))));
   EXPECT_TRUE(view.IsValid());
   vse_callback_(view);
+}
+
+TEST_F(BtifCoreWithVendorSupportTest, send_root_inflammation) {
+  bluetooth::hci::LocalVersionInformation version_info{};
+  version_info.manufacturer_name_ = 0x000F;
+  version_info.lmp_subversion_ = 0x1234;
+  EXPECT_CALL(*bluetooth::hci::testing::mock_controller_, GetLocalVersionInformation())
+          .WillRepeatedly(Return(version_info));
+
+  EXPECT_CALL(*metrics_, LogBluetoothControllerError(1, 0x01, 0x02, 0x000F, 0x1234)).Times(1);
+  auto payload = std::make_unique<RawBuilder>();
+  auto view = VendorSpecificEventView::Create(EventView::Create(
+          BuilderToView(BqrRootInflammationEventBuilder::Create(0x01, 0x02, std::move(payload)))));
+  EXPECT_TRUE(view.IsValid());
+  vse_callback_(view);
+}
+
+TEST_F(BtifCoreWithVendorSupportTest, send_root_inflammation_payload_too_short) {
+  EXPECT_CALL(*metrics_, LogBluetoothControllerError(testing::_, testing::_, testing::_, testing::_,
+                                                     testing::_))
+          .Times(0);
+  auto payload = std::make_unique<RawBuilder>();
+  payload->AddOctets({0x01});
+  auto view = VendorSpecificEventView::Create(EventView::Create(BuilderToView(
+          BqrEventBuilder::Create(QualityReportId::ROOT_INFLAMMATION, std::move(payload)))));
+  EXPECT_TRUE(view.IsValid());
+  vse_callback_(view);
+}
+
+TEST_F(BtifCoreTest, metrics_mock_log_controller_error_forwarding) {
+  EXPECT_CALL(*metrics_, LogBluetoothControllerError(1, 0x05, 0x06, 0x1234, 0x5678)).Times(1);
+  bluetooth::metrics::LogBluetoothControllerError(1, 0x05, 0x06, 0x1234, 0x5678);
 }
 
 class BtifCoreVseWithSocketTest : public BtifCoreWithVendorSupportTest {
@@ -820,7 +974,7 @@ TEST_F(BtifCoreVseWithSocketTest, debug_dump_empty) {
             done_promise->set_value();
           },
           std::move(reading_promise)));
-  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(std::chrono::seconds(1)));
+  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(1s));
 }
 
 TEST_F(BtifCoreVseWithSocketTest, send_lmp_ll_msg) {
@@ -850,7 +1004,7 @@ TEST_F(BtifCoreVseWithSocketTest, send_lmp_ll_msg) {
             done_promise->set_value();
           },
           std::move(reading_promise)));
-  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(std::chrono::seconds(1)));
+  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(1s));
 }
 
 TEST_F(BtifCoreVseWithSocketTest, debug_dump_a2dp_choppy_no_payload) {
@@ -883,7 +1037,7 @@ TEST_F(BtifCoreVseWithSocketTest, debug_dump_a2dp_choppy_no_payload) {
             done_promise->set_value();
           },
           std::move(reading_promise)));
-  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(std::chrono::seconds(1)));
+  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(1s));
 }
 
 TEST_F(BtifCoreVseWithSocketTest, debug_dump_a2dp_choppy) {
@@ -916,35 +1070,23 @@ TEST_F(BtifCoreVseWithSocketTest, debug_dump_a2dp_choppy) {
             done_promise->set_value();
           },
           std::move(reading_promise)));
-  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(std::chrono::seconds(1)));
+  EXPECT_EQ(std::future_status::ready, reading_done.wait_for(1s));
 }
 
 class BtifCoreSocketTest : public BtifCoreWithControllerTest {
 protected:
   void SetUp() override {
     BtifCoreWithControllerTest::SetUp();
-    fake_osi_ = std::make_unique<test::fake::FakeOsi>();
     uid_set = uid_set_create();
-    thread_t* kThreadPtr = reinterpret_cast<thread_t*>(0xbadbadbad);
-    test::mock::osi_thread::thread_new.body = [kThreadPtr](const char* name) -> thread_t* {
-      bluetooth::log::info("Explicitly not starting thread {}", name);
-      return kThreadPtr;
-    };
-    test::mock::osi_thread::thread_free.body = [kThreadPtr](thread_t* ptr_to_free) {
-      ASSERT_EQ(ptr_to_free, kThreadPtr);
-    };
     btif_sock_init(uid_set);
   }
 
   void TearDown() override {
-    test::mock::osi_thread::thread_new = {};
-    test::mock::osi_thread::thread_free = {};
     btif_sock_cleanup();
     uid_set_destroy(uid_set);
     BtifCoreWithControllerTest::TearDown();
   }
 
-  std::unique_ptr<test::fake::FakeOsi> fake_osi_;
   uid_set_t* uid_set;
 };
 
@@ -1014,4 +1156,64 @@ TEST_F(BtifCoreSocketTest, CreateManyRfcommServerSockets) {
                       app_uuid, data_path, "TestSocket", hub_id, endpoint_id, max_rx_packet_size));
     ASSERT_EQ(0, close(socket_number));
   }
+}
+
+TEST(property_deep_copy_validation, test_zero_length) {
+  uint8_t val = 0;
+  bt_property_t prop = {
+          BT_PROPERTY_BDNAME,
+          static_cast<decltype(bt_property_t::len)>(0),
+          &val,
+  };
+  bt_property_t* copy = property_deep_copy(prop);
+  ASSERT_NE(copy, nullptr);
+  EXPECT_EQ(copy->type, prop.type);
+  EXPECT_EQ(copy->len, static_cast<decltype(copy->len)>(0));
+  EXPECT_EQ(copy->val, nullptr);
+  osi_free(copy);
+}
+
+TEST(property_deep_copy_validation, test_valid_copy) {
+  uint8_t val[] = {1, 2, 3, 4, 5};
+  bt_property_t prop = {
+          BT_PROPERTY_BDNAME,
+          static_cast<decltype(bt_property_t::len)>(sizeof(val)),
+          val,
+  };
+  bt_property_t* copy = property_deep_copy(prop);
+  ASSERT_NE(copy, nullptr);
+  EXPECT_EQ(copy->type, prop.type);
+  EXPECT_EQ(copy->len, prop.len);
+  EXPECT_NE(copy->val, prop.val);
+  EXPECT_EQ(memcmp(copy->val, prop.val, prop.len), 0);
+  osi_free(copy);
+}
+
+TEST(property_deep_copy_validation_DeathTest, test_null_value) {
+  bt_property_t prop = {
+          BT_PROPERTY_BDNAME,
+          static_cast<decltype(bt_property_t::len)>(10),
+          nullptr,
+  };
+  EXPECT_DEATH(property_deep_copy(prop), "Invalid property");
+}
+
+TEST(property_deep_copy_validation_DeathTest, test_negative_length) {
+  uint8_t val = 0;
+  bt_property_t prop = {
+          BT_PROPERTY_BDNAME,
+          static_cast<decltype(bt_property_t::len)>(-1),
+          &val,
+  };
+  EXPECT_DEATH(property_deep_copy(prop), "Invalid property");
+}
+
+TEST(property_deep_copy_validation_DeathTest, test_exceed_max_length) {
+  uint8_t val = 0;
+  bt_property_t prop = {
+          BT_PROPERTY_BDNAME,
+          static_cast<decltype(bt_property_t::len)>(65536),
+          &val,
+  };
+  EXPECT_DEATH(property_deep_copy(prop), "Invalid property");
 }

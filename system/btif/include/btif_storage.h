@@ -27,6 +27,7 @@
 #include <bluetooth/types/uuid.h>
 #include <hardware/bluetooth.h>
 
+#include <optional>
 #include <string>
 
 #include "internal_include/bt_target.h"
@@ -184,20 +185,6 @@ bt_status_t btif_storage_remove_bonded_device(const RawAddress& addr);
 
 /*******************************************************************************
  *
- * Function         btif_storage_load_le_devices
- *
- * Description      BTIF storage API - Loads all LE-only and Dual Mode devices
- *                  from NVRAM. This API invokes the adapter_properties_cb.
- *                  It also invokes invoke_address_consolidate_cb
- *                  to consolidate each Dual Mode device and
- *                  invoke_le_address_associate_cb to associate each LE-only
- *                  device between its RPA, identity address, and identity address type.
- *
- ******************************************************************************/
-void btif_storage_load_le_devices(void);
-
-/*******************************************************************************
- *
  * Function         btif_storage_load_bonded_devices
  *
  * Description      BTIF storage API - Loads all the bonded devices from NVRAM
@@ -210,59 +197,6 @@ void btif_storage_load_le_devices(void);
  *
  ******************************************************************************/
 bt_status_t btif_storage_load_bonded_devices(void);
-
-/*******************************************************************************
- *
- * Function         btif_storage_add_hid_device_info
- *
- * Description      BTIF storage API - Adds the hid information of bonded hid
- *                  devices-to NVRAM
- *
- * Returns          BT_STATUS_SUCCESS if the store was successful,
- *                  BT_STATUS_FAIL otherwise
- *
- ******************************************************************************/
-
-bt_status_t btif_storage_add_hid_device_info(const AclLinkSpec& link_spec, uint16_t attr_mask,
-                                             uint8_t sub_class, uint8_t app_id, uint16_t vendor_id,
-                                             uint16_t product_id, uint16_t version,
-                                             uint8_t ctry_code, uint16_t ssr_max_latency,
-                                             uint16_t ssr_min_tout, uint16_t dl_len,
-                                             uint8_t* dsc_list);
-
-/*******************************************************************************
- *
- * Function         btif_storage_load_bonded_hid_info
- *
- * Description      BTIF storage API - Loads hid info for all the bonded devices
- *                  from NVRAM and adds those devices  to the BTA_HH.
- *
- * Returns          BT_STATUS_SUCCESS if successful, BT_STATUS_FAIL otherwise
- *
- ******************************************************************************/
-bt_status_t btif_storage_load_bonded_hid_info(void);
-
-/*******************************************************************************
- *
- * Function         btif_storage_remove_hid_info
- *
- * Description      BTIF storage API - Deletes the bonded hid device info from
- *                  NVRAM
- *
- * Returns          BT_STATUS_SUCCESS if the deletion was successful,
- *                  BT_STATUS_FAIL otherwise
- *
- ******************************************************************************/
-bt_status_t btif_storage_remove_hid_info(const AclLinkSpec& link_spec);
-
-/** Loads information about bonded hearing aid devices */
-void btif_storage_load_bonded_hearing_aids();
-
-/** Deletes the bonded hearing aid device info from NVRAM */
-void btif_storage_remove_hearing_aid(const RawAddress& address);
-
-/** Set/Unset the hearing aid device HEARING_AID_IS_ACCEPTLISTED flag. */
-void btif_storage_set_hearing_aid_acceptlist(const RawAddress& address, bool add_to_acceptlist);
 
 /** Stores information about GATT Client supported features support */
 void btif_storage_set_gatt_cl_supp_feat(const RawAddress& bd_addr, uint8_t feat);
@@ -279,6 +213,12 @@ void btif_storage_set_gatt_sr_supp_feat(const RawAddress& addr, uint8_t feat);
 /** Gets information about GATT server supported features */
 uint8_t btif_storage_get_sr_supp_feat(const RawAddress& bd_addr);
 
+/** Stores information about GATT Service Changed CCCD */
+void btif_storage_set_gatt_srv_chg_cccd(const RawAddress& bd_addr, uint16_t cccd);
+
+/** Gets information about GATT Service Changed CCCD */
+uint16_t btif_storage_get_gatt_srv_chg_cccd(const RawAddress& bd_addr);
+
 /** Store last server database hash for remote client */
 void btif_storage_set_gatt_cl_db_hash(const RawAddress& bd_addr, Octet16 hash);
 
@@ -287,53 +227,6 @@ Octet16 btif_storage_get_gatt_cl_db_hash(const RawAddress& bd_addr);
 
 /** Remove last server database hash for remote client */
 void btif_storage_remove_gatt_cl_db_hash(const RawAddress& bd_addr);
-
-/** Get the hearing aid device properties. */
-bool btif_storage_get_hearing_aid_prop(const RawAddress& address, uint8_t* capabilities,
-                                       uint64_t* hi_sync_id, uint16_t* render_delay,
-                                       uint16_t* preparation_delay, uint16_t* codecs);
-
-/** Store Le Audio device autoconnect flag */
-void btif_storage_set_leaudio_autoconnect(const RawAddress& addr, bool autoconnect);
-
-/** Store PACs information */
-void btif_storage_leaudio_update_pacs_bin(const RawAddress& addr);
-
-/** Store ASEs information */
-void btif_storage_leaudio_update_ase_bin(const RawAddress& addr);
-
-/** Store Handles information */
-void btif_storage_leaudio_update_handles_bin(const RawAddress& addr);
-
-/** Store Le Audio device audio locations */
-void btif_storage_set_leaudio_sink_audio_location(const RawAddress& addr, uint32_t sink_location);
-
-/** Store Le Audio device audio locations */
-void btif_storage_set_leaudio_source_audio_location(const RawAddress& addr,
-                                                    uint32_t source_location);
-
-/** Store Le Audio device context types */
-void btif_storage_set_leaudio_supported_context_types(const RawAddress& addr,
-                                                      uint16_t sink_supported_context_type,
-                                                      uint16_t source_supported_context_type);
-
-/** Remove Le Audio device service data */
-void btif_storage_leaudio_clear_service_data(const RawAddress& address);
-
-/** Remove Le Audio device from the storage */
-void btif_storage_remove_leaudio(const RawAddress& address);
-
-/** Load bonded Le Audio devices */
-void btif_storage_load_bonded_leaudio(void);
-
-/** Loads information about bonded HAS devices */
-void btif_storage_load_bonded_leaudio_has_devices(void);
-
-/** Deletes the bonded HAS device info from NVRAM */
-void btif_storage_remove_leaudio_has(const RawAddress& address);
-
-/** Set/Unset the HAS device acceptlist flag. */
-void btif_storage_set_leaudio_has_acceptlist(const RawAddress& address, bool add_to_acceptlist);
 
 /*******************************************************************************
  *
@@ -376,9 +269,17 @@ bt_status_t btif_storage_add_ble_local_key(const Octet16& key, uint8_t key_type)
 bt_status_t btif_storage_remove_ble_bonding_keys(const RawAddress& addr);
 bt_status_t btif_storage_get_ble_local_key(uint8_t key_type, Octet16* key_value);
 
-bt_status_t btif_storage_get_remote_addr_type(const RawAddress& addr, tBLE_ADDR_TYPE* addr_type);
+std::optional<tBLE_ADDR_TYPE> btif_storage_get_remote_addr_type(const RawAddress& addr);
 
 bt_status_t btif_storage_set_remote_addr_type(const RawAddress& addr, tBLE_ADDR_TYPE addr_type);
+
+bt_status_t btif_storage_set_ble_ppcp(const RawAddress& addr, uint16_t min_conn_int,
+                                      uint16_t max_conn_int, uint16_t peripheral_latency,
+                                      uint16_t supervision_tout);
+
+bt_status_t btif_storage_get_ble_ppcp(const RawAddress& addr, uint16_t* min_conn_int,
+                                      uint16_t* max_conn_int, uint16_t* peripheral_latency,
+                                      uint16_t* supervision_tout);
 
 void btif_storage_add_groups(const RawAddress& addr);
 void btif_storage_load_bonded_groups(void);
@@ -408,29 +309,14 @@ bool btif_storage_get_cod(const RawAddress& bd_addr, uint32_t* cod);
 
 /*******************************************************************************
  *
- * Function         btif_storage_set_hid_connection_policy
+ * Function         btif_storage_get_appearance
  *
- * Description      Stores connection policy info in nvram.
+ * Description      Retrieves the stored appearance.
  *
- * Returns          BT_STATUS_SUCCESS
- *
- ******************************************************************************/
-
-bt_status_t btif_storage_set_hid_connection_policy(const AclLinkSpec& link_spec,
-                                                   bool reconnect_allowed);
-
-/*******************************************************************************
- *
- * Function         btif_storage_get_hid_connection_policy
- *
- * Description      Get connection policy info from nvram.
- *
- * Returns          BT_STATUS_SUCCESS
+ * Returns          true if successful, otherwise false
  *
  ******************************************************************************/
-
-bt_status_t btif_storage_get_hid_connection_policy(const AclLinkSpec& link_spec,
-                                                   bool* reconnect_allowed);
+bool btif_storage_get_appearance(const RawAddress& bd_addr, LeAppearance* appearance);
 
 /*******************************************************************************
  *
@@ -443,6 +329,28 @@ bt_status_t btif_storage_get_hid_connection_policy(const AclLinkSpec& link_spec,
  ******************************************************************************/
 std::vector<bluetooth::Uuid> btif_storage_get_services(const RawAddress& bd_addr,
                                                        tBT_TRANSPORT transport = BT_TRANSPORT_AUTO);
+
+/*******************************************************************************
+ *
+ * Function         btif_storage_set_gatt_multi_read_broken
+ *
+ * Description      Stores GATT multi-read broken flag in nvram.
+ *
+ * Returns          None
+ *
+ ******************************************************************************/
+void btif_storage_set_gatt_multi_read_broken(const RawAddress& address);
+
+/*******************************************************************************
+ *
+ * Function         btif_storage_is_gatt_multi_read_broken
+ *
+ * Description      Retrieves GATT multi-read broken flag from nvram.
+ *
+ * Returns          true if GATT multi-read is broken, otherwise false
+ *
+ ******************************************************************************/
+bool btif_storage_is_gatt_multi_read_broken(const RawAddress& address);
 
 void btif_storage_migrate_services();
 /******************************************************************************

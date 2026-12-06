@@ -16,6 +16,7 @@
 
 package android.bluetooth;
 
+import android.annotation.FlaggedApi;
 import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -25,6 +26,8 @@ import android.compat.annotation.UnsupportedAppUsage;
 import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
+
+import com.android.bluetooth.flags.Flags;
 
 /**
  * Represents a Bluetooth class, which describes general characteristics and capabilities of a
@@ -102,7 +105,10 @@ public final class BluetoothClass implements Parcelable {
     }
 
     /**
-     * Defines all service class constants.
+     * Defines standard service class constants based on the Bluetooth specification.
+     *
+     * <p>Note: The set of service classes is not exhaustive and will expand as the Bluetooth
+     * specification evolves.
      *
      * <p>Each {@link BluetoothClass} encodes zero or more service classes.
      */
@@ -139,7 +145,7 @@ public final class BluetoothClass implements Parcelable {
     }
 
     /**
-     * Defines all device class constants.
+     * Defines standard device class constants based on the Bluetooth specification.
      *
      * <p>Each {@link BluetoothClass} encodes exactly one device class, with major and minor
      * components.
@@ -148,13 +154,21 @@ public final class BluetoothClass implements Parcelable {
      * device components (the complete device class). The constants in {@link
      * BluetoothClass.Device.Major} represent only major device classes.
      *
+     * <p>Note: The set of device classes is not exhaustive and will expand as the Bluetooth
+     * specification evolves. Applications should expect and gracefully handle newly introduced or
+     * unmapped device class values.
+     *
      * <p>See {@link BluetoothClass.Service} for service class constants.
      */
     public static class Device {
         private static final int BITMASK = 0x1FFC;
 
         /**
-         * Defines all major device class constants.
+         * Defines standard major device class constants based on the Bluetooth specification.
+         *
+         * <p>Note: The set of major device classes is not exhaustive and will expand as the
+         * Bluetooth specification evolves. Applications should expect and gracefully handle newly
+         * introduced or unmapped major device class values.
          *
          * <p>See {@link BluetoothClass.Device} for minor classes.
          */
@@ -211,6 +225,16 @@ public final class BluetoothClass implements Parcelable {
         public static final int AUDIO_VIDEO_VIDEO_CONFERENCING = 0x0440;
         // public static final int AUDIO_VIDEO_RESERVED              = 0x0444;
         public static final int AUDIO_VIDEO_VIDEO_GAMING_TOY = 0x0448;
+
+        /**
+         * Minor device class constant representing a hearing aid device.
+         *
+         * <p>This constant indicates that the Bluetooth device is a hearing aid within the {@link
+         * Major#AUDIO_VIDEO} major device class. It can be compared against the result of {@link
+         * BluetoothClass#getDeviceClass()} to identify hearing aid devices.
+         */
+        @FlaggedApi(Flags.FLAG_ADD_HEARING_AID_CLASS_OF_DEVICE)
+        public static final int AUDIO_VIDEO_HEARING_AID = 0x044C;
 
         // Devices in the WEARABLE major class
         public static final int WEARABLE_UNCATEGORIZED = 0x0700;
@@ -291,15 +315,15 @@ public final class BluetoothClass implements Parcelable {
 
     public static final int PROFILE_A2DP = 1;
 
-    @Hide @SystemApi public static final int PROFILE_OPP = 2;
+    @SystemApi public static final int PROFILE_OPP = 2;
 
     public static final int PROFILE_HID = 3;
 
-    @Hide @SystemApi public static final int PROFILE_PANU = 4;
+    @SystemApi public static final int PROFILE_PANU = 4;
 
-    @Hide @SystemApi public static final int PROFILE_NAP = 5;
+    @SystemApi public static final int PROFILE_NAP = 5;
 
-    @Hide @SystemApi public static final int PROFILE_A2DP_SINK = 6;
+    @SystemApi public static final int PROFILE_A2DP_SINK = 6;
 
     /**
      * Check class bits for possible bluetooth profile support. This is a simple heuristic that
@@ -324,6 +348,7 @@ public final class BluetoothClass implements Parcelable {
                         Device.AUDIO_VIDEO_LOUDSPEAKER,
                         Device.AUDIO_VIDEO_CAR_AUDIO ->
                         true;
+                case Device.AUDIO_VIDEO_HEARING_AID -> Flags.addHearingAidClassOfDevice();
                 default -> false;
             };
         } else if (profile == PROFILE_A2DP_SINK) {
@@ -352,6 +377,7 @@ public final class BluetoothClass implements Parcelable {
                         Device.AUDIO_VIDEO_WEARABLE_HEADSET,
                         Device.AUDIO_VIDEO_CAR_AUDIO ->
                         true;
+                case Device.AUDIO_VIDEO_HEARING_AID -> Flags.addHearingAidClassOfDevice();
                 default -> false;
             };
         } else if (profile == PROFILE_OPP) {

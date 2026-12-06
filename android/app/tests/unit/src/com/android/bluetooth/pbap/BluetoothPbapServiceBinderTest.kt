@@ -18,20 +18,22 @@ package com.android.bluetooth.pbap
 
 import android.bluetooth.BluetoothProfile
 import android.content.AttributionSource
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mock
-import org.mockito.Mockito.verify
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 
 /** Test cases for [BluetoothPbapServiceBinder]. */
 @MediumTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class BluetoothPbapServiceBinderTest {
 
     @get:Rule val mockitoRule = MockitoRule()
@@ -45,6 +47,9 @@ class BluetoothPbapServiceBinderTest {
 
     @Before
     fun setUp() {
+        doReturn(BluetoothPbapServiceBinderTest::class.java.packageName)
+            .whenever(source)
+            .packageName
         binder = BluetoothPbapServiceBinder(service)
     }
 

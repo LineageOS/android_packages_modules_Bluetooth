@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"\"<xliff:g id="RECIPIENT">%1$s</xliff:g>\" වෙත ගොනුව යවා නොමැත."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"ගොනුව: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"වසන්න"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"බ්ලූටූත් OBEX බෙදා ගැනීම"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"බැටරි සේවය"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"BassClient සේවාව"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"හරි"</string>
     <string name="unknown_file" msgid="3719981572107052685">"නොදන්නා ගොනුවකි"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"මෙම ආකාරයේ ගොනුවක් හැසිරවීමට යෙදුමක් නැත. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE ශ්‍රව්‍ය"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"සවන් දීම ආරම්භ කිරීමට LE ශ්‍රව්‍ය උපාංගයක් සම්බන්ධ කරන්න"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"ඔබේ <xliff:g id="DEVICE_NAME">%2$s</xliff:g> මත <xliff:g id="STREAM_NAME">%1$s</xliff:g> ශ්‍රව්‍ය ප්‍රවාහයට සවන් දෙන්න"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"විවෘත ශ්‍රව්‍ය ප්‍රවාහ තිබේ"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"ඔබේ <xliff:g id="DEVICE_NAME">%1$s</xliff:g> මත සවන් දීමට ශ්‍රව්‍ය ප්‍රවාහයක් තෝරන්න"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"සම්බන්ධ කරන්න"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"ඔබේ <xliff:g id="DEVICE_NAME">%2$s</xliff:g> මත <xliff:g id="STREAM_NAME">%1$s</xliff:g> ශ්‍රව්‍ය ප්‍රවාහයට සම්බන්ධ වීමට අසමත් විය."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"අඩු සංඥා ශක්තිය නිසා ශ්‍රව්‍ය ප්‍රවාහය විසන්ධි විය"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"අඩු සංඥා ශක්තිය නිසා ශ්‍රව්‍ය ප්‍රවාහය අස්ථායී විය හැක"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"ළඟ"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"නොදන්නා ප්‍රවාහය"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"උපාංග"</string>
 </resources>

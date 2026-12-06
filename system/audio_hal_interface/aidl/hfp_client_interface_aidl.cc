@@ -191,23 +191,42 @@ BluetoothAudioCtrlAck HfpTransport::SuspendRequest() {
     return BluetoothAudioCtrlAck::SUCCESS_FINISHED;
   }
 
+  if (com_android_bluetooth_flags_donot_drop_sco_on_suspend_req_on_active_vr() &&
+      bta_ag_is_sco_managed_by_audio() && bluetooth::headset::IsDuringVoiceRecognition(addr)) {
+    log::info("Voice Assistant / VR session active, don't disconnect SCO");
+    return BluetoothAudioCtrlAck::SUCCESS_FINISHED;
+  }
+
   hfp_pending_cmd_ = HFP_CTRL_CMD_SUSPEND;
   auto instance = bluetooth::headset::GetInterface();
   if (instance == nullptr) {
     log::error("headset instance is nullptr");
+    hfp_pending_cmd_ = HFP_CTRL_CMD_NONE;
     return BluetoothAudioCtrlAck::FAILURE;
   }
   auto status = instance->DisconnectAudio(addr);
   log::info("DisconnectAudio status = {}", status);
-  // once disconnect audio is queued, not waiting on that
-  // because disconnect audio request can come when audio is disconnected
-  hfp_pending_cmd_ = HFP_CTRL_CMD_NONE;
-  if (status) {
-    LogMetricHfpSuspendStream(addr);
-    return BluetoothAudioCtrlAck::SUCCESS_FINISHED;
-  } else {
+  if (!com_android_bluetooth_flags_hfp_aidl_suspend_pending_ack()) {
+    hfp_pending_cmd_ = HFP_CTRL_CMD_NONE;
+    if (status) {
+      LogMetricHfpSuspendStream(addr);
+      return BluetoothAudioCtrlAck::SUCCESS_FINISHED;
+    } else {
+      return BluetoothAudioCtrlAck::FAILURE;
+    }
+  }
+  auto ctrl_ack = status_to_ack_map.find(status);
+  if (ctrl_ack == status_to_ack_map.end()) {
+    log::warn("Unmapped status={}", status);
+    hfp_pending_cmd_ = HFP_CTRL_CMD_NONE;
     return BluetoothAudioCtrlAck::FAILURE;
   }
+  if (ctrl_ack->second != BluetoothAudioCtrlAck::SUCCESS_FINISHED) {
+    hfp_pending_cmd_ = HFP_CTRL_CMD_NONE;
+    return ctrl_ack->second;
+  }
+  LogMetricHfpSuspendStream(addr);
+  return BluetoothAudioCtrlAck::PENDING;
 }
 
 void HfpTransport::SetLatencyMode(LatencyMode /*latency_mode*/) {}

@@ -26,7 +26,6 @@ import static android.bluetooth.BluetoothUtils.logRemoteException;
 import static java.util.Objects.requireNonNull;
 
 import android.annotation.CallbackExecutor;
-import android.annotation.FlaggedApi;
 import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
@@ -89,6 +88,9 @@ public final class BluetoothGatt implements BluetoothProfile {
     @GuardedBy("mDeviceBusyLock")
     private boolean mDeviceBusy = false;
 
+    @GuardedBy("mDeviceBusyLock")
+    private int mPendingNoResponseCount = 0;
+
     private final int mTransport;
 
     private final boolean mOpportunistic;
@@ -104,6 +106,7 @@ public final class BluetoothGatt implements BluetoothProfile {
 
     private static final int WRITE_CHARACTERISTIC_MAX_RETRIES = 5;
     private static final int WRITE_CHARACTERISTIC_TIME_TO_WAIT = 10; // milliseconds
+    private static final int MAX_PENDING_NO_RESPONSE_WRITES = 10;
 
     private final CopyOnWriteArrayList<BluetoothGattService> mServices =
             new CopyOnWriteArrayList<>();
@@ -147,6 +150,26 @@ public final class BluetoothGatt implements BluetoothProfile {
     /** A GATT operation failed, errors other than the above */
     public static final int GATT_FAILURE = 0x101;
 
+    @Hide
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef(
+            prefix = {"GATT_"},
+            value = {
+                GATT_SUCCESS,
+                GATT_READ_NOT_PERMITTED,
+                GATT_WRITE_NOT_PERMITTED,
+                GATT_INSUFFICIENT_AUTHENTICATION,
+                GATT_REQUEST_NOT_SUPPORTED,
+                GATT_INSUFFICIENT_ENCRYPTION,
+                GATT_INVALID_OFFSET,
+                GATT_INSUFFICIENT_AUTHORIZATION,
+                GATT_INVALID_ATTRIBUTE_LENGTH,
+                GATT_CONNECTION_CONGESTED,
+                GATT_CONNECTION_TIMEOUT,
+                GATT_FAILURE
+            })
+    public @interface GattStatus {}
+
     /**
      * Connection parameter update - Use the connection parameters recommended by the Bluetooth SIG.
      * This is the default value if no connection parameter update is requested.
@@ -171,6 +194,18 @@ public final class BluetoothGatt implements BluetoothProfile {
      * unless it specifically fits their use case.
      */
     public static final int CONNECTION_PRIORITY_DCK = 3;
+
+    @Hide
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef(
+            prefix = {"CONNECTION_PRIORITY_"},
+            value = {
+                CONNECTION_PRIORITY_BALANCED,
+                CONNECTION_PRIORITY_HIGH,
+                CONNECTION_PRIORITY_LOW_POWER,
+                CONNECTION_PRIORITY_DCK,
+            })
+    public @interface ConnectionPriority {}
 
     /** Connection Subrate mode - Request to disable subrate mode. */
     public static final int SUBRATE_MODE_OFF = 0;
@@ -281,6 +316,10 @@ public final class BluetoothGatt implements BluetoothProfile {
                 }
             }
             if (status != GATT_SUCCESS) {
+                synchronized (mStateLock) {
+                    mConnState = CONN_STATE_IDLE;
+                }
+
                 runOrQueueCallback(
                         () -> {
                             final BluetoothGattCallback callback = mCallback;
@@ -289,122 +328,20 @@ public final class BluetoothGatt implements BluetoothProfile {
                                         BluetoothGatt.this, GATT_FAILURE, STATE_DISCONNECTED);
                             }
                         });
-
-                synchronized (mStateLock) {
-                    mConnState = CONN_STATE_IDLE;
-                }
                 return;
             }
             try {
                 // autoConnect is inverse of "isDirect"
-                boolean isAutoMtuEnabled = false;
-                if (Flags.gattConnSettings()) {
-                    isAutoMtuEnabled = mGattConnectionSettings.isAutomaticMtuEnabled();
-                }
+                boolean isAutoMtuEnabled = mGattConnectionSettings.isAutomaticMtuEnabled();
+
                 mService.clientConnect(
                         mBluetoothGattCallback,
                         mDevice,
-                        mDevice.getAddressType(),
-                        !mAutoConnect,
-                        mTransport,
-                        mOpportunistic,
-                        isAutoMtuEnabled,
+                        new BluetoothGattConnectionSettings.InnerParcel(
+                                !mAutoConnect, mTransport, mOpportunistic, isAutoMtuEnabled),
                         mAttributionSource);
             } catch (RemoteException e) {
                 Log.e(TAG, "", e);
-            }
-        }
-
-        /** Phy update callback */
-        @Hide
-        @Override
-        @RequiresNoPermission // Callback to app
-        public void onPhyUpdate(BluetoothDevice device, int txPhy, int rxPhy, int status) {
-            Log.d(
-                    TAG,
-                    "onPhyUpdate() -"
-                            + (" status=" + status)
-                            + (" device=" + device)
-                            + (" txPhy=" + txPhy)
-                            + (" rxPhy=" + rxPhy));
-            if (!mDevice.equals(device)) {
-                return;
-            }
-
-            runOrQueueCallback(
-                    () -> {
-                        final BluetoothGattCallback callback = mCallback;
-                        if (callback != null) {
-                            callback.onPhyUpdate(BluetoothGatt.this, txPhy, rxPhy, status);
-                        }
-                    });
-        }
-
-        /** Phy read callback */
-        @Hide
-        @Override
-        @RequiresNoPermission // Callback to app
-        public void onPhyRead(BluetoothDevice device, int txPhy, int rxPhy, int status) {
-            Log.d(
-                    TAG,
-                    "onPhyRead() -"
-                            + (" status=" + status)
-                            + (" device=" + device)
-                            + (" txPhy=" + txPhy)
-                            + (" rxPhy=" + rxPhy));
-            if (!mDevice.equals(device)) {
-                return;
-            }
-
-            runOrQueueCallback(
-                    () -> {
-                        final BluetoothGattCallback callback = mCallback;
-                        if (callback != null) {
-                            callback.onPhyRead(BluetoothGatt.this, txPhy, rxPhy, status);
-                        }
-                    });
-        }
-
-        /** Client connection state changed */
-        @Hide
-        @Override
-        @RequiresBluetoothConnectPermission
-        @RequiresPermission(BLUETOOTH_CONNECT)
-        public void onClientConnectionState(int status, boolean connected, BluetoothDevice device) {
-            Log.d(
-                    TAG,
-                    "onClientConnectionState() -"
-                            + (" status=" + status)
-                            + (" connected=" + connected)
-                            + (" device=" + device));
-            if (!mDevice.equals(device)) {
-                return;
-            }
-            int profileState = connected ? STATE_CONNECTED : STATE_DISCONNECTED;
-
-            if (!connected && !mAutoConnect) {
-                unregisterApp();
-            }
-
-            runOrQueueCallback(
-                    () -> {
-                        final BluetoothGattCallback callback = mCallback;
-                        if (callback != null) {
-                            callback.onConnectionStateChange(
-                                    BluetoothGatt.this, status, profileState);
-                        }
-                    });
-
-            synchronized (mStateLock) {
-                if (connected) {
-                    mConnState = CONN_STATE_CONNECTED;
-                } else {
-                    mConnState = CONN_STATE_IDLE;
-                }
-            }
-
-            synchronized (mDeviceBusyLock) {
-                mDeviceBusy = false;
             }
         }
 
@@ -536,11 +473,18 @@ public final class BluetoothGatt implements BluetoothProfile {
                 return;
             }
 
-            synchronized (mDeviceBusyLock) {
-                mDeviceBusy = false;
-            }
-
             BluetoothGattCharacteristic characteristic = getCharacteristicById(mDevice, handle);
+            synchronized (mDeviceBusyLock) {
+                if (Flags.gattConcurrentNoResponseWrites()) {
+                    if (mPendingNoResponseCount > 0) {
+                        mPendingNoResponseCount--;
+                    } else {
+                        mDeviceBusy = false;
+                    }
+                } else {
+                    mDeviceBusy = false;
+                }
+            }
             if (characteristic == null) return;
 
             if ((status == GATT_INSUFFICIENT_AUTHENTICATION
@@ -749,26 +693,6 @@ public final class BluetoothGatt implements BluetoothProfile {
                     });
         }
 
-        /** Remote device RSSI has been read */
-        @Hide
-        @Override
-        @RequiresNoPermission // Callback to app
-        public void onReadRemoteRssi(BluetoothDevice device, int rssi, int status) {
-            if (VDBG) {
-                Log.d(TAG, "onReadRemoteRssi(" + device + ", " + rssi + ", " + status + ")");
-            }
-            if (!mDevice.equals(device)) {
-                return;
-            }
-            runOrQueueCallback(
-                    () -> {
-                        final BluetoothGattCallback callback = mCallback;
-                        if (callback != null) {
-                            callback.onReadRemoteRssi(BluetoothGatt.this, rssi, status);
-                        }
-                    });
-        }
-
         /** Callback invoked when the MTU for a given connection changes */
         @Hide
         @Override
@@ -784,34 +708,6 @@ public final class BluetoothGatt implements BluetoothProfile {
                         final BluetoothGattCallback callback = mCallback;
                         if (callback != null) {
                             callback.onMtuChanged(BluetoothGatt.this, mtu, status);
-                        }
-                    });
-        }
-
-        /** Callback invoked when the given connection is updated */
-        @Hide
-        @Override
-        @RequiresNoPermission // Callback to app
-        public void onConnectionUpdated(
-                BluetoothDevice device, int interval, int latency, int timeout, int status) {
-            Log.d(
-                    TAG,
-                    "onConnectionUpdated() -"
-                            + (" device=" + device)
-                            + (" interval=" + interval)
-                            + (" latency=" + latency)
-                            + (" timeout=" + timeout)
-                            + (" status=" + status));
-            if (!mDevice.equals(device)) {
-                return;
-            }
-
-            runOrQueueCallback(
-                    () -> {
-                        final BluetoothGattCallback callback = mCallback;
-                        if (callback != null) {
-                            callback.onConnectionUpdated(
-                                    BluetoothGatt.this, interval, latency, timeout, status);
                         }
                     });
         }
@@ -836,34 +732,9 @@ public final class BluetoothGatt implements BluetoothProfile {
                     });
         }
 
-        /** Callback invoked when the given connection's subrate is changed */
-        @Hide
-        @Override
-        @RequiresNoPermission // Callback to app
-        public void onSubrateChange(BluetoothDevice device, int subrateMode, int status) {
-            Log.d(
-                    TAG,
-                    "onSubrateChange() - "
-                            + (" subrateMode=" + subrateMode)
-                            + (" status=" + status));
-
-            if (!mDevice.equals(device)) {
-                return;
-            }
-
-            runOrQueueCallback(
-                    () -> {
-                        final BluetoothGattCallback callback = mCallback;
-                        if (callback != null) {
-                            callback.onSubrateChange(BluetoothGatt.this, subrateMode, status);
-                        }
-                    });
-        }
-
         /** Callback indicating whether GATT characteristics offload has been added. */
         @Hide
         @RequiresNoPermission
-        @FlaggedApi(Flags.FLAG_GATT_OFFLOAD_API)
         /* package */ void onCharacteristicsOffloaded(
                 BluetoothDevice device, GattOffloadSession session, int status) {
             Log.d(
@@ -891,7 +762,6 @@ public final class BluetoothGatt implements BluetoothProfile {
         @Hide
         @Override
         @RequiresNoPermission
-        @FlaggedApi(Flags.FLAG_GATT_OFFLOAD_API)
         public void onCharacteristicsUnoffloaded(
                 BluetoothDevice device, int sessionId, int status) {
             Log.d(
@@ -916,7 +786,174 @@ public final class BluetoothGatt implements BluetoothProfile {
         }
     }
 
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
+    private final ILeConnectionCallback mLeConnectionCallback = new LeConnectionCallback();
+
+    private class LeConnectionCallback extends ILeConnectionCallback.Stub {
+        private void runOrQueueCallback(final Runnable cb) {
+            executeFromBinder(mExecutor, cb);
+        }
+
+        /** Client connection state changed */
+        @Hide
+        @Override
+        @RequiresBluetoothConnectPermission
+        @RequiresPermission(BLUETOOTH_CONNECT)
+        public void onConnectionState(int status, boolean connected, BluetoothDevice device) {
+            Log.d(
+                    TAG,
+                    "onConnectionState() -"
+                            + (" status=" + status)
+                            + (" connected=" + connected)
+                            + (" device=" + device));
+            if (!mDevice.equals(device)) {
+                return;
+            }
+            int profileState = connected ? STATE_CONNECTED : STATE_DISCONNECTED;
+
+            if (!connected && !mAutoConnect) {
+                unregisterApp();
+            }
+
+            synchronized (mStateLock) {
+                if (connected) {
+                    mConnState = CONN_STATE_CONNECTED;
+                } else {
+                    mConnState = CONN_STATE_IDLE;
+                }
+            }
+
+            synchronized (mDeviceBusyLock) {
+                mDeviceBusy = false;
+            }
+
+            runOrQueueCallback(
+                    () -> {
+                        final BluetoothGattCallback callback = mCallback;
+                        if (callback != null) {
+                            callback.onConnectionStateChange(
+                                    BluetoothGatt.this, status, profileState);
+                        }
+                    });
+        }
+
+        @Hide
+        @Override
+        @RequiresNoPermission // Callback to app
+        public void onPhyUpdate(BluetoothDevice device, int txPhy, int rxPhy, int status) {
+            Log.d(
+                    TAG,
+                    "onPhyUpdate() -"
+                            + (" status=" + status)
+                            + (" device=" + device)
+                            + (" txPhy=" + txPhy)
+                            + (" rxPhy=" + rxPhy));
+            if (!mDevice.equals(device)) {
+                return;
+            }
+
+            runOrQueueCallback(
+                    () -> {
+                        final BluetoothGattCallback callback = mCallback;
+                        if (callback != null) {
+                            callback.onPhyUpdate(BluetoothGatt.this, txPhy, rxPhy, status);
+                        }
+                    });
+        }
+
+        @Hide
+        @Override
+        @RequiresNoPermission // Callback to app
+        public void onPhyRead(BluetoothDevice device, int txPhy, int rxPhy, int status) {
+            Log.d(
+                    TAG,
+                    "onPhyRead() -"
+                            + (" status=" + status)
+                            + (" device=" + device)
+                            + (" txPhy=" + txPhy)
+                            + (" rxPhy=" + rxPhy));
+            if (!mDevice.equals(device)) {
+                return;
+            }
+
+            runOrQueueCallback(
+                    () -> {
+                        final BluetoothGattCallback callback = mCallback;
+                        if (callback != null) {
+                            callback.onPhyRead(BluetoothGatt.this, txPhy, rxPhy, status);
+                        }
+                    });
+        }
+
+        @Hide
+        @Override
+        @RequiresNoPermission // Callback to app
+        public void onConnectionUpdated(
+                BluetoothDevice device, int interval, int latency, int timeout, int status) {
+            Log.d(
+                    TAG,
+                    "onConnectionUpdated() -"
+                            + (" device=" + device)
+                            + (" interval=" + interval)
+                            + (" latency=" + latency)
+                            + (" timeout=" + timeout)
+                            + (" status=" + status));
+            if (!mDevice.equals(device)) {
+                return;
+            }
+
+            runOrQueueCallback(
+                    () -> {
+                        final BluetoothGattCallback callback = mCallback;
+                        if (callback != null) {
+                            callback.onConnectionUpdated(
+                                    BluetoothGatt.this, interval, latency, timeout, status);
+                        }
+                    });
+        }
+
+        @Hide
+        @Override
+        @RequiresNoPermission // Callback to app
+        public void onSubrateChange(BluetoothDevice device, int subrateMode, int status) {
+            Log.d(
+                    TAG,
+                    "onSubrateChange() - "
+                            + (" subrateMode=" + subrateMode)
+                            + (" status=" + status));
+
+            if (!mDevice.equals(device)) {
+                return;
+            }
+
+            runOrQueueCallback(
+                    () -> {
+                        final BluetoothGattCallback callback = mCallback;
+                        if (callback != null) {
+                            callback.onSubrateChange(BluetoothGatt.this, subrateMode, status);
+                        }
+                    });
+        }
+
+        @Hide
+        @Override
+        @RequiresNoPermission // Callback to app
+        public void onReadRemoteRssi(BluetoothDevice device, int rssi, int status) {
+            if (VDBG) {
+                Log.d(TAG, "onReadRemoteRssi(" + device + ", " + rssi + ", " + status + ")");
+            }
+            if (!mDevice.equals(device)) {
+                return;
+            }
+            runOrQueueCallback(
+                    () -> {
+                        final BluetoothGattCallback callback = mCallback;
+                        if (callback != null) {
+                            callback.onReadRemoteRssi(BluetoothGatt.this, rssi, status);
+                        }
+                    });
+        }
+    }
+
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     BluetoothGatt(
@@ -928,19 +965,18 @@ public final class BluetoothGatt implements BluetoothProfile {
             @NonNull @CallbackExecutor Executor executor) {
         mService = iGatt;
         mDevice = device;
-        mTransport = gattConnectionSettings.getTransport();
-        mAutoConnect = gattConnectionSettings.isAutoConnectEnabled();
-        mOpportunistic = gattConnectionSettings.isOpportunisticEnabled();
+        mGattConnectionSettings = requireNonNull(gattConnectionSettings);
+        mTransport = mGattConnectionSettings.getTransport();
+        mAutoConnect = mGattConnectionSettings.isAutoConnectEnabled();
+        mOpportunistic = mGattConnectionSettings.isOpportunisticEnabled();
         mAttributionSource = source;
         mCallback = callback;
         mExecutor = executor;
-        mGattConnectionSettings = requireNonNull(gattConnectionSettings);
-        UUID uuid = UUID.randomUUID();
-        Log.d(TAG, "BluetoothGatt() UUID=" + uuid);
+
         try {
             mService.registerClient(
-                    new ParcelUuid(uuid),
                     mBluetoothGattCallback,
+                    mLeConnectionCallback,
                     false, // eattSupport
                     mTransport,
                     mAttributionSource);
@@ -1054,7 +1090,7 @@ public final class BluetoothGatt implements BluetoothProfile {
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public void disconnect() {
-        Log.d(TAG, "disconnect() - device: " + mDevice);
+        Log.d(TAG, "disconnect(): Device=" + mDevice);
         if (!mClientRegistered) return;
 
         try {
@@ -1079,18 +1115,16 @@ public final class BluetoothGatt implements BluetoothProfile {
         if (!mClientRegistered) {
             synchronized (mStateLock) {
                 if (mConnState != CONN_STATE_IDLE) {
+                    Log.v(TAG, "connect(): called but connState was not idle");
                     return false;
                 }
                 mConnState = CONN_STATE_CONNECTING;
             }
 
-            UUID uuid = UUID.randomUUID();
-            Log.d(TAG, "reconnect from connect(), UUID=" + uuid);
-
             try {
                 mService.registerClient(
-                        new ParcelUuid(uuid),
                         mBluetoothGattCallback,
+                        mLeConnectionCallback,
                         /* eatt_support= */ false,
                         mTransport,
                         mAttributionSource);
@@ -1099,7 +1133,7 @@ public final class BluetoothGatt implements BluetoothProfile {
                 synchronized (mStateLock) {
                     mConnState = CONN_STATE_IDLE;
                 }
-                Log.e(TAG, "Failed to register callback");
+                Log.e(TAG, "connect(): Failed to register callback");
                 return false;
             }
 
@@ -1107,21 +1141,16 @@ public final class BluetoothGatt implements BluetoothProfile {
         }
 
         try {
-            Log.d(TAG, "connect(void) - device: " + mDevice + ", auto=" + mAutoConnect);
+            Log.d(TAG, "connect(): Device=" + mDevice + ", auto=" + mAutoConnect);
 
             // autoConnect is inverse of "isDirect"
-            boolean isAutoMtuEnabled = false;
-            if (Flags.gattConnSettings()) {
-                isAutoMtuEnabled = mGattConnectionSettings.isAutomaticMtuEnabled();
-            }
+            boolean isAutoMtuEnabled = mGattConnectionSettings.isAutomaticMtuEnabled();
+
             mService.clientConnect(
                     mBluetoothGattCallback,
                     mDevice,
-                    mDevice.getAddressType(),
-                    !mAutoConnect,
-                    mTransport,
-                    mOpportunistic,
-                    isAutoMtuEnabled,
+                    new BluetoothGattConnectionSettings.InnerParcel(
+                            !mAutoConnect, mTransport, mOpportunistic, isAutoMtuEnabled),
                     mAttributionSource);
             return true;
         } catch (RemoteException e) {
@@ -1153,8 +1182,8 @@ public final class BluetoothGatt implements BluetoothProfile {
         if (!mClientRegistered) return;
 
         try {
-            mService.clientSetPreferredPhy(
-                    mBluetoothGattCallback, mDevice, txPhy, rxPhy, phyOptions, mAttributionSource);
+            mService.setPreferredPhy(
+                    mLeConnectionCallback, mDevice, txPhy, rxPhy, phyOptions, mAttributionSource);
         } catch (RemoteException e) {
             Log.e(TAG, "", e);
         }
@@ -1170,7 +1199,7 @@ public final class BluetoothGatt implements BluetoothProfile {
         if (!mClientRegistered) return;
 
         try {
-            mService.clientReadPhy(mBluetoothGattCallback, mDevice, mAttributionSource);
+            mService.readPhy(mLeConnectionCallback, mDevice, mAttributionSource);
         } catch (RemoteException e) {
             Log.e(TAG, "", e);
         }
@@ -1250,7 +1279,7 @@ public final class BluetoothGatt implements BluetoothProfile {
     @RequiresLegacyBluetoothPermission
     @RequiresNoPermission
     public List<BluetoothGattService> getServices() {
-        List<BluetoothGattService> result = new ArrayList<BluetoothGattService>();
+        List<BluetoothGattService> result = new ArrayList<>();
 
         for (BluetoothGattService service : mServices) {
             if (service.getDevice().equals(mDevice)) {
@@ -1407,7 +1436,7 @@ public final class BluetoothGatt implements BluetoothProfile {
                             characteristic.getValue(),
                             characteristic.getWriteType())
                     == BluetoothStatusCodes.SUCCESS;
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             return false;
         }
     }
@@ -1476,10 +1505,24 @@ public final class BluetoothGatt implements BluetoothProfile {
         }
 
         synchronized (mDeviceBusyLock) {
-            if (mDeviceBusy) {
-                return BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY;
+            if (Flags.gattConcurrentNoResponseWrites()) {
+                if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                    if (mDeviceBusy || mPendingNoResponseCount >= MAX_PENDING_NO_RESPONSE_WRITES) {
+                        return BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY;
+                    }
+                    mPendingNoResponseCount++;
+                } else {
+                    if (mDeviceBusy || mPendingNoResponseCount > 0) {
+                        return BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY;
+                    }
+                    mDeviceBusy = true;
+                }
+            } else {
+                if (mDeviceBusy) {
+                    return BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY;
+                }
+                mDeviceBusy = true;
             }
-            mDeviceBusy = true;
         }
 
         int requestStatus = BluetoothStatusCodes.ERROR_UNKNOWN;
@@ -1505,18 +1548,28 @@ public final class BluetoothGatt implements BluetoothProfile {
             }
         } catch (RemoteException e) {
             Log.e(TAG, "", e);
-            synchronized (mDeviceBusyLock) {
-                mDeviceBusy = false;
-            }
+            releaseDeviceBusy(writeType);
             throw e.rethrowAsRuntimeException();
         }
         if (requestStatus != BluetoothStatusCodes.SUCCESS) {
-            synchronized (mDeviceBusyLock) {
-                mDeviceBusy = false;
-            }
+            releaseDeviceBusy(writeType);
         }
 
         return requestStatus;
+    }
+
+    private void releaseDeviceBusy(int writeType) {
+        synchronized (mDeviceBusyLock) {
+            if (Flags.gattConcurrentNoResponseWrites()) {
+                if (writeType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) {
+                    mPendingNoResponseCount--;
+                } else {
+                    mDeviceBusy = false;
+                }
+            } else {
+                mDeviceBusy = false;
+            }
+        }
     }
 
     /**
@@ -1589,7 +1642,7 @@ public final class BluetoothGatt implements BluetoothProfile {
         try {
             return writeDescriptor(descriptor, descriptor.getValue())
                     == BluetoothStatusCodes.SUCCESS;
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             return false;
         }
     }
@@ -1837,7 +1890,7 @@ public final class BluetoothGatt implements BluetoothProfile {
         if (!mClientRegistered) return false;
 
         try {
-            return mService.readRemoteRssi(mBluetoothGattCallback, mDevice, mAttributionSource);
+            return mService.readRemoteRssi(mLeConnectionCallback, mDevice, mAttributionSource);
         } catch (RemoteException e) {
             Log.e(TAG, "", e);
             return false;
@@ -1882,16 +1935,12 @@ public final class BluetoothGatt implements BluetoothProfile {
      *
      * <p>This function will send a connection parameter update request to the remote device.
      *
-     * @param connectionPriority Request a specific connection priority. Must be one of {@link
-     *     BluetoothGatt#CONNECTION_PRIORITY_BALANCED}, {@link
-     *     BluetoothGatt#CONNECTION_PRIORITY_HIGH} {@link
-     *     BluetoothGatt#CONNECTION_PRIORITY_LOW_POWER}, or {@link
-     *     BluetoothGatt#CONNECTION_PRIORITY_DCK}.
+     * @param connectionPriority Request a specific connection priority.
      * @throws IllegalArgumentException If the parameters are outside of their specified range.
      */
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
-    public boolean requestConnectionPriority(int connectionPriority) {
+    public boolean requestConnectionPriority(@ConnectionPriority int connectionPriority) {
         if (connectionPriority < CONNECTION_PRIORITY_BALANCED
                 || connectionPriority > CONNECTION_PRIORITY_DCK) {
             throw new IllegalArgumentException("connectionPriority not within valid range");
@@ -1902,7 +1951,7 @@ public final class BluetoothGatt implements BluetoothProfile {
 
         try {
             mService.connectionParameterUpdate(
-                    mBluetoothGattCallback, mDevice, connectionPriority, mAttributionSource);
+                    mLeConnectionCallback, mDevice, connectionPriority, mAttributionSource);
         } catch (RemoteException e) {
             Log.e(TAG, "", e);
             return false;
@@ -1951,7 +2000,7 @@ public final class BluetoothGatt implements BluetoothProfile {
 
         try {
             mService.leConnectionUpdate(
-                    mBluetoothGattCallback,
+                    mLeConnectionCallback,
                     mDevice,
                     minConnectionInterval,
                     maxConnectionInterval,
@@ -2018,7 +2067,7 @@ public final class BluetoothGatt implements BluetoothProfile {
 
         try {
             return mService.subrateModeRequest(
-                    mBluetoothGattCallback, mDevice, subrateMode, mAttributionSource);
+                    mLeConnectionCallback, mDevice, subrateMode, mAttributionSource);
         } catch (RemoteException e) {
             logRemoteException(TAG, e);
             return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED;
@@ -2066,9 +2115,7 @@ public final class BluetoothGatt implements BluetoothProfile {
      * @throws IllegalArgumentException if the service or characteristics are not valid.
      * @throws IllegalStateException if GATT client offload is not supported.
      */
-    @Hide
     @SystemApi
-    @FlaggedApi(Flags.FLAG_GATT_OFFLOAD_API)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public @GattOffloadSession.Status int offloadCharacteristics(
@@ -2136,7 +2183,7 @@ public final class BluetoothGatt implements BluetoothProfile {
                     .onCharacteristicsOffloaded(
                             mDevice,
                             new GattOffloadSession(
-                                    requireNonNull(sessionParcel).getSessionId(),
+                                    sessionParcel.getSessionId(),
                                     mDevice,
                                     this,
                                     null,
@@ -2158,7 +2205,6 @@ public final class BluetoothGatt implements BluetoothProfile {
      * @throws IllegalStateException if BluetoothGatt service not available.
      */
     @Hide
-    @FlaggedApi(Flags.FLAG_GATT_OFFLOAD_API)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public void unoffloadCharacteristics(@NonNull GattOffloadSession session) {

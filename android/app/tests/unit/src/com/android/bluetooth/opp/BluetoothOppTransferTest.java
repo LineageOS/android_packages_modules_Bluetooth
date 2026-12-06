@@ -45,15 +45,18 @@ import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.Looper;
 import android.os.Message;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.obex.BluetoothObexTransport;
 import com.android.obex.ObexTransport;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -67,7 +70,7 @@ import java.util.Objects;
 
 /** Test cases for {@link BluetoothOppTransfer}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothOppTransferTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
     @Rule public final SetFlagsRule mSetFlagRule = new SetFlagsRule();
@@ -174,9 +177,15 @@ public class BluetoothOppTransferTest {
     }
 
     @Test
-    public void onBatchCanceled_checkStatus() {
-        // This will trigger mTransfer.onBatchCanceled(),
-        // which will then change the status of the batch accordingly
+    @EnableFlags(Flags.FLAG_FIX_OPP_BATCH_CANCEL_ISSUES)
+    public void onBatchCanceled_checkStatus_withFlagFixOppBatchCancelIssuesEnabled() {
+        mBluetoothOppBatch.cancelBatch();
+        assertThat(mBluetoothOppBatch.mStatus).isEqualTo(Constants.BATCH_STATUS_FAILED);
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_FIX_OPP_BATCH_CANCEL_ISSUES)
+    public void onBatchCanceled_checkStatus_withFlagFixOppBatchCancelIssuesDisabled() {
         mBluetoothOppBatch.cancelBatch();
         assertThat(mBluetoothOppBatch.mStatus).isEqualTo(Constants.BATCH_STATUS_FINISHED);
     }

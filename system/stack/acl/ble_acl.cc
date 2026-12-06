@@ -21,7 +21,9 @@
 #include <com_android_bluetooth_flags.h>
 
 #include <cstdint>
+#include <random>
 
+#include "btif/include/stack_manager.h"
 #include "stack/btm/btm_ble_int.h"
 #include "stack/btm/btm_dev.h"
 #include "stack/btm/btm_sec.h"
@@ -40,6 +42,11 @@ static bool acl_ble_common_connection(const tBLE_BD_ADDR& address_with_type, uin
                                       tHCI_ROLE role, uint16_t conn_interval, uint16_t conn_latency,
                                       uint16_t conn_timeout,
                                       bool can_read_discoverable_characteristics) {
+  if (!stack_is_running()) {
+    log::warn("stack is not running");
+    return false;
+  }
+
   // Allocate or update the security device record for this device
   btm_ble_connected(address_with_type.bda, handle, HCI_ENCRYPT_MODE_DISABLED, role,
                     address_with_type.type, can_read_discoverable_characteristics);
@@ -147,11 +154,11 @@ void acl_ble_update_request_event_received(uint16_t handle, uint16_t interval_mi
 }
 
 void acl_ble_data_length_change_event(uint16_t handle, uint16_t max_tx_octets, uint16_t max_tx_time,
-                                      uint16_t max_rx_octets, uint16_t max_rx_time) {
+                                      uint16_t max_rx_octets, uint16_t max_rx_time, uint8_t phys) {
   log::debug(
           "Data length change event received handle:0x{:04x} max_tx_octets:{} "
-          "max_tx_time:{} max_rx_octets:{} max_rx_time:{}",
-          handle, max_tx_octets, max_tx_time, max_rx_octets, max_rx_time);
+          "max_tx_time:{} max_rx_octets:{} max_rx_time:{} phys:{}",
+          handle, max_tx_octets, max_tx_time, max_rx_octets, max_rx_time, phys);
   l2cble_process_data_length_change_event(handle, max_tx_octets, max_rx_octets);
 }
 
@@ -160,5 +167,9 @@ uint64_t btm_get_next_private_address_interval_ms() {
   const uint64_t interval_min_ms = (7 * 60 * 1000);
   const uint64_t interval_random_part_max_ms = (8 * 60 * 1000);
 
-  return interval_min_ms + std::rand() % interval_random_part_max_ms;
+  std::random_device rd;
+  std::mt19937 generator(rd());
+  std::uniform_int_distribution<uint64_t> distribution(0, interval_random_part_max_ms - 1);
+
+  return interval_min_ms + distribution(generator);
 }

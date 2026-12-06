@@ -9,61 +9,6 @@ flag {
 }
 
 flag {
-    name: "gatt_offload_api"
-    namespace: "bluetooth"
-    description: "New gatt API to offload characteristics"
-    bug: "427099808"
-    is_exported: true
-}
-
-flag {
-    name: "check_mapclient_connection_policy_for_ancs"
-    namespace: "bluetooth"
-    description: "Check MapClient connection policy for ANCS"
-    bug: "473396352"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "le_subrate_manager"
-    namespace: "bluetooth"
-    description: "Add subrate manager to control LE subrate parameters"
-    bug: "433670627"
-}
-
-flag {
-    name: "gatt_use_better_start_handle_in_service_changed"
-    namespace: "bluetooth"
-    description: "Don't use 0x0001 in all the use cases when application adds or remove a service"
-    bug: "444655559"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "gatt_thread"
-    namespace: "bluetooth"
-    description: "Run all gatt functions on a single thread"
-    bug: "449681465"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "gatt_add_cccd_on_service_changed"
-    namespace: "bluetooth"
-    description: "Add CCCD to the service changed"
-    bug: "450918251"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "send_service_changed_indication_upon_reconnection"
     namespace: "bluetooth"
     description: "Send service change indication upon reconnection if required"
@@ -74,20 +19,10 @@ flag {
 }
 
 flag {
-    name: "gatt_reg_notification_on_jni_thread"
+    name: "gatt_fix_service_discovery_done_cb"
     namespace: "bluetooth"
-    description: "Push register notification callback on JNI thread"
-    bug: "462776109"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "gatt_return_unsupported_when_not_support_subrating"
-    namespace: "bluetooth"
-    description: "Return UNSUPPORTED Status if local or remote device not supports subrating"
-    bug: "467849306"
+    description: "Make sure to send to all the clients the service discovery done"
+    bug: "513162476"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -131,4 +66,154 @@ flag {
     metadata {
         purpose: PURPOSE_BUGFIX
     }
+}
+
+flag {
+    name: "gatt_prevent_reconnect_hang_during_disconnect"
+    namespace: "bluetooth"
+    description: "Prevent GATT reconnect hang by checking ACL state when TCB is missing during disconnection"
+    bug: "514235318"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_service_discovery_cancel_status"
+    namespace: "bluetooth"
+    description: "Prevent callback from firing during discovery cancel when service changed"
+    bug: "500203677"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_gatt_cl_send_next_cmd_inq_l2cap_failure"
+    namespace: "bluetooth"
+    description: "Ensure gatt_end_operation is called when L2CAP fails to send an ATT message"
+    bug: "508073693"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_gatt_signed_write"
+    namespace: "bluetooth"
+    description: "Map signed writes to write commands as expected by native layer"
+    bug: "515372085"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "gatt_service_changed_cccd_persistence"
+    namespace: "bluetooth"
+    description: "Persist Service Changed CCCD value and align with spec"
+    bug: "504503162"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "avoid_service_change_on_turn_down"
+    namespace: "bluetooth"
+    description: "Avoid sending Service Changed indications during Bluetooth teardown"
+    bug: "524849868"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+
+flag {
+    name: "gatt_op_completion_during_discovery_fix"
+    namespace: "bluetooth"
+    description: "Forward application GATT operations completion during service discovery"
+    bug: "515606249"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_mtu_exchange_race_condition"
+    namespace: "bluetooth"
+    description: "Fix multiple MTU exchange requests race condition in GATTC_SetDefaultMtu"
+    bug: "501255541"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "gatt_subrating_max_latency_configuration_support"
+    namespace: "bluetooth"
+    description: "Make GATT subrate max_latency configurable"
+    bug: "524416454"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "gatt_connection_update"
+    namespace: "bluetooth"
+    description: "Expose GATT connection update API"
+    bug: "527159501"
+    is_exported: true
+}
+
+flag {
+    name: "gatt_concurrent_no_response_writes"
+    namespace: "bluetooth"
+    description: "Allow concurrent WRITE_TYPE_NO_RESPONSE operations while throttling based on pending count"
+    bug: "530430736"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_gatt_read_by_type_cont"
+    namespace: "bluetooth"
+    description: "Fix GATT Read By Type continuation request handling"
+    bug: "542338184"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "restrict_conn_param_update"
+    namespace: "bluetooth"
+    description: "Restrict LE connection parameter updates to companion device manager associated applications or system apps"
+    bug: "542214640"
+}
+
+flag {
+    name: "bg_gatt_server_api_enabled"
+    namespace: "bluetooth"
+    description: "Enable background GATT server API"
+    bug: "546488082"
+}
+
+flag {
+    name: "eatt_peripheral_initiate_connection"
+    namespace: "bluetooth"
+    description: "Allow device in BLE Peripheral role to initiate EATT connections"
+    bug: "545035406"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "bas_1_1"
+    namespace: "bluetooth"
+    description: "Support new BAS 1.1 characteristics"
+    bug: "550501701"
 }

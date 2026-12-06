@@ -21,10 +21,9 @@
 #include <cstdint>
 
 #include "btif/include/btif_common.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "hardware/bluetooth.h"
 
-void invoke_adapter_state_changed_cb(bt_state_t /* state */) {}
 void invoke_adapter_properties_cb(bt_status_t /* status */, int /* num_properties */,
                                   bt_property_t* /* properties */) {}
 void invoke_remote_device_properties_cb(bt_status_t /* status */, RawAddress /* bd_addr */,
@@ -62,7 +61,7 @@ void invoke_link_quality_report_cb(uint64_t /* timestamp */, int /* report_id */
                                    int /* snr */, int /* retransmission_count */,
                                    int /* packets_not_receive_count */,
                                    int /* negative_acknowledgement_count */) {}
-void invoke_key_missing_cb(tBTA_DM_KEY_MISSING /* key_missing */) {}
+void invoke_bond_loss_cb(RawAddress /* bd_addr */, BondLossReason /* reason */) {}
 void invoke_encryption_change_cb(bt_encryption_change_evt /* bd_addr */) {}
 void stack_init(bluetooth::core::CoreInterface* /* interface */) {}
 void stack_cleanup() {}

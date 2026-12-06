@@ -56,12 +56,11 @@ static jmethodID method_onNowPlayingContentChanged;
 static jmethodID method_onAvailablePlayersChanged;
 static jmethodID method_onCoverArtPsmReceived;
 
-static jclass class_AvrcpControllerNativeInterface;
 static jclass class_AvrcpItem;
 static jclass class_AvrcpPlayer;
 
-static const btrc_ctrl_interface_t* sBluetoothAvrcpInterface = NULL;
-static jobject sCallbacksObj = NULL;
+static const btrc_ctrl_interface_t* sBluetoothAvrcpInterface = nullptr;
+static jobject sCallbacksObj = nullptr;
 static std::shared_timed_mutex sCallbacks_mutex;
 
 static void btavrcp_passthrough_response_callback(const RawAddress& /* bd_addr */, int id,
@@ -257,7 +256,7 @@ static void btavrcp_track_changed_callback(const RawAddress& bd_addr, uint8_t nu
 
   jclass strclazz = sCallbackEnv->FindClass("java/lang/String");
   ScopedLocalRef<jobjectArray> stringArray(
-          sCallbackEnv.get(), sCallbackEnv->NewObjectArray((jint)num_attr, strclazz, 0));
+          sCallbackEnv.get(), sCallbackEnv->NewObjectArray((jint)num_attr, strclazz, nullptr));
   if (!stringArray.get()) {
     log::error("failed to get String array");
     return;
@@ -339,11 +338,11 @@ static void btavrcp_get_folder_items_callback(const RawAddress& bd_addr, btrc_st
   bool isPlayerListing = count > 0 && (folder_items[0].item_type == BTRC_ITEM_PLAYER);
 
   // Initialize arrays for Folder OR Player listing.
-  ScopedLocalRef<jobjectArray> itemArray(sCallbackEnv.get(), NULL);
+  ScopedLocalRef<jobjectArray> itemArray(sCallbackEnv.get(), nullptr);
   if (isPlayerListing) {
-    itemArray.reset(sCallbackEnv->NewObjectArray((jint)count, class_AvrcpPlayer, 0));
+    itemArray.reset(sCallbackEnv->NewObjectArray((jint)count, class_AvrcpPlayer, nullptr));
   } else {
-    itemArray.reset(sCallbackEnv->NewObjectArray((jint)count, class_AvrcpItem, 0));
+    itemArray.reset(sCallbackEnv->NewObjectArray((jint)count, class_AvrcpItem, nullptr));
   }
   if (!itemArray.get()) {
     log::error("itemArray allocation failed.");
@@ -373,7 +372,7 @@ static void btavrcp_get_folder_items_callback(const RawAddress& bd_addr, btrc_st
         ScopedLocalRef<jobjectArray> attrValArray(
                 sCallbackEnv.get(),
                 sCallbackEnv->NewObjectArray(item->media.num_attrs,
-                                             sCallbackEnv->FindClass("java/lang/String"), 0));
+                                             sCallbackEnv->FindClass("java/lang/String"), nullptr));
         if (!attrValArray.get()) {
           log::error("can't allocate attr val array!");
           return;
@@ -620,31 +619,27 @@ static void initNative(JNIEnv* env, jobject object) {
   jclass tmpBtPlayer = env->FindClass("com/android/bluetooth/avrcpcontroller/AvrcpPlayer");
   class_AvrcpPlayer = (jclass)env->NewGlobalRef(tmpBtPlayer);
 
-  jclass tmpControllerInterface =
-          env->FindClass("com/android/bluetooth/avrcpcontroller/AvrcpControllerNativeInterface");
-  class_AvrcpControllerNativeInterface = (jclass)env->NewGlobalRef(tmpControllerInterface);
-
   const bt_interface_t* btInf = getBluetoothInterface();
-  if (btInf == NULL) {
+  if (btInf == nullptr) {
     log::error("Bluetooth module is not loaded");
     return;
   }
 
-  if (sBluetoothAvrcpInterface != NULL) {
+  if (sBluetoothAvrcpInterface != nullptr) {
     log::warn("Cleaning up Avrcp Interface before initializing...");
     sBluetoothAvrcpInterface->cleanup();
-    sBluetoothAvrcpInterface = NULL;
+    sBluetoothAvrcpInterface = nullptr;
   }
 
-  if (sCallbacksObj != NULL) {
+  if (sCallbacksObj != nullptr) {
     log::warn("Cleaning up Avrcp callback object");
     env->DeleteGlobalRef(sCallbacksObj);
-    sCallbacksObj = NULL;
+    sCallbacksObj = nullptr;
   }
 
   sBluetoothAvrcpInterface =
           (btrc_ctrl_interface_t*)btInf->get_profile_interface(BT_PROFILE_AV_RC_CTRL_ID);
-  if (sBluetoothAvrcpInterface == NULL) {
+  if (sBluetoothAvrcpInterface == nullptr) {
     log::error("Failed to get Bluetooth Avrcp Controller Interface");
     return;
   }
@@ -652,7 +647,7 @@ static void initNative(JNIEnv* env, jobject object) {
   BtStatus status = sBluetoothAvrcpInterface->init(&sBluetoothAvrcpCallbacks);
   if (!status) {
     log::error("Failed to initialize Bluetooth Avrcp Controller, status: {}", status);
-    sBluetoothAvrcpInterface = NULL;
+    sBluetoothAvrcpInterface = nullptr;
     return;
   }
 
@@ -663,19 +658,19 @@ static void cleanupNative(JNIEnv* env, jobject /* object */) {
   std::unique_lock<std::shared_timed_mutex> lock(sCallbacks_mutex);
 
   const bt_interface_t* btInf = getBluetoothInterface();
-  if (btInf == NULL) {
+  if (btInf == nullptr) {
     log::error("Bluetooth module is not loaded");
     return;
   }
 
-  if (sBluetoothAvrcpInterface != NULL) {
+  if (sBluetoothAvrcpInterface != nullptr) {
     sBluetoothAvrcpInterface->cleanup();
-    sBluetoothAvrcpInterface = NULL;
+    sBluetoothAvrcpInterface = nullptr;
   }
 
-  if (sCallbacksObj != NULL) {
+  if (sCallbacksObj != nullptr) {
     env->DeleteGlobalRef(sCallbacksObj);
-    sCallbacksObj = NULL;
+    sCallbacksObj = nullptr;
   }
 }
 
@@ -733,8 +728,8 @@ static void setPlayerApplicationSettingValuesNative(JNIEnv* env, jobject /* obje
     return;
   }
 
-  jbyte* attr = env->GetByteArrayElements(attrib_ids, NULL);
-  jbyte* attr_val = env->GetByteArrayElements(attrib_val, NULL);
+  jbyte* attr = env->GetByteArrayElements(attrib_ids, nullptr);
+  jbyte* attr_val = env->GetByteArrayElements(attrib_val, nullptr);
   if ((!attr) || (!attr_val)) {
     delete[] pAttrs;
     delete[] pAttrsVal;
@@ -760,7 +755,7 @@ static void setPlayerApplicationSettingValuesNative(JNIEnv* env, jobject /* obje
 }
 
 static void sendSetAbsVolRspNative(JNIEnv* env, jobject /* object */, jbyteArray address,
-                                   jint abs_vol, jint label) {
+                                   jboolean accept, jint abs_vol, jint label) {
   log::info("");
 
   if (!sBluetoothAvrcpInterface) {
@@ -768,8 +763,8 @@ static void sendSetAbsVolRspNative(JNIEnv* env, jobject /* object */, jbyteArray
   }
 
   RawAddress bd_addr = addressFromJByteArray(env, address);
-  BtStatus status =
-          sBluetoothAvrcpInterface->set_volume_rsp(bd_addr, (uint8_t)abs_vol, (uint8_t)label);
+  BtStatus status = sBluetoothAvrcpInterface->set_volume_rsp(bd_addr, accept, (uint8_t)abs_vol,
+                                                             (uint8_t)label);
   if (!status) {
     log::error("Failed sending sendSetAbsVolRspNative command, status: {}", status);
   }
@@ -933,7 +928,7 @@ int register_com_android_bluetooth_avrcp_controller(JNIEnv* env) {
           {"sendGroupNavigationCommandNative", "([BII)Z", (void*)sendGroupNavigationCommandNative},
           {"setPlayerApplicationSettingValuesNative", "([BB[B[B)V",
            (void*)setPlayerApplicationSettingValuesNative},
-          {"sendSetAbsVolRspNative", "([BII)V", (void*)sendSetAbsVolRspNative},
+          {"sendSetAbsVolRspNative", "([BZII)V", (void*)sendSetAbsVolRspNative},
           {"sendRegisterAbsVolRspNative", "([BBII)V", (void*)sendRegisterAbsVolRspNative},
           {"getCurrentMetadataNative", "([B)V", (void*)getCurrentMetadataNative},
           {"getPlaybackStateNative", "([B)V", (void*)getPlaybackStateNative},
@@ -981,12 +976,10 @@ int register_com_android_bluetooth_avrcp_controller(JNIEnv* env) {
            "Lcom/android/bluetooth/avrcpcontroller/AvrcpItem;",
            &method_createFromNativeMediaItem},
           {"createFromNativeFolderItem",
-           "([BJILjava/lang/String;I)"
-           "Lcom/android/bluetooth/avrcpcontroller/AvrcpItem;",
+           "([BJILjava/lang/String;I)Lcom/android/bluetooth/avrcpcontroller/AvrcpItem;",
            &method_createFromNativeFolderItem},
           {"createFromNativePlayerItem",
-           "([BILjava/lang/String;[BII)"
-           "Lcom/android/bluetooth/avrcpcontroller/AvrcpPlayer;",
+           "([BILjava/lang/String;[BII)Lcom/android/bluetooth/avrcpcontroller/AvrcpPlayer;",
            &method_createFromNativePlayerItem},
   };
   GET_JAVA_METHODS(env, "com/android/bluetooth/avrcpcontroller/AvrcpControllerNativeInterface",

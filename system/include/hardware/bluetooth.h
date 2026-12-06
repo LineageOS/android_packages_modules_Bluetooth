@@ -20,6 +20,7 @@
 
 #include <bluetooth/types/acl_link_spec.h>
 #include <bluetooth/types/ble_address_with_type.h>
+#include <bluetooth/types/bt_octets.h>
 #include <bluetooth/types/uuid.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -221,6 +222,12 @@ typedef enum {
 
 constexpr uint16_t INVALID_ACL_HANDLE = 0xFFFF;
 
+/** Bluetooth LE Appearance */
+// The values are defined in the Bluetooth Assigned Numbers :
+// https://www.bluetooth.com/specifications/assigned-numbers/.
+using LeAppearance = uint16_t;
+constexpr LeAppearance LE_APPEARANCE_UNKNOWN = 0x0000;
+
 /** Bluetooth SDP service record */
 typedef struct {
   bluetooth::Uuid uuid;
@@ -262,6 +269,7 @@ typedef struct {
   bool le_high_data_rate_throughput_supported;
   bool le_connected_isochronous_stream_peripheral_supported;
   bool le_big_set_channel_map_classification_support;
+  bool le_rssi_distance_measurement_supported;
 } __attribute__((packed)) bt_local_le_features_t;
 
 typedef struct {
@@ -393,7 +401,7 @@ typedef enum {
   /**
    * Description - Appearance as specified in Assigned Numbers.
    * Access mode - GET.
-   * Data Type - uint16_t.
+   * Data Type - LeAppearance.
    */
   BT_PROPERTY_APPEARANCE,
 
@@ -511,7 +519,7 @@ typedef enum {
 /** Bluetooth Adapter Property data structure */
 typedef struct {
   bt_property_type_t type;
-  int len;
+  size_t len;
   void* val;
 } bt_property_t;
 
@@ -527,7 +535,9 @@ typedef struct {
 #define OOB_TK_SIZE 16
 #define OOB_LE_FLAG_SIZE 1
 #define OOB_LE_ROLE_SIZE 1
-#define OOB_LE_APPEARANCE_SIZE 2
+
+constexpr int OOB_LE_APPEARANCE_SIZE = sizeof(LeAppearance);
+
 /** Represents the actual Out of Band data itself */
 typedef struct bt_oob_data_s {
   // Both
@@ -543,10 +553,10 @@ typedef struct bt_oob_data_s {
   uint8_t class_of_device[OOB_COD_SIZE];      /* Class of Device (Classic or LE) */
 
   // LE
-  uint8_t le_device_role;                        /* Supported and preferred role of device */
-  uint8_t sm_tk[OOB_TK_SIZE];                    /* Security Manager TK Value (LE Only) */
-  uint8_t le_flags;                              /* LE Flags for discoverability and features */
-  uint8_t le_appearance[OOB_LE_APPEARANCE_SIZE]; /* For the appearance of the device */
+  uint8_t le_device_role;     /* Supported and preferred role of device */
+  uint8_t sm_tk[OOB_TK_SIZE]; /* Security Manager TK Value (LE Only) */
+  uint8_t le_flags;           /* LE Flags for discoverability and features */
+  LeAppearance le_appearance; /* For the appearance of the device */
 } bt_oob_data_t;
 
 /** Bluetooth Device Type */
@@ -575,7 +585,8 @@ enum class PairingVariant : uint8_t {
   PASSKEY_ENTRY,
   CONSENT,
   PASSKEY_NOTIFICATION,
-  PARTICIPATION  // Incoming LE pairing request
+  PARTICIPATION,  // Incoming LE pairing request
+  OOB,
 };
 
 static inline std::string pairing_variant_text(const PairingVariant& variant) {
@@ -585,6 +596,7 @@ static inline std::string pairing_variant_text(const PairingVariant& variant) {
     CASE_RETURN_STRING(PairingVariant::CONSENT);
     CASE_RETURN_STRING(PairingVariant::PASSKEY_NOTIFICATION);
     CASE_RETURN_STRING(PairingVariant::PARTICIPATION);
+    CASE_RETURN_STRING(PairingVariant::OOB);
     default:
       RETURN_UNKNOWN_TYPE_STRING(PairingVariant, variant);
   }
@@ -607,6 +619,24 @@ static inline std::string encryption_algorithm_text(
     CASE_RETURN_STRING(EncryptionAlgorithm::UNKNOWN);
     default:
       RETURN_UNKNOWN_TYPE_STRING(EncryptionAlgorithm, encryption_algorithm);
+  }
+}
+
+enum TakState : uint8_t {
+  TAK_STATE_NONE = 0,
+  TAK_STATE_ENCRYPTING = 1,
+  TAK_STATE_WAITING = 2,
+  TAK_STATE_ENCRYPTED = 3,
+};
+
+inline std::string tak_state_text(const TakState& state) {
+  switch (state) {
+    CASE_RETURN_STRING(TAK_STATE_NONE);
+    CASE_RETURN_STRING(TAK_STATE_ENCRYPTING);
+    CASE_RETURN_STRING(TAK_STATE_WAITING);
+    CASE_RETURN_STRING(TAK_STATE_ENCRYPTED);
+    default:
+      return std::format("UNKNOWN[{}]", static_cast<uint8_t>(state));
   }
 }
 
@@ -680,6 +710,29 @@ static inline std::string pairing_type_text(const PairingType& pairing_type) {
 
 constexpr PairingType kPairingTypeNone = {.algorithm = PairingAlgorithm::NONE,
                                           .legacy_variant = LegacyPairingVariant::PIN};
+
+enum class BondLossReason : uint8_t {
+  kUnknown = 0,           // Not used but required because reserved in API description
+  kBredrAuthFailure,      // BREDR authentication failure
+  kBredrIncomingPairing,  // BREDR incoming pairing
+  kLeEncryptFailure,      // LE encryption failure
+  kLeIncomingPairing,     // LE incoming pairing
+};
+
+inline std::string bond_loss_reason_text(const BondLossReason& reason) {
+  switch (reason) {
+    case BondLossReason::kBredrAuthFailure:
+      return "BREDR authentication failure";
+    case BondLossReason::kBredrIncomingPairing:
+      return "BREDR incoming pairing";
+    case BondLossReason::kLeEncryptFailure:
+      return "LE encryption failure";
+    case BondLossReason::kLeIncomingPairing:
+      return "LE incoming pairing";
+    default:
+      return std::format("Unknown bond loss reason: {}", static_cast<uint8_t>(reason));
+  }
+}
 
 /** Bluetooth Interface callbacks */
 
@@ -756,12 +809,6 @@ typedef void (*link_quality_report_callback)(uint64_t timestamp, int report_id, 
                                              int packets_not_receive_count,
                                              int negative_acknowledgement_count);
 
-/** Switch the buffer size callback */
-typedef void (*switch_buffer_size_callback)(bool is_low_latency_buffer_size);
-
-/** Switch the codec callback */
-typedef void (*switch_codec_callback)(bool is_low_latency_buffer_size);
-
 typedef void (*le_rand_callback)(uint64_t random);
 
 typedef enum { ASSOCIATE_JVM, DISASSOCIATE_JVM } bt_cb_thread_evt;
@@ -796,9 +843,12 @@ typedef void (*energy_info_callback)(bt_activity_energy_info* energy_info,
 /** Callback invoked when OOB data is returned from the controller */
 typedef void (*generate_local_oob_data_callback)(tBT_TRANSPORT transport, bt_oob_data_t oob_data);
 
-typedef void (*key_missing_callback)(const RawAddress bd_addr, uint8_t reason);
+typedef void (*bond_loss_callback)(const RawAddress bd_addr, uint8_t reason);
 
 typedef void (*encryption_change_callback)(const bt_encryption_change_evt encryption_change);
+
+typedef void (*tak_session_status_change_callback)(const RawAddress bd_addr, TakState state,
+                                                   int reason);
 
 /** TODO: Add callbacks for Link Up/Down and other generic
  *  notifications/callbacks */
@@ -807,7 +857,6 @@ typedef void (*encryption_change_callback)(const bt_encryption_change_evt encryp
 typedef struct {
   /** set to sizeof(bt_callbacks_t) */
   size_t size;
-  adapter_state_changed_callback adapter_state_changed_cb;
   adapter_properties_callback adapter_properties_cb;
   remote_device_properties_callback remote_device_properties_cb;
   device_found_callback device_found_cb;
@@ -824,11 +873,10 @@ typedef struct {
   energy_info_callback energy_info_cb;
   link_quality_report_callback link_quality_report_cb;
   generate_local_oob_data_callback generate_local_oob_data_cb;
-  switch_buffer_size_callback switch_buffer_size_cb;
-  switch_codec_callback switch_codec_cb;
   le_rand_callback le_rand_cb;
-  key_missing_callback key_missing_cb;
+  bond_loss_callback bond_loss_cb;
   encryption_change_callback encryption_change_cb;
+  tak_session_status_change_callback tak_session_status_change_cb;
 } bt_callbacks_t;
 
 typedef int (*acquire_wake_lock_callout)(const char* lock_name);
@@ -873,15 +921,14 @@ typedef struct {
  * The |is_common_criteria_mode| flag inits the adapter in common criteria mode.
  * The |config_compare_result| flag show the config checksum check result if is in common criteria
  * mode.
- * The |is_atv| flag indicates whether the local device is an Android TV.
  * The |callouts| sets the OS callbacks functions that the stack needs for alarms and wake locks.
  */
 void bluetooth_init(bt_callbacks_t* callbacks, bool guest_mode, bool is_common_criteria_mode,
-                    int config_compare_result, bool is_atv, const std::string hci_instance_name,
-                    bt_os_callouts_t* callouts, bool autonomous_repairing_initiation);
+                    int config_compare_result, std::string hci_instance_name,
+                    bt_os_callouts_t* callouts);
 
 /** Enable Bluetooth. */
-void bluetooth_enable(const std::string local_name);
+void bluetooth_enable(std::string local_name);
 
 /** Disable Bluetooth. */
 void bluetooth_disable();
@@ -1046,16 +1093,6 @@ typedef struct {
   int (*clear_event_filter)();
 
   /**
-   * Call to clear event mask
-   */
-  int (*clear_event_mask)();
-
-  /**
-   * Call to clear out the filter accept list
-   */
-  int (*clear_filter_accept_list)();
-
-  /**
    * Call to disconnect all ACL connections
    */
   int (*disconnect_all_acls)();
@@ -1066,45 +1103,11 @@ typedef struct {
   int (*disconnect_acl)(RawAddress bd_addr, int transport);
 
   /**
-   * Call to retrieve a generated random
-   */
-  int (*le_rand)();
-
-  /**
-   *
-   * Floss: Set the event filter to inquiry result device all
-   *
-   */
-  int (*set_event_filter_inquiry_result_all_devices)();
-
-  /**
-   *
-   * Floss: Set the default event mask for Classic and LE except the given
-   *        values (they will be disabled in the final set mask).
-   *
-   */
-  int (*set_default_event_mask_except)(uint64_t mask, uint64_t le_mask);
-
-  /**
-   *
-   * Floss: Restore the state of the for the filter accept list
-   *
-   */
-  int (*restore_filter_accept_list)();
-
-  /**
    *
    * Allow the device to be woken by HID devices
    *
    */
   int (*allow_wake_by_hid)();
-
-  /**
-   *
-   * Tell the controller to allow all devices
-   *
-   */
-  int (*set_event_filter_connection_setup_all_devices)();
 
   /**
    *
@@ -1165,6 +1168,9 @@ typedef struct {
 
   /** check if pbap pse dynamic version upgrade is enable */
   bool (*pbap_pse_dynamic_version_upgrade_is_enabled)();
+
+  /** Start the TAK session */
+  int (*start_tak_session)(RawAddress bd_addr, Tak tak);
 } bt_interface_t;
 
 #define BLUETOOTH_INTERFACE_STRING "bluetoothInterface"
@@ -1200,6 +1206,10 @@ struct formatter<LegacyPairingVariant>
     : string_formatter<LegacyPairingVariant, &legacy_pairing_variant_text> {};
 template <>
 struct formatter<PairingType> : string_formatter<PairingType, &pairing_type_text> {};
+template <>
+struct formatter<BondLossReason> : string_formatter<BondLossReason, &bond_loss_reason_text> {};
+template <>
+struct formatter<TakState> : string_formatter<TakState, &tak_state_text> {};
 }  // namespace std
 
 #endif  // __has_include(<bluetooth/log.h>)

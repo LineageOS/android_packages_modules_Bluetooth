@@ -1,71 +1,12 @@
 package: "com.android.bluetooth.flags"
 container: "com.android.bt"
 
-flag {
-    name: "sco_state_machine_cleanup"
-    namespace: "bluetooth"
-    description: "Cleanup SCO SM if headset disconnected during opening."
-    bug: "391090332"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "non_conference_call_hangup"
-    namespace: "bluetooth"
-    description: "Active call hangup when conference call is in holding state "
-    bug: "388159341"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 flag {
     name: "enable_battery_level_update_only_through_hf_indicator"
     namespace: "bluetooth"
     description: "Flag to ignore vendor specific battery level update when HF indicator support is enabled."
     bug: "385870861"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "merge_call_with_held_conference"
-    namespace: "bluetooth"
-    description: "Merge the active call with held conference call"
-    bug: "397374535"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "hold_conference_call_from_remote"
-    namespace: "bluetooth"
-    description: "hold conference call from remote"
-    bug: "422315662"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "sco_state_machine_update_revision"
-    namespace: "bluetooth"
-    description: "Flag check correction for ag/33454932"
-    bug: "459353324"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "call_end_codec_negotiation"
-    namespace: "bluetooth"
-    description: "Close SCO when end call during codec negotiation"
-    bug: "461739981"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -80,30 +21,10 @@ flag {
 }
 
 flag {
-    name: "hangup_callstate_simulated_ringing"
+    name: "ignore_volume_differences_multiple_streams"
     namespace: "bluetooth"
-    description: "Reject to hang up call that is STATE_SIMULATED_RINGING state"
-    bug: "460640390"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "fix_sco_type_mask_check"
-    namespace: "bluetooth"
-    description: "Masking for excepting sco packets correctly"
-    bug: "467252341"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "hfp_avoid_deadlock"
-    namespace: "bluetooth"
-    description: "do the task outside synchronized to avoid deadlock with Audio Fwk"
-    bug: "462377292"
+    description: "Set the volume in audio framework regardless of stream"
+    bug: "505429425"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -138,30 +59,218 @@ flag {
 }
 
 flag {
-    name: "release_pending_sco_after_role_switch"
-    namespace: "bluetooth"
-    description: "Trigger a check for pending SCO connections once link re-encryption follows a role switch to avoid missing simultaneous SCO requests"
-    bug: "475076252"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "disconnect_sco_if_not_allowed"
-    namespace: "bluetooth"
-    description: "Disconnect SCO if not allowed during connection"
-    bug: "475315385"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "sco_close_after_rfcomm_disconnect"
     namespace: "bluetooth"
     description: "Inform to BTA_AV about SCO closed after rfcomm disconnected"
     bug: "476898825"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "handle_abnormal_at_command"
+    namespace: "bluetooth"
+    description: "Error response when abnormal AT command is received"
+    bug: "476900218"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "enforce_bluetooth_privileged_for_headset"
+    namespace: "bluetooth"
+    is_exported: true
+    description: "Enforce BLUETOOTH_PRIVILEGED permission for BluetoothHeadset connect and disconnect APIs"
+    bug: "510994718"
+}
+
+flag {
+    name: "wakelock_sco_conn_open"
+    namespace: "bluetooth"
+    description: "Hold wakelock when SCO connection is open."
+    bug: "512876362"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "absolute_volume_single_volume_device"
+    namespace: "bluetooth"
+    description: "Listen to STREAM_MUSIC for absolute volume on single volume devices"
+    bug: "515643401"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_sco_state_update"
+    namespace: "bluetooth"
+    description: "Flag to update sco state when remote device request sco connection"
+    bug: "518711425"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "non_empty_calllist_on_conf_merging"
+    namespace: "bluetooth"
+    description: "CLCC with non empty call list during conference merging"
+    bug: "518744981"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "release_non_conference_active_call"
+    namespace: "bluetooth"
+    description: "release non-conference active call on AT+CHLD=1"
+    bug: "501288009"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_vs_command_framing_bug_fix"
+    namespace: "bluetooth"
+    description: "Bug fix to vendor specific command framing"
+    bug: "504963796"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_synchronous_phone_state_update"
+    namespace: "bluetooth"
+    description: "Update HeadsetPhoneState synchronously in phoneStateChanged to prevent SCO connection race condition."
+    bug: "522146058"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "silence_ringer_during_incoming_call"
+    namespace: "bluetooth"
+    description: "Silence the ringer during incoming call when receiving InCallService#onSilenceRinger"
+    bug: "529201565"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_phone_state_lock_scope_fix"
+    namespace: "bluetooth"
+    description: "Release mDeviceEventMap lock before calling startListenForPhoneState and stopListenForPhoneState to prevent deadlocks and ANRs."
+    bug: "537595567"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "donot_drop_sco_on_suspend_req_on_active_vr"
+    namespace: "bluetooth"
+    description: "Do not drop SCO when a suspend request is received while Voice Recognition (VR) is active."
+    bug: "523287055"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "bta_ag_rfc_cleanup_on_dealloc"
+    namespace: "bluetooth"
+    description: "Properly clean up RFCOMM servers and SDP records during BTA AG deregistration."
+    bug: "524060666"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_ag_sco_listen_stuck_fix"
+    namespace: "bluetooth"
+    description: "Fix HFP AG SCO state machine stuck in LISTEN_ST when accepting connection."
+    bug: "527744996"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_clcc_rfcomm_completed_fix"
+    namespace: "bluetooth"
+    description: "Ensure mHasRfcommConnectionCompleted is set during remote-initiated HFP connections and SLC establishment."
+    bug: "532002603"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_amsco_sco_open_timeout_acl_disconnected_fix"
+    namespace: "bluetooth"
+    description: "Notify AHAL when SCO connection times out or ACL disconnects in AMSCO mode"
+    bug: "532817450"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_sdp_cleanup_on_rfcomm_disconnect"
+    namespace: "bluetooth"
+    description: "Properly clean up SDP resources on RFCOMM disconnect for AG and HF."
+    bug: "536884587"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "check_esco_support_when_initiate_sco"
+    namespace: "bluetooth"
+    description: "Check if peer supports eSCO when initiating SCO connection from AG."
+    bug: "532399317"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_aidl_suspend_pending_ack"
+    namespace: "bluetooth"
+    description: "Return PENDING on HFP AIDL SuspendRequest to prevent audio HAL race conditions during SCO teardown."
+    bug: "540747782"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_codec_negotiation_collision_fix"
+    namespace: "bluetooth"
+    description: "Resend codec negotiation command when receiving AT+BCC during ongoing negotiation to resolve collision deadlock."
+    bug: "541011231"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "hfp_cleanup_orphaned_sco_on_disconnect"
+    namespace: "bluetooth"
+    description: "Ensure orphaned SCO connections are immediately disconnected upon completion when profile shuts down during connection setup."
+    bug: "542875270"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

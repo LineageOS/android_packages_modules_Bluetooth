@@ -89,6 +89,7 @@ class RfcommTest {
             InstrumentationRegistry.getInstrumentation().getUiAutomation(),
             Manifest.permission.BLUETOOTH_CONNECT,
             Manifest.permission.BLUETOOTH_PRIVILEGED,
+            Manifest.permission.LOCAL_MAC_ADDRESS,
             Manifest.permission.MODIFY_PHONE_STATE,
         )
     @get:Rule(order = 2) val bumble = PandoraDevice()
@@ -105,11 +106,8 @@ class RfcommTest {
 
     private var connectionCounter = 1
 
-    @OptIn(ExperimentalStdlibApi::class)
-    private val bdAddrFormat = HexFormat { bytes { byteSeparator = ":" } }
-    @OptIn(ExperimentalStdlibApi::class)
-    private val localAddress: ByteString =
-        ByteString.copyFrom("DA:4C:10:DE:17:00".hexToByteArray(bdAddrFormat))
+    private val localAddress: ByteString
+        get() = ByteString.copyFrom(adapter.address.toAddressBytes())
 
     private val BLE_SCAN_ALWAYS_AVAILABLE = "ble_scan_always_enabled"
 
@@ -443,13 +441,13 @@ class RfcommTest {
 
     /**
      * Test Steps:
-     * - Create listening socket and connect
+     * - Create listening secure socket and connect from Bumble
      * - Disconnect RFCOMM from remote device
      */
     @RequiresFlagsEnabled("com.android.bluetooth.flags.trigger_sec_proc_on_inc_access_req")
     @Test
     fun serverSecureConnectThenRemoteDisconnect() {
-        updateSecurityConfig()
+        updateSecurityConfig(isEncrypted = true, isAuthenticated = true)
         // step 1
         val (serverSock, connection) = connectRemoteToListeningSocket()
         val disconnectRequest =
@@ -461,13 +459,13 @@ class RfcommTest {
 
     /**
      * Test Steps:
-     * - Create listening socket and connect
+     * - Create listening secure socket and connect from Bumble
      * - Disconnect RFCOMM from local device
      */
     @RequiresFlagsEnabled("com.android.bluetooth.flags.trigger_sec_proc_on_inc_access_req")
     @Test
     fun serverSecureConnectThenLocalDisconnect() {
-        updateSecurityConfig()
+        updateSecurityConfig(isEncrypted = true, isAuthenticated = true)
         // step 1
         val (serverSock, _) = connectRemoteToListeningSocket()
         // step 2
@@ -826,8 +824,6 @@ class RfcommTest {
      * - read() should return -1 on socket disconnection (reaching EOF)
      */
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.make_socket_read_behavior_consistent")
-    // @EnableFlags("com.android.bluetooth.flags.make_socket_read_behavior_consistent")
     fun clientReadDataAfterRfcommConnectionDisconnected_afterChange() {
         assumeTrue(CompatChanges.isChangeEnabled(MAKE_SOCKET_READ_BEHAVIOR_CONSISTENT))
         assumeTrue(Build.VERSION.SDK_INT >= 37)
@@ -1002,11 +998,11 @@ class RfcommTest {
                 .setAddress(localAddress)
                 .setUuid(uuid)
                 .build()
+        val socket = adapter.listenUsingRfcommWithServiceRecord(name, UUID.fromString(uuid))
         val t = thread {
             val connectResponse = bumble.rfcommBlocking().connectToServer(connectRequest)
             connection = connectResponse.connection
         }
-        val socket = adapter.listenUsingRfcommWithServiceRecord(name, UUID.fromString(uuid))
 
         // We need to reply to the pairing request in the case where the devices aren't bonded yet
         if (!adapter.bondedDevices.contains(bumbleDevice)) {

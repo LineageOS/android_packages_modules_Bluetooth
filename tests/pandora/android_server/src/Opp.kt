@@ -29,6 +29,7 @@ import android.graphics.Bitmap
 import android.os.Environment
 import android.provider.MediaStore.Images.Media
 import android.provider.MediaStore.MediaColumns
+import android.util.Log
 import androidx.test.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -46,21 +47,21 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.shareIn
 import pandora.OppGrpc.OppImplBase
-import pandora.OppProto.*
-
-private const val TAG = "PandoraOpp"
+import pandora.OppProto.AcceptPutOperationResponse
+import pandora.OppProto.OpenL2capChannelRequest
+import pandora.OppProto.OpenRfcommChannelRequest
+import pandora.OppProto.PutStatus
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class Opp(val context: Context) : OppImplBase(), Closeable {
-    private val IMAGE_FILE_NAME = "OPP_TEST_IMAGE.bmp"
-    private val INCOMING_FILE_TITLE = "Incoming file"
-    private val INCOMING_FILE_ACCEPT_BTN = "ACCEPT"
-    private val INCOMING_FILE_WAIT_TIMEOUT = 2000L
+class Opp(private val context: Context) : OppImplBase(), Closeable {
     private val flow: Flow<Intent>
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
-    private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)!!
+    private val bluetoothManager =
+        requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+            "BluetoothManager service not available"
+        }
     private val bluetoothAdapter = bluetoothManager.adapter
-    private var uiDevice: UiDevice =
+    private val uiDevice: UiDevice =
         UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
 
     init {
@@ -87,7 +88,7 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
         request: OpenRfcommChannelRequest,
         responseObserver: StreamObserver<Empty>,
     ) {
-        grpcUnary<Empty>(scope, responseObserver) {
+        grpcUnary(scope, responseObserver) {
             val bluetoothDevice = request.address.toBluetoothDevice(bluetoothAdapter)
             sendFile(bluetoothDevice)
             Empty.getDefaultInstance()
@@ -98,7 +99,7 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
         request: OpenL2capChannelRequest,
         responseObserver: StreamObserver<Empty>,
     ) {
-        grpcUnary<Empty>(scope, responseObserver) {
+        grpcUnary(scope, responseObserver) {
             val bluetoothDevice = request.address.toBluetoothDevice(bluetoothAdapter)
             sendFile(bluetoothDevice)
             Empty.getDefaultInstance()
@@ -109,23 +110,35 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
         request: Empty,
         responseObserver: StreamObserver<AcceptPutOperationResponse>,
     ) {
-        grpcUnary<AcceptPutOperationResponse>(scope, responseObserver) {
+        grpcUnary(scope, responseObserver) {
             acceptIncomingFile()
             AcceptPutOperationResponse.newBuilder().setStatus(PutStatus.ACCEPTED).build()
         }
     }
 
     fun acceptIncomingFile() {
-        uiDevice
-            .wait(Until.findObject(By.text(INCOMING_FILE_TITLE)), INCOMING_FILE_WAIT_TIMEOUT)
+        checkNotNull(
+                uiDevice.wait(
+                    Until.findObject(By.text(INCOMING_FILE_TITLE)),
+                    INCOMING_FILE_WAIT_TIMEOUT,
+                )
+            ) {
+                "Incoming file title not found"
+            }
             .click()
         uiDevice.wait(
             Until.hasObject(By.text(INCOMING_FILE_ACCEPT_BTN)),
             INCOMING_FILE_WAIT_TIMEOUT,
         )
         uiDevice.waitForIdle()
-        uiDevice
-            .wait(Until.findObject(By.text(INCOMING_FILE_ACCEPT_BTN)), INCOMING_FILE_WAIT_TIMEOUT)
+        checkNotNull(
+                uiDevice.wait(
+                    Until.findObject(By.text(INCOMING_FILE_ACCEPT_BTN)),
+                    INCOMING_FILE_WAIT_TIMEOUT,
+                )
+            ) {
+                "Incoming file accept button not found"
+            }
             .click()
     }
 
@@ -137,7 +150,7 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
         context.sendBroadcast(intent)
     }
 
-    suspend private fun waitBluetoothDevice(bluetoothDevice: BluetoothDevice) {
+    private suspend fun waitBluetoothDevice(bluetoothDevice: BluetoothDevice) {
         bluetoothAdapter.startDiscovery()
         flow
             .filter {
@@ -152,27 +165,30 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
         val contentUri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, imageId)
 
         try {
-            var sendingIntent = Intent(Intent.ACTION_SEND)
-            sendingIntent.setType(type)
+            val sendingIntent = Intent(Intent.ACTION_SEND)
+            sendingIntent.type = type
+            val packageManager = context.packageManager
             val activity =
-                context.packageManager!!
-                    .queryIntentActivities(
-                        sendingIntent,
-                        PackageManager.ResolveInfoFlags.of(
-                            PackageManager.MATCH_DEFAULT_ONLY.toLong()
-                        ),
-                    )
-                    .filter { it!!.loadLabel(context.packageManager) == "Bluetooth" }
-                    .first()
-                    .activityInfo
+                checkNotNull(
+                    packageManager
+                        .queryIntentActivities(
+                            sendingIntent,
+                            PackageManager.ResolveInfoFlags.of(
+                                PackageManager.MATCH_DEFAULT_ONLY.toLong()
+                            ),
+                        )
+                        .firstOrNull { it.loadLabel(packageManager) == "Bluetooth" }
+                        ?.activityInfo
+                ) {
+                    "Bluetooth share activity not found"
+                }
             sendingIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            sendingIntent.setComponent(
+            sendingIntent.component =
                 ComponentName(activity.applicationInfo.packageName, activity.name)
-            )
             sendingIntent.putExtra(Intent.EXTRA_STREAM, contentUri)
             context.startActivity(sendingIntent)
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e(TAG, "Failed to initiate send file", e)
         }
     }
 
@@ -183,26 +199,18 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
                 IMAGE_FILE_NAME,
             )
-        var fileOutputStream: FileOutputStream? = null
 
         if (file.exists()) {
             file.delete()
         }
         file.createNewFile()
         try {
-            fileOutputStream = FileOutputStream(file)
-            bitmapImage.compress(Bitmap.CompressFormat.PNG, 100, fileOutputStream)
-            fileOutputStream.flush()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        } finally {
-            try {
-                if (fileOutputStream != null) {
-                    fileOutputStream.close()
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+            FileOutputStream(file).use { fileOutputStream ->
+                bitmapImage.compress(Bitmap.CompressFormat.PNG, 100, fileOutputStream)
+                fileOutputStream.flush()
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to create image file", e)
         }
     }
 
@@ -210,16 +218,27 @@ class Opp(val context: Context) : OppImplBase(), Closeable {
         val selection = MediaColumns.DISPLAY_NAME + "=?"
         val selectionArgs = arrayOf(fileName)
         val cursor =
-            context
-                .getContentResolver()
-                .query(Media.EXTERNAL_CONTENT_URI, null, selection, selectionArgs, null)
+            context.contentResolver.query(
+                Media.EXTERNAL_CONTENT_URI,
+                null,
+                selection,
+                selectionArgs,
+                null,
+            )
 
         cursor?.use {
-            it.let {
-                it.moveToFirst()
+            if (it.moveToFirst()) {
                 return it.getLong(it.getColumnIndexOrThrow(Media._ID))
             }
         }
         return 0L
+    }
+
+    private companion object {
+        const val TAG = "PandoraOpp"
+        const val IMAGE_FILE_NAME = "OPP_TEST_IMAGE.bmp"
+        const val INCOMING_FILE_TITLE = "Incoming file"
+        const val INCOMING_FILE_ACCEPT_BTN = "ACCEPT"
+        const val INCOMING_FILE_WAIT_TIMEOUT = 10000L
     }
 }

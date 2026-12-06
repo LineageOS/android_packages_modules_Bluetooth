@@ -34,7 +34,7 @@ public:
   DistanceMeasurementManagerImpl(os::Handler* handler, hci::HciInterface* hci_layer,
                                  hci::Controller* controller, hci::AclManagerLe* acl_manager,
                                  hal::RangingHal* ranging_hal);
-  ~DistanceMeasurementManagerImpl();
+  ~DistanceMeasurementManagerImpl() override;
   DistanceMeasurementManagerImpl(const DistanceMeasurementManagerImpl&) = delete;
   DistanceMeasurementManagerImpl& operator=(const DistanceMeasurementManagerImpl&) = delete;
 
@@ -43,9 +43,12 @@ public:
                                 hci::Role local_hci_role, uint16_t interval,
                                 DistanceMeasurementMethod method,
                                 DistanceMeasurementSightType sight_type,
-                                DistanceMeasurementLocationType location_type) override;
+                                DistanceMeasurementLocationType location_type,
+                                CsRole cs_role = CsRole::INITIATOR,
+                                bool send_data_to_responder = false) override;
   void StopDistanceMeasurement(const Address& address, uint16_t connection_handle,
                                DistanceMeasurementMethod method) override;
+  void SetBluetoothAudioStreaming(bool streaming) override;
   void HandleRasClientConnectedEvent(
           const Address& address, uint16_t connection_handle, uint16_t att_handle,
           const std::vector<hal::VendorSpecificCharacteristic>& vendor_specific_data,

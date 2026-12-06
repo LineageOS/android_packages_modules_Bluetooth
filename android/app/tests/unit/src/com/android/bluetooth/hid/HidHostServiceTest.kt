@@ -29,7 +29,6 @@ import android.bluetooth.BluetoothProfile.STATE_CONNECTED
 import android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
 import android.bluetooth.BluetoothUuid
 import android.os.ParcelUuid
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import com.android.bluetooth.TestLooper
 import com.android.bluetooth.TestUtils
@@ -42,6 +41,7 @@ import com.android.bluetooth.getTestDevice
 import com.android.bluetooth.hid.HidHostService.RECONNECT_ALLOWED
 import com.android.bluetooth.hid.HidHostService.RECONNECT_NOT_ALLOWED
 import com.android.bluetooth.hid.HidHostService.RECONNECT_NOT_ALLOWED_TEMPORARY
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import org.junit.After
@@ -61,7 +61,7 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [HidHostService]. */
 @MediumTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class HidHostServiceTest {
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -271,7 +271,7 @@ class HidHostServiceTest {
             .getProfileConnectionPolicy(device, service.profileId)
 
         service.disconnect(device)
-        TestUtils.syncHandler(looper, 2 /* MESSAGE_DISCONNECT */)
+        looper.dispatchNext()
 
         order
             .verify(nativeInterface)
@@ -293,7 +293,7 @@ class HidHostServiceTest {
             .getProfileConnectionPolicy(device, service.profileId)
 
         service.disconnect(device)
-        TestUtils.syncHandler(looper, 2 /* MESSAGE_DISCONNECT */)
+        looper.dispatchNext()
 
         order
             .verify(nativeInterface)
@@ -313,7 +313,7 @@ class HidHostServiceTest {
 
         // Connect with TRANSPORT_BREDR first
         service.setPreferredTransport(device, TRANSPORT_BREDR)
-        TestUtils.syncHandler(looper, 17 /* MESSAGE_SET_PREFERRED_TRANSPORT */)
+        looper.dispatchNext()
         verify(nativeInterface).connectHid(any(), any(), eq(TRANSPORT_BREDR), eq(true))
         service.onConnectStateChanged(
             device.getByteAddress(),
@@ -327,7 +327,7 @@ class HidHostServiceTest {
 
         // Now switch to LE
         service.setPreferredTransport(device, TRANSPORT_LE)
-        TestUtils.syncHandler(looper, 17 /* MESSAGE_SET_PREFERRED_TRANSPORT */)
+        looper.dispatchNext()
 
         // Should disconnect BREDR and connect LE
         val inOrder = inOrder(nativeInterface)
@@ -380,7 +380,7 @@ class HidHostServiceTest {
 
     private fun connectDevice(order: InOrder, transport: Int) {
         service.connect(device)
-        TestUtils.syncHandler(looper, 1)
+        looper.dispatchNext()
         order.verify(nativeInterface).connectHid(any(), any(), any(), any())
 
         service.onConnectStateChanged(
@@ -390,12 +390,12 @@ class HidHostServiceTest {
             STATE_CONNECTED,
             0,
         )
-        TestUtils.syncHandler(looper, 3)
+        TestUtils.syncHandler(looper, 3 /* MESSAGE_CONNECT_STATE_CHANGED */)
     }
 
     private fun disconnectDevice(order: InOrder, transport: Int) {
         service.disconnect(device)
-        TestUtils.syncHandler(looper, 2)
+        looper.dispatchNext()
         order.verify(nativeInterface).disconnectHid(any(), any(), any(), eq(RECONNECT_ALLOWED))
 
         service.onConnectStateChanged(
@@ -405,6 +405,6 @@ class HidHostServiceTest {
             STATE_DISCONNECTED,
             0,
         )
-        TestUtils.syncHandler(looper, 3)
+        TestUtils.syncHandler(looper, 3 /* MESSAGE_CONNECT_STATE_CHANGED */)
     }
 }

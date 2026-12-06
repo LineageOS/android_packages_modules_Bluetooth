@@ -19,7 +19,6 @@ package com.android.bluetooth.opp;
 import static com.android.bluetooth.TestUtils.getTestDevice;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.common.truth.Truth.assertWithMessage;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -43,15 +42,18 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.bluetooth.BluetoothStatsLog;
 import com.android.bluetooth.R;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.metrics.MetricsLogger;
 import com.android.bluetooth.opp.BluetoothOppTestUtils.CursorMockData;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -68,9 +70,10 @@ import java.util.List;
 import java.util.Objects;
 
 /** Test cases for {@link BluetoothOppUtility}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothOppUtilityTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Mock Cursor mCursor;
     @Mock private MetricsLogger mMetricsLogger;
@@ -403,14 +406,9 @@ public class BluetoothOppUtilityTest {
                                         BluetoothOppSendFileInfo.SEND_FILE_INFO_ERROR)
                                 .toString())
                 .contains(CORRECT_FORMAT_BUT_INVALID_FILE_URI.toString());
-        try {
-            BluetoothOppUtility.putSendFileInfo(
-                    CORRECT_FORMAT_BUT_INVALID_FILE_URI,
-                    BluetoothOppSendFileInfo.SEND_FILE_INFO_ERROR);
-            BluetoothOppUtility.closeSendFileInfo(CORRECT_FORMAT_BUT_INVALID_FILE_URI);
-        } catch (Exception e) {
-            assertWithMessage("Exception should not happen. " + e).fail();
-        }
+        BluetoothOppUtility.putSendFileInfo(
+                CORRECT_FORMAT_BUT_INVALID_FILE_URI, BluetoothOppSendFileInfo.SEND_FILE_INFO_ERROR);
+        BluetoothOppUtility.closeSendFileInfo(CORRECT_FORMAT_BUT_INVALID_FILE_URI);
     }
 
     @Test
@@ -532,5 +530,25 @@ public class BluetoothOppUtilityTest {
         verify(mMetricsLogger, never())
                 .logBluetoothOppShareStatusCompleteReported(
                         anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_OPP_WAIT_FOR_THREAD_TERMINATION)
+    public void checkAndReportShareCompleted_threadInterrupted_doesNotReport() {
+        final int id = 1011;
+        final int newStatus = BluetoothShare.STATUS_SUCCESS;
+
+        Thread.currentThread().interrupt();
+        try {
+            BluetoothOppUtility.checkAndReportShareCompleted(mContext, id, newStatus);
+        } finally {
+            // Clear interrupted status for other tests
+            Thread.interrupted();
+        }
+
+        verify(mMetricsLogger, never())
+                .logBluetoothOppShareStatusCompleteReported(
+                        anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), anyInt(), any());
+        verify(mCallProxy, never()).contentResolverQuery(any(), any(), any(), any(), any(), any());
     }
 }

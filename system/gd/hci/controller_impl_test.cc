@@ -17,7 +17,9 @@
 #include "hci/controller_impl.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <com_android_bluetooth_flags.h>
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -104,7 +106,7 @@ public:
 
   void EnqueueCommand(
           std::unique_ptr<CommandBuilder> command,
-          common::ContextualOnceCallback<void(CommandCompleteView)> on_complete) override {
+          common::ContextualOnceCallback<void(const CommandCompleteView&)> on_complete) override {
     handler_->Post(common::BindOnce(&HciLayerFakeForController::HandleCommand,
                                     common::Unretained(this), std::move(command),
                                     std::move(on_complete)));
@@ -112,13 +114,14 @@ public:
 
   void EnqueueCommand(
           std::unique_ptr<CommandBuilder> /* command */,
-          common::ContextualOnceCallback<void(CommandStatusView)> /* on_status */) override {
+          common::ContextualOnceCallback<void(const CommandStatusView&)> /* on_status */) override {
     FAIL() << "ControllerImpl properties should not generate Command Status";
   }
 
-  void EnqueueCommand(std::unique_ptr<CommandBuilder> /* command */,
-                      common::ContextualOnceCallback<void(
-                              CommandStatusOrCompleteView)> /* on_status_or_complete */) override {
+  void EnqueueCommand(
+          std::unique_ptr<CommandBuilder> /* command */,
+          common::ContextualOnceCallback<
+                  void(const CommandStatusOrCompleteView&)> /* on_status_or_complete */) override {
     FAIL() << "ControllerImpl properties should not generate Command Status";
   }
 
@@ -136,7 +139,7 @@ public:
   }
 
   void HandleCommand(std::unique_ptr<CommandBuilder> command_builder,
-                     common::ContextualOnceCallback<void(CommandCompleteView)> on_complete) {
+                     common::ContextualOnceCallback<void(const CommandCompleteView&)> on_complete) {
     auto bytes = std::make_shared<std::vector<uint8_t>>();
     BitInserter i(*bytes);
     bytes->reserve((command_builder)->size());
@@ -159,7 +162,7 @@ public:
       } break;
       case (OpCode::READ_LOCAL_VERSION_INFORMATION): {
         LocalVersionInformation local_version_information;
-        local_version_information.hci_version_ = HciVersion::V_5_0;
+        local_version_information.hci_version_ = HciVersion::V_6_0;
         local_version_information.hci_revision_ = 0x1234;
         local_version_information.lmp_version_ = LmpVersion::V_4_2;
         local_version_information.manufacturer_name_ = 0xBAD;
@@ -235,6 +238,30 @@ public:
         event_builder = LeReadMaximumDataLengthCompleteBuilder::Create(
                 num_packets, ErrorCode::SUCCESS, le_maximum_data_length);
       } break;
+      case (OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2): {
+        LeMaximumDataLengthV2 le_maximum_data_length_v2;
+        le_maximum_data_length_v2.supported_max_tx_octets_ = 0x1FEF;
+        le_maximum_data_length_v2.supported_max_tx_time_ = 0x4290;
+        le_maximum_data_length_v2.supported_max_rx_octets_ = 0x1FEF;
+        le_maximum_data_length_v2.supported_max_rx_time_ = 0x4290;
+        le_maximum_data_length_v2.supported_max_tx_payload_window_size_ = 0x02;
+        le_maximum_data_length_v2.supported_max_rx_payload_window_size_ = 0x02;
+        le_maximum_data_length_v2.supported_max_rx_octets_per_packet_ = 0x1FEF;
+        event_builder = LeReadMaximumDataLengthV2CompleteBuilder::Create(
+                num_packets, ErrorCode::SUCCESS, le_maximum_data_length_v2);
+      } break;
+      case (OpCode::LE_READ_SUGGESTED_DEFAULT_DATA_LENGTH): {
+        event_builder = LeReadSuggestedDefaultDataLengthCompleteBuilder::Create(
+                num_packets, ErrorCode::SUCCESS, 0x001B, 0x0148);
+      } break;
+      case (OpCode::LE_READ_SUGGESTED_DEFAULT_DATA_LENGTH_V2): {
+        event_builder = LeReadSuggestedDefaultDataLengthV2CompleteBuilder::Create(
+                num_packets, ErrorCode::SUCCESS, 0x1FEF, 0x4290);
+      } break;
+      case (OpCode::LE_SET_HDT_DEFAULT_PARAMETERS): {
+        event_builder =
+                LeSetHdtDefaultParametersCompleteBuilder::Create(num_packets, ErrorCode::SUCCESS);
+      } break;
       case (OpCode::LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH): {
         event_builder = LeReadMaximumAdvertisingDataLengthCompleteBuilder::Create(
                 num_packets, ErrorCode::SUCCESS, 0x0672);
@@ -294,11 +321,23 @@ public:
         event_mask = view.GetEventMask();
         event_builder = SetEventMaskCompleteBuilder::Create(num_packets, ErrorCode::SUCCESS);
       } break;
+      case (OpCode::LE_SET_HOST_FEATURE): {
+        auto view = LeSetHostFeatureView::Create(LeSecurityCommandView::Create(command));
+        ASSERT_TRUE(view.IsValid());
+        le_set_host_feature_bits.push_back(view.GetBitNumber());
+        le_set_host_feature_enables.push_back(view.GetBitValue());
+        event_builder = LeSetHostFeatureCompleteBuilder::Create(num_packets, ErrorCode::SUCCESS);
+      } break;
       case (OpCode::LE_SET_EVENT_MASK): {
         auto view = LeSetEventMaskView::Create(command);
         ASSERT_TRUE(view.IsValid());
         le_event_mask = view.GetLeEventMask();
         event_builder = LeSetEventMaskCompleteBuilder::Create(num_packets, ErrorCode::SUCCESS);
+      } break;
+      case (OpCode::LE_READ_CIS_UPDATE_CAPABILITIES): {
+        le_read_cis_update_capabilities_count++;
+        event_builder = LeReadCisUpdateCapabilitiesCompleteBuilder::Create(num_packets,
+                                                                           ErrorCode::SUCCESS, 5);
       } break;
 
       case (OpCode::LE_RAND): {
@@ -340,7 +379,10 @@ public:
   }
 
   std::unique_ptr<EventBuilder> vendor_capabilities_ = nullptr;
+  std::vector<LeHostFeatureBits> le_set_host_feature_bits;
+  std::vector<Enable> le_set_host_feature_enables;
   uint64_t le_features_to_return = kDefaultLeFeatures;
+  int le_read_cis_update_capabilities_count = 0;
   constexpr static uint16_t acl_data_packet_length = 1024;
   constexpr static uint8_t synchronous_data_packet_length = 60;
   constexpr static uint16_t total_num_acl_data_packets = 10;
@@ -368,9 +410,8 @@ protected:
   }
 
   void TearDown() override {
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    bluetooth::os::SetSystemProperty("bluetooth.le_audio.ipu.enabled", "false");
+    client_handler_->ClearAndWaitUntilStopped();
     controller_.reset();
     test_hci_layer_.reset();
 
@@ -489,7 +530,7 @@ class Controller106Test : public ControllerTest {
 protected:
   void SetUp() override {
     // Set Flags of v1.06 as true
-    set_com_android_bluetooth_flags_report_vendor_events_from_acl(true);
+
     set_com_android_bluetooth_flags_leaudio_broadcast_source_channel_map_classification_improvement(
             true);
     feature_spec_version_ = 0x100 + 0x06;
@@ -529,7 +570,7 @@ TEST_F(ControllerTest, read_controller_info) {
             test_hci_layer_->total_num_synchronous_data_packets);
   ASSERT_EQ(controller_->GetMacAddress(), Address::kAny);
   LocalVersionInformation local_version_information = controller_->GetLocalVersionInformation();
-  ASSERT_EQ(HciVersion::V_5_0, local_version_information.hci_version_);
+  ASSERT_EQ(HciVersion::V_6_0, local_version_information.hci_version_);
   ASSERT_EQ(0x1234, local_version_information.hci_revision_);
   ASSERT_EQ(LmpVersion::V_4_2, local_version_information.lmp_version_);
   ASSERT_EQ(0xBAD, local_version_information.manufacturer_name_);
@@ -537,10 +578,22 @@ TEST_F(ControllerTest, read_controller_info) {
   ASSERT_EQ(0x16, controller_->GetLeBufferSize().le_data_packet_length_);
   ASSERT_EQ(0x08, controller_->GetLeBufferSize().total_num_le_packets_);
   ASSERT_EQ(0x001f123456789abeUL, controller_->GetLeSupportedStates());
-  ASSERT_EQ(0x12, controller_->GetLeMaximumDataLength().supported_max_tx_octets_);
-  ASSERT_EQ(0x34, controller_->GetLeMaximumDataLength().supported_max_tx_time_);
-  ASSERT_EQ(0x56, controller_->GetLeMaximumDataLength().supported_max_rx_octets_);
-  ASSERT_EQ(0x78, controller_->GetLeMaximumDataLength().supported_max_rx_time_);
+  if (controller_->IsLeHdtSupported() &&
+      controller_->IsSupported(OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2)) {
+    auto max_data_len_v2 = controller_->GetLeMaximumDataLengthV2(Controller::kHdtPhy);
+    ASSERT_EQ(0x1FEF, max_data_len_v2.supported_max_tx_octets_);
+    ASSERT_EQ(0x4290, max_data_len_v2.supported_max_tx_time_);
+    ASSERT_EQ(0x1FEF, max_data_len_v2.supported_max_rx_octets_);
+    ASSERT_EQ(0x4290, max_data_len_v2.supported_max_rx_time_);
+    ASSERT_EQ(0x02, max_data_len_v2.supported_max_tx_payload_window_size_);
+    ASSERT_EQ(0x02, max_data_len_v2.supported_max_rx_payload_window_size_);
+    ASSERT_EQ(0x1FEF, max_data_len_v2.supported_max_rx_octets_per_packet_);
+  } else {
+    ASSERT_EQ(0x12, controller_->GetLeMaximumDataLength().supported_max_tx_octets_);
+    ASSERT_EQ(0x34, controller_->GetLeMaximumDataLength().supported_max_tx_time_);
+    ASSERT_EQ(0x56, controller_->GetLeMaximumDataLength().supported_max_rx_octets_);
+    ASSERT_EQ(0x78, controller_->GetLeMaximumDataLength().supported_max_rx_time_);
+  }
   ASSERT_EQ(0x0672, controller_->GetLeMaximumAdvertisingDataLength());
   ASSERT_EQ(0xF0, controller_->GetLeNumberOfSupportedAdvertisingSets());
   ASSERT_GT(controller_->GetLocalSupportedBrEdrCodecIds().size(), 0u);
@@ -660,7 +713,7 @@ TEST_F(ControllerTest, feature_spec_version_098_no_dab_test) {
 
 TEST_F(ControllerTest, set_dynamic_audio_buffer_time) {
   controller_->SetDabAudioBufferTime(123);
-  thread_->GetReactor()->WaitForIdle(std::chrono::seconds(1));
+  thread_->GetReactor()->WaitForIdle(1s);
   ASSERT_EQ(0, test_hci_layer_->dynamic_audio_buffer_time);
 }
 
@@ -685,7 +738,7 @@ TEST_F(Controller103Test, feature_spec_version_103_dab_test) {
 
 TEST_F(Controller103Test, set_dynamic_audio_buffer_time) {
   controller_->SetDabAudioBufferTime(123);
-  thread_->GetReactor()->WaitForIdle(std::chrono::seconds(1));
+  thread_->GetReactor()->WaitForIdle(1s);
   ASSERT_EQ(123, test_hci_layer_->dynamic_audio_buffer_time);
 }
 
@@ -795,8 +848,7 @@ TEST_F(ControllerTest, aclCreditCallbackListenerUnregistered) {
   os::Handler handler(&thread);
   controller_->RegisterCompletedAclPacketsCallback(handler.Bind(&CheckReceivedCredits));
 
-  handler.Clear();
-  handler.WaitUntilStopped(std::chrono::milliseconds(100));
+  handler.ClearAndWaitUntilStopped();
   controller_->UnregisterCompletedAclPacketsCallback();
 
   test_hci_layer_->IncomingCredit();
@@ -866,8 +918,37 @@ TEST_F(ControllerTest, GetLePeriodicAdvertiserListSize) {
 }
 
 TEST_F(ControllerTest, GetLeSuggestedDefaultDataLength) {
-  ASSERT_EQ(controller_->GetLeSuggestedDefaultDataLength(), 0);
+  ASSERT_EQ(controller_->GetLeSuggestedDefaultDataLength(), 0x001B);
 }
+
+TEST_F(ControllerTest, GetLeSuggestedDefaultAndMaxDataLengthV2) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "true");
+
+  // Set LE features to include Bit 56 (High Data Throughput PHY)
+  uint64_t le_features = kDefaultLeFeatures;
+  le_features |= (1ULL << 56);
+  test_hci_layer_->le_features_to_return = le_features;
+
+  // Re-initialize the controller to query and parse V2 parameters during startup
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+
+  // Verify that V2 Suggested Default is populated
+  ASSERT_EQ(controller_->GetLeSuggestedDefaultDataLengthV2(), 0x1FEF);
+
+  // Verify HDT maximum data length values for specific PHY configurations
+  auto hdt_max_data = controller_->GetLeMaximumDataLengthV2(Controller::kHdtPhy);
+  ASSERT_EQ(0x1FEF, hdt_max_data.supported_max_tx_octets_);
+  ASSERT_EQ(0x4290, hdt_max_data.supported_max_tx_time_);
+  ASSERT_EQ(0x1FEF, hdt_max_data.supported_max_rx_octets_);
+  ASSERT_EQ(0x4290, hdt_max_data.supported_max_rx_time_);
+
+  // Cleanup
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "false");
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
+}
+
 TEST_F(ControllerTest, GetLeFilterAcceptListSize) {
   ASSERT_EQ(controller_->GetLeFilterAcceptListSize(), 0);
 }
@@ -1222,6 +1303,17 @@ TEST_F(ControllerTest, AllOpCodeMappings) {
   expected_support[OpCode::MSFT_OPCODE_MEDIATEK] = false;
   expected_support[OpCode::MSFT_OPCODE_QUALCOMM] = false;
 
+  // HDT-related opcodes
+  expected_support[OpCode::LE_SET_DATA_LENGTH_V2] = true;
+  expected_support[OpCode::LE_READ_SUGGESTED_DEFAULT_DATA_LENGTH_V2] = true;
+  expected_support[OpCode::LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH_V2] = true;
+  expected_support[OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2] = true;
+  expected_support[OpCode::LE_SET_HDT_DEFAULT_PARAMETERS] = true;
+  expected_support[OpCode::LE_START_ENCRYPTION_V2] = true;
+  expected_support[OpCode::REFRESH_ENCRYPTION_KEY_V2] = true;
+  expected_support[OpCode::LE_SET_CIG_PARAMETERS_V2] = true;
+  expected_support[OpCode::LE_CREATE_BIG_V2] = true;
+
   // The is_supported() method has logic for vendor-specific OpCodes.
   // We need to test these separately.
 
@@ -1283,6 +1375,152 @@ TEST_F(ControllerTest, Dump) {
   // Optionally, you can assert that the output contains expected strings.
   // For example, checking for a key phrase in the dump output.
   ASSERT_NE(std::string(buffer).find("HCI ControllerImpl Dumpsys:"), std::string::npos);
+}
+TEST_F(ControllerTest, IpuSupported) {
+  set_com_android_bluetooth_flags_core_ipu_support(true);
+  bluetooth::os::SetSystemProperty("bluetooth.le_audio.ipu.enabled", "true");
+  // Set the features to be returned by the fake
+  uint64_t le_features = kDefaultLeFeatures;
+  test_hci_layer_->le_set_host_feature_bits.clear();
+
+  // Enable CisParameterUpdate (bit 62) and CisTransportLatencyChange (bit 53)
+  le_features |= (uint64_t)LLFeaturesBits::CIS_TRANSPORT_LATENCY_CHANGE;
+  le_features |= (uint64_t)LLFeaturesBits::CIS_PARAMETER_UPDATE;
+  test_hci_layer_->le_features_to_return = le_features;
+
+  // Re-initialize the controller to read the new features
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+
+  // Verify LE_SET_HOST_FEATURE calls
+  EXPECT_THAT(test_hci_layer_->le_set_host_feature_bits,
+              testing::Contains(LeHostFeatureBits::CIS_TRANSPORT_LATENCY_CHANGE_HOST_SUPPORT));
+  EXPECT_THAT(test_hci_layer_->le_set_host_feature_bits,
+              testing::Contains(LeHostFeatureBits::CIS_PARAMETER_UPDATE_HOST_SUPPORT));
+  for (size_t i = 0; i < test_hci_layer_->le_set_host_feature_bits.size(); i++) {
+    if (test_hci_layer_->le_set_host_feature_bits[i] ==
+                LeHostFeatureBits::CIS_TRANSPORT_LATENCY_CHANGE_HOST_SUPPORT ||
+        test_hci_layer_->le_set_host_feature_bits[i] ==
+                LeHostFeatureBits::CIS_PARAMETER_UPDATE_HOST_SUPPORT) {
+      EXPECT_EQ(test_hci_layer_->le_set_host_feature_enables[i], Enable::ENABLED);
+    }
+  }
+  EXPECT_EQ(test_hci_layer_->le_event_mask & Controller::kLeIPUEventMask,
+            Controller::kLeIPUEventMask);
+  EXPECT_EQ(test_hci_layer_->le_read_cis_update_capabilities_count, 1);
+  EXPECT_EQ(controller_->GetCisUpdateCapabilities(), 5);
+}
+
+TEST_F(ControllerTest, IpuSupported_PropertyDisabled) {
+  set_com_android_bluetooth_flags_core_ipu_support(true);
+  bluetooth::os::SetSystemProperty("bluetooth.le_audio.ipu.enabled", "false");
+  // Set the features to be returned by the fake
+  uint64_t le_features = kDefaultLeFeatures;
+  test_hci_layer_->le_set_host_feature_bits.clear();
+
+  // Enable CisParameterUpdate (bit 62) and CisTransportLatencyChange (bit 53)
+  le_features |= (uint64_t)LLFeaturesBits::CIS_TRANSPORT_LATENCY_CHANGE;
+  le_features |= (uint64_t)LLFeaturesBits::CIS_PARAMETER_UPDATE;
+  test_hci_layer_->le_features_to_return = le_features;
+
+  // Re-initialize the controller to read the new features
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+
+  // Verify LE_SET_HOST_FEATURE calls do not contain IPU features
+  EXPECT_THAT(test_hci_layer_->le_set_host_feature_bits,
+              testing::Not(testing::Contains(
+                      LeHostFeatureBits::CIS_TRANSPORT_LATENCY_CHANGE_HOST_SUPPORT)));
+  EXPECT_THAT(
+          test_hci_layer_->le_set_host_feature_bits,
+          testing::Not(testing::Contains(LeHostFeatureBits::CIS_PARAMETER_UPDATE_HOST_SUPPORT)));
+  EXPECT_EQ(test_hci_layer_->le_event_mask & Controller::kLeIPUEventMask, 0ULL);
+  EXPECT_EQ(test_hci_layer_->le_read_cis_update_capabilities_count, 0);
+  EXPECT_EQ(controller_->GetCisUpdateCapabilities(), 0);
+}
+
+TEST_F(ControllerTest, IpuSupported_FlagDisabled) {
+  set_com_android_bluetooth_flags_core_ipu_support(false);
+  // Set the features to be returned by the fake
+  uint64_t le_features = kDefaultLeFeatures;
+  test_hci_layer_->le_set_host_feature_bits.clear();
+
+  // Enable CisParameterUpdate (bit 62) and CisTransportLatencyChange (bit 53)
+  le_features |= (uint64_t)LLFeaturesBits::CIS_TRANSPORT_LATENCY_CHANGE;
+  le_features |= (uint64_t)LLFeaturesBits::CIS_PARAMETER_UPDATE;
+  test_hci_layer_->le_features_to_return = le_features;
+
+  // Re-initialize the controller to read the new features
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+
+  // Verify LE_SET_HOST_FEATURE calls are empty
+  EXPECT_THAT(test_hci_layer_->le_set_host_feature_bits,
+              testing::Not(testing::Contains(
+                      LeHostFeatureBits::CIS_TRANSPORT_LATENCY_CHANGE_HOST_SUPPORT)));
+  EXPECT_THAT(
+          test_hci_layer_->le_set_host_feature_bits,
+          testing::Not(testing::Contains(LeHostFeatureBits::CIS_PARAMETER_UPDATE_HOST_SUPPORT)));
+  EXPECT_EQ(test_hci_layer_->le_event_mask & Controller::kLeIPUEventMask, 0ULL);
+  EXPECT_EQ(test_hci_layer_->le_read_cis_update_capabilities_count, 0);
+  EXPECT_EQ(controller_->GetCisUpdateCapabilities(), 0);
+}
+
+TEST_F(ControllerTest, HdtSupported) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "true");
+
+  uint64_t le_features = kDefaultLeFeatures;
+  le_features |= (1ULL << 56);
+  test_hci_layer_->le_features_to_return = le_features;
+
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+
+  ASSERT_TRUE(controller_->IsLeHdtSupported());
+
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "false");
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
+}
+
+TEST_F(ControllerTest, DataLengthV2Support) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "true");
+
+  uint64_t le_features = kDefaultLeFeatures;
+  le_features |= (1ULL << 56);
+  test_hci_layer_->le_features_to_return = le_features;
+
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+
+  auto max_data_len_v2 = controller_->GetLeMaximumDataLengthV2(Controller::kHdtPhy);
+  ASSERT_EQ(max_data_len_v2.supported_max_tx_octets_, 0x1FEF);
+  ASSERT_EQ(max_data_len_v2.supported_max_tx_time_, 0x4290);
+  ASSERT_EQ(max_data_len_v2.supported_max_rx_octets_, 0x1FEF);
+  ASSERT_EQ(max_data_len_v2.supported_max_rx_time_, 0x4290);
+  ASSERT_EQ(max_data_len_v2.supported_max_tx_payload_window_size_, 0x02);
+  ASSERT_EQ(max_data_len_v2.supported_max_rx_payload_window_size_, 0x02);
+  ASSERT_EQ(max_data_len_v2.supported_max_rx_octets_per_packet_, 0x1FEF);
+
+  ASSERT_EQ(controller_->GetLeSuggestedDefaultDataLengthV2(), 0x1FEF);
+
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "false");
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
+}
+
+TEST_F(ControllerTest, LeSetHdtDefaultParametersCommandTest) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "true");
+  uint64_t le_features = kDefaultLeFeatures;
+  le_features |= (1ULL << 56);
+  test_hci_layer_->le_features_to_return = le_features;
+  controller_ = std::make_unique<ControllerImpl>(client_handler_, test_hci_layer_.get());
+  thread_->GetReactor()->WaitForIdle(1s);
+  ASSERT_TRUE(controller_->IsLeHdtSupported());
+
+  bluetooth::os::SetSystemProperty("bluetooth.ble.high_data_throughput_phy.enabled", "false");
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
 }
 }  // namespace hci
 }  // namespace bluetooth

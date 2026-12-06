@@ -30,14 +30,12 @@ import android.os.SystemClock
 import android.provider.DeviceConfig
 import android.provider.Settings
 import android.util.Log
-import com.android.bluetooth.Utils
+import com.android.bluetooth.Util
 import com.android.bluetooth.btservice.AdapterService
-import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.le_scan.ScanUtil.SCAN_MODE_BALANCED_INTERVAL_MS
 import com.android.bluetooth.le_scan.ScanUtil.SCAN_MODE_BALANCED_WINDOW_MS
 import com.android.bluetooth.le_scan.ScanUtil.SCAN_MODE_LOW_POWER_INTERVAL_MS
 import com.android.bluetooth.le_scan.ScanUtil.SCAN_MODE_LOW_POWER_WINDOW_MS
-import com.android.bluetooth.le_scan.ScanUtil.toBuilder
 import com.android.bluetooth.util.NumberUtils
 import java.util.concurrent.TimeUnit
 
@@ -45,31 +43,32 @@ private const val TAG = ScanUtil.TAG_PREFIX + "BatchScanUtil"
 
 data class BatchScanParams(
     val scanMode: Int,
-    val fullScanScannerId: Int,
-    val truncatedScanScannerId: Int,
+    val fullScanScannerId: ScannerId,
+    val truncatedScanScannerId: ScannerId,
 )
 
 object BatchScanUtil {
 
+    const val ALARM_TAG = "BluetoothLeBatchScanAlarm"
+
+    // TODO(b/503452212): Delete on flag cleanup
+    const val ACTION_REFRESH_BATCHED_SCAN = "com.android.bluetooth.gatt.REFRESH_BATCHED_SCAN"
+
     // The default floor value for LE batch scan report delays greater than 0
     const val DEFAULT_REPORT_DELAY_FLOOR_MS = 5000L
-
-    const val ACTION_REFRESH_BATCHED_SCAN = "com.android.bluetooth.gatt.REFRESH_BATCHED_SCAN"
 
     private const val TRUNCATED_RESULT_SIZE = 11
 
     /** Return batch scan result type value defined in bt stack. */
-    @JvmStatic
     fun resultType(params: BatchScanParams) =
         when {
-            params.fullScanScannerId != -1 && params.truncatedScanScannerId != -1 ->
-                ScanUtil.SCAN_RESULT_TYPE_BOTH
-            params.truncatedScanScannerId != -1 -> ScanUtil.SCAN_RESULT_TYPE_TRUNCATED
-            params.fullScanScannerId != -1 -> ScanUtil.SCAN_RESULT_TYPE_FULL
+            params.fullScanScannerId != ScannerId.UNSET &&
+                params.truncatedScanScannerId != ScannerId.UNSET -> ScanUtil.SCAN_RESULT_TYPE_BOTH
+            params.truncatedScanScannerId != ScannerId.UNSET -> ScanUtil.SCAN_RESULT_TYPE_TRUNCATED
+            params.fullScanScannerId != ScannerId.UNSET -> ScanUtil.SCAN_RESULT_TYPE_FULL
             else -> -1
         }
 
-    @JvmStatic
     fun fullScanStoragePercent(resultType: Int) =
         when (resultType) {
             ScanUtil.SCAN_RESULT_TYPE_FULL -> 100
@@ -81,7 +80,6 @@ object BatchScanUtil {
     // Batched scan doesn't require high duty cycle scan because scan result is reported
     // infrequently anyway. To avoid redefining parameter sets, map to the low duty cycle parameter
     // set as follows.
-    @JvmStatic
     fun windowMillis(adapterService: AdapterService, scanMode: Int) =
         when (scanMode) {
             ScanSettings.SCAN_MODE_LOW_LATENCY ->
@@ -100,7 +98,6 @@ object BatchScanUtil {
                 )
         }
 
-    @JvmStatic
     fun intervalMillis(adapterService: AdapterService, scanMode: Int) =
         when (scanMode) {
             ScanSettings.SCAN_MODE_LOW_LATENCY ->
@@ -128,13 +125,11 @@ object BatchScanUtil {
      *   report delay was between 0 and the floor value (exclusive of both)
      * @see DEFAULT_REPORT_DELAY_FLOOR_MS
      */
-    @JvmStatic
     fun enforceReportDelayFloor(settings: ScanSettings): ScanSettings {
         val originalDelay = settings.reportDelayMillis
         val header = "enforceReportDelayFloor():"
 
         if (originalDelay == 0L) {
-            Log.d(TAG, "$header Report delay is 0, skipping floor enforcement")
             return settings
         }
 
@@ -152,14 +147,13 @@ object BatchScanUtil {
                 settings
             } else {
                 Log.d(TAG, "$header Delay ${originalDelay}ms < floor, setting to ${floor}ms")
-                settings.toBuilder().setReportDelay(floor).build()
+                ScanSettings.Builder(settings).setReportDelay(floor).build()
             }
         } finally {
             Binder.restoreCallingIdentity(callerToken)
         }
     }
 
-    @JvmStatic
     fun parseResults(
         adapterService: AdapterService,
         numRecords: Int,
@@ -167,7 +161,7 @@ object BatchScanUtil {
         batchRecord: ByteArray,
     ): Set<ScanResult> {
         if (numRecords == 0) return emptySet()
-        val now = Utils.getLocalTimeString()
+        val now = Util.getLocalTimeString()
         val elapsed = SystemClock.elapsedRealtime()
         Log.d(
             TAG,
@@ -186,15 +180,15 @@ object BatchScanUtil {
         batchRecord: ByteArray,
     ): Set<ScanResult> {
         val now = SystemClock.elapsedRealtimeNanos()
-        val results: MutableSet<ScanResult> = HashSet(numRecords)
+        val results = HashSet<ScanResult>(numRecords)
         for (i in 0..<numRecords) {
             val record = extractBytes(batchRecord, i * TRUNCATED_RESULT_SIZE, TRUNCATED_RESULT_SIZE)
             val address = extractBytes(record, 0, 6)
-            Utils.reverse(address)
-            val device = adapterService.getRemoteDevice(Utils.getAddressStringFromByte(address))
+            Util.reverse(address)
+            val device = adapterService.getRemoteDevice(Util.getAddressStringFromByte(address))
             val rssi = record[8].toInt()
             val nanos = now - parseTimestampNanos(extractBytes(record, 9, 2))
-            @Suppress("DEPRECATION")
+            @Suppress("DEPRECATION") // TODO(b/508004006) Replace deprecated ScanResult#constructor
             results.add(ScanResult(device, ScanRecord.parseFromBytes(byteArrayOf()), rssi, nanos))
         }
         return results
@@ -206,41 +200,33 @@ object BatchScanUtil {
         batchRecord: ByteArray,
     ): Set<ScanResult> {
         val now = SystemClock.elapsedRealtimeNanos()
-        val results: MutableSet<ScanResult> = HashSet(numRecords)
+        val results = HashSet<ScanResult>(numRecords)
         var position = 0
         while (position < batchRecord.size) {
             val address = extractBytes(batchRecord, position, 6)
             // TODO: remove temp hack.
-            Utils.reverse(address)
-            val addressStr = Utils.getAddressStringFromByte(address)
+            Util.reverse(address)
+            val addressStr = Util.getAddressStringFromByte(address)
             position += 6
 
             var device: BluetoothDevice? = null
-            if (Flags.useAddressTypeFromBatchScanResult()) {
-                val addressType = batchRecord[position++].toUnsignedInt()
-
-                val convertedAddressType =
-                    when (addressType) {
-                        ADDRESS_TYPE_PUBLIC,
-                        ADDRESS_TYPE_RANDOM,
-                        ADDRESS_TYPE_ANONYMOUS -> addressType
-                        2 -> ADDRESS_TYPE_PUBLIC // AddressType::PUBLIC_IDENTITY_ADDRESS
-                        3 -> ADDRESS_TYPE_RANDOM // AddressType::RANDOM_IDENTITY_ADDRESS
-                        else -> {
-                            Log.w(TAG, "${addressType} is not a valid Bluetooth address type.")
-                            ADDRESS_TYPE_UNKNOWN
-                        }
+            val convertedAddressType =
+                when (val addressType = batchRecord[position++].toUnsignedInt()) {
+                    ADDRESS_TYPE_PUBLIC,
+                    ADDRESS_TYPE_RANDOM,
+                    ADDRESS_TYPE_ANONYMOUS -> addressType
+                    2 -> ADDRESS_TYPE_PUBLIC // AddressType::PUBLIC_IDENTITY_ADDRESS
+                    3 -> ADDRESS_TYPE_RANDOM // AddressType::RANDOM_IDENTITY_ADDRESS
+                    else -> {
+                        Log.w(TAG, "$addressType is not a valid Bluetooth address type.")
+                        ADDRESS_TYPE_UNKNOWN
                     }
-
-                try {
-                    device = adapterService.getRemoteDevice(addressStr, convertedAddressType)
-                } catch (e: IllegalArgumentException) {
-                    Log.e(TAG, "Could not get BluetoothDevice.", e)
                 }
-            } else {
-                device = adapterService.getRemoteDevice(addressStr)
-                // Skip address type.
-                position++
+
+            try {
+                device = adapterService.getRemoteDevice(addressStr, convertedAddressType)
+            } catch (e: IllegalArgumentException) {
+                Log.e(TAG, "Could not get BluetoothDevice.", e)
             }
 
             // Skip tx power level
@@ -265,25 +251,23 @@ object BatchScanUtil {
                 advertisePacketLen,
                 scanResponsePacketLen,
             )
-            if (Flags.useAddressTypeFromBatchScanResult() && device == null) {
+            if (device == null) {
                 Log.w(TAG, "Dropping scan result due to invalid address / type")
                 continue
             }
 
-            @Suppress("DEPRECATION")
+            @Suppress("DEPRECATION") // TODO(b/508004006) Replace deprecated ScanResult#constructor
             results.add(ScanResult(device, ScanRecord.parseFromBytes(scanRecordBytes), rssi, nanos))
         }
         return results
     }
 
-    @JvmStatic
     fun parseTimestampNanos(data: ByteArray): Long {
         val timestampUnit = NumberUtils.littleEndianByteArrayToInt(data).toLong()
         // Timestamp is in every 50 ms.
         return TimeUnit.MILLISECONDS.toNanos(timestampUnit * 50)
     }
 
-    @JvmStatic
     fun permittedResults(
         adapterService: AdapterService,
         client: ScanClient,

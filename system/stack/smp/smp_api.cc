@@ -61,7 +61,7 @@ void SMP_Init(uint8_t init_security_mode) { smp_cb.init(init_security_mode); }
 bool SMP_Register(tSMP_CALLBACK* p_cback) {
   log::verbose("state={}", smp_cb.state);
 
-  if (smp_cb.p_callback != NULL) {
+  if (smp_cb.p_callback != nullptr) {
     log::error("duplicate registration, overwrite it");
   }
   smp_cb.p_callback = p_cback;
@@ -69,19 +69,8 @@ bool SMP_Register(tSMP_CALLBACK* p_cback) {
   return true;
 }
 
-/*******************************************************************************
- *
- * Function         SMP_Pair
- *
- * Description      This function call to perform a SMP pairing with peer
- *                  device. Device support one SMP pairing at one time.
- *
- * Parameters       bd_addr - peer device bd address.
- *
- * Returns          None
- *
- ******************************************************************************/
-tSMP_STATUS SMP_Pair(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type) {
+static tSMP_STATUS smp_pair_internal(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type,
+                                     bool is_encryption_request) {
   tSMP_CB* p_cb = &smp_cb;
 
   log::verbose("state={} br_state={} flag=0x{:x}, bd_addr={}", p_cb->state, p_cb->br_state,
@@ -95,6 +84,9 @@ tSMP_STATUS SMP_Pair(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type) {
     return SMP_IMPL_BUSY;
   } else {
     p_cb->flags = SMP_PAIR_FLAGS_WE_STARTED_DD;
+    if (com_android_bluetooth_flags_separate_smp_encryption_request() && is_encryption_request) {
+      p_cb->flags |= SMP_PAIR_FLAGS_ENCRYPTION_REQUEST;
+    }
     p_cb->pairing_bda = bd_addr;
 
     p_cb->pairing_ble_bd_addr = {
@@ -102,7 +94,7 @@ tSMP_STATUS SMP_Pair(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type) {
             .bda = bd_addr,
     };
     if (!stack::l2cap::get_interface().L2CA_ConnectFixedChnl(L2CAP_SMP_CID, bd_addr)) {
-      tSMP_INT_DATA smp_int_data;
+      tSMP_INT_DATA smp_int_data = {};
       smp_int_data.status = SMP_PAIR_INTERNAL_ERR;
       p_cb->status = SMP_PAIR_INTERNAL_ERR;
       log::error("L2C connect fixed channel failed.");
@@ -114,14 +106,47 @@ tSMP_STATUS SMP_Pair(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type) {
   }
 }
 
+/*******************************************************************************
+ *
+ * Function         SMP_Pair
+ *
+ * Description      This function is called to perform a SMP pairing with peer
+ *                  device. Device supports one SMP pairing at one time.
+ *
+ * Parameters       bd_addr - peer device bd address.
+ *
+ * Returns          None
+ *
+ ******************************************************************************/
+tSMP_STATUS SMP_Pair(const RawAddress& bd_addr, tBLE_ADDR_TYPE addr_type) {
+  return smp_pair_internal(bd_addr, addr_type, false);
+}
+
 tSMP_STATUS SMP_Pair(const RawAddress& bd_addr) { return SMP_Pair(bd_addr, BLE_ADDR_PUBLIC); }
+
+/*******************************************************************************
+ *
+ * Function         SMP_EncryptRequest
+ *
+ * Description      This function is called to request encryption in peripheral
+ *                  role.
+ *
+ * Parameters       bd_addr - peer device bd address.
+ *
+ * Returns          SMP_STARTED if security procedures started, otherwise the
+ *                  reason for failure.
+ *
+ ******************************************************************************/
+tSMP_STATUS SMP_EncryptRequest(const RawAddress& bd_addr) {
+  return smp_pair_internal(bd_addr, BLE_ADDR_PUBLIC, true);
+}
 
 /*******************************************************************************
  *
  * Function         SMP_BR_PairWith
  *
  * Description      This function is called to start a SMP pairing over BR/EDR.
- *                  Device support one SMP pairing at one time.
+ *                  Device supports one SMP pairing at one time.
  *
  * Parameters       bd_addr - peer device bd address.
  *
@@ -150,7 +175,7 @@ tSMP_STATUS SMP_BR_PairWith(const RawAddress& bd_addr) {
 
   if (!stack::l2cap::get_interface().L2CA_ConnectFixedChnl(L2CAP_SMP_BR_CID, bd_addr)) {
     log::error("L2C connect fixed channel failed.");
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.status = SMP_PAIR_INTERNAL_ERR;
     p_cb->status = SMP_PAIR_INTERNAL_ERR;
     smp_br_state_machine_event(p_cb, SMP_BR_AUTH_CMPL_EVT, &smp_int_data);
@@ -175,10 +200,16 @@ bool SMP_PairCancel(const RawAddress& bd_addr) {
   tSMP_CB* p_cb = &smp_cb;
 
   log::verbose("state={} flag=0x{:x}", p_cb->state, p_cb->flags);
-  if (p_cb->state != SMP_STATE_IDLE && p_cb->pairing_bda == bd_addr) {
+  bool can_cancel = p_cb->state != SMP_STATE_IDLE;
+  if (com_android_bluetooth_flags_cancel_le_pairing_during_connection()) {
+    // Allow pairing cancellation during connection establishment phase (state is SMP_STATE_IDLE)
+    // if dedicated bonding was locally initiated.
+    can_cancel = can_cancel || (p_cb->flags & SMP_PAIR_FLAGS_WE_STARTED_DD);
+  }
+  if (can_cancel && p_cb->pairing_bda == bd_addr) {
     p_cb->is_pair_cancel = true;
     log::verbose("set fail reason Unknown");
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.status = SMP_PAIR_FAIL_UNKNOWN;
     smp_sm_event(p_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
     return true;
@@ -213,7 +244,7 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
       smp_cb.passkey_display_state.approved = true;
       if (smp_cb.passkey_display_state.confirmed) {
         log::verbose("Passkey/Display pairing approved {}", smp_cb.pairing_bda);
-        tSMP_INT_DATA smp_int_data;
+        tSMP_INT_DATA smp_int_data = {};
         smp_int_data.key = {.key_type = SMP_KEY_TYPE_TK, .p_data = smp_cb.tk.data()};
         smp_sm_event(&smp_cb, SMP_KEY_READY_EVT, &smp_int_data);
       } else {
@@ -221,7 +252,7 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
       }
     } else {
       // Passkey/Entry pairing rejected
-      tSMP_INT_DATA smp_int_data;
+      tSMP_INT_DATA smp_int_data = {};
       smp_int_data.status = SMP_PAIR_AUTH_FAIL;
       smp_sm_event(&smp_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
     }
@@ -233,11 +264,11 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
     // If JUSTWORKS, this is used to display the consent dialog
     if (smp_cb.selected_association_model == SMP_MODEL_SEC_CONN_JUSTWORKS) {
       if (res == SMP_SUCCESS) {
-        smp_sm_event(&smp_cb, SMP_SC_NC_OK_EVT, NULL);
+        smp_sm_event(&smp_cb, SMP_SC_NC_OK_EVT, nullptr);
       } else {
         log::warn("Consent dialog fails for JUSTWORKS");
         /* send pairing failure */
-        tSMP_INT_DATA smp_int_data;
+        tSMP_INT_DATA smp_int_data = {};
         smp_int_data.status = SMP_NUMERIC_COMPAR_FAIL;
         smp_sm_event(&smp_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
       }
@@ -245,8 +276,8 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
       if (res == SMP_SUCCESS) {
         smp_cb.sec_level = SMP_SEC_UNAUTHENTICATE;
 
-        tSMP_KEY key;
-        tSMP_INT_DATA smp_int_data;
+        tSMP_KEY key = {};
+        tSMP_INT_DATA smp_int_data = {};
         key.key_type = SMP_KEY_TYPE_TK;
         key.p_data = smp_cb.tk.data();
         smp_int_data.key = key;
@@ -256,7 +287,7 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
       } else {
         log::warn("Consent dialog fails for ENCRYPTION_ONLY");
         /* send pairing failure */
-        tSMP_INT_DATA smp_int_data;
+        tSMP_INT_DATA smp_int_data = {};
         smp_int_data.status = SMP_NUMERIC_COMPAR_FAIL;
         smp_sm_event(&smp_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
       }
@@ -275,7 +306,7 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
     /* clear the SMP_SEC_REQUEST_EVT event after get grant */
     /* avoid generating duplicate pair request */
     smp_cb.cb_evt = SMP_EVT_NONE;
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.status = res;
     smp_br_state_machine_event(&smp_cb, SMP_BR_API_SEC_GRANT_EVT, &smp_int_data);
     return;
@@ -288,7 +319,7 @@ void SMP_SecurityGrant(const RawAddress& bd_addr, tSMP_STATUS res) {
   /* clear the SMP_SEC_REQUEST_EVT event after get grant */
   /* avoid generate duplicate pair request */
   smp_cb.cb_evt = SMP_EVT_NONE;
-  tSMP_INT_DATA smp_int_data;
+  tSMP_INT_DATA smp_int_data = {};
   smp_int_data.status = res;
   smp_sm_event(&smp_cb, SMP_API_SEC_GRANT_EVT, &smp_int_data);
 }
@@ -374,7 +405,7 @@ void SMP_ConfirmReply(const RawAddress& bd_addr, uint8_t res) {
     smp_int_data.status = SMP_NUMERIC_COMPAR_FAIL;
     smp_sm_event(p_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
   } else {
-    smp_sm_event(p_cb, SMP_SC_NC_OK_EVT, NULL);
+    smp_sm_event(p_cb, SMP_SC_NC_OK_EVT, nullptr);
   }
 }
 
@@ -393,7 +424,7 @@ void SMP_ConfirmReply(const RawAddress& bd_addr, uint8_t res) {
 void SMP_OobDataReply(const RawAddress& /* bd_addr */, tSMP_STATUS res, uint8_t len,
                       uint8_t* p_data) {
   tSMP_CB* p_cb = &smp_cb;
-  tSMP_KEY key;
+  tSMP_KEY key = {};
 
   log::verbose("State:{}  res:{}", smp_cb.state, res);
 
@@ -403,7 +434,7 @@ void SMP_OobDataReply(const RawAddress& /* bd_addr */, tSMP_STATUS res, uint8_t 
   }
 
   if (res != SMP_SUCCESS || len == 0 || !p_data) {
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.status = SMP_OOB_FAIL;
     smp_sm_event(p_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
   } else {
@@ -416,7 +447,7 @@ void SMP_OobDataReply(const RawAddress& /* bd_addr */, tSMP_STATUS res, uint8_t 
     key.key_type = SMP_KEY_TYPE_TK;
     key.p_data = p_cb->tk.data();
 
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.key = key;
     smp_sm_event(&smp_cb, SMP_KEY_READY_EVT, &smp_int_data);
   }

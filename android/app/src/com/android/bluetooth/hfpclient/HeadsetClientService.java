@@ -19,14 +19,15 @@ package com.android.bluetooth.hfpclient;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_ALLOWED;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_FORBIDDEN;
 import static android.bluetooth.BluetoothProfile.STATE_CONNECTED;
-import static android.bluetooth.BluetoothProfile.STATE_CONNECTING;
 import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTED;
 
 import static java.util.Objects.requireNonNull;
 import static java.util.Objects.requireNonNullElseGet;
 
+import android.annotation.Nullable;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothHeadsetClientCall;
+import android.bluetooth.BluetoothHeadsetClient;
+import android.bluetooth.BluetoothHeadsetClient.NetworkServiceState;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothSinkAudioPolicy;
 import android.bluetooth.BluetoothStatusCodes;
@@ -36,15 +37,16 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.os.BatteryManager;
-import android.os.Bundle;
 import android.os.HandlerThread;
-import android.os.Message;
 import android.os.SystemProperties;
 import android.sysprop.BluetoothProperties;
 import android.util.Log;
 
 import com.android.bluetooth.Util;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.call_audio.sink.BluetoothCallingConnectionService;
+import com.android.bluetooth.call_audio.sink.CallAudioServer;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.profile.ConnectableProfile;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
@@ -63,10 +65,12 @@ public class HeadsetClientService extends ConnectableProfile {
 
     @VisibleForTesting static final int MAX_HFP_SCO_VOICE_CALL_VOLUME = 15; // HFP 1.5 spec.
     @VisibleForTesting static final int MIN_HFP_SCO_VOICE_CALL_VOLUME = 1; // HFP 1.5 spec.
-    static final String HFP_CLIENT_STOP_TAG = "hfp_client_stop_tag";
 
     // Maximum number of devices we can try connecting to in one session
     private static final int MAX_STATE_MACHINES_POSSIBLE = 100;
+    private static final int SM_THREAD_JOIN_TIMEOUT_MS = 1000;
+
+    private final CallAudioServer mCallAudioServer;
 
     // This is also used as a lock for shared data in {@link HeadsetClientService}
     @GuardedBy("mStateMachineMap")
@@ -82,6 +86,14 @@ public class HeadsetClientService extends ConnectableProfile {
 
     private int mLastBatteryLevel = -1;
 
+    public static boolean isEnabled() {
+        return BluetoothProperties.isProfileHfpHfEnabled().orElse(false);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Lifecycle Functions
+    // ---------------------------------------------------------------------------------------------
+
     public HeadsetClientService(AdapterService adapterService) {
         this(adapterService, null);
     }
@@ -90,6 +102,13 @@ public class HeadsetClientService extends ConnectableProfile {
     HeadsetClientService(
             AdapterService adapterService, HeadsetClientNativeInterface nativeInterface) {
         super(BluetoothProfile.HEADSET_CLIENT, adapterService);
+
+        if (Flags.callAudioServer()) {
+            mCallAudioServer = requireNonNull(adapterService.getCallAudioServer().orElse(null));
+        } else {
+            mCallAudioServer = null;
+        }
+
         mAudioManager = requireNonNull(obtainSystemService(AudioManager.class));
         mMaxAmVcVol = mAudioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
         mMinAmVcVol = mAudioManager.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL);
@@ -109,15 +128,17 @@ public class HeadsetClientService extends ConnectableProfile {
             mStateMachineMap.clear();
         }
 
-        IntentFilter filter = new IntentFilter(AudioManager.ACTION_VOLUME_CHANGED);
-        filter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(AudioManager.ACTION_VOLUME_CHANGED);
+        filter.addAction(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED);
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+        filter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
         registerReceiver(mBroadcastReceiver, filter);
 
-        // Start the HfpClientConnectionService to create connection with telecom when HFP
+        // Start the BluetoothCallingConnectionService to create connection with telecom when HFP
         // connection is available on non-wearable device.
-        if (!Util.isWatch(getAdapterService())) {
-            Intent startIntent = new Intent(this, HfpClientConnectionService.class);
+        if (!Flags.callAudioServer() && !Util.isWatch(getAdapterService())) {
+            Intent startIntent = new Intent(this, BluetoothCallingConnectionService.class);
             startService(startIntent);
         }
 
@@ -126,23 +147,14 @@ public class HeadsetClientService extends ConnectableProfile {
         mSmThread.start();
     }
 
-    public static boolean isEnabled() {
-        return BluetoothProperties.isProfileHfpHfEnabled().orElse(false);
-    }
-
-    @Override
-    protected IProfileServiceBinder initBinder() {
-        return new HeadsetClientServiceBinder(this);
-    }
-
     @Override
     public void cleanup() {
         Log.i(TAG, "cleanup()");
 
         synchronized (HeadsetClientService.class) {
-            // Stop the HfpClientConnectionService for non-wearables devices.
-            if (!Util.isWatch(getAdapterService())) {
-                Intent stopIntent = new Intent(this, HfpClientConnectionService.class);
+            // Stop the BluetoothCallingConnectionService for non-wearables devices.
+            if (!Flags.callAudioServer() && !Util.isWatch(getAdapterService())) {
+                Intent stopIntent = new Intent(this, BluetoothCallingConnectionService.class);
                 getAdapterService().stopService(stopIntent);
             }
         }
@@ -156,116 +168,31 @@ public class HeadsetClientService extends ConnectableProfile {
             mStateMachineMap.clear();
         }
 
-        // Stop the handler thread
-        mSmThread.quit();
+        // Stop the handler thread and wait for state machines to finish quitting
+        if (mSmThread != null) {
+            try {
+                mSmThread.quitSafely();
+                mSmThread.join(SM_THREAD_JOIN_TIMEOUT_MS);
+            } catch (InterruptedException e) {
+                Log.w(TAG, "Interrupted while waiting for mSmThread to quit", e);
+            }
+        }
 
         mNativeInterface.cleanup();
     }
 
-    int hfToAmVol(int hfVol) {
-        int amRange = mMaxAmVcVol - mMinAmVcVol;
-        int hfRange = MAX_HFP_SCO_VOICE_CALL_VOLUME - MIN_HFP_SCO_VOICE_CALL_VOLUME;
-        int amVol =
-                (int)
-                                Math.round(
-                                        (hfVol - MIN_HFP_SCO_VOICE_CALL_VOLUME)
-                                                * ((double) amRange / hfRange))
-                        + mMinAmVcVol;
-        Log.d(TAG, "HF -> AM " + hfVol + " " + amVol);
-        return amVol;
+    // ---------------------------------------------------------------------------------------------
+    // HFP HF Binder
+    // ---------------------------------------------------------------------------------------------
+
+    @Override
+    protected IProfileServiceBinder initBinder() {
+        return new HeadsetClientServiceBinder(this);
     }
 
-    int amToHfVol(int amVol) {
-        int amRange = (mMaxAmVcVol > mMinAmVcVol) ? (mMaxAmVcVol - mMinAmVcVol) : 1;
-        int hfRange = MAX_HFP_SCO_VOICE_CALL_VOLUME - MIN_HFP_SCO_VOICE_CALL_VOLUME;
-        int hfVol =
-                (int) Math.round((amVol - mMinAmVcVol) * ((double) hfRange / amRange))
-                        + MIN_HFP_SCO_VOICE_CALL_VOLUME;
-        Log.d(TAG, "AM -> HF " + amVol + " " + hfVol);
-        return hfVol;
-    }
-
-    private final BroadcastReceiver mBroadcastReceiver =
-            new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    String action = intent.getAction();
-
-                    // We handle the volume changes for Voice calls here since HFP audio volume
-                    // control does not go through audio manager (audio mixer). see
-                    // ({@link HeadsetClientStateMachine#SET_SPEAKER_VOLUME} in
-                    // {@link HeadsetClientStateMachine} for details.
-                    if (action.equals(AudioManager.ACTION_VOLUME_CHANGED)) {
-                        Log.d(
-                                TAG,
-                                "Volume changed for stream: "
-                                        + intent.getIntExtra(
-                                                AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1));
-                        int streamType =
-                                intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1);
-                        if (streamType == AudioManager.STREAM_VOICE_CALL) {
-                            int streamValue =
-                                    intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, -1);
-                            int hfVol = amToHfVol(streamValue);
-                            Log.d(
-                                    TAG,
-                                    "Setting volume to audio manager: "
-                                            + streamValue
-                                            + " hands free: "
-                                            + hfVol);
-                            mAudioManager.setHfpVolume(hfVol);
-                            synchronized (mStateMachineMap) {
-                                for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
-                                    if (sm != null) {
-                                        sm.sendMessage(
-                                                HeadsetClientStateMachine.SET_SPEAKER_VOLUME,
-                                                streamValue);
-                                    }
-                                }
-                            }
-                        }
-                    } else if (action.equals(Intent.ACTION_BATTERY_CHANGED)) {
-                        int batteryIndicatorID = 2;
-                        int batteryLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
-
-                        if (batteryLevel == mLastBatteryLevel) {
-                            return;
-                        }
-                        mLastBatteryLevel = batteryLevel;
-
-                        Log.d(
-                                TAG,
-                                "Send battery level update BIEV(2," + batteryLevel + ") command");
-                        synchronized (mStateMachineMap) {
-                            for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
-                                if (sm != null) {
-                                    sm.sendMessage(
-                                            HeadsetClientStateMachine.SEND_BIEV,
-                                            batteryIndicatorID,
-                                            batteryLevel);
-                                }
-                            }
-                        }
-                    }
-                }
-            };
-
-    /**
-     * Convert {@code HfpClientCall} to legacy {@code BluetoothHeadsetClientCall} still used by some
-     * clients.
-     */
-    static BluetoothHeadsetClientCall toLegacyCall(HfpClientCall call) {
-        if (call == null) return null;
-        return new BluetoothHeadsetClientCall(
-                call.getDevice(),
-                call.getId(),
-                call.getUUID(),
-                call.getState(),
-                call.getNumber(),
-                call.isMultiParty(),
-                call.isOutgoing(),
-                call.isInBandRing());
-    }
+    // ---------------------------------------------------------------------------------------------
+    // Connection Interfaces
+    // ---------------------------------------------------------------------------------------------
 
     @Override
     public boolean connect(BluetoothDevice device) {
@@ -284,7 +211,7 @@ public class HeadsetClientService extends ConnectableProfile {
             return false;
         }
 
-        sm.sendMessage(HeadsetClientStateMachine.CONNECT);
+        sm.connect();
         return true;
     }
 
@@ -302,12 +229,7 @@ public class HeadsetClientService extends ConnectableProfile {
             return false;
         }
 
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-
-        sm.sendMessage(HeadsetClientStateMachine.DISCONNECT);
+        sm.disconnect();
         return true;
     }
 
@@ -390,33 +312,48 @@ public class HeadsetClientService extends ConnectableProfile {
         return true;
     }
 
-    boolean startVoiceRecognition(BluetoothDevice device) {
+    // ---------------------------------------------------------------------------------------------
+    // Device State and Features Interfaces
+    // ---------------------------------------------------------------------------------------------
+
+    @Nullable
+    NetworkServiceState getNetworkServiceState(BluetoothDevice device) {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
-            Log.e(TAG, "SM does not exist for device " + device);
-            return false;
+            return null;
         }
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return false;
-        }
-        sm.sendMessage(HeadsetClientStateMachine.VOICE_RECOGNITION_START);
-        return true;
+        return sm.getNetworkServiceState();
     }
 
-    boolean stopVoiceRecognition(BluetoothDevice device) {
+    @Nullable
+    String getSubscriberInfo(BluetoothDevice device) {
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            return null;
+        }
+        return sm.getSubscriberInfo();
+    }
+
+    int getRemoteBatteryLevel(BluetoothDevice device) {
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            return 0;
+        }
+        return sm.getRemoteBatteryLevel();
+    }
+
+    Set<Integer> getCurrentAgFeatures(BluetoothDevice device) {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
-            return false;
+            return Collections.emptySet();
         }
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return false;
-        }
-        sm.sendMessage(HeadsetClientStateMachine.VOICE_RECOGNITION_STOP);
-        return true;
+        return sm.getCurrentAgFeatures();
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Audio State Interfaces
+    // ---------------------------------------------------------------------------------------------
 
     /**
      * Gets audio state of the connection with {@code device}.
@@ -428,11 +365,59 @@ public class HeadsetClientService extends ConnectableProfile {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
-            return -1;
+            return BluetoothHeadsetClient.STATE_AUDIO_DISCONNECTED;
         }
 
         return sm.getAudioState();
     }
+
+    boolean connectAudio(BluetoothDevice device) {
+        Log.i(TAG, "connectAudio: device=" + device + ", " + Util.getUidPidString());
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            Log.e(TAG, "SM does not exist for device " + device);
+            return false;
+        }
+        sm.connectAudio();
+        return true;
+    }
+
+    boolean disconnectAudio(BluetoothDevice device) {
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            Log.e(TAG, "SM does not exist for device " + device);
+            return false;
+        }
+        sm.disconnectAudio();
+        return true;
+    }
+
+    // Check if any of the state machines have routed the SCO audio stream.
+    boolean isScoRouted() {
+        synchronized (mStateMachineMap) {
+            for (Map.Entry<BluetoothDevice, HeadsetClientStateMachine> entry :
+                    mStateMachineMap.entrySet()) {
+                if (entry.getValue() != null) {
+                    int audioState = entry.getValue().getAudioState();
+                    if (audioState == BluetoothHeadsetClient.STATE_AUDIO_CONNECTED) {
+                        Log.d(
+                                TAG,
+                                "Device "
+                                        + entry.getKey()
+                                        + " audio state "
+                                        + audioState
+                                        + " Connected");
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Audio Policy Interfaces
+    // ---------------------------------------------------------------------------------------------
 
     void setAudioRouteAllowed(BluetoothDevice device, boolean allowed) {
         Log.i(
@@ -446,7 +431,7 @@ public class HeadsetClientService extends ConnectableProfile {
         synchronized (mStateMachineMap) {
             HeadsetClientStateMachine sm = mStateMachineMap.get(device);
             if (sm != null) {
-                sm.setAudioRouteAllowed(allowed);
+                sm.setLegacyAudioRouteAllowed(allowed);
             }
         }
     }
@@ -455,7 +440,7 @@ public class HeadsetClientService extends ConnectableProfile {
         synchronized (mStateMachineMap) {
             HeadsetClientStateMachine sm = mStateMachineMap.get(device);
             if (sm != null) {
-                return sm.getAudioRouteAllowed();
+                return sm.getLegacyAudioRouteAllowed();
             }
         }
         return false;
@@ -497,35 +482,38 @@ public class HeadsetClientService extends ConnectableProfile {
         return BluetoothStatusCodes.FEATURE_NOT_CONFIGURED;
     }
 
-    boolean connectAudio(BluetoothDevice device) {
-        Log.i(TAG, "connectAudio: device=" + device + ", " + Util.getUidPidString());
+    // ---------------------------------------------------------------------------------------------
+    // Call Control Interfaces
+    // ---------------------------------------------------------------------------------------------
+
+    boolean acceptCall(BluetoothDevice device, int policy) {
+        /* Phone calls from a single device are supported, hang up any calls on the other phone */
+        synchronized (mStateMachineMap) {
+            for (Map.Entry<BluetoothDevice, HeadsetClientStateMachine> entry :
+                    mStateMachineMap.entrySet()) {
+                if (entry.getValue() == null || entry.getKey().equals(device)) {
+                    continue;
+                }
+
+                int connectionState = entry.getValue().getConnectionState();
+                Log.d(
+                        TAG,
+                        "Accepting a call on device "
+                                + device
+                                + ". Possibly disconnecting on "
+                                + entry.getValue());
+                if (connectionState == STATE_CONNECTED) {
+                    entry.getValue().terminateCall(/* uuid= */ null);
+                }
+            }
+        }
+
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        if (!sm.isConnected()) {
-            return false;
-        }
-        if (sm.isAudioOn()) {
-            return false;
-        }
-        sm.sendMessage(HeadsetClientStateMachine.CONNECT_AUDIO);
-        return true;
-    }
-
-    boolean disconnectAudio(BluetoothDevice device) {
-        HeadsetClientStateMachine sm = getStateMachine(device);
-        if (sm == null) {
-            Log.e(TAG, "SM does not exist for device " + device);
-            return false;
-        }
-
-        if (!sm.isAudioOn()) {
-            return false;
-        }
-        sm.sendMessage(HeadsetClientStateMachine.DISCONNECT_AUDIO);
+        sm.acceptCall(policy);
         return true;
     }
 
@@ -535,51 +523,7 @@ public class HeadsetClientService extends ConnectableProfile {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.HOLD_CALL);
-        sm.sendMessage(msg);
-        return true;
-    }
-
-    boolean acceptCall(BluetoothDevice device, int flag) {
-        /* Phone calls from a single device are supported, hang up any calls on the other phone */
-        synchronized (mStateMachineMap) {
-            for (Map.Entry<BluetoothDevice, HeadsetClientStateMachine> entry :
-                    mStateMachineMap.entrySet()) {
-                if (entry.getValue() == null || entry.getKey().equals(device)) {
-                    continue;
-                }
-                int connectionState = entry.getValue().getConnectionState();
-                Log.d(
-                        TAG,
-                        "Accepting a call on device "
-                                + device
-                                + ". Possibly disconnecting on "
-                                + entry.getValue());
-                if (connectionState == STATE_CONNECTED) {
-                    entry.getValue()
-                            .obtainMessage(HeadsetClientStateMachine.TERMINATE_CALL)
-                            .sendToTarget();
-                }
-            }
-        }
-        HeadsetClientStateMachine sm = getStateMachine(device);
-        if (sm == null) {
-            Log.e(TAG, "SM does not exist for device " + device);
-            return false;
-        }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return false;
-        }
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.ACCEPT_CALL);
-        msg.arg1 = flag;
-        sm.sendMessage(msg);
+        sm.holdCall();
         return true;
     }
 
@@ -589,14 +533,7 @@ public class HeadsetClientService extends ConnectableProfile {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.REJECT_CALL);
-        sm.sendMessage(msg);
+        sm.rejectCall();
         return true;
     }
 
@@ -606,45 +543,24 @@ public class HeadsetClientService extends ConnectableProfile {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.TERMINATE_CALL);
-        msg.obj = uuid;
-        sm.sendMessage(msg);
+        sm.terminateCall(uuid);
         return true;
     }
 
-    boolean enterPrivateMode(BluetoothDevice device, int index) {
+    boolean enterPrivateMode(BluetoothDevice device, int callIndex) {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.ENTER_PRIVATE_MODE);
-        msg.arg1 = index;
-        sm.sendMessage(msg);
+        sm.enterPrivateMode(callIndex);
         return true;
     }
 
-    HfpClientCall dial(BluetoothDevice device, String number) {
+    public HfpClientCall dial(BluetoothDevice device, String number) {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
-            return null;
-        }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
             return null;
         }
 
@@ -657,19 +573,42 @@ public class HeadsetClientService extends ConnectableProfile {
             return null;
         }
 
-        HfpClientCall call =
-                new HfpClientCall(
-                        device,
-                        HeadsetClientStateMachine.HF_ORIGINATED_CALL_ID,
-                        HfpClientCall.CALL_STATE_DIALING,
-                        number,
-                        false /* multiparty */,
-                        true /* outgoing */,
-                        sm.getInBandRing());
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.DIAL_NUMBER);
-        msg.obj = call;
-        sm.sendMessage(msg);
-        return call;
+        return sm.dial(number);
+    }
+
+    // TODO(Flags.callAudioServer): Remove this function
+    public boolean conference(BluetoothDevice device, UUID uuid1, UUID uuid2) {
+        if (device == null || uuid1 == null || uuid2 == null) {
+            Log.w(
+                    TAG,
+                    ("conference(device="
+                                    + device
+                                    + ", uuid1="
+                                    + uuid1
+                                    + ", uuid2="
+                                    + uuid2
+                                    + "): ")
+                            + "cannot conference, null parameter");
+            return false;
+        }
+
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            Log.e(
+                    TAG,
+                    ("conference(device="
+                                    + device
+                                    + ", uuid1="
+                                    + uuid1
+                                    + ", uuid2="
+                                    + uuid2
+                                    + "): ")
+                            + ("SM does not exist for device=" + device));
+            return false;
+        }
+
+        sm.conference(uuid1, uuid2);
+        return true;
     }
 
     boolean sendDTMF(BluetoothDevice device, byte code) {
@@ -678,29 +617,30 @@ public class HeadsetClientService extends ConnectableProfile {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.SEND_DTMF);
-        msg.arg1 = code;
-        sm.sendMessage(msg);
+        sm.sendDtmf(code);
         return true;
     }
 
-    List<HfpClientCall> getCurrentCalls(BluetoothDevice device) {
+    public List<HfpClientCall> getCurrentCalls(BluetoothDevice device) {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
             return Collections.emptyList();
         }
+        return sm.getCurrentCalls();
+    }
 
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
+    public List<HfpClientConferenceCall> getCurrentConferenceCalls(BluetoothDevice device) {
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            Log.e(TAG, "SM does not exist for device " + device);
             return Collections.emptyList();
         }
-        return sm.getCurrentCalls();
+        HfpClientConferenceCall conference = sm.getCurrentConferenceCall();
+        if (conference == null) {
+            return Collections.emptyList();
+        }
+        return List.of(conference);
     }
 
     boolean explicitCallTransfer(BluetoothDevice device) {
@@ -709,77 +649,162 @@ public class HeadsetClientService extends ConnectableProfile {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED && connectionState != STATE_CONNECTING) {
-            return false;
-        }
-        Message msg = sm.obtainMessage(HeadsetClientStateMachine.EXPLICIT_CALL_TRANSFER);
-        sm.sendMessage(msg);
+        sm.transferCall();
         return true;
     }
 
-    /** Send vendor AT command. */
+    // ---------------------------------------------------------------------------------------------
+    // Bluetooth Voice Recognition Activation (BVRA) Interfaces
+    // ---------------------------------------------------------------------------------------------
+
+    boolean startVoiceRecognition(BluetoothDevice device) {
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            Log.e(TAG, "SM does not exist for device " + device);
+            return false;
+        }
+        sm.startVoiceRecognition();
+        return true;
+    }
+
+    boolean stopVoiceRecognition(BluetoothDevice device) {
+        HeadsetClientStateMachine sm = getStateMachine(device);
+        if (sm == null) {
+            Log.e(TAG, "SM does not exist for device " + device);
+            return false;
+        }
+        sm.stopVoiceRecognition();
+        return true;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Vendor AT Command Interfaces
+    // ---------------------------------------------------------------------------------------------
+
     boolean sendVendorAtCommand(BluetoothDevice device, int vendorId, String atCommand) {
         HeadsetClientStateMachine sm = getStateMachine(device);
         if (sm == null) {
             Log.e(TAG, "SM does not exist for device " + device);
             return false;
         }
-
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return false;
-        }
-
-        Message msg =
-                sm.obtainMessage(
-                        HeadsetClientStateMachine.SEND_VENDOR_AT_COMMAND, vendorId, 0, atCommand);
-        sm.sendMessage(msg);
+        sm.sendVendorAtCommand(vendorId, atCommand);
         return true;
     }
 
-    Bundle getCurrentAgEvents(BluetoothDevice device) {
-        HeadsetClientStateMachine sm = getStateMachine(device);
-        if (sm == null) {
-            Log.e(TAG, "SM does not exist for device " + device);
-            return null;
-        }
+    // ---------------------------------------------------------------------------------------------
+    // Battery and Volume Management
+    // ---------------------------------------------------------------------------------------------
 
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return null;
-        }
-        return sm.getCurrentAgEvents();
+    private final BroadcastReceiver mBroadcastReceiver =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    String action = intent.getAction();
+
+                    // We handle the volume changes for Voice calls here since HFP audio volume
+                    // control does not go through audio manager (audio mixer). see
+                    // ({@link HeadsetClientStateMachine#SET_SPEAKER_VOLUME} in
+                    // {@link HeadsetClientStateMachine} for details.
+                    if (action.equals(AudioManager.ACTION_VOLUME_CHANGED)) {
+                        Log.d(
+                                TAG,
+                                "Volume changed for stream: "
+                                        + intent.getIntExtra(
+                                                AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1));
+                        int streamType =
+                                intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1);
+                        if (streamType == AudioManager.STREAM_VOICE_CALL) {
+                            int streamValue =
+                                    intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, -1);
+                            int hfVol = amToHfVol(streamValue);
+                            Log.d(
+                                    TAG,
+                                    "Setting volume to audio manager: "
+                                            + streamValue
+                                            + " hands free: "
+                                            + hfVol);
+                            mAudioManager.setHfpVolume(hfVol);
+                            synchronized (mStateMachineMap) {
+                                for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
+                                    if (sm != null) {
+                                        sm.onVolumeChanged(streamValue);
+                                    }
+                                }
+                            }
+                        }
+                    } else if (action.equals(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED)) {
+                        boolean isMuted = mAudioManager.isMicrophoneMute();
+                        synchronized (mStateMachineMap) {
+                            for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
+                                if (sm != null) {
+                                    sm.onMicrophoneMuteChanged(isMuted);
+                                }
+                            }
+                        }
+                    } else if (action.equals(Intent.ACTION_BATTERY_CHANGED)) {
+                        int batteryLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+
+                        if (batteryLevel == mLastBatteryLevel) {
+                            return;
+                        }
+                        mLastBatteryLevel = batteryLevel;
+
+                        Log.d(
+                                TAG,
+                                "Send battery level update BIEV(2," + batteryLevel + ") command");
+                        synchronized (mStateMachineMap) {
+                            for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
+                                if (sm != null) {
+                                    sm.onBatteryLevelChanged(batteryLevel);
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+    int hfToAmVol(int hfVol) {
+        int amRange = mMaxAmVcVol - mMinAmVcVol;
+        int hfRange = MAX_HFP_SCO_VOICE_CALL_VOLUME - MIN_HFP_SCO_VOICE_CALL_VOLUME;
+        int amVol =
+                (int)
+                                Math.round(
+                                        (hfVol - MIN_HFP_SCO_VOICE_CALL_VOLUME)
+                                                * ((double) amRange / hfRange))
+                        + mMinAmVcVol;
+        Log.d(TAG, "HF -> AM " + hfVol + " " + amVol);
+        return amVol;
     }
 
-    Bundle getCurrentAgFeaturesBundle(BluetoothDevice device) {
-        HeadsetClientStateMachine sm = getStateMachine(device);
-        if (sm == null) {
-            Log.e(TAG, "SM does not exist for device " + device);
-            return null;
-        }
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return null;
-        }
-        return sm.getCurrentAgFeaturesBundle();
+    int amToHfVol(int amVol) {
+        int amRange = (mMaxAmVcVol > mMinAmVcVol) ? (mMaxAmVcVol - mMinAmVcVol) : 1;
+        int hfRange = MAX_HFP_SCO_VOICE_CALL_VOLUME - MIN_HFP_SCO_VOICE_CALL_VOLUME;
+        int hfVol =
+                (int) Math.round((amVol - mMinAmVcVol) * ((double) hfRange / amRange))
+                        + MIN_HFP_SCO_VOICE_CALL_VOLUME;
+        Log.d(TAG, "AM -> HF " + amVol + " " + hfVol);
+        return hfVol;
     }
 
-    Set<Integer> getCurrentAgFeatures(BluetoothDevice device) {
-        HeadsetClientStateMachine sm = getStateMachine(device);
-        if (sm == null) {
-            Log.e(TAG, "SM does not exist for device " + device);
-            return Collections.emptySet();
+    protected void updateBatteryLevel() {
+        int batteryLevel = mBatteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        synchronized (mStateMachineMap) {
+            for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
+                if (sm != null) {
+                    sm.onBatteryLevelChanged(batteryLevel);
+                }
+            }
         }
-        int connectionState = sm.getConnectionState();
-        if (connectionState != STATE_CONNECTED) {
-            return Collections.emptySet();
-        }
-        return sm.getCurrentAgFeatures();
     }
 
-    // Handle messages from native (JNI) to java
+    void handleBatteryLevelChanged(BluetoothDevice device, int batteryLevel) {
+        getAdapterService().getRemoteDevices().handleAgBatteryLevelChanged(device, batteryLevel);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Messages From Native
+    // ---------------------------------------------------------------------------------------------
+
     void messageFromNative(StackEvent stackEvent) {
         requireNonNull(stackEvent.device);
 
@@ -789,7 +814,7 @@ public class HeadsetClientService extends ConnectableProfile {
             throw new IllegalStateException(
                     "State machine not found for stack event: " + stackEvent);
         }
-        sm.sendMessage(StackEvent.STACK_EVENT, stackEvent);
+        sm.onStackEvent(stackEvent);
     }
 
     private static boolean isConnectionEvent(StackEvent stackEvent) {
@@ -801,6 +826,17 @@ public class HeadsetClientService extends ConnectableProfile {
             }
         }
         return false;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // State Machine Management
+    // ---------------------------------------------------------------------------------------------
+
+    // For testing
+    protected Map<BluetoothDevice, HeadsetClientStateMachine> getStateMachineMap() {
+        synchronized (mStateMachineMap) {
+            return mStateMachineMap;
+        }
     }
 
     private HeadsetClientStateMachine getStateMachine(BluetoothDevice device) {
@@ -874,7 +910,8 @@ public class HeadsetClientService extends ConnectableProfile {
                             device,
                             getAdapterService(),
                             this,
-                            getAdapterService().getHeadsetService(),
+                            mCallAudioServer,
+                            getAdapterService().getProfileManager().getHeadset(),
                             mSmThread.getLooper(),
                             mNativeInterface);
             mStateMachineMap.put(device, sm);
@@ -882,32 +919,9 @@ public class HeadsetClientService extends ConnectableProfile {
         }
     }
 
-    // Check if any of the state machines have routed the SCO audio stream.
-    boolean isScoRouted() {
-        synchronized (mStateMachineMap) {
-            for (Map.Entry<BluetoothDevice, HeadsetClientStateMachine> entry :
-                    mStateMachineMap.entrySet()) {
-                if (entry.getValue() != null) {
-                    int audioState = entry.getValue().getAudioState();
-                    if (audioState == HeadsetClientHalConstants.AUDIO_STATE_CONNECTED) {
-                        Log.d(
-                                TAG,
-                                "Device "
-                                        + entry.getKey()
-                                        + " audio state "
-                                        + audioState
-                                        + " Connected");
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    void handleBatteryLevelChanged(BluetoothDevice device, int batteryLevel) {
-        getAdapterService().getRemoteDevices().handleAgBatteryLevelChanged(device, batteryLevel);
-    }
+    // ---------------------------------------------------------------------------------------------
+    // Utilities and Debug
+    // ---------------------------------------------------------------------------------------------
 
     @Override
     public void dump(StringBuilder sb) {
@@ -919,32 +933,9 @@ public class HeadsetClientService extends ConnectableProfile {
                 }
             }
 
-            sb.append("\n");
-            HfpClientConnectionService.dump(sb);
-        }
-    }
-
-    // For testing
-    protected Map<BluetoothDevice, HeadsetClientStateMachine> getStateMachineMap() {
-        synchronized (mStateMachineMap) {
-            return mStateMachineMap;
-        }
-    }
-
-    protected AudioManager getAudioManager() {
-        return mAudioManager;
-    }
-
-    protected void updateBatteryLevel() {
-        int batteryLevel = mBatteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        int batteryIndicatorID = 2;
-
-        synchronized (mStateMachineMap) {
-            for (HeadsetClientStateMachine sm : mStateMachineMap.values()) {
-                if (sm != null) {
-                    sm.sendMessage(
-                            HeadsetClientStateMachine.SEND_BIEV, batteryIndicatorID, batteryLevel);
-                }
+            if (!Flags.callAudioServer()) {
+                sb.append("\n");
+                BluetoothCallingConnectionService.dump(sb);
             }
         }
     }

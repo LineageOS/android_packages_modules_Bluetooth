@@ -42,7 +42,11 @@ void DumpsysNeighbor(int /* fd */) { inc_func_call_count(__func__); }
 
 void shim::Acl::Dump(int /* fd */) const { inc_func_call_count(__func__); }
 
-shim::Acl::Acl(os::Handler* /* handler */, const acl_interface_t& acl_interface)
+struct shim::Acl::impl {};
+
+shim::Acl::Acl(os::Handler* /* handler */, const acl_interface_t& acl_interface,
+               hci::acl_manager::AclManagerClassic* /* acl_manager_classic */,
+               hci::AclManagerLe* /* acl_manager_le */, hci::Controller* /* controller */)
     : acl_interface_(acl_interface) {
   inc_func_call_count(__func__);
 }
@@ -58,8 +62,6 @@ void shim::Acl::on_incoming_acl_credits(uint16_t /* handle */, uint16_t /* credi
 }
 
 using HciHandle = uint16_t;
-
-struct shim::Acl::impl {};
 
 void shim::Acl::CreateClassicConnection(const hci::Address& /* address */,
                                         uint16_t /* clock_offset */) {
@@ -87,8 +89,8 @@ void shim::Acl::GetConnectionPeerAddress(
   inc_func_call_count(__func__);
 }
 
-void shim::Acl::GetAdvertisingSetConnectedTo(
-        const RawAddress& /* remote_bda */, std::promise<std::optional<uint8_t>> /* promise */) {
+void shim::Acl::GetAdvertisingSetConnectedTo(const RawAddress& /* remote_bda */,
+                                             std::promise<std::optional<uint8_t>> /* promise */) {
   inc_func_call_count(__func__);
 }
 
@@ -122,12 +124,12 @@ void shim::Acl::OnLeConnectFail(hci::AddressWithType /* address_with_type */,
 }
 
 void shim::Acl::DisconnectClassic(uint16_t /* handle */, tHCI_STATUS /* reason */,
-                                  const std::string& /* comment */) {
+                                  std::string /* comment */) {
   inc_func_call_count(__func__);
 }
 
 void shim::Acl::DisconnectLe(uint16_t /* handle */, tHCI_STATUS /* reason */,
-                             const std::string& /* comment */) {
+                             std::string /* comment */) {
   inc_func_call_count(__func__);
 }
 

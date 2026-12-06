@@ -221,7 +221,7 @@ static const tSMP_BR_SM_TBL smp_br_state_table[][2] = {
         {smp_br_central_wait_appln_response_table, smp_br_peripheral_wait_appln_response_table},
 
         /* SMP_BR_STATE_PAIR_REQ_RSP */
-        {smp_br_central_pair_request_response_table, NULL},
+        {smp_br_central_pair_request_response_table, nullptr},
 
         /* SMP_BR_STATE_BOND_PENDING */
         {smp_br_central_bond_pending_table, smp_br_peripheral_bond_pending_table},
@@ -274,7 +274,7 @@ static const char* smp_get_br_state_name(tSMP_BR_STATE br_state) {
 static const char* smp_get_br_event_name(tSMP_BR_EVENT event) {
   const char* p_str = smp_br_event_name[SMP_BR_MAX_EVT - 1];
 
-  if (event < SMP_BR_MAX_EVT) {
+  if (event != SMP_NOP_EVT && event < SMP_BR_MAX_EVT) {
     p_str = smp_br_event_name[event - 1];
   }
   return p_str;
@@ -320,7 +320,7 @@ void smp_br_state_machine_event(tSMP_CB* p_cb, tSMP_BR_EVENT event, tSMP_INT_DAT
   /* lookup entry / w event & curr_state */
   /* If entry is ignore, return.
    * Otherwise, get state table (according to curr_state or all_state) */
-  if ((event <= SMP_BR_MAX_EVT) &&
+  if (event != SMP_NOP_EVT && event < SMP_BR_MAX_EVT &&
       ((entry = entry_table[event - 1][curr_state]) != SMP_BR_SM_IGNORE)) {
     if (entry & SMP_BR_ALL_TABLE_MASK) {
       entry &= ~SMP_BR_ALL_TABLE_MASK;

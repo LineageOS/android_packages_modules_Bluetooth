@@ -30,7 +30,7 @@ public:
 
   MOCK_METHOD(void, RegisterGattService,
               (const ServiceDescriptor& service_descriptor, Callbacks* callbacks), (override));
-  MOCK_METHOD(void, UpdateAvailableAudioContexts,
+  MOCK_METHOD(bool, UpdateAvailableAudioContexts,
               (const RawAddress& pseudo_addr,
                const le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>& contexts),
               (override));
@@ -42,7 +42,7 @@ public:
               (override));
   MOCK_METHOD(void, ConfirmAudioLocationsWritten, (const RawAddress& pseudo_addr, bool accepted),
               (override));
-  MOCK_METHOD(void, Dump, (std::stringstream& stream), (const, override));
+  MOCK_METHOD(void, Dump, (std::stringstream & stream), (const, override));
 };
 
 }  // namespace bluetooth::le_audio

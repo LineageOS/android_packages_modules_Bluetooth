@@ -77,7 +77,7 @@ public:
   using DequeueCallback = base::RepeatingCallback<void()>;
   // Create a queue with |capacity| is the maximum number of messages a queue can contain
   explicit Queue(size_t capacity);
-  ~Queue();
+  ~Queue() override;
   // Register |callback| that will be called on |handler| when the queue is able to enqueue one
   // piece of data. This will cause a crash if handler or callback has already been registered
   // before.
@@ -97,7 +97,7 @@ public:
   std::unique_ptr<T> TryDequeue() override;
 
 private:
-  void EnqueueCallbackInternal(EnqueueCallback callback);
+  void EnqueueCallbackInternal(const EnqueueCallback& callback);
   // An internal queue that holds at most |capacity| pieces of data
   std::queue<std::unique_ptr<T>> queue_;
   // A mutex that guards data in this queue
@@ -175,7 +175,7 @@ private:
 };
 
 template <typename T>
-Queue<T>::Queue(size_t capacity) : enqueue_(capacity), dequeue_(0){};
+Queue<T>::Queue(size_t capacity) : enqueue_(capacity), dequeue_(0) {}
 
 template <typename T>
 Queue<T>::~Queue() {
@@ -273,7 +273,7 @@ std::unique_ptr<T> Queue<T>::TryDequeue() {
 }
 
 template <typename T>
-void Queue<T>::EnqueueCallbackInternal(EnqueueCallback callback) {
+void Queue<T>::EnqueueCallbackInternal(const EnqueueCallback& callback) {
   std::unique_ptr<T> data = callback.Run();
   log::assert_that(data != nullptr, "assert failed: data != nullptr");
   std::lock_guard<std::mutex> lock(mutex_);

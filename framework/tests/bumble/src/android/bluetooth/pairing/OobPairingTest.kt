@@ -24,9 +24,9 @@ import android.bluetooth.PandoraDevice
 import android.bluetooth.StreamObserverSpliterator
 import android.bluetooth.Utils
 import android.bluetooth.adapter
-import android.bluetooth.cts.EnableBluetoothRule
 import android.bluetooth.pairing.utils.IntentReceiver
 import android.bluetooth.pairing.utils.TestUtil
+import android.bluetooth.test_utils.EnableBluetoothRule
 import android.bluetooth.toAddressBytes
 import android.bluetooth.toAddressString
 import android.content.Context
@@ -60,10 +60,8 @@ import pandora.SecurityProto.SecureResponse
 @RunWith(AndroidJUnit4::class)
 class OobPairingTest {
     @get:Rule(order = 0) val permissionRule = AdoptShellPermissionsRule()
-
     @get:Rule(order = 1) val bumble = PandoraDevice()
-
-    @get:Rule(order = 3) val enableBluetoothRule = EnableBluetoothRule(false, true)
+    @get:Rule(order = 2) val enableBluetoothRule = EnableBluetoothRule(false, true)
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private lateinit var device: BluetoothDevice

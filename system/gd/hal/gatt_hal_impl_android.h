@@ -18,6 +18,8 @@
 
 #include <android/binder_auto_utils.h>
 
+#include <memory>
+
 #include "hal/gatt_hal.h"
 
 namespace aidl::android::hardware::bluetooth::gatt {
@@ -34,7 +36,7 @@ public:
   bool IsBound() const { return gatt_hal_instance_ != nullptr; }
 
   GattHalImpl();
-  ~GattHalImpl();
+  ~GattHalImpl() override;
 
   bool Initialize(hal::GattHalCallback const* callback) override;
   hal::GattCapabilities GetGattCapabilities() const override;

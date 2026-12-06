@@ -21,6 +21,7 @@
 #include <base/memory/weak_ptr.h>
 #include <bluetooth/log.h>
 
+#include <mutex>
 #include <variant>
 #include <vector>
 
@@ -32,23 +33,25 @@ using bluetooth::stack::tGATT_REQ_CBACK;
 namespace bluetooth::vcs {
 
 // Static instance lifetime management
-static std::shared_ptr<VcsServer> instance = nullptr;
-std::shared_ptr<VcsServer> InstantiateVcsServer() {
-  if (!instance) {
-    struct VcsServerImpl : public VcsServer {};
-    instance = std::make_shared<VcsServerImpl>();
-  }
-  return instance;
+static std::weak_ptr<VcsServer> instance;
+static std::mutex instance_mutex;
+
+static std::shared_ptr<VcsServer> GetInstanceForCallback() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  return instance.lock();
 }
 
-void ReleaseVcsServer(std::shared_ptr<VcsServer> shared_instance) {
-  if (instance.get() != shared_instance.get()) {
-    log::error("Not a valid VcsServer instance!");
-    return;
+std::shared_ptr<VcsServer> VcsServer::Get() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  auto shared_instance = instance.lock();
+  if (shared_instance) {
+    return shared_instance;
   }
-  // Just let the returned shared_instance to go out of scope to release it,
-  // and release the static instance.
-  instance.reset();
+
+  struct VcsServerImpl : public VcsServer {};
+  shared_instance = std::make_shared<VcsServerImpl>();
+  instance = shared_instance;
+  return shared_instance;
 }
 
 // Separates the implementation details from the interface
@@ -83,7 +86,7 @@ struct VcsServer::service_impl {
 
   void RegisterGattService(const ServiceDescriptor& service_descriptor, Callbacks* callbacks) {
     if (server_if_ != 0) {
-      log::error("Already registered at server_if={}", server_if_);
+      log::error("Already registered at app_id={}", server_if_);
       return;
     }
 
@@ -119,17 +122,16 @@ struct VcsServer::service_impl {
             .write_characteristic_cb = OnGattWriteCharacteristicStatic,
             .write_descriptor_cb = OnGattWriteDescriptorStatic,
             .exec_write_cb = tGATT_REQ_CBACK::do_nothing,
-            .mtu_changed_cb = tGATT_REQ_CBACK::do_nothing,
             .conf_cb = tGATT_REQ_CBACK::do_nothing,
     };
-    static const stack::tGATT_CBACK vcs_ops = {
+    static const stack::AppCallbacks vcs_ops = {
             .p_conn_cb = OnGattConnStatic,
             .p_req_cb = &vcs_req_cb,
     };
 
-    server_if_ = BTA_GATTS_AppRegister(uuid::kVolumeControlServiceUuid, &vcs_ops, false);
-    log::assert_that(server_if_ != stack::GATT_IF_INVALID, "Failed to register GATT Server");
-    log::info("GATT Server Registered with server_if: {}", server_if_);
+    server_if_ = BTA_GATTS_AppRegister("VcsServer", &vcs_ops, false);
+    log::assert_that(server_if_ != stack::APP_ID_INVALID, "Failed to register GATT Server");
+    log::info("GATT Server Registered with app_id: {}", server_if_);
 
     auto gatt_db = BuildGattDatabase();
 
@@ -174,14 +176,14 @@ struct VcsServer::service_impl {
     callbacks_->OnVcsServerRegistered();
   }
 
-  static void OnGattConnStatic(tGATT_IF /*server_if*/, const RawAddress& remote_bda,
-                               tCONN_ID conn_id, bool connected, tGATT_DISCONN_REASON /*reason*/,
+  static void OnGattConnStatic(AppId /*app_id*/, const RawAddress& remote_bda, tCONN_ID conn_id,
+                               bool connected, tGATT_DISCONN_REASON /*reason*/,
                                tBT_TRANSPORT transport) {
-    if (instance) {
+    if (auto shared_instance = GetInstanceForCallback()) {
       if (connected) {
-        instance->service_impl_->OnGattConnect(remote_bda, conn_id, transport);
+        shared_instance->service_impl_->OnGattConnect(remote_bda, conn_id, transport);
       } else {
-        instance->service_impl_->OnGattDisconnect(remote_bda, conn_id);
+        shared_instance->service_impl_->OnGattDisconnect(remote_bda, conn_id);
       }
     }
   }
@@ -189,9 +191,9 @@ struct VcsServer::service_impl {
   static void OnGattReadCharacteristicStatic(tCONN_ID conn_id, uint32_t trans_id,
                                              const RawAddress& remote_bda, uint16_t handle,
                                              uint16_t offset, bool is_long) {
-    if (instance) {
-      instance->service_impl_->OnGattReadCharacteristic(conn_id, trans_id, remote_bda, handle,
-                                                        offset, is_long);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->OnGattReadCharacteristic(conn_id, trans_id, remote_bda,
+                                                               handle, offset, is_long);
     }
   }
 
@@ -199,18 +201,18 @@ struct VcsServer::service_impl {
                                               const RawAddress& remote_bda, uint16_t handle,
                                               uint16_t offset, bool need_rsp, bool is_prep,
                                               uint8_t* value, uint16_t len) {
-    if (instance) {
-      instance->service_impl_->OnGattWriteCharacteristic(conn_id, trans_id, remote_bda, handle,
-                                                         offset, need_rsp, is_prep, value, len);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->OnGattWriteCharacteristic(
+              conn_id, trans_id, remote_bda, handle, offset, need_rsp, is_prep, value, len);
     }
   }
 
   static void OnGattReadDescriptorStatic(tCONN_ID conn_id, uint32_t trans_id,
                                          const RawAddress& /*remote_bda*/, uint16_t handle,
                                          uint16_t offset, bool is_long) {
-    if (instance) {
-      instance->service_impl_->device_tracker_.OnGattReadDescriptor(conn_id, trans_id, handle,
-                                                                    offset, is_long);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->device_tracker_.OnGattReadDescriptor(conn_id, trans_id,
+                                                                           handle, offset, is_long);
     }
   }
 
@@ -218,9 +220,9 @@ struct VcsServer::service_impl {
                                           const RawAddress& /*remote_bda*/, uint16_t handle,
                                           uint16_t offset, bool need_rsp, bool is_prep,
                                           uint8_t* value, uint16_t len) {
-    if (instance) {
-      instance->service_impl_->OnGattWriteDescriptor(conn_id, trans_id, handle, offset, need_rsp,
-                                                     is_prep, value, len);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->OnGattWriteDescriptor(conn_id, trans_id, handle, offset,
+                                                            need_rsp, is_prep, value, len);
     }
   }
 
@@ -284,7 +286,7 @@ struct VcsServer::service_impl {
                     .uuid = Uuid::From16Bit(GATT_UUID_CHAR_CLIENT_CONFIG),
                     .type = BTGATT_DB_DESCRIPTOR,
                     .permissions = GATT_PERM_READ_ENCRYPTED | GATT_PERM_WRITE_ENCRYPTED}};
-    }
+  }
 
   void OnGattReadCharacteristic(tCONN_ID conn_id, uint32_t trans_id,
                                 const RawAddress& /*remote_bda*/, uint16_t handle,
@@ -399,12 +401,20 @@ struct VcsServer::service_impl {
       return;
     }
 
+    bool volume_changed = (volume_setting_ != volume);
     volume_setting_ = volume;
     mute_state_ = mute_state;
     change_counter_++;
 
     for (auto const& [conn_id, device] : device_tracker_.GetConnectedDevices()) {
       SendVolumeStateNotificationIfNeeded(conn_id, device);
+    }
+
+    if (volume_changed && volume_flags_.bits.volume_setting_persisted !=
+                                  VolumeSettingPersisted::kUserSetVolumeSetting) {
+      VolumeFlags flags = volume_flags_;
+      flags.bits.volume_setting_persisted = VolumeSettingPersisted::kUserSetVolumeSetting;
+      UpdateVolumeFlags(flags);
     }
   }
 
@@ -430,7 +440,7 @@ struct VcsServer::service_impl {
       log::info("Notifying volume state to device {}", device->pseudo_addr);
       std::vector<uint8_t> value = {volume_setting_, static_cast<uint8_t>(mute_state_),
                                     change_counter_};
-      BTA_GATTS_HandleValueIndication(conn_id, volume_state_handle_, value, false);
+      BTA_GATTS_HandleValueNotification(conn_id, volume_state_handle_, value);
     }
   }
 
@@ -441,13 +451,13 @@ struct VcsServer::service_impl {
     if ((ccc_value & GATT_CLT_CONFIG_NOTIFICATION) != 0) {
       log::info("Notifying volume flags to device {}", device->pseudo_addr);
       std::vector<uint8_t> value = {volume_flags_.raw};
-      BTA_GATTS_HandleValueIndication(conn_id, volume_flags_handle_, value, false);
+      BTA_GATTS_HandleValueNotification(conn_id, volume_flags_handle_, value);
     }
   }
 
   void Dump(std::stringstream& stream) const {
     stream << "  Volume Control Service (VCS) Server:\n";
-    stream << "    server_if: " << +server_if_ << "\n";
+    stream << "    app_id: " << +server_if_ << "\n";
     stream << "    callbacks: " << (callbacks_ == nullptr ? "NOT SET" : "SET") << "\n";
     stream << "    service_handle: 0x" << std::hex << service_handle_ << "\n";
     stream << "    volume_state_handle: 0x" << std::hex << volume_state_handle_ << "\n";

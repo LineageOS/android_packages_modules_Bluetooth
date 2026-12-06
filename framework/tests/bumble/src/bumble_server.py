@@ -21,17 +21,13 @@ from typing import Any, Dict
 import pandora_services
 from pandora_services import Config, PandoraDevice, serve
 from bumble.rfcomm import Server as RFCOMMServer
-from pandora_services.asha import AshaService
 from pandora_services.avrcp import AvrcpService
 from pandora_services.bumble_config import BumbleConfigService
 from pandora_services.dck import DckService
 from pandora_services.gatt import GATTService
 from pandora_services.hid import HIDService
 from pandora_services.oob import OOBService
-from pandora_services.opp import OppService
 from pandora_services.rfcomm import RFCOMMService
-from pandora_services.hf import HFService
-from pandora.asha_grpc_aio import add_AshaServicer_to_server
 from pandora.avrcp_grpc_aio import add_AVRCPServicer_to_server
 from pandora.bumble_config_grpc_aio import \
     add_BumbleConfigServicer_to_server
@@ -39,21 +35,20 @@ from pandora.dck_grpc_aio import add_DckServicer_to_server
 from pandora.gatt_grpc_aio import add_GATTServicer_to_server
 from pandora.hid_grpc_aio import add_HIDServicer_to_server
 from pandora.oob_grpc_aio import add_OOBServicer_to_server
-from pandora.opp_grpc_aio import add_OppServicer_to_server
 from pandora.rfcomm_grpc_aio import add_RFCOMMServicer_to_server
-from pandora.hfp_grpc_aio import add_HFPServicer_to_server
 
 BUMBLE_SERVER_GRPC_PORT = 7999
 ROOTCANAL_PORT_CUTTLEFISH = 7300
 
 
-def main(grpc_port: int, rootcanal_port: int, transport: str, config: str) -> None:
+def main(grpc_port: int, rootcanal_port: int, transport: str, config: str, adb_serial: str) -> None:
     register_experimental_services()
     if '<rootcanal-port>' in transport:
         transport = transport.replace('<rootcanal-port>', str(rootcanal_port))
 
     bumble_config = retrieve_config(config)
     bumble_config.setdefault('transport', transport)
+    bumble_config['adb_serial'] = adb_serial
     device = PandoraDevice(bumble_config)
 
     server_config = Config()
@@ -78,6 +73,7 @@ def args_parser() -> argparse.ArgumentParser:
                         default='tcp-client:127.0.0.1:<rootcanal-port>',
                         help='HCI transport (default: tcp-client:127.0.0.1:<rootcanal-port>)')
     parser.add_argument('--config', type=str, help='Bumble json configuration file')
+    parser.add_argument('--adb-serial', type=str, default='', help='ADB serial of the device')
 
     return parser
 
@@ -85,15 +81,11 @@ def args_parser() -> argparse.ArgumentParser:
 def register_rfcomm_dependent_servicers(bumble, _, server) -> None:
     rfcomm_server = RFCOMMServer(bumble.device)
     add_RFCOMMServicer_to_server(RFCOMMService(bumble.device, rfcomm_server), server)
-    add_OppServicer_to_server(OppService(bumble.device, rfcomm_server), server)
-    add_HFPServicer_to_server(HFService(bumble.device, rfcomm_server), server)
 
 
 def register_experimental_services() -> None:
     pandora_services.register_servicer_hook(
         lambda bumble, _, server: add_AVRCPServicer_to_server(AvrcpService(bumble.device), server))
-    pandora_services.register_servicer_hook(
-        lambda bumble, _, server: add_AshaServicer_to_server(AshaService(bumble.device), server))
     pandora_services.register_servicer_hook(
         lambda bumble, _, server: add_DckServicer_to_server(DckService(bumble.device), server))
     pandora_services.register_servicer_hook(

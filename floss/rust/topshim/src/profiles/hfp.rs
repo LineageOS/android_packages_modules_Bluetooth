@@ -2,12 +2,13 @@ use crate::btif::{BluetoothInterface, BtStatus, RawAddress, ToggleableProfile};
 use crate::topstack::get_dispatchers;
 
 use bitflags::bitflags;
+use bt_logger_attr::LogUseDebug;
 use num_derive::{FromPrimitive, ToPrimitive};
 use num_traits::cast::FromPrimitive;
 use std::convert::{TryFrom, TryInto};
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex};
-use topshim_macros::{cb_variant, log_args, profile_enabled_or};
+use topshim_macros::{cb_variant, log_topshim_out, profile_enabled_or};
 
 use log::warn;
 
@@ -20,7 +21,7 @@ pub enum HfpCodecId {
     LC3 = 0x03,
 }
 
-#[derive(Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, Clone)]
+#[derive(Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, Clone, LogUseDebug)]
 #[repr(u8)]
 pub enum EscoCodingFormat {
     ULAW = 0x00,
@@ -46,7 +47,7 @@ impl From<EscoCodingFormat> for u8 {
     }
 }
 
-#[derive(Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, Clone)]
+#[derive(Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, Clone, LogUseDebug)]
 #[repr(u32)]
 pub enum BthfConnectionState {
     Disconnected = 0,
@@ -62,7 +63,7 @@ impl From<u32> for BthfConnectionState {
     }
 }
 
-#[derive(Debug, FromPrimitive, PartialEq, PartialOrd, Clone)]
+#[derive(Debug, FromPrimitive, PartialEq, PartialOrd, Clone, LogUseDebug)]
 #[repr(u32)]
 pub enum BthfAudioState {
     Disconnected = 0,
@@ -80,7 +81,7 @@ impl From<u32> for BthfAudioState {
 // This is used for codec-negotiation related methods that do not
 // concern with the coding format. Do not confuse this with |HfpCodecFormat|.
 bitflags! {
-    #[derive(Clone, Debug, Default)]
+    #[derive(Clone, Debug, Default, LogUseDebug)]
     pub struct HfpCodecBitId: i32 {
         const NONE = 0b000;
         const CVSD = 0b001;
@@ -111,7 +112,7 @@ impl TryFrom<i32> for HfpCodecBitId {
 }
 
 bitflags! {
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, LogUseDebug)]
     pub struct HfpCodecFormat: i32 {
         const NONE =             0b0000;
         const CVSD =             0b0001;
@@ -274,6 +275,7 @@ pub fn interop_disable_hf_profile(name: String) -> bool {
 }
 
 pub type TelephonyDeviceStatus = ffi::TelephonyDeviceStatus;
+bt_logger::impl_logger_formatter_use_debug!(TelephonyDeviceStatus);
 
 impl TelephonyDeviceStatus {
     pub fn new() -> Self {
@@ -296,6 +298,7 @@ pub type CallState = ffi::CallState;
 pub type CallInfo = ffi::CallInfo;
 pub type PhoneState = ffi::PhoneState;
 pub type CallHoldCommand = ffi::CallHoldCommand;
+bt_logger::impl_logger_formatter_use_debug!(CallInfo, PhoneState, CallHoldCommand);
 
 // CallState (non-primitive) cannot be directly cast to u8.
 impl From<CallState> for u8 {
@@ -447,19 +450,12 @@ impl ToggleableProfile for Hfp {
 }
 
 impl Hfp {
-    #[log_args]
     pub fn new(intf: &BluetoothInterface) -> Hfp {
         let hfpif: cxx::UniquePtr<ffi::HfpIntf> = ffi::GetHfpProfile(intf.as_btif());
 
         Hfp { internal: hfpif, _is_init: false, _is_enabled: false }
     }
 
-    #[log_args]
-    pub fn is_initialized(&self) -> bool {
-        self._is_init
-    }
-
-    #[log_args]
     pub fn initialize(&mut self, callbacks: HfpCallbacksDispatcher) -> bool {
         if get_dispatchers().lock().unwrap().set::<HfpCb>(Arc::new(Mutex::new(callbacks))) {
             panic!("Tried to set dispatcher for HFP callbacks while it already exists");
@@ -468,13 +464,13 @@ impl Hfp {
         true
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn connect(&mut self, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().connect(addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn connect_audio(
         &mut self,
@@ -485,37 +481,37 @@ impl Hfp {
         self.internal.pin_mut().connect_audio(addr, sco_offload, disabled_codecs).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn set_active_device(&mut self, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().set_active_device(addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn set_volume(&mut self, volume: i8, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().set_volume(volume, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn set_mic_volume(&mut self, volume: i8, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().set_mic_volume(volume, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn disconnect(&mut self, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().disconnect(addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn disconnect_audio(&mut self, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().disconnect_audio(addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn device_status_notification(
         &mut self,
@@ -525,7 +521,7 @@ impl Hfp {
         self.internal.pin_mut().device_status_notification(status, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn indicator_query_response(
         &mut self,
@@ -536,7 +532,7 @@ impl Hfp {
         self.internal.pin_mut().indicator_query_response(device_status, phone_state, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn current_calls_query_response(
         &mut self,
@@ -546,7 +542,7 @@ impl Hfp {
         self.internal.pin_mut().current_calls_query_response(call_list, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn phone_state_change(
         &mut self,
@@ -557,19 +553,19 @@ impl Hfp {
         self.internal.pin_mut().phone_state_change(phone_state, number, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(BtStatus::NotReady)]
     pub fn simple_at_response(&mut self, ok: bool, addr: RawAddress) -> BtStatus {
         self.internal.pin_mut().simple_at_response(ok, addr).into()
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or]
     pub fn debug_dump(&mut self) {
         self.internal.pin_mut().debug_dump();
     }
 
-    #[log_args]
+    #[log_topshim_out("Hfp")]
     #[profile_enabled_or(false)]
     pub fn cleanup(&mut self) -> bool {
         self.internal.pin_mut().cleanup();

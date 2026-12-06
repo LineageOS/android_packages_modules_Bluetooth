@@ -35,7 +35,6 @@ import android.provider.ContactsContract.RawContactsEntity;
 import android.util.Log;
 
 import com.android.bluetooth.BluetoothMethodProxy;
-import com.android.bluetooth.flags.Flags;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.vcard.VCardComposer;
 import com.android.vcard.VCardConfig;
@@ -131,7 +130,7 @@ class BluetoothPbapUtils {
             final Context ctx, final int vcardType, final byte[] filter) {
         int vType = vcardType;
         boolean includePhoto =
-                BluetoothPbapConfig.includePhotosInVcard()
+                BluetoothPbapConfig.getIncludePhotosInVcard()
                         && (!hasFilter(filter) || isFilterBitSet(filter, FILTER_PHOTO));
         if (!includePhoto) {
             Log.v(TAG, "Excluding images from VCardComposer...");
@@ -176,10 +175,6 @@ class BluetoothPbapUtils {
     }
 
     static boolean shouldAttemptHighResPhoto(final Context ctx) {
-        if (!Flags.increaseContactImageResolution()) {
-            return false;
-        }
-
         ActivityManager am = ctx.getSystemService(ActivityManager.class);
         if (am != null && am.isLowRamDevice()) {
             return false;
@@ -259,6 +254,11 @@ class BluetoothPbapUtils {
                         + dbIdentifier);
     }
 
+    static void clearCache() {
+        sContactDataset.clear();
+        sContactSet.clear();
+    }
+
     /* fetchPbapParams() loads preserved value of Database Identifiers and folder
      * version counters. Servers using a database identifier 0 or regenerating
      * one at each connection will not benefit from the resulting performance and
@@ -286,6 +286,7 @@ class BluetoothPbapUtils {
             sTotalContacts = 0;
             return;
         }
+        Log.d(TAG, "loadAllContacts sTotalContacts = " + sTotalContacts);
         handler.sendMessage(handler.obtainMessage(BluetoothPbapService.CONTACTS_LOADED));
     }
 
@@ -308,7 +309,6 @@ class BluetoothPbapUtils {
                                 null,
                                 null,
                                 null)) {
-
             if (c == null) {
                 Log.d(TAG, "Failed to fetch data from contact database");
                 return;
@@ -368,7 +368,6 @@ class BluetoothPbapUtils {
                                         whereClause,
                                         selectionArgs,
                                         null)) {
-
                     if (dataCursor == null) {
                         Log.d(TAG, "Failed to fetch data from contact database");
                         return;
@@ -405,7 +404,6 @@ class BluetoothPbapUtils {
                                         whereClause,
                                         selectionArgs,
                                         null)) {
-
                     if (dataCursor == null) {
                         Log.d(TAG, "Failed to fetch data from contact database");
                         return;
@@ -515,7 +513,6 @@ class BluetoothPbapUtils {
                                 whereClause,
                                 selectionArgs,
                                 null)) {
-
             /* send delayed message to loadContact when ContentResolver is unable
              * to fetch data from contact database using the specified URI at that
              * moment (Case: immediate Pbap connect on system boot with BT ON)*/
@@ -586,11 +583,9 @@ class BluetoothPbapUtils {
             sContactsLastUpdated = System.currentTimeMillis();
             Log.d(
                     TAG,
-                    "Contacts updated between last BT OFF and current"
-                            + "Pbap Connect, primaryVersionCounter="
-                            + sPrimaryVersionCounter
-                            + ", secondaryVersionCounter="
-                            + sSecondaryVersionCounter);
+                    "Contacts updated between last BT OFF and current Pbap Connect,"
+                            + (", primaryVersionCounter=" + sPrimaryVersionCounter)
+                            + (", secondaryVersionCounter=" + sSecondaryVersionCounter));
         } else if (!isLoad) {
             sTotalFields++;
             sTotalSvcFields++;

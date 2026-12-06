@@ -20,6 +20,7 @@
 #include <bluetooth/log.h>
 
 #include <optional>
+#include <utility>
 
 #include "bta/include/bta_le_audio_api.h"
 #include "bta/include/bta_le_audio_broadcaster_api.h"
@@ -39,6 +40,18 @@ static const uint16_t kPublicBroadcastAnnouncementServiceUuid = 0x1856;
 
 static const uint8_t kBisIndexInvalid = 0;
 
+// Maximum payload size for a single HCI_LE_Set_Periodic_Advertising_Data command.
+// Bluetooth Core Specification Version 5.3 | Vol 4, Part E, Section 7.8.62:
+// The Advertising_Data_Length parameter has a range of 0 to 252 octets.
+// Fitting the data within this limit avoids HCI fragmentation.
+constexpr size_t kMaxPeriodicAdvertisingDataSize = 252;
+
+// Maximum payload size for a single HCI_LE_Set_Extended_Advertising_Data command.
+// Bluetooth Core Specification Version 5.3 | Vol 4, Part E, Section 7.8.54:
+// The Advertising_Data_Length parameter has a range of 0 to 251 octets.
+// Fitting the data within this limit avoids HCI fragmentation.
+constexpr size_t kMaxExtendedAdvertisingDataSize = 251;
+
 bool ToRawPacket(bluetooth::le_audio::BasicAudioAnnouncementData const&, std::vector<uint8_t>&);
 
 void PrepareAdvertisingData(
@@ -48,15 +61,19 @@ void PrepareAdvertisingData(
         std::vector<uint8_t>& adv_data);
 void PreparePeriodicData(const bluetooth::le_audio::BasicAudioAnnouncementData& announcement,
                          std::vector<uint8_t>& periodic_data);
+void TruncateMetadataIfNeeded(
+        const std::string& broadcast_name, bluetooth::le_audio::BroadcastId broadcast_id,
+        bluetooth::le_audio::PublicBroadcastAnnouncementData& public_announcement,
+        bluetooth::le_audio::BasicAudioAnnouncementData& announcement);
 
 struct BroadcastSubgroupBisCodecConfig {
   BroadcastSubgroupBisCodecConfig(
-          uint8_t num_bis, uint8_t bis_channel_cnt, types::LeAudioLtvMap codec_specific,
+          uint8_t num_bis, uint8_t bis_channel_cnt, const types::LeAudioLtvMap& codec_specific,
           std::optional<std::vector<uint8_t>> vendor_codec_specific = std::nullopt)
       : num_bis_(num_bis),
         bis_channel_cnt_(bis_channel_cnt),
         codec_specific_(codec_specific),
-        vendor_codec_specific_(vendor_codec_specific) {}
+        vendor_codec_specific_(std::move(vendor_codec_specific)) {}
 
   bool operator==(const BroadcastSubgroupBisCodecConfig& other) const {
     return (num_bis_ == other.num_bis_) && (bis_channel_cnt_ == other.bis_channel_cnt_) &&
@@ -101,8 +118,8 @@ struct BroadcastSubgroupCodecConfig {
           std::vector<BroadcastSubgroupBisCodecConfig> bis_codec_configs, uint8_t bits_per_sample,
           std::optional<std::vector<uint8_t>> subgroup_vendor_codec_config = std::nullopt)
       : codec_id_(codec_id),
-        bis_codec_configs_(bis_codec_configs),
-        subgroup_vendor_codec_config_(subgroup_vendor_codec_config),
+        bis_codec_configs_(std::move(bis_codec_configs)),
+        subgroup_vendor_codec_config_(std::move(subgroup_vendor_codec_config)),
         bits_per_sample_(bits_per_sample) {}
 
   bool operator==(const BroadcastSubgroupCodecConfig& other) const {

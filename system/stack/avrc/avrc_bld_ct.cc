@@ -516,22 +516,25 @@ static tAVRC_STS avrc_bld_set_addressed_player_cmd(BT_HDR* p_pkt,
  ******************************************************************************/
 static BT_HDR* avrc_bld_init_cmd_buffer(tAVRC_COMMAND* p_cmd) {
   uint16_t chnl = AVCT_DATA_CTRL;
-  uint8_t opcode = avrc_opcode_from_pdu(p_cmd->pdu);
-  log::verbose("avrc_bld_init_cmd_buffer: pdu={:x}, opcode={:x}", p_cmd->pdu, opcode);
+  tAVRC_OP opcode = avrc_opcode_from_pdu(p_cmd->pdu);
+  log::verbose("avrc_bld_init_cmd_buffer: pdu={:x}, opcode={}", p_cmd->pdu, opcode);
 
   uint16_t offset = 0;
   switch (opcode) {
-    case AVRC_OP_BROWSE:
+    case tAVRC_OP::BROWSE:
       chnl = AVCT_DATA_BROWSE;
       offset = AVCT_BROWSE_OFFSET;
       break;
 
-    case AVRC_OP_PASS_THRU:
+    case tAVRC_OP::PASS_THRU:
       offset = AVRC_MSG_PASS_THRU_OFFSET;
       break;
 
-    case AVRC_OP_VENDOR:
+    case tAVRC_OP::VENDOR:
       offset = AVRC_MSG_VENDOR_OFFSET;
+      break;
+
+    default:
       break;
   }
 
@@ -540,23 +543,26 @@ static BT_HDR* avrc_bld_init_cmd_buffer(tAVRC_COMMAND* p_cmd) {
   uint8_t *p_data, *p_start;
 
   p_pkt->layer_specific = chnl;
-  p_pkt->event = opcode;
+  p_pkt->event = static_cast<uint16_t>(opcode);
   p_pkt->offset = offset;
   p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
   p_start = p_data;
 
   /* pass thru - group navigation - has a two byte op_id, so dont do it here */
-  if (opcode != AVRC_OP_PASS_THRU) {
+  if (opcode != tAVRC_OP::PASS_THRU) {
     *p_data++ = p_cmd->pdu;
   }
 
   switch (opcode) {
-    case AVRC_OP_VENDOR:
+    case tAVRC_OP::VENDOR:
       /* reserved 0, packet_type 0 */
       UINT8_TO_BE_STREAM(p_data, 0);
       /* continue to the next "case to add length */
       /* add fixed length - 0 */
       UINT16_TO_BE_STREAM(p_data, 0);
+      break;
+
+    default:
       break;
   }
 
@@ -587,9 +593,9 @@ tAVRC_STS AVRC_BldCommand(tAVRC_COMMAND* p_cmd, BT_HDR** pp_pkt) {
     return AVRC_STS_BAD_PARAM;
   }
 
-  if (*pp_pkt == NULL) {
+  if (*pp_pkt == nullptr) {
     *pp_pkt = avrc_bld_init_cmd_buffer(p_cmd);
-    if (*pp_pkt == NULL) {
+    if (*pp_pkt == nullptr) {
       log::verbose("AVRC_BldCommand: Failed to initialize command buffer");
       return AVRC_STS_INTERNAL_ERR;
     }
@@ -607,15 +613,9 @@ tAVRC_STS AVRC_BldCommand(tAVRC_COMMAND* p_cmd, BT_HDR** pp_pkt) {
       status = avrc_bld_next_cmd(&p_cmd->abort, p_pkt);
       break;
     case AVRC_PDU_SET_ABSOLUTE_VOLUME: /* 0x50 */
-      if (!avrcp_absolute_volume_is_enabled()) {
-        break;
-      }
       status = avrc_bld_set_abs_volume_cmd(&p_cmd->volume, p_pkt);
       break;
     case AVRC_PDU_REGISTER_NOTIFICATION: /* 0x31 */
-      if (!avrcp_absolute_volume_is_enabled()) {
-        break;
-      }
       status = avrc_bld_register_notifn(p_pkt, p_cmd->reg_notif.event_id, p_cmd->reg_notif.param);
       break;
     case AVRC_PDU_GET_CAPABILITIES:
@@ -671,7 +671,7 @@ tAVRC_STS AVRC_BldCommand(tAVRC_COMMAND* p_cmd, BT_HDR** pp_pkt) {
 
   if (alloc && (status != AVRC_STS_NO_ERROR)) {
     osi_free(p_pkt);
-    *pp_pkt = NULL;
+    *pp_pkt = nullptr;
   }
   log::verbose("AVRC_BldCommand: returning {}", status);
   return status;

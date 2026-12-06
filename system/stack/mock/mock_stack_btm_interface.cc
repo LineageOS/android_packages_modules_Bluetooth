@@ -31,8 +31,24 @@
 #include "stack/include/btm_status.h"
 
 namespace {
-MockBtmClientInterface default_btm_client_interface_mock;
-MockBtmClientInterface* btm_client_interface_mock = &default_btm_client_interface_mock;
+MockBtmClientInterface& get_default_btm_client_interface_mock() {
+  static auto* instance = []() {
+    auto* p = new MockBtmClientInterface();
+    testing::Mock::AllowLeak(p);
+    return p;
+  }();
+  return *instance;
+}
+MockBtmClientInterface* g_btm_client_interface_mock = nullptr;
+
+MockBtmClientInterface* get_btm_client_interface_mock() {
+  if (!g_btm_client_interface_mock) {
+    g_btm_client_interface_mock = &get_default_btm_client_interface_mock();
+  }
+  return g_btm_client_interface_mock;
+}
+
+#define btm_client_interface_mock (get_btm_client_interface_mock())
 
 struct btm_client_interface_t btm_client_interface = {
         .lifecycle = {
@@ -102,6 +118,11 @@ struct btm_client_interface_t btm_client_interface = {
                           return btm_client_interface_mock->BTM_IsPhy2mSupported(remote_bda,
                                                                                  transport);
                         },
+                .BTM_IsPhyHDTSupported =
+                        [](const RawAddress& remote_bda, tBT_TRANSPORT transport) {
+                          return btm_client_interface_mock->BTM_IsPhyHDTSupported(remote_bda,
+                                                                                  transport);
+                        },
                 .BTM_GetHCIConnHandle =
                         [](const RawAddress& bd_addr, tBT_TRANSPORT transport) {
                           return btm_client_interface_mock->BTM_GetHCIConnHandle(bd_addr,
@@ -111,6 +132,10 @@ struct btm_client_interface_t btm_client_interface = {
                         [](const RawAddress& remote_bda, tBT_TRANSPORT transport) {
                           return btm_client_interface_mock->BTM_IsAclConnectionUpAndHandleValid(
                                   remote_bda, transport);
+                        },
+                .BTM_IsBleConnection =
+                        [](uint16_t hci_handle) {
+                          return btm_client_interface_mock->BTM_IsBleConnection(hci_handle);
                         },
         },
         .link_policy = {
@@ -131,9 +156,10 @@ struct btm_client_interface_t btm_client_interface = {
                           return btm_client_interface_mock->BTM_SetSsrParams(
                                   bd_addr, max_lat, min_rmt_to, min_loc_to);
                         },
-                .BTM_SwitchRoleToCentral =
-                        [](const RawAddress& remote_bd_addr) {
-                          return btm_client_interface_mock->BTM_SwitchRoleToCentral(remote_bd_addr);
+                .BTM_SwitchRole =
+                        [](const RawAddress& remote_bd_addr, tHCI_ROLE new_role) {
+                          return btm_client_interface_mock->BTM_SwitchRole(remote_bd_addr,
+                                                                           new_role);
                         },
                 .BTM_block_role_switch_for =
                         [](const RawAddress& peer_addr) {
@@ -188,10 +214,17 @@ struct btm_client_interface_t btm_client_interface = {
                         [](tBTM_BLE_CTRL_FEATURES_CBACK* p_vsc_cback) {
                           btm_client_interface_mock->BTM_BleReadControllerFeatures(p_vsc_cback);
                         },
-                .BTM_BleSetPrefConnParams =
+                .BTM_BleSetPpcp =
                         [](const RawAddress& bd_addr, uint16_t min_conn_int, uint16_t max_conn_int,
                            uint16_t peripheral_latency, uint16_t supervision_tout) {
-                          btm_client_interface_mock->BTM_BleSetPrefConnParams(
+                          btm_client_interface_mock->BTM_BleSetPpcp(
+                                  bd_addr, min_conn_int, max_conn_int, peripheral_latency,
+                                  supervision_tout);
+                        },
+                .BTM_BleSetAppPrefConnParams =
+                        [](const RawAddress& bd_addr, uint16_t min_conn_int, uint16_t max_conn_int,
+                           uint16_t peripheral_latency, uint16_t supervision_tout) {
+                          btm_client_interface_mock->BTM_BleSetAppPrefConnParams(
                                   bd_addr, min_conn_int, max_conn_int, peripheral_latency,
                                   supervision_tout);
                         },
@@ -248,6 +281,12 @@ struct btm_client_interface_t btm_client_interface = {
                 .BTM_IsScoActiveByBdaddr =
                         [](const RawAddress& remote_bda) {
                           return btm_client_interface_mock->BTM_IsScoActiveByBdaddr(remote_bda);
+                        },
+                .BTM_IsAgSwbSupported =
+                        []() { return btm_client_interface_mock->BTM_IsAgSwbSupported(); },
+                .BTM_RegisterAgCallbacks =
+                        [](const tHFP_AG_CALLBACKS* callbacks) {
+                          btm_client_interface_mock->BTM_RegisterAgCallbacks(callbacks);
                         },
         },
         .local = {
@@ -327,10 +366,10 @@ tBTM_STATUS BTM_BleGetEnergyInfo(tBTM_BLE_ENERGY_INFO_CBACK* /* p_ener_cback */)
 
 // Reset the working btm client interface to the default
 void reset_mock_btm_client_interface() {
-  btm_client_interface_mock = &default_btm_client_interface_mock;
+  g_btm_client_interface_mock = &get_default_btm_client_interface_mock();
 }
 void set_mock_btm_client_interface(MockBtmClientInterface* mock) {
-  btm_client_interface_mock = mock;
+  g_btm_client_interface_mock = mock;
 }
 
 // Serve the working btm client interface

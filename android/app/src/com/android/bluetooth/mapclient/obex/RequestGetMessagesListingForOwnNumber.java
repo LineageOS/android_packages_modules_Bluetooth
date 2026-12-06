@@ -18,7 +18,6 @@ package com.android.bluetooth.mapclient;
 
 import static java.lang.Math.min;
 
-import android.telephony.PhoneNumberUtils;
 import android.util.Log;
 
 import com.android.bluetooth.obex.ObexAppParameters;
@@ -168,9 +167,9 @@ class RequestGetMessagesListingForOwnNumber extends Request {
         String number = null;
         for (Message msg : messageListing) {
             if (MceStateMachine.FOLDER_INBOX.equals(folderName)) {
-                number = PhoneNumberUtils.extractNetworkPortion(msg.getRecipientAddressing());
+                number = msg.getRecipientAddressing();
             } else if (MceStateMachine.FOLDER_SENT.equals(folderName)) {
-                number = PhoneNumberUtils.extractNetworkPortion(msg.getSenderAddressing());
+                number = msg.getSenderAddressing();
             }
             if (number != null && !number.trim().isEmpty()) {
                 // Search is completed when a phone number is found
@@ -290,6 +289,16 @@ class RequestGetMessagesListingForOwnNumber extends Request {
     @Override
     public void execute(ClientSession session) throws IOException {
         executeGet(session);
+    }
+
+    /**
+     * Close the input and output streams immediately and mark the search as finished so the object
+     * can't be reused
+     */
+    @Override
+    public void abort() {
+        super.abort();
+        mSearchCompleted = true;
     }
 
     private static void logD(String message) {

@@ -18,12 +18,14 @@ package com.android.bluetooth.mcp
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.android.bluetooth.TestLooper
 import com.android.bluetooth.TestUtils
 import com.android.bluetooth.btservice.AdapterService
+import com.android.bluetooth.media_audio.sink.MediaAudioServer
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
+import java.util.Optional
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -35,26 +37,37 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class McpClientServiceTest {
     @get:Rule val mockitoRule = MockitoRule()
 
     @Mock private lateinit var adapterService: AdapterService
     @Mock private lateinit var nativeInterface: McpClientNativeInterface
+    @Mock private lateinit var mediaAudioServer: MediaAudioServer
+    @Mock private lateinit var imageStore: McpImageStore
 
     private lateinit var service: McpClientService
     private lateinit var looper: TestLooper
+
     private val device = TestUtils.getTestDevice(0)
 
     @Before
     fun setUp() {
+        val context =
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                .getTargetContext()
+        doReturn(context.cacheDir).whenever(adapterService).cacheDir
+        doReturn(context.packageName).whenever(adapterService).packageName
+        doReturn(context.packageManager).whenever(adapterService).packageManager
+
         doReturn(BluetoothDevice.BOND_BONDED).whenever(adapterService).getBondState(any())
         doReturn(BluetoothProfile.CONNECTION_POLICY_ALLOWED)
             .whenever(adapterService)
             .getProfileConnectionPolicy(any(), any())
+        doReturn(Optional.of(mediaAudioServer)).whenever(adapterService).getMediaAudioServer()
 
         looper = TestLooper()
-        service = McpClientService(adapterService, looper.looper, nativeInterface)
+        service = McpClientService(adapterService, looper.looper, nativeInterface, imageStore)
         service.isAvailable = true
     }
 
@@ -67,12 +80,14 @@ class McpClientServiceTest {
     fun init() {
         // The service is initialized in setUp()
         verify(nativeInterface).init()
+        verify(imageStore).removeAllImages()
     }
 
     @Test
     fun cleanup() {
         service.cleanup()
         verify(nativeInterface).cleanup()
+        verify(imageStore, org.mockito.kotlin.times(2)).removeAllImages()
     }
 
     @Test
@@ -163,6 +178,7 @@ class McpClientServiceTest {
             device,
             BluetoothDevice.BOND_BONDED,
             BluetoothDevice.BOND_NONE,
+            BluetoothDevice.TRANSPORT_AUTO,
         )
         looper.dispatchAll()
 
@@ -174,6 +190,6 @@ class McpClientServiceTest {
     fun dump() {
         val sb = StringBuilder()
         service.dump(sb)
-        assertThat(sb.toString()).isNotNull()
+        assertThat(sb.toString()).isNotEmpty()
     }
 }

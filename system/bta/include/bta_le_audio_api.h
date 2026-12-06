@@ -31,6 +31,7 @@ public:
   static bool SupportsLeAudioBroadcast();
   static bool SupportsStreamActiveApi();
   static bool SupportsIsoParameterUpdate();
+  static bool SupportsLeAudioPeripheral();
 };
 
 typedef bool(LeAudioIsoDataCallback)(const RawAddress& address, uint16_t cis_conn_hdl,
@@ -41,7 +42,7 @@ public:
   virtual ~LeAudioClient(void) = default;
 
   static void Initialize(
-          bluetooth::le_audio::LeAudioClientCallbacks* callbacks, base::OnceClosure initCb,
+          bluetooth::le_audio::LeAudioClientCallbacks* callbacks,
           base::OnceCallback<bool()> hal_2_1_verifier,
           const std::vector<bluetooth::le_audio::btle_audio_codec_config_t>& offloading_preference);
   static void Cleanup(void);
@@ -62,10 +63,11 @@ public:
   virtual void SetCodecConfigPreference(
           int group_id, bluetooth::le_audio::btle_audio_codec_config_t input_codec_config,
           bluetooth::le_audio::btle_audio_codec_config_t output_codec_config) = 0;
-  virtual bool IsUsingPreferredCodecConfig(int group_id, int context_type) = 0;
+
   virtual void SetCcidInformation(int ccid, int context_type) = 0;
-  virtual void SetInGame(bool in_game) = 0;
+  virtual void SetInGame(bool in_game, bool is_background) = 0;
   virtual void SetInCall(bool in_call) = 0;
+  virtual void SetInVoiceAssistant(bool in_voice_assistant) = 0;
   virtual void SetAllowlistFlag(const RawAddress& address, bool allowed) = 0;
   virtual bool IsInCall() = 0;
   virtual void SetInVoipCall(bool in_call) = 0;
@@ -88,7 +90,7 @@ public:
                              std::optional<int> sink_audio_location,
                              std::optional<int> source_audio_location,
                              int sink_supported_context_types, int source_supported_context_types,
-                             const std::vector<uint8_t>& handles,
+                             int ascs_feature_flags, const std::vector<uint8_t>& handles,
                              const std::vector<uint8_t>& sink_pacs,
                              const std::vector<uint8_t>& source_pacs,
                              const std::vector<uint8_t>& ases, const std::vector<uint8_t>& gmap);

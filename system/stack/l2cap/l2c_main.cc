@@ -25,8 +25,8 @@
 #define LOG_TAG "bt_l2c_main"
 
 #include <bluetooth/log.h>
-#include <string.h>
 #include <com_android_bluetooth_flags.h>
+#include <string.h>
 
 #include "hal/snoop_logger.h"
 #include "internal_include/bt_target.h"
@@ -117,7 +117,7 @@ void l2c_rcv_acl_data(BT_HDR* p_msg) {
   }
 
   /* Find the CCB for this CID */
-  tL2C_CCB* p_ccb = NULL;
+  tL2C_CCB* p_ccb = nullptr;
   if (rcv_cid >= L2CAP_BASE_APPL_CID) {
     p_ccb = l2cu_find_ccb_by_cid(p_lcb, rcv_cid);
     if (!p_ccb) {
@@ -156,7 +156,7 @@ void l2c_rcv_acl_data(BT_HDR* p_msg) {
   }
 
   if ((rcv_cid >= L2CAP_FIRST_FIXED_CHNL) && (rcv_cid <= L2CAP_LAST_FIXED_CHNL) &&
-      (l2cb.fixed_reg[rcv_cid - L2CAP_FIRST_FIXED_CHNL].pL2CA_FixedData_Cb != NULL)) {
+      (l2cb.fixed_reg[rcv_cid - L2CAP_FIRST_FIXED_CHNL].pL2CA_FixedData_Cb != nullptr)) {
     /* only process fixed channel data when link is open or wait for data
      * indication */
     if (!p_lcb || p_lcb->link_state == LST_DISCONNECTING ||
@@ -183,18 +183,21 @@ void l2c_rcv_acl_data(BT_HDR* p_msg) {
   }
 
   if (p_lcb->transport == BT_TRANSPORT_LE) {
+    uint16_t local_cid = p_ccb->local_cid;
     l2c_lcc_proc_pdu(p_ccb, p_msg);
 
-    /* The remote device has one less credit left */
-    --p_ccb->remote_credit_count;
+    if (l2cu_find_ccb_by_cid(p_lcb, local_cid) == p_ccb) {
+      /* The remote device has one less credit left */
+      --p_ccb->remote_credit_count;
 
-    /* If the credits left on the remote device are getting low, send some */
-    if (p_ccb->remote_credit_count <= ::L2CA_LeCreditThreshold()) {
-      uint16_t credits = L2CA_LeCreditDefault() - p_ccb->remote_credit_count;
-      p_ccb->remote_credit_count = L2CA_LeCreditDefault();
+      /* If the credits left on the remote device are getting low, send some */
+      if (p_ccb->remote_credit_count <= ::L2CA_LeCreditThreshold()) {
+        uint16_t credits = L2CA_LeCreditDefault() - p_ccb->remote_credit_count;
+        p_ccb->remote_credit_count = L2CA_LeCreditDefault();
 
-      /* Return back credits */
-      l2c_csm_execute(p_ccb, L2CEVT_L2CA_SEND_FLOW_CONTROL_CREDIT, &credits);
+        /* Return back credits */
+        l2c_csm_execute(p_ccb, L2CEVT_L2CA_SEND_FLOW_CONTROL_CREDIT, &credits);
+      }
     }
   } else {
     /* Basic mode packets go straight to the state machine */
@@ -294,7 +297,7 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
       break;
     }
 
-    log::debug("cmd: {}, id:{}, cmd_len:{}", l2cap_command_code_text(cmd_code), id, cmd_len);
+    log::verbose("cmd: {}, id:{}, cmd_len:{}", l2cap_command_code_text(cmd_code), id, cmd_len);
 
     /* Bad L2CAP packet length, look for cmd to reject */
     if (pkt_size_rej) {
@@ -341,10 +344,10 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
 
           /* Remote CID invalid. Treat as a disconnect */
           tL2C_CCB* p_ccb = l2cu_find_ccb_by_cid(p_lcb, lcid);
-          if ((p_ccb != NULL) && (p_ccb->remote_cid == rcid)) {
+          if ((p_ccb != nullptr) && (p_ccb->remote_cid == rcid)) {
             /* Fake link disconnect - no reply is generated */
             log::warn("Remote CID is invalid, treat as disconnected");
-            l2c_csm_execute(p_ccb, L2CEVT_LP_DISCONNECT_IND, NULL);
+            l2c_csm_execute(p_ccb, L2CEVT_LP_DISCONNECT_IND, nullptr);
           }
         } else if (rej_reason == L2CAP_CMD_REJ_NOT_UNDERSTOOD && p_lcb->w4_info_rsp) {
           /* SonyEricsson Info request Bug workaround (Continue connection) */
@@ -372,28 +375,68 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
       case L2CAP_CMD_CONN_REQ: {
         tL2C_CONN_INFO con_info{};
         uint16_t rcid{};
-        if (p + 4 > p_next_cmd) {
+        if (com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            cmd_len != L2CAP_CONN_REQ_LEN) {
+          log::warn("Length ({}) is incorrect for L2CAP_CMD_CONN_REQ", cmd_len);
+          return;
+        }
+        if (!com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            p + 4 > p_next_cmd) {
           log::warn("Not enough data for L2CAP_CMD_CONN_REQ");
           return;
         }
         STREAM_TO_UINT16(con_info.psm, p);
         STREAM_TO_UINT16(rcid, p);
+
+        if (com_android_bluetooth_flags_l2cap_br_edr_collision_mitigation()) {
+          bool is_collision = false;
+          if (con_info.psm == BT_PSM_ATT || con_info.psm == BT_PSM_EATT) {
+            for (tL2C_CCB* p_ccb_iter = p_lcb->ccb_queue.p_first_ccb; p_ccb_iter;
+                 p_ccb_iter = p_ccb_iter->p_next_ccb) {
+              if (p_ccb_iter->in_use && p_ccb_iter->connection_initiator == L2CAP_INITIATOR_LOCAL &&
+                  (p_ccb_iter->chnl_state == CST_W4_L2CAP_CONNECT_RSP ||
+                   p_ccb_iter->chnl_state == CST_ORIG_W4_SEC_COMP) &&
+                  p_ccb_iter->p_rcb && p_ccb_iter->p_rcb->psm == con_info.psm) {
+                is_collision = true;
+                break;
+              }
+            }
+          }
+
+          if (is_collision) {
+            log::warn(
+                    "L2CAP Collision detected for PSM 0x{:04x} on link! Refusing incoming request "
+                    "with NO_RESOURCES",
+                    con_info.psm);
+            l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::NO_RESOURCES);
+            break;
+          }
+        }
+
         p_rcb = l2cu_find_rcb_by_psm(con_info.psm);
         if (!p_rcb) {
           log::warn("Rcvd conn req for unknown PSM: {}", con_info.psm);
-          l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::L2CAP_CONN_NO_PSM);
+          l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::NO_PSM);
           break;
         } else {
           if (!p_rcb->api.pL2CA_ConnectInd_Cb) {
             log::warn("Rcvd conn req for outgoing-only connection PSM: {}", con_info.psm);
-            l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::L2CAP_CONN_NO_PSM);
+            l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::NO_PSM);
             break;
           }
         }
+
+        // Don't allow too many SDP connection requests to the given device
+        if (con_info.psm == BT_PSM_SDP && is_sdp_connection_limit_reached(p_lcb->remote_bd_addr)) {
+          log::warn("Too many SDP connection requests to the device: {}", p_lcb->remote_bd_addr);
+          l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::NO_RESOURCES);
+          break;
+        }
+
         tL2C_CCB* p_ccb = l2cu_allocate_ccb(p_lcb, 0);
         if (p_ccb == nullptr) {
           log::error("Unable to allocate CCB");
-          l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES);
+          l2cu_reject_connection(p_lcb, rcid, id, tL2CAP_CONN::NO_RESOURCES);
           break;
         }
         p_ccb->remote_id = id;
@@ -416,8 +459,14 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
       case L2CAP_CMD_CONN_RSP: {
         tL2C_CONN_INFO con_info{};
         uint16_t lcid{};
-        if (p + 8 > p_next_cmd) {
-          log::warn("Not enough data for L2CAP_CMD_CONN_REQ");
+        if (com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            cmd_len != L2CAP_CONN_RSP_LEN) {
+          log::warn("Length({}) is incorrect for L2CAP_CMD_CONN_RSP", cmd_len);
+          return;
+        }
+        if (!com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            p + 8 > p_next_cmd) {
+          log::warn("Not enough data for L2CAP_CMD_CONN_RSP");
           return;
         }
         STREAM_TO_UINT16(con_info.remote_cid, p);
@@ -437,9 +486,9 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
           break;
         }
 
-        if (con_info.l2cap_result == tL2CAP_CONN::L2CAP_CONN_OK) {
+        if (con_info.l2cap_result == tL2CAP_CONN::OK) {
           l2c_csm_execute(p_ccb, L2CEVT_L2CAP_CONNECT_RSP, &con_info);
-        } else if (con_info.l2cap_result == tL2CAP_CONN::L2CAP_CONN_PENDING) {
+        } else if (con_info.l2cap_result == tL2CAP_CONN::PENDING) {
           l2c_csm_execute(p_ccb, L2CEVT_L2CAP_CONNECT_RSP_PND, &con_info);
         } else {
           l2c_csm_execute(p_ccb, L2CEVT_L2CAP_CONNECT_RSP_NEG, &con_info);
@@ -725,7 +774,13 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
 
       case L2CAP_CMD_DISC_REQ: {
         uint16_t lcid{}, rcid{};
-        if (p + 4 > p_next_cmd) {
+        if (com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            cmd_len != L2CAP_DISC_REQ_LEN) {
+          log::warn("Length({}) is incorrect for L2CAP_CMD_DISC_REQ", cmd_len);
+          return;
+        }
+        if (!com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            p + 4 > p_next_cmd) {
           log::warn("Not enough data for L2CAP_CMD_DISC_REQ");
           return;
         }
@@ -748,7 +803,13 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
 
       case L2CAP_CMD_DISC_RSP: {
         uint16_t lcid{}, rcid{};
-        if (p + 4 > p_next_cmd) {
+        if (com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            cmd_len != L2CAP_DISC_RSP_LEN) {
+          log::warn("Length({}) is incorrect for L2CAP_CMD_DISC_RSP", cmd_len);
+          return;
+        }
+        if (!com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            p + 4 > p_next_cmd) {
           log::warn("Not enough data for L2CAP_CMD_DISC_RSP");
           return;
         }
@@ -771,7 +832,13 @@ static void process_l2cap_cmd(tL2C_LCB* p_lcb, uint8_t* p, uint16_t pkt_len) {
 
       case L2CAP_CMD_INFO_REQ: {
         uint16_t info_type;
-        if (p + 2 > p_next_cmd) {
+        if (com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            cmd_len != L2CAP_INFO_REQ_LEN) {
+          log::warn("Length({}) is incorrect for L2CAP_CMD_INFO_REQ", cmd_len);
+          return;
+        }
+        if (!com_android_bluetooth_flags_l2cap_strict_signaling_length_check() &&
+            p + 2 > p_next_cmd) {
           log::warn("Not enough data for L2CAP_CMD_INFO_REQ");
           return;
         }
@@ -895,13 +962,13 @@ void l2c_free(void) { is_l2c_cleanup_inprogress = true; }
 void l2c_ccb_timer_timeout(void* data) {
   tL2C_CCB* p_ccb = (tL2C_CCB*)data;
 
-  l2c_csm_execute(p_ccb, L2CEVT_TIMEOUT, NULL);
+  l2c_csm_execute(p_ccb, L2CEVT_TIMEOUT, nullptr);
 }
 
 void l2c_fcrb_ack_timer_timeout(void* data) {
   tL2C_CCB* p_ccb = (tL2C_CCB*)data;
 
-  l2c_csm_execute(p_ccb, L2CEVT_ACK_TIMEOUT, NULL);
+  l2c_csm_execute(p_ccb, L2CEVT_ACK_TIMEOUT, nullptr);
 }
 
 void l2c_lcb_timer_timeout(void* data) {
@@ -925,7 +992,7 @@ void l2c_lcb_timer_timeout(void* data) {
  ******************************************************************************/
 tL2CAP_DW_RESULT l2c_data_write(uint16_t cid, BT_HDR* p_data, uint16_t flags) {
   /* Find the channel control block. We don't know the link it is on. */
-  tL2C_CCB* p_ccb = l2cu_find_ccb_by_cid(NULL, cid);
+  tL2C_CCB* p_ccb = l2cu_find_ccb_by_cid(nullptr, cid);
   if (!p_ccb) {
     log::warn("L2CAP - no CCB for L2CA_DataWrite, CID: {}", cid);
     osi_free(p_data);
@@ -943,8 +1010,7 @@ tL2CAP_DW_RESULT l2c_data_write(uint16_t cid, BT_HDR* p_data, uint16_t flags) {
 
   if (p_data->len > mtu) {
     log::warn(
-            "L2CAP - CID: 0x{:04x}  cannot send message bigger than peer's mtu "
-            "size: len={} mtu={}",
+            "L2CAP - CID: 0x{:04x}  cannot send message bigger than peer's mtu size: len={} mtu={}",
             cid, p_data->len, mtu);
     osi_free(p_data);
     return tL2CAP_DW_RESULT::FAILED;

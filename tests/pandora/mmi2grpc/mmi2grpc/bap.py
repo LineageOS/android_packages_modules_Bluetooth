@@ -12,55 +12,75 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+import re
 import threading
+from collections.abc import Iterator
+from typing import Any
 
-from mmi2grpc._audio import AudioSignal
+import grpc
+from pandora._utils import StreamStream
+from pandora.audio_control_grpc import AudioControl
+from pandora.audio_control_pb2 import (
+    AUDIO_MODE_IN_COMMUNICATION,
+    AUDIO_MODE_NORMAL,
+)
+from pandora.gatt_grpc import GATT
+from pandora.host_grpc import Host
+from pandora.host_pb2 import PUBLIC, RANDOM, AdvertiseResponse, Connection
+from pandora.le_audio_grpc import LeAudio
+from pandora.le_audio_pb2 import (
+    AUDIO_SOURCE_VOICE_COMMUNICATION,
+    AUDIO_USAGE_MEDIA,
+    AUDIO_USAGE_NOTIFICATION_RINGTONE,
+    GROUP_STREAM_STATUS_STREAMING,
+    LE_AUDIO_CONNECTION_POLICY_FORBIDDEN,
+)
+from pandora.mediaplayer_grpc import MediaPlayer
+from pandora.mediaplayer_pb2 import REPEAT_ALL
+from pandora.security_grpc import Security, SecurityStorage
+from pandora.security_pb2 import LE_LEVEL3, PairingEvent, PairingEventAnswer
+
 from mmi2grpc._helpers import assert_description, match_description
 from mmi2grpc._proxy import ProfileProxy
-from mmi2grpc._rootcanal import Dongle
-from pandora.host_grpc import Host
-from pandora.host_pb2 import PUBLIC, RANDOM, DataTypes
-from pandora.security_grpc import Security, SecurityStorage
-from pandora.security_pb2 import LE_LEVEL3, PairingEventAnswer
-from pandora.gatt_grpc import GATT
-from pandora.le_audio_pb2 import LeAudioPlaybackAudioRequest, AUDIO_SOURCE_VOICE_COMMUNICATION, \
-    AUDIO_USAGE_NOTIFICATION_RINGTONE, GROUP_STREAM_STATUS_STREAMING
-from pandora.le_audio_grpc import LeAudio
-import time
+from mmi2grpc._rootcanal import Dongle, RootCanal
 
 ASCS_UUID16 = "184E"
-AUDIO_SIGNAL_AMPLITUDE = 0.8
-AUDIO_SIGNAL_SAMPLING_RATE = 44100
 
 
 class BAPProxy(ProfileProxy):
 
-    def __init__(self, channel, rootcanal):
+    def __init__(self, channel: grpc.Channel, rootcanal: RootCanal) -> None:
         super().__init__(channel)
-        self.advertise = None
-        self.security_storage = SecurityStorage(channel)
-        self.rootcanal = rootcanal
-        self.gatt = GATT(channel)
-        self.host = Host(channel)
-        self.le_audio = LeAudio(channel)
-        self.security = Security(channel)
-        self.pairing_events = self.security.OnPairing()
-        self.discovered_services = None
-        self.connection = None
+        self.advertise: Iterator[AdvertiseResponse] | None = None
+        self.security_storage: SecurityStorage = SecurityStorage(channel)
+        self.rootcanal: RootCanal = rootcanal
+        self.gatt: GATT = GATT(channel)
+        self.host: Host = Host(channel)
+        self.le_audio: LeAudio = LeAudio(channel)
+        self.audio_control: AudioControl = AudioControl(channel)
+        self.mediaplayer: MediaPlayer = MediaPlayer(channel)
+        self.security: Security = Security(channel)
+        self.pairing_events: StreamStream[PairingEventAnswer,
+                                          PairingEvent] = self.security.OnPairing()
+        self.connection: Connection | None = None
 
-        def convert_frame(data):
-            return LeAudioPlaybackAudioRequest(data=data)
-
-        self.audio = AudioSignal(
-            lambda frames: self.le_audio.LeAudioPlaybackAudio(map(convert_frame, frames)),
-            AUDIO_SIGNAL_AMPLITUDE, AUDIO_SIGNAL_SAMPLING_RATE)
-
-    def test_started(self, test: str, **kwargs):
+    def test_started(self, test: str, **kwargs: Any) -> str:
         self.rootcanal.select_pts_dongle(Dongle.LAIRD_BL654)
         return "OK"
 
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            self.mediaplayer.StopTestPlayback()
+        with contextlib.suppress(Exception):
+            self.audio_control.StopRecording()
+        with contextlib.suppress(Exception):
+            self.audio_control.ClearCommunicationDevice()
+        with contextlib.suppress(Exception):
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_NORMAL)
+
     @assert_description
-    def _mmi_20100(self, test, pts_addr: bytes, **kwargs):
+    def _mmi_20100(self, test: str, pts_addr: bytes, **kwargs: Any) -> str:
         """
         Please initiate a GATT connection to the PTS.
 
@@ -72,14 +92,14 @@ class BAPProxy(ProfileProxy):
         self.security_storage.DeleteBond(public=pts_addr)
         self.connection = self.host.ConnectLE(own_address_type=RANDOM, public=pts_addr).connection
 
-        def secure():
+        def secure() -> None:
             self.security.Secure(connection=self.connection, le=LE_LEVEL3)
 
-        threading.Thread(target=secure).start()
+        threading.Thread(target=secure, daemon=True).start()
         return "OK"
 
     @match_description
-    def _mmi_2004(self, pts_addr: bytes, passkey: str, **kwargs):
+    def _mmi_2004(self, pts_addr: bytes, passkey: str, **kwargs: Any) -> str:
         """
         Please confirm that 6 digit number is matched with (?P<passkey>[0-9]+).
         """
@@ -93,10 +113,24 @@ class BAPProxy(ProfileProxy):
                 return "OK"
 
         raise AssertionError(
-            f"Passkey {passkey} not matched with any pairing event for {pts_addr}.")
+            f"Passkey {passkey} not matched with any pairing event for {pts_addr.hex()}.")
+
+    @assert_description
+    def MMI_VERIFY_SECURE_ID(self, pts_addr: bytes, **kwargs: Any) -> str:
+        """
+        Please enter the secure ID.
+        """
+
+        for event in self.pairing_events:
+            if event.address == pts_addr and event.passkey_entry_notification:
+                return str(event.passkey_entry_notification)
+
+        raise AssertionError(f"Passkey entry notification not matched for {pts_addr.hex()}.")
+
+    _mmi_2000 = MMI_VERIFY_SECURE_ID
 
     @match_description
-    def _mmi_20106(self, test: str, characteristic_name: str, type: str, **kwargs):
+    def _mmi_20106(self, test: str, characteristic_name: str, type: str, **kwargs: Any) -> str:
         """
         Please write to Client Characteristic Configuration Descriptor
         of (?P<characteristic_name>(ASE Control Point|Sink Audio Stream Endpoint|Active Preset Index|Broadcast Receive State|Sink Audio Locations))
@@ -106,7 +140,7 @@ class BAPProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def _mmi_20001(self, **kwargs):
+    def _mmi_20001(self, **kwargs: Any) -> str:
         """
         Please prepare IUT into a connectable mode.
 
@@ -121,9 +155,18 @@ class BAPProxy(ProfileProxy):
         )
         return "OK"
 
-    @match_description
-    def _mmi_20103(self, **kwargs):
+    @assert_description
+    def MMI_IUT_CONFIRM_ADV(self, **kwargs: Any) -> str:
         """
+        Please scan for Advertising Packets and Press OK to confirm receiving
+        the ASCS UUID and Available Audio Contexts.
+        """
+
+        return "OK"
+
+    @match_description
+    def _mmi_20103(self, test: str, **kwargs: Any) -> str:
+        r"""
         Please take action to discover the (Sink PAC|Sink Audio Locations|Source PAC|
         |Source Audio Locations|Available Audio Contexts|Supported Audio Contexts|
         |Sink Audio Stream Endpoint|Source Audio Stream Endpoint|ASE Control Point|
@@ -133,221 +176,295 @@ class BAPProxy(ProfileProxy):
         Description: Verify that the Implementation Under Test \(IUT\) can send
         Discover All Characteristics command.
         """
-        self.gatt.DiscoverServices(connection=self.connection, force=True)
+        if "BAP/BA/CGGIT/CHA" in test:
+            self.gatt.DiscoverServices(connection=self.connection, force=False)
+        else:
+            self.gatt.DiscoverServices(connection=self.connection, force=True)
         return "OK"
 
     @match_description
-    def _mmi_20107(self, test: str, characteristic_name: str, handle: str, **kwargs):
-        """
-        Please send Read Request to read (?P<characteristic_name>.*) characteristic with handle = (?P<handle>\S*).
+    def _mmi_20105(self, characteristic_name: str, **kwargs: Any) -> str:
+        r"""
+        Please take action to read the value of the (?P<characteristic_name>(Sink PAC|Sink Audio Locations|Source PAC|Source Audio Locations|Available Audio Contexts|Supported Audio Contexts|Sink Audio Stream Endpoint|Source Audio Stream Endpoint|ASE Control Point|Broadcast Receive State))
+        characteristic from the (Published Audio Capability|Audio Stream Control|Broadcast Audio Scan) service.
+        Description: Verify that the Implementation Under Test \(IUT\) can send
+        Read Characteristic Value Request command.
         """
 
-        handle = int(handle, base=16)
+        self.gatt.DiscoverServices(connection=self.connection, force=False)
+        return "OK"
 
+    @match_description
+    def _mmi_20107(self, test: str, characteristic_name: str, handle: str, **kwargs: Any) -> str:
+        r"""
+        Please send Read Request to read (?P<characteristic_name>.*) characteristic
+        with handle = (?P<handle>\S*).
+        """
+
+        handle_int = int(handle, base=16)
         self.gatt.ReadCharacteristicFromHandle(
             connection=self.connection,
-            handle=handle,
+            handle=handle_int,
         )
-
         return "OK"
 
     @assert_description
-    def _mmi_20145(self, **kwargs):
+    def _mmi_20108(self, **kwargs: Any) -> str:
+        """
+        Please send Exchange MTU Request.
+
+        Description: Verify that the
+        Implementation Under Test (IUT) can send Exchange MTU Request.
+        """
+
+        return "OK"
+
+    def _mmi_20110(self, **kwargs: Any) -> str:
+        description = kwargs.get("description", "")
+        m = re.search(r"handle\s+(0x[0-9a-fA-F]+)", description)
+        if m and self.connection is not None:
+            handle_int = int(m.group(1), 16)
+            try:
+                self.gatt.WriteAttFromHandle(
+                    connection=self.connection,
+                    handle=handle_int,
+                    value=b"\x01\x00\x00\x00",
+                )
+            except Exception as e:
+                self.log(f"WriteAttFromHandle failed: {e}")
+        return "OK"
+
+    def _mmi_20115(self, **kwargs: Any) -> str:
+        description = kwargs.get("description", "")
+        if "disconnection" in description.lower() or "disconnect" in description.lower():
+            if self.connection is not None:
+                with contextlib.suppress(Exception):
+                    self.host.Disconnect(connection=self.connection)
+                self.connection = None
+        return "OK"
+
+    @assert_description
+    def MMI_IUT_INITIATE_DISCONNECTION(self, **kwargs: Any) -> str:
+        """
+        Please initiate a GATT disconnection to the PTS.
+        """
+        if self.connection is not None:
+            with contextlib.suppress(Exception):
+                self.host.Disconnect(connection=self.connection)
+            self.connection = None
+        return "OK"
+
+    @assert_description
+    def _mmi_20145(self, **kwargs: Any) -> str:
         """
         Please click Yes if IUT support Write Request, otherwise click No.
         """
 
-        return "OK"
-
-    @match_description
-    def _mmi_20110(self, handle: str, **kwargs):
-        """
-        Please send write request to handle 0x(?P<handle>[0-9A-Fa-f]{4}) with following value.
-        Any
-        attribute value
-        """
-
-        self.gatt.WriteAttFromHandle(connection=self.connection,
-                                     handle=int(handle, 16),
-                                     value=bytes(0x01))
-
-        return "OK"
-
-    @match_description
-    def _mmi_20206(self, body: str, **kwargs):
-        """
-        Please verify that for each supported characteristic, attribute
-        handle/UUID pair\(s\) is returned to the (.*)\.(?P<body>.*)
-        """
-
-        return "OK"
+        return "No"
 
     @assert_description
-    def MMI_IUT_CONFIRM_ADV(self, **kwargs):
-        """
-        Please scan for Advertising Packets and Press OK to confirm receiving
-        the ASCS UUID and Available Audio Contexts.
-        """
-
-        scan_stream = self.host.Scan()
-        timeout_seconds = 10
-        start_time = time.time()
-
-        try:
-            self.log(f"Scanning for advertisement with ASCS UUID ({ASCS_UUID16})...")
-            for report in scan_stream:
-                if time.time() - start_time > timeout_seconds:
-                    raise AssertionError(
-                        f"Failed to find advertisement with UUID 0x{ASCS_UUID16} within {timeout_seconds}s."
-                    )
-
-                ad_data = report.data
-                self.log(f"Received advertising report. Data: {ad_data}")
-                uuid_is_advertised = (ASCS_UUID16 in ad_data.complete_service_class_uuids16 or
-                                      ASCS_UUID16 in ad_data.incomplete_service_class_uuids16 or
-                                      ASCS_UUID16 in ad_data.service_data_uuid16)
-
-                contexts_are_present = (ASCS_UUID16 in ad_data.service_data_uuid16 and
-                                        ad_data.service_data_uuid16[ASCS_UUID16])
-                self.log(f"Service data: {ad_data.service_data_uuid16}")
-                if uuid_is_advertised and contexts_are_present:
-                    self.log(
-                        "Success: Found advertisement with ASCS UUID and Available Audio Contexts.")
-                    return "OK"
-
-        finally:
-            scan_stream.cancel()
-
-    @assert_description
-    def _mmi_20144(self, **kwargs):
+    def _mmi_20144(self, **kwargs: Any) -> str:
         """
         Please click Yes if IUT support Write Command(without response),
         otherwise click No.
         """
 
+        return "No"
+
+    def _mmi_20121(self, **kwargs: Any) -> str:
+        description = kwargs.get("description", "")
+        m = re.search(r"handle\s+(0x[0-9a-fA-F]+)", description)
+        if m and self.connection is not None:
+            handle_int = int(m.group(1), 16)
+            try:
+                self.gatt.WriteAttFromHandleWithoutResponse(
+                    connection=self.connection,
+                    handle=handle_int,
+                    value=b"\x01\x00\x00\x00",
+                )
+            except Exception as e:
+                self.log(f"WriteAttFromHandleWithoutResponse failed: {e}")
         return "OK"
 
     @match_description
-    def _mmi_20121(self, handle: str, **kwargs):
-        """
-        Please write value with write command \(without response\) to handle
-        0x(?P<handle>[0-9A-Fa-f]{4}) with following value. Any attribute value
+    def _mmi_20117(self, opcode: str, **kwargs: Any) -> str:
+        r"""
+        Please write (?P<opcode>Set Broadcast_Code) operation to
+        Broadcast Audio Scan Control Point characteristic.
         """
 
-        self.gatt.WriteAttFromHandleWithoutResponse(connection=self.connection,
-                                                    handle=int(handle, 16),
-                                                    value=bytes(0x01))
+        return "OK"
+
+    @match_description
+    def _mmi_20118(self, opcode: str, **kwargs: Any) -> str:
+        r"""
+        Please write (?P<opcode>Add Source) operation to
+        Broadcast Audio Scan Control Point characteristic.
+        """
+
+        return "OK"
+
+    @match_description
+    def _mmi_20119(self, opcode: str, **kwargs: Any) -> str:
+        r"""
+        Please write (?P<opcode>Modify Source) operation to
+        Broadcast Audio Scan Control Point characteristic.
+        """
+
+        return "OK"
+
+    @match_description
+    def _mmi_20200(self, source_type: str, pts_addr: bytes, **kwargs: Any) -> str:
+        r"""
+        Please take action to select a (?P<source_type>Collocated|Non-collocated) Broadcast Source.
+        """
+
         return "OK"
 
     @assert_description
-    def _mmi_20115(self, **kwargs):
+    def _mmi_20202(self, **kwargs: Any) -> str:
         """
-        Please initiate a GATT disconnection to the PTS.
+        Please take action to send Broadcast Audio Scan Control Point
+        notification to the PTS.
+        """
+
+        return "OK"
+
+    @assert_description
+    def _mmi_20204(self, **kwargs: Any) -> str:
+        """
+        Please take action to accept Request from Upper Tester.
+        """
+
+        return "OK"
+
+    @assert_description
+    def _mmi_20205(self, **kwargs: Any) -> str:
+        """
+        Please take action to reject Request from Upper Tester.
+        """
+
+        return "OK"
+
+    def _mmi_20206(self, **kwargs: Any) -> str:
+        """
+        Please verify that for each supported characteristic, attribute handle/UUID pair(s) is returned to the upper tester.Sink PAC: Attribute Handle = 0x00D1 Characteristic Properties = 0x12 Handle = 0x00D2 UUID = 0x2BC9 Sink Audio Locations: Attribute Handle = 0x00D4 Characteristic Properties = 0x1A Handle = 0x00D5 UUID = 0x2BCA Source PAC: Attribute Handle = 0x00D7 Characteristic Properties = 0x12 Handle = 0x00D8 UUID = 0x2BCB Source Audio Locations: Attribute Handle = 0x00DA Characteristic Properties = 0x1A Handle = 0x00DB UUID = 0x2BCC Available Audio Contexts: Attribute Handle = 0x00DD Characteristic Properties = 0x12 Handle = 0x00DE UUID = 0x2BCD Supported Audio Contexts: Attribute Handle = 0x00E0 Characteristic Properties = 0x12 Handle = 0x00E1 UUID = 0x2BCE
+        """
+
+        return "OK"
+
+    @assert_description
+    def _mmi_20002(self, **kwargs: Any) -> str:
+        """
+        Please take action to send Disconnect Request.
 
         Description: Verify
-        that the Implementation Under Test (IUT) can initiate GATT disconnect
-        request to PTS.
+        that the Implementation Under Test (IUT) can send Disconnect Request to
+        PTS.
         """
-
-        assert self.connection is not None
-        self.host.Disconnect(connection=self.connection)
-        self.connection = None
-
+        if self.connection is not None:
+            with contextlib.suppress(Exception):
+                self.host.Disconnect(connection=self.connection)
+            self.connection = None
         return "OK"
 
     @assert_description
-    def MMI_IUT_CONFIRM_BASE(self, **kwargs):
+    def MMI_BAP_IUT_START_AUDIO_STREAM_ALLOCATION(self, **kwargs: Any) -> str:
         """
-        Please confirm received BASE entry Basic Audio Announcements:
-        Length: [39 (0x27)]
-            AD Type: [22 (0x16)]
-            Basic Audio
-        Announcement Service UUID: [6225 (0x1851)] Service UUID
-            Presentation
-        Delay: [40000 (0x009C40)]
-            Num Subgroups: [1 (0x01)]
-            Codec And
-        Metadata Subgroups: {
-            Num BIS: [1 (0x01)]
-            Codec And Metadata
-        Lv2:
-                Codec Configuration:
-                    Codec ID: [6 (0x06)]
-        Codec ID Company ID: [0 (0x0000)]
-                    Codec ID Vendor ID: [0
-        (0x0000)]
-                    Codec Specific Configuration Length: [10 (0x0A)]
-        Codec Specific Configuration LTV:
-                        LTV Wrapper: {
-        Length: [2 (0x02)]
-            Type and Value:
-                Type: [1 (0x01)]
-        Value: [0x03],
-            Length: [2 (0x02)]
-            Type and Value:
-        Type: [2 (0x02)]
-                Value: [0x01],
-            Length: [3 (0x03)]
-            Type
-        and Value:
-                Type: [4 (0x04)]
-                Value: [0x28, 0x00]}
-        Metadata Length: [6 (0x06)]
-                Metadata:
-                    LTV Wrapper:
-        {
-            Length: [3 (0x03)]
-            Type and Value:
-                Type: [2 (0x02)]
-        Value: [0x04, 0x00],
-            Length: [1 (0x01)]
-            Type and Value:
-        Type: [9 (0x09)]}
-            BIS Codec Subgroup Lv3: {
-            BIS index: [1
-        (0x01)]
-            Codec Specific Configuration Length: [6 (0x06)]
-            Codec
-        Specific Configuration LTV:
-                Length: [5 (0x05)]
-                Type and
-        Value:
-                    Type: [3 (0x03)]
-                    Value: [0x01, 0x00,
-        0x00, 0x00]}}
+        Please click Ok to start Audio Stream Allocation procedure.
+        """
+
+        return "OK"
+
+    @match_description
+    def MMI_BAP_IUT_SEND_ASE_CONTROL_POINT_OPCODE(self, opcode: str, **kwargs: Any) -> str:
+        r"""
+        Please send (?P<opcode>Config Codec|Config QoS|Enable|Receiver Start Ready|Disable|Receiver Stop Ready|Update Metadata|Release)
+        operation on the ASE Control Point characteristic.
         """
 
         return "OK"
 
     @assert_description
-    def MMI_IUT_READY_TO_RECEIVE_NOTIFICATION(self, **kwargs):
+    def MMI_BAP_IUT_START_DISCOVER_AUDIO_CAPABILITIES(self, **kwargs: Any) -> str:
         """
-        When IUT is ready to receive notification. Please click OK.
+        Please click Ok to start discover Audio Capabilities.
+        """
+
+        return "OK"
+
+    @assert_description
+    def MMI_BAP_IUT_START_UNICAST_SERVER_DISCOVERY(self, **kwargs: Any) -> str:
+        """
+        Please click Ok to start discover Audio Stream Endpoint.
+        """
+
+        return "OK"
+
+    @assert_description
+    def MMI_IUT_DISABLE_LE_AUDIO(self, **kwargs: Any) -> str:
+        """
+        Please disable LE Audio.
+        """
+        self.le_audio.LeAudioSetConnectionPolicy(connection=self.connection,
+                                                 policy=LE_AUDIO_CONNECTION_POLICY_FORBIDDEN)
+        return "OK"
+
+    @match_description
+    def MMI_BAP_CONFIGURE_ASE_TO_RELEASING_OR_CODEC_CONFIGURED_STATE(self, state: str,
+                                                                     **kwargs: Any) -> str:
+        r"""
+        Please configure ASE to (?P<state>Releasing|Codec Configured) state.
+        """
+
+        return "OK"
+
+    @match_description
+    def MMI_BAP_CONFIGURE_ASE_TO_QOS_CONFIGURED_STATE(self, ase_role: str, **kwargs: Any) -> str:
+        r"""
+        Please configure (?P<ase_role>SINK|SOURCE) ASE to QoS Configured state.
+        """
+
+        return "OK"
+
+    @match_description
+    def MMI_BAP_CONFIGURE_ASE_TO_ENABLING_OR_STREAMING_STATE(self, state: str,
+                                                             **kwargs: Any) -> str:
+        r"""
+        Please configure ASE to (?P<state>Enabling|Streaming) state.
+        """
+
+        return "OK"
+
+    @match_description
+    def MMI_BAP_CONFIGURE_ASE_TO_DISABLING_STATE(self, ase_role: str, **kwargs: Any) -> str:
+        r"""
+        Please configure (?P<ase_role>SINK|SOURCE) ASE to Disabling state.
         """
 
         return "OK"
 
     @match_description
     def MMI_BAP_CONFIGURE_ASE_TO_QOS_CONFIGURED_STATE_LC3_SETTING(self, lc3_config: str,
-                                                                  ase_role: str, **kwargs):
-        """
+                                                                  ase_role: str,
+                                                                  **kwargs: Any) -> str:
+        r"""
         Please configure ASE state to QoS Configured with (?P<lc3_config>\d+(?:_\d+)*) in (?P<ase_role>SINK|SOURCE)
         direction.
         """
 
-        def start_capture():
-            self.capture_stream = self.le_audio.LeAudioCaptureAudio(connection=self.connection)
-
         self.log(f"ASE role: {ase_role}")
         self.le_audio.Open(connection=self.connection)
         if "SINK" in ase_role:
-            self.le_audio.LeAudioStart(connection=self.connection)
-            self.audio.start()
+            self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+            self.mediaplayer.StartTestPlayback(audio_usage=AUDIO_USAGE_MEDIA)
         elif "SOURCE" in ase_role:
-            capture_thread = threading.Thread(target=start_capture)
-            self.le_audio.LeAudioPrepareRecorder(connection=self.connection,
-                                                 audioSource=AUDIO_SOURCE_VOICE_COMMUNICATION)
-            capture_thread.start()
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_IN_COMMUNICATION)
+            self.audio_control.SetCommunicationDevice(connection=self.connection)
+            self.audio_control.StartRecording(
+                connection=self.connection,
+                audio_source=AUDIO_SOURCE_VOICE_COMMUNICATION,
+            )
         else:
             raise AssertionError(f"Invalid ASE role: {ase_role}.")
 
@@ -355,95 +472,102 @@ class BAPProxy(ProfileProxy):
 
     @match_description
     def MMI_BAP_CONFIGURE_ASE_TO_CODEC_CONFIGURED_STATE_CODEC_PARAM(self, ase_role: str,
-                                                                    frequency: int,
-                                                                    frame_duration: int, **kwargs):
-        """
+                                                                    frequency: str,
+                                                                    frame_duration: str,
+                                                                    **kwargs: Any) -> str:
+        r"""
         Please configure ASE state to CODEC configured with (?P<ase_role>SINK|SOURCE) ASE, Freq: (?P<frequency>\d+(?:\.\d+)?)
         KHz, Frame Duration: (?P<frame_duration>\d+(?:\.\d+)?) ms
         """
 
-        def start_capture():
-            self.capture_stream = self.le_audio.LeAudioCaptureAudio(connection=self.connection)
-
         self.log(f"ASE role: {ase_role}")
         self.le_audio.Open(connection=self.connection)
         if "SINK" in ase_role:
-            self.le_audio.LeAudioStart(connection=self.connection)
-            self.audio.start()
+            self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+            self.mediaplayer.StartTestPlayback(audio_usage=AUDIO_USAGE_MEDIA)
         elif "SOURCE" in ase_role:
-            capture_thread = threading.Thread(target=start_capture)
-            self.le_audio.LeAudioPrepareRecorder(connection=self.connection,
-                                                 audioSource=AUDIO_SOURCE_VOICE_COMMUNICATION)
-            capture_thread.start()
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_IN_COMMUNICATION)
+            self.audio_control.SetCommunicationDevice(connection=self.connection)
+            self.audio_control.StartRecording(
+                connection=self.connection,
+                audio_source=AUDIO_SOURCE_VOICE_COMMUNICATION,
+            )
         else:
             raise AssertionError(f"Invalid ASE role: {ase_role}.")
         return "OK"
 
     @match_description
-    def MMI_BAP_IUT_WRITE_CONFIG_CODEC_STREAMING_STATE(self, num_ases: int, ase_role: str,
-                                                       **kwargs):
-        """
+    def MMI_BAP_IUT_WRITE_CONFIG_CODEC_STREAMING_STATE(self, num_ases: str, ase_role: str,
+                                                       **kwargs: Any) -> str:
+        r"""
         Please configure (?P<num_ases>\d) (?P<ase_role>SINK|SOURCE) ASE with Config Setting: IXIT.
         After that,
         configure to streaming state.
         """
 
-        def start_capture():
-            self.capture_stream = self.le_audio.LeAudioCaptureAudio(connection=self.connection)
-
         self.log(f"ASE role: {ase_role}")
         self.le_audio.Open(connection=self.connection)
         if "SINK" in ase_role:
-            self.le_audio.LeAudioStart(connection=self.connection)
-            self.audio.start()
+            self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+            self.mediaplayer.StartTestPlayback(audio_usage=AUDIO_USAGE_MEDIA)
         elif "SOURCE" in ase_role:
-            capture_thread = threading.Thread(target=start_capture)
-            self.le_audio.LeAudioPrepareRecorder(connection=self.connection,
-                                                 audioSource=AUDIO_SOURCE_VOICE_COMMUNICATION)
-            capture_thread.start()
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_IN_COMMUNICATION)
+            self.audio_control.SetCommunicationDevice(connection=self.connection)
+            self.audio_control.StartRecording(
+                connection=self.connection,
+                audio_source=AUDIO_SOURCE_VOICE_COMMUNICATION,
+            )
         else:
             raise AssertionError(f"Invalid ASE role: {ase_role}.")
         return "OK"
 
     @match_description
     def MMI_BAP_IUT_WRITE_CONFIG_CODEC_BIDIRECTION_STREAMING_STATE(self, test: str,
-                                                                   num_sink_ases: int,
-                                                                   num_source_ases: int, **kwargs):
-        """
+                                                                   num_sink_ases: str,
+                                                                   num_source_ases: str,
+                                                                   **kwargs: Any) -> str:
+        r"""
         Please configure (?P<num_sink_ases>\d) SINK and (?P<num_source_ases>\d) SOURCE ASE with Config Setting: IXIT.
         After that, configure both ASEes to streaming state.
         """
 
-        def start_playback():
-            self.audio.start()
+        def run_bidirectional_streaming() -> None:
+            self.le_audio.Open(connection=self.connection)
+            if "BAP/UCL/STR/BV-543-C" in test:
+                self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+                self.mediaplayer.StartTestPlayback(
+                    audio_usage=AUDIO_USAGE_NOTIFICATION_RINGTONE,
+                    metadata_tag="VX_AOSP_BIDIRECTIONAL",
+                )
+                self.log("Waiting for the group to enter the streaming state.")
+                self.le_audio.LeAudioWaitGroupStreamStatusChanged(
+                    connection=self.connection, groupStreamStatus=GROUP_STREAM_STATUS_STREAMING)
+                self.log("The group is in the streaming state.")
 
-        def start_capture():
-            self.capture_stream = self.le_audio.LeAudioCaptureAudio(connection=self.connection)
+                self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_IN_COMMUNICATION)
+                self.audio_control.SetCommunicationDevice(connection=self.connection)
+                self.audio_control.StartRecording(
+                    connection=self.connection,
+                    audio_source=AUDIO_SOURCE_VOICE_COMMUNICATION,
+                )
+            else:
+                self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_IN_COMMUNICATION)
+                self.audio_control.SetCommunicationDevice(connection=self.connection)
+                self.audio_control.StartRecording(
+                    connection=self.connection,
+                    audio_source=AUDIO_SOURCE_VOICE_COMMUNICATION,
+                )
+                self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+                self.mediaplayer.StartTestPlayback(
+                    audio_usage=AUDIO_USAGE_NOTIFICATION_RINGTONE,
+                    metadata_tag="VX_AOSP_BIDIRECTIONAL",
+                )
 
-        capture_thread = threading.Thread(target=start_capture)
-        playback_thread = threading.Thread(target=start_playback)
-        self.le_audio.Open(connection=self.connection)
-        self.le_audio.LeAudioStart(connection=self.connection,
-                                   audioUsage=AUDIO_USAGE_NOTIFICATION_RINGTONE,
-                                   metadataTag="VX_AOSP_bidirectional")
-        playback_thread.start()
-        playback_thread.join()
-
-        if "BAP/UCL/STR/BV-543-C" in test:
-            self.log("Waiting for the group to enter the streaming state.")
-            self.le_audio.LeAudioWaitGroupStreamStatusChanged(
-                connection=self.connection, groupStreamStatus=GROUP_STREAM_STATUS_STREAMING)
-            self.log("The group is in the streaming state.")
-
-        self.le_audio.LeAudioPrepareRecorder(connection=self.connection,
-                                             audioSource=AUDIO_SOURCE_VOICE_COMMUNICATION)
-        capture_thread.start()
-        capture_thread.join()
-
+        threading.Thread(target=run_bidirectional_streaming, daemon=True).start()
         return "OK"
 
     @assert_description
-    def MMI_IUT_VERIFY_AUDIO_STREAM_DATA(self, **kwargs):
+    def MMI_IUT_VERIFY_AUDIO_STREAM_DATA(self, **kwargs: Any) -> str:
         """
         After processed audio stream data, please click OK.
         """

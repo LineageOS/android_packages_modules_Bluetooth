@@ -22,6 +22,7 @@
 #include <cstdint>
 
 #include "hal/snoop_logger.h"
+#include "mock_btif_config.h"
 #include "osi/include/allocator.h"
 #include "stack/include/port_api.h"
 #include "stack/include/rfcdefs.h"
@@ -29,8 +30,6 @@
 #include "stack/mock/mock_stack_btm_dev.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
 #include "stack_rfcomm_test_utils.h"
-#include "test/fake/fake_osi.h"
-#include "test/mock/mock_btif_config.h"
 #include "test/mock/mock_main_shim_entry.h"
 
 using ::testing::NiceMock;
@@ -97,7 +96,6 @@ public:
 
 class Fakes {
 public:
-  test::fake::FakeOsi fake_osi;
   FakeBtStack fake_stack;
 };
 
@@ -174,7 +172,7 @@ static void FuzzAsClient(FuzzedDataProvider* fdp) {
   }
 
   // Simulating outbound connection confirm event
-  appl_info.pL2CA_ConnectCfm_Cb(kDummyCID, tL2CAP_CONN::L2CAP_CONN_OK);
+  appl_info.pL2CA_ConnectCfm_Cb(kDummyCID, tL2CAP_CONN::OK);
 
   // Simulating configuration confirmation event
   tL2CAP_CFG_INFO cfg = {};

@@ -34,6 +34,7 @@ using common::BidiQueueEnd;
 using packet::kLittleEndian;
 using packet::PacketView;
 using packet::RawBuilder;
+using namespace std::chrono_literals;
 
 PacketView<packet::kLittleEndian> GetPacketView(std::unique_ptr<packet::BasePacketBuilder> packet) {
   auto bytes = std::make_shared<std::vector<uint8_t>>();
@@ -74,7 +75,7 @@ static void DebugPrintCommandOpcode(std::string prefix,
 
 void HciLayerFake::EnqueueCommand(
         std::unique_ptr<CommandBuilder> command,
-        common::ContextualOnceCallback<void(CommandStatusView)> on_status) {
+        common::ContextualOnceCallback<void(const CommandStatusView&)> on_status) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -89,7 +90,7 @@ void HciLayerFake::EnqueueCommand(
 
 void HciLayerFake::EnqueueCommand(
         std::unique_ptr<CommandBuilder> command,
-        common::ContextualOnceCallback<void(CommandCompleteView)> on_complete) {
+        common::ContextualOnceCallback<void(const CommandCompleteView&)> on_complete) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -105,16 +106,16 @@ void HciLayerFake::EnqueueCommand(
 void HciLayerFake::EnqueueCommand(
         std::unique_ptr<CommandBuilder> /* command */,
         common::ContextualOnceCallback<
-                void(CommandStatusOrCompleteView)> /* on_status_or_complete */) {
+                void(const CommandStatusOrCompleteView&)> /* on_status_or_complete */) {
   FAIL();
 }
 
 CommandView HciLayerFake::GetCommand() {
   std::lock_guard<std::mutex> lock(mutex_);
 
-  if (!condition_.wait_for(
-              mutex_, std::chrono::milliseconds(1000),
-              [this]() EXCLUSIVE_LOCKS_REQUIRED(mutex_) { return !command_queue_.empty(); })) {
+  if (!condition_.wait_for(mutex_, 1000ms, [this]() EXCLUSIVE_LOCKS_REQUIRED(mutex_) {
+        return !command_queue_.empty();
+      })) {
     ADD_FAILURE() << "Command queue is empty";
     return empty_command_view_;
   }
@@ -140,10 +141,10 @@ void HciLayerFake::AssertNoQueuedCommand() {
   EXPECT_TRUE(command_queue_.empty());
 }
 
-void HciLayerFake::RegisterEventHandler(EventCode event_code,
-                                        common::ContextualCallback<void(EventView)> event_handler) {
+void HciLayerFake::RegisterEventHandler(
+        EventCode event_code, common::ContextualCallback<void(const EventView&)> event_handler) {
   std::lock_guard lock(mutex_);
-  registered_events_[event_code] = event_handler;
+  registered_events_[event_code] = std::move(event_handler);
 }
 
 void HciLayerFake::UnregisterEventHandler(EventCode event_code) {
@@ -153,9 +154,9 @@ void HciLayerFake::UnregisterEventHandler(EventCode event_code) {
 
 void HciLayerFake::RegisterLeEventHandler(
         SubeventCode subevent_code,
-        common::ContextualCallback<void(LeMetaEventView)> event_handler) {
+        common::ContextualCallback<void(const LeMetaEventView&)> event_handler) {
   std::lock_guard lock(mutex_);
-  registered_le_events_[subevent_code] = event_handler;
+  registered_le_events_[subevent_code] = std::move(event_handler);
 }
 
 void HciLayerFake::UnregisterLeEventHandler(SubeventCode subevent_code) {
@@ -165,7 +166,7 @@ void HciLayerFake::UnregisterLeEventHandler(SubeventCode subevent_code) {
 
 void HciLayerFake::RegisterDevelopmentEventHandler(
         DevelopmentSubeventCode subevent_code,
-        common::ContextualCallback<void(DevelopmentEventView)> event_handler) {
+        common::ContextualCallback<void(const DevelopmentEventView&)> event_handler) {
   std::lock_guard lock(mutex_);
   registered_development_events_[subevent_code] = event_handler;
 }
@@ -177,7 +178,7 @@ void HciLayerFake::UnregisterDevelopmentEventHandler(DevelopmentSubeventCode sub
 
 void HciLayerFake::RegisterVendorSpecificEventHandler(
         VseSubeventCode subevent_code,
-        common::ContextualCallback<void(VendorSpecificEventView)> event_handler) {
+        common::ContextualCallback<void(const VendorSpecificEventView&)> event_handler) {
   std::lock_guard lock(mutex_);
   registered_vs_events_[subevent_code] = event_handler;
 }
@@ -243,7 +244,7 @@ void HciLayerFake::IncomingDevelopmentEvent(
 void HciLayerFake::CommandCompleteCallback(EventView event) {
   CommandCompleteView complete_view = CommandCompleteView::Create(event);
   ASSERT_TRUE(complete_view.IsValid());
-  common::ContextualOnceCallback<void(CommandCompleteView)> callback;
+  common::ContextualOnceCallback<void(const CommandCompleteView&)> callback;
   {
     std::lock_guard lock(mutex_);
     callback = std::move(command_complete_callbacks_.front());
@@ -255,7 +256,7 @@ void HciLayerFake::CommandCompleteCallback(EventView event) {
 void HciLayerFake::CommandStatusCallback(EventView event) {
   CommandStatusView status_view = CommandStatusView::Create(event);
   ASSERT_TRUE(status_view.IsValid());
-  common::ContextualOnceCallback<void(CommandStatusView)> callback;
+  common::ContextualOnceCallback<void(const CommandStatusView&)> callback;
   {
     std::lock_guard lock(mutex_);
     callback = std::move(command_status_callbacks_.front());
@@ -310,7 +311,7 @@ void HciLayerFake::IncomingAclData(uint16_t handle, std::unique_ptr<AclBuilder> 
                               return std::make_unique<AclView>(acl2);
                             },
                             queue_end, handle, acl_view, base::Passed(std::move(promise))));
-  auto status = future.wait_for(std::chrono::milliseconds(1000));
+  auto status = future.wait_for(1000ms);
   ASSERT_EQ(status, std::future_status::ready);
 }
 

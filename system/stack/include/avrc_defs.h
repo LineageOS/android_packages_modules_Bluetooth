@@ -24,8 +24,13 @@
 #ifndef _AVRC_DEFS_H
 #define _AVRC_DEFS_H
 
-#include <cstdint>
+#include <bluetooth/log.h>
 
+#include <cstdint>
+#include <format>
+#include <string>
+
+#include "include/macros.h"
 #include "stack/include/bt_hdr.h"
 
 /*****************************************************************************
@@ -51,46 +56,55 @@
 #define AVRC_FEATURE_MASK_SIZE 16
 
 /* command type codes */
-#define AVRC_CMD_CTRL 0   /* Instruct a target to perform an operation */
-#define AVRC_CMD_STATUS 1 /* Check a device's current status */
-#define AVRC_CMD_SPEC_INQ                                                \
-  2                      /* Check whether a target supports a particular \
-                            control command; all operands are included */
-#define AVRC_CMD_NOTIF 3 /* Notification of a change in a device's state */
-#define AVRC_CMD_GEN_INQ                            \
-  4 /* Check whether a target supports a particular \
-       control command; operands are not included */
+
+// Instruct a target to perform an operation
+#define AVRC_CMD_CTRL 0
+
+// Check a device's current status
+#define AVRC_CMD_STATUS 1
+
+// Check whether a target supports a particular control command; all operands
+// are included
+#define AVRC_CMD_SPEC_INQ 2
+
+// Notification of a change in a device's state
+#define AVRC_CMD_NOTIF 3
+
+// Check whether a target supports a particular control command; operands are
+// not included
+#define AVRC_CMD_GEN_INQ 4
 
 /* response type codes */
-#define AVRC_RSP_NOT_IMPL                                  \
-  8 /* The target does not implement the command specified \
-       by the opcode and operand,                          \
-       or doesn't implement the specified subunit */
-#define AVRC_RSP_ACCEPT                                \
-  9 /* The target executed or is executing the command \
-     */
-#define AVRC_RSP_REJ                                        \
-  10 /* The target implements the command specified by the  \
-        opcode but cannot respond because the current state \
-        of the target doesn't allow it */
-#define AVRC_RSP_IN_TRANS                                  \
-  11 /* The target implements the status command but it is \
-        in a state of transition; the status command may   \
-        be retried at a future time */
-#define AVRC_RSP_IMPL_STBL                               \
-  12 /* For specific inquiry or general inquiy commands, \
-        the target implements the command; for status    \
-        commands, the target returns stable and includes \
-        the status results */
-#define AVRC_RSP_CHANGED                                    \
-  13 /* The response frame contains a notification that the \
-        target device's state has changed */
-#define AVRC_RSP_INTERIM                                        \
-  15 /* For control commands, the target has accepted the       \
-        request but cannot return information within 100        \
-        milliseconds; for notify commands, the target accepted  \
-        the command, and will notify the controller of a change \
-        of target state at a future time */
+
+// The target does not implement the command specified by the opcode and
+// operand, or doesn't implement the specified subunit
+#define AVRC_RSP_NOT_IMPL 8
+
+// The target executed or is executing the command
+#define AVRC_RSP_ACCEPT 9
+
+// The target implements the command specified by the opcode but cannot
+// respond because the current state of the target doesn't allow it
+#define AVRC_RSP_REJ 10
+
+// The target implements the status command but it is in a state of
+// transition; the status command may be retried at a future time
+#define AVRC_RSP_IN_TRANS 11
+
+// For specific inquiry or general inquiry commands, the target implements
+// the command; for status commands, the target returns stable and includes
+// the status results
+#define AVRC_RSP_IMPL_STBL 12
+
+// The response frame contains a notification that the target device's
+// state has changed
+#define AVRC_RSP_CHANGED 13
+
+// For control commands, the target has accepted the request but cannot
+// return information within 100 milliseconds; for notify commands, the
+// target accepted the command, and will notify the controller of a change
+// of target state at a future time
+#define AVRC_RSP_INTERIM 15
 
 /* subunit type */
 #define AVRC_SUB_MONITOR 0x00  /* Monitor */
@@ -108,14 +122,37 @@
 #define AVRC_SUB_EXT 0x1E      /* Subunit type extended to next byte */
 #define AVRC_SUB_UNIT 0x1F     /* Unit */
 
-/* opcodes - defined by 1394ta */
-#define AVRC_OP_UNIT_INFO 0x30 /* Report unit information */
-#define AVRC_OP_SUB_INFO 0x31  /* Report subunit information */
-#define AVRC_OP_VENDOR 0x00    /* Vendor-dependent commands */
-#define AVRC_OP_PASS_THRU 0x7C /* panel subunit opcode */
-/* opcodes 80-9F and E0-FF are not used by 1394ta.  Sneak one for browsing */
-#define AVRC_OP_BROWSE 0xFF  /* Browsing */
-#define AVRC_OP_INVALID 0xFE /* invalid one */
+// opcodes - defined by 1394ta
+enum class tAVRC_OP : uint8_t {
+  VENDOR = 0x00,       // Vendor-dependent commands
+  UNIT_INFO = 0x30,    // Report unit information
+  SUB_INFO = 0x31,     // Report subunit information
+  PASS_THRU = 0x7C,    // panel subunit opcode
+  DROP_N_FREE = 0xFD,  // Drop the message and free the buffer
+  INVALID = 0xFE,      // Internal invalid one
+  DROP = INVALID,      // Internal drop the message
+  BROWSE = 0xFF,       // Internal Browsing
+};
+
+inline std::string avrc_op_text(const tAVRC_OP& op) {
+  switch (op) {
+    case tAVRC_OP::VENDOR:
+      return "VENDOR";
+    case tAVRC_OP::UNIT_INFO:
+      return "UNIT_INFO";
+    case tAVRC_OP::SUB_INFO:
+      return "SUB_INFO";
+    case tAVRC_OP::PASS_THRU:
+      return "PASS_THRU";
+    case tAVRC_OP::DROP_N_FREE:
+      return "DROP_N_FREE";
+    case tAVRC_OP::INVALID:
+      return "INVALID";
+    case tAVRC_OP::BROWSE:
+      return "BROWSE";
+  }
+  RETURN_UNKNOWN_TYPE_STRING(tAVRC_OP, op);
+}
 
 /* Company ID's
  */
@@ -246,71 +283,74 @@ typedef enum : uint8_t {
  */
 #define AVRC_PASS_THRU_GROUP_LEN 5
 
-/* 6.15.3 error status code for general reject */
-/* Invalid command, sent if TG received a PDU that it did not understand. */
-#define AVRC_STS_BAD_CMD 0x00
-/* Invalid parameter, sent if the TG received a PDU with a parameter ID that it
- * did not understand. Sent if there is only one parameter ID in the PDU. */
-#define AVRC_STS_BAD_PARAM 0x01
-/* Specified parameter not found., sent if the parameter ID is understood, but
- * content is wrong or corrupted. */
-#define AVRC_STS_NOT_FOUND 0x02
-/* Internal Error, sent if there are error conditions not covered by a more
- * specific error code. */
-#define AVRC_STS_INTERNAL_ERR 0x03
-/* Operation completed without error.  This is the status that should be
- * returned if the operation was successful. */
-#define AVRC_STS_NO_ERROR 0x04
-/* UID Changed - The UIDs on the device have changed */
-#define AVRC_STS_UID_CHANGED 0x05
-/* #define AVRC_STS_GEN_ERROR   0x06    Unknown Error - now "reserved" */
-/* Invalid Direction - The Direction parameter is invalid - Change Path*/
-#define AVRC_STS_BAD_DIR 0x07
-/* Not a Directory - The UID provided does not refer to a folder item -
- *      Change Path */
-#define AVRC_STS_NOT_DIR 0x08
-/* Does Not Exist - The UID provided does not refer to any item - Change Path,
- *      PlayItem, AddToNowPlaying, GetItemAttributes */
-#define AVRC_STS_NOT_EXIST 0x09
-/* Invalid Scope - The scope parameter is invalid - GetFolderItems, PlayItem,
- *      AddToNowPlayer, GetItemAttributes */
-#define AVRC_STS_BAD_SCOPE 0x0a
-/* Range Out of Bounds - The start of range provided is not valid
- *      GetFolderItems*/
-#define AVRC_STS_BAD_RANGE 0x0b
-/* UID is a Directory - The UID provided refers to a directory, which cannot be
- * handled by this media player -  PlayItem, AddToNowPlaying */
-#define AVRC_STS_UID_IS_DIR 0x0c
-/* Media in Use - The media is not able to be used for this operation at this
- * time - PlayItem, AddToNowPlaying */
-#define AVRC_STS_IN_USE 0x0d
-/* Now Playing List Full - No more items can be added to the Now Playing List -
- * AddToNowPlaying*/
-#define AVRC_STS_NOW_LIST_FULL 0x0e
-/* Search Not Supported - The Browsed Media Player does not support search -
- * Search */
-#define AVRC_STS_SEARCH_NOT_SUP 0x0f
-/* Search in Progress - A search operation is already in progress - Search*/
-#define AVRC_STS_SEARCH_BUSY 0x10
-/* Invalid Player Id - The specified Player Id does not refer to a valid player
- * - SetAddressedPlayer, SetBrowsedPlayer*/
-#define AVRC_STS_BAD_PLAYER_ID 0x11
-/* Player Not Browsable - The Player Id supplied refers to a Media Player which
- * does not support browsing - SetBrowsedPlayer */
-#define AVRC_STS_PLAYER_N_BR 0x12
-/* Player Not Addressed.  The Player Id supplied refers to a player which is not
- * currently addressed, and the command is not able to be performed if the
- * player is not set as addressed - Search, SetBrowsedPlayer*/
-#define AVRC_STS_PLAYER_N_ADDR 0x13
-/* No valid Search Results - The Search result list does not contain valid
- * entries, e.g. after being invalidated due to change of browsed player -
- * GetFolderItems */
-#define AVRC_STS_BAD_SEARCH_RES 0x14
-/* No available players ALL */
-#define AVRC_STS_NO_AVAL_PLAYER 0x15
-/* Addressed Player Changed - Register Notification */
-#define AVRC_STS_ADDR_PLAYER_CHG 0x16
-typedef uint8_t tAVRC_STS;
+/// AVRCP error status code (6.15.3 error status code for general reject)
+enum tAVRC_STS : uint8_t {
+  // Invalid command, sent if TG received a PDU that it did not understand.
+  AVRC_STS_BAD_CMD = 0x00,
+  // Invalid parameter, sent if the TG received a PDU with a parameter ID that it
+  // did not understand. Sent if there is only one parameter ID in the PDU.
+  AVRC_STS_BAD_PARAM = 0x01,
+  // Specified parameter not found., sent if the parameter ID is understood, but
+  // content is wrong or corrupted.
+  AVRC_STS_NOT_FOUND = 0x02,
+  // Internal Error, sent if there are error conditions not covered by a more
+  // specific error code.
+  AVRC_STS_INTERNAL_ERR = 0x03,
+  // Operation completed without error.  This is the status that should be
+  // returned if the operation was successful.
+  AVRC_STS_NO_ERROR = 0x04,
+  // UID Changed - The UIDs on the device have changed
+  AVRC_STS_UID_CHANGED = 0x05,
+  // Invalid Direction - The Direction parameter is invalid - Change Path
+  AVRC_STS_BAD_DIR = 0x07,
+  // Not a Directory - The UID provided does not refer to a folder item -
+  //      Change Path
+  AVRC_STS_NOT_DIR = 0x08,
+  // Does Not Exist - The UID provided does not refer to any item - Change Path,
+  //      PlayItem, AddToNowPlaying, GetItemAttributes
+  AVRC_STS_NOT_EXIST = 0x09,
+  // Invalid Scope - The scope parameter is invalid - GetFolderItems, PlayItem,
+  //      AddToNowPlayer, GetItemAttributes
+  AVRC_STS_BAD_SCOPE = 0x0a,
+  // Range Out of Bounds - The start of range provided is not valid
+  //      GetFolderItems
+  AVRC_STS_BAD_RANGE = 0x0b,
+  // UID is a Directory - The UID provided refers to a directory, which cannot be
+  // handled by this media player -  PlayItem, AddToNowPlaying
+  AVRC_STS_UID_IS_DIR = 0x0c,
+  // Media in Use - The media is not able to be used for this operation at this
+  // time - PlayItem, AddToNowPlaying
+  AVRC_STS_IN_USE = 0x0d,
+  // Now Playing List Full - No more items can be added to the Now Playing List -
+  // AddToNowPlaying
+  AVRC_STS_NOW_LIST_FULL = 0x0e,
+  // Search Not Supported - The Browsed Media Player does not support search -
+  // Search
+  AVRC_STS_SEARCH_NOT_SUP = 0x0f,
+  // Search in Progress - A search operation is already in progress - Search
+  AVRC_STS_SEARCH_BUSY = 0x10,
+  // Invalid Player Id - The specified Player Id does not refer to a valid player
+  // - SetAddressedPlayer, SetBrowsedPlayer
+  AVRC_STS_BAD_PLAYER_ID = 0x11,
+  // Player Not Browsable - The Player Id supplied refers to a Media Player which
+  // does not support browsing - SetBrowsedPlayer
+  AVRC_STS_PLAYER_N_BR = 0x12,
+  // Player Not Addressed.  The Player Id supplied refers to a player which is not
+  // currently addressed, and the command is not able to be performed if the
+  // player is not set as addressed - Search, SetBrowsedPlayer
+  AVRC_STS_PLAYER_N_ADDR = 0x13,
+  // No valid Search Results - The Search result list does not contain valid
+  // entries, e.g. after being invalidated due to change of browsed player -
+  // GetFolderItems
+  AVRC_STS_BAD_SEARCH_RES = 0x14,
+  // No available players ALL
+  AVRC_STS_NO_AVAL_PLAYER = 0x15,
+  // Addressed Player Changed - Register Notification
+  AVRC_STS_ADDR_PLAYER_CHG = 0x16,
+
+  AVRC_STS_TIMEOUT = 0xFE,  // Local BTIF/JNI sentinel for Timeout
+  AVRC_STS_NO_RSP = 0xFF,   // Local BTA sentinel for No Response
+};
 
 /* Define the Capability IDs
  */
@@ -377,24 +417,68 @@ typedef uint8_t tAVRC_PLAYSTATE;
 
 /* Define the events that can be registered for notifications
  */
-#define AVRC_EVT_INVALID 0x00
-#define AVRC_EVT_PLAY_STATUS_CHANGE 0x01
-#define AVRC_EVT_TRACK_CHANGE 0x02
-#define AVRC_EVT_TRACK_REACHED_END 0x03
-#define AVRC_EVT_TRACK_REACHED_START 0x04
-#define AVRC_EVT_PLAY_POS_CHANGED 0x05
-#define AVRC_EVT_BATTERY_STATUS_CHANGE 0x06
-#define AVRC_EVT_SYSTEM_STATUS_CHANGE 0x07
-#define AVRC_EVT_APP_SETTING_CHANGE 0x08
-/* added in AVRCP 1.4 */
-#define AVRC_EVT_NOW_PLAYING_CHANGE 0x09
-#define AVRC_EVT_AVAL_PLAYERS_CHANGE 0x0a
-#define AVRC_EVT_ADDR_PLAYER_CHANGE 0x0b
-#define AVRC_EVT_UIDS_CHANGE 0x0c
-#define AVRC_EVT_VOLUME_CHANGE 0x0d
+enum tAVRC_EVT : uint8_t {
+  AVRC_EVT_INVALID = 0x00,
+  AVRC_EVT_PLAY_STATUS_CHANGE = 0x01,
+  AVRC_EVT_TRACK_CHANGE = 0x02,
+  AVRC_EVT_TRACK_REACHED_END = 0x03,
+  AVRC_EVT_TRACK_REACHED_START = 0x04,
+  AVRC_EVT_PLAY_POS_CHANGED = 0x05,
+  AVRC_EVT_BATTERY_STATUS_CHANGE = 0x06,
+  AVRC_EVT_SYSTEM_STATUS_CHANGE = 0x07,
+  AVRC_EVT_APP_SETTING_CHANGE = 0x08,
+  /* added in AVRCP 1.4 */
+  AVRC_EVT_NOW_PLAYING_CHANGE = 0x09,
+  AVRC_EVT_AVAL_PLAYERS_CHANGE = 0x0a,
+  AVRC_EVT_ADDR_PLAYER_CHANGE = 0x0b,
+  AVRC_EVT_UIDS_CHANGE = 0x0c,
+  AVRC_EVT_VOLUME_CHANGE = 0x0d,
+};
 
-/* the number of events that can be registered for notifications */
-#define AVRC_NUM_NOTIF_EVENTS 0x0d
+inline bool avrc_is_valid_evt(tAVRC_EVT event) {
+  return event >= AVRC_EVT_PLAY_STATUS_CHANGE && event <= AVRC_EVT_VOLUME_CHANGE;
+}
+
+inline std::string avrc_evt_text(const tAVRC_EVT& event) {
+  switch (event) {
+    case AVRC_EVT_INVALID:
+      return "INVALID";
+    case AVRC_EVT_PLAY_STATUS_CHANGE:
+      return "PLAY_STATUS_CHANGE";
+    case AVRC_EVT_TRACK_CHANGE:
+      return "TRACK_CHANGE";
+    case AVRC_EVT_TRACK_REACHED_END:
+      return "TRACK_REACHED_END";
+    case AVRC_EVT_TRACK_REACHED_START:
+      return "TRACK_REACHED_START";
+    case AVRC_EVT_PLAY_POS_CHANGED:
+      return "PLAY_POS_CHANGED";
+    case AVRC_EVT_BATTERY_STATUS_CHANGE:
+      return "BATTERY_STATUS_CHANGE";
+    case AVRC_EVT_SYSTEM_STATUS_CHANGE:
+      return "SYSTEM_STATUS_CHANGE";
+    case AVRC_EVT_APP_SETTING_CHANGE:
+      return "APP_SETTING_CHANGE";
+    case AVRC_EVT_NOW_PLAYING_CHANGE:
+      return "NOW_PLAYING_CHANGE";
+    case AVRC_EVT_AVAL_PLAYERS_CHANGE:
+      return "AVAL_PLAYERS_CHANGE";
+    case AVRC_EVT_ADDR_PLAYER_CHANGE:
+      return "ADDR_PLAYER_CHANGE";
+    case AVRC_EVT_UIDS_CHANGE:
+      return "UIDS_CHANGE";
+    case AVRC_EVT_VOLUME_CHANGE:
+      return "VOLUME_CHANGE";
+    default:
+      break;
+  }
+  RETURN_UNKNOWN_TYPE_STRING(tAVRC_EVT, event);
+}
+
+namespace std {
+template <>
+struct formatter<tAVRC_EVT> : string_formatter<tAVRC_EVT, avrc_evt_text> {};
+}  // namespace std
 
 #define AVRC_EVT_MSG_LEN_1 0x01
 #define AVRC_EVT_MSG_LEN_2 0x02
@@ -850,7 +934,7 @@ typedef struct {
   uint8_t subunit_id;   /* Subunit ID.  This value is typically ignored in AVRCP,
                          * except for VENDOR DEPENDENT messages when the value is
                          * vendor-dependent.  Value range is 0-7. */
-  uint8_t opcode;       /* Op Code (passthrough, vendor, etc) */
+  tAVRC_OP opcode;      /* Op Code (passthrough, vendor, etc) */
 } tAVRC_HDR;
 
 /* This structure contains a UNIT INFO message. */
@@ -883,20 +967,24 @@ typedef struct {
 
 /* PASS THROUGH message structure */
 typedef struct {
-  tAVRC_HDR hdr;        /* hdr.ctype Unused.
-                         * hdr.subunit_type Unused.
-                         * hdr.subunit_id Unused. */
-  uint8_t op_id;        /* Operation ID.  */
-  uint8_t state;        /* Keypress state.  */
-  uint8_t* p_pass_data; /* Pointer to data.  This parameter is only valid
-                         * when the op_id is AVRC_ID_VENDOR.*/
-  uint8_t pass_len;     /* Length in bytes of data. This parameter is only
-                         * valid when the op_id is AVRC_ID_VENDOR.*/
-} tAVRC_MSG_PASS;
+  tAVRC_HDR hdr;   /* hdr.ctype Unused.
+                    * hdr.subunit_type Unused.
+                    * hdr.subunit_id Unused. */
+  uint8_t op_id;   /* Operation ID.  */
+  uint8_t state;   /* Keypress state.  */
+  uint8_t len;     /* Length in bytes of data. This parameter is only
+                    * valid when the op_id is AVRC_ID_VENDOR.*/
+  uint8_t* p_data; /* Pointer to data.  This parameter is only valid
+                    * when the op_id is AVRC_ID_VENDOR.*/
+} tAVRC_MSG_PASS_THRU;
 
-/* Command/Response indicator. */
-#define AVRC_CMD AVCT_CMD /* Command message */
-#define AVRC_RSP AVCT_RSP /* Response message */
+// Command/Response indicator
+
+// Command message
+#define AVRC_CMD AVCT_CMD
+
+// Response message
+#define AVRC_RSP AVCT_RSP
 
 /* Browsing channel message structure */
 typedef struct {
@@ -911,12 +999,12 @@ typedef struct {
 
 /* This is a union of all message type structures. */
 typedef union {
-  tAVRC_HDR hdr;           /* Message header. */
-  tAVRC_MSG_UNIT unit;     /* UNIT INFO message. */
-  tAVRC_MSG_SUB sub;       /* SUBUNIT INFO message. */
-  tAVRC_MSG_VENDOR vendor; /* VENDOR DEPENDENT message. */
-  tAVRC_MSG_PASS pass;     /* PASS THROUGH message. */
-  tAVRC_MSG_BROWSE browse; /* messages thru browsing channel */
+  tAVRC_HDR hdr;                 /* Message header. */
+  tAVRC_MSG_UNIT unit;           /* UNIT INFO message. */
+  tAVRC_MSG_SUB sub;             /* SUBUNIT INFO message. */
+  tAVRC_MSG_VENDOR vendor;       /* VENDOR DEPENDENT message. */
+  tAVRC_MSG_PASS_THRU pass_thru; /* PASS THROUGH message. */
+  tAVRC_MSG_BROWSE browse;       /* messages thru browsing channel */
 } tAVRC_MSG;
 
 /* macros */
@@ -986,7 +1074,7 @@ typedef struct {
 
 typedef union {
   uint32_t company_id[AVRC_CAP_MAX_NUM_COMP_ID];
-  uint8_t event_id[AVRC_CAP_MAX_NUM_EVT_ID];
+  tAVRC_EVT event_id[AVRC_CAP_MAX_NUM_EVT_ID];
 } tAVRC_CAPS_PARAM;
 
 typedef struct {
@@ -1055,7 +1143,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t capability_id;
 } tAVRC_GET_CAPS_CMD;
 
@@ -1063,7 +1151,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t attr_id;
 } tAVRC_LIST_APP_VALUES_CMD;
 
@@ -1071,7 +1159,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_attr;
   uint8_t attrs[AVRC_MAX_APP_ATTR_SIZE];
 } tAVRC_GET_CUR_APP_VALUE_CMD;
@@ -1080,7 +1168,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_val;
   tAVRC_APP_SETTING* p_vals;
 } tAVRC_SET_APP_VALUE_CMD;
@@ -1089,7 +1177,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_attr;
   uint8_t attrs[AVRC_MAX_APP_ATTR_SIZE];
 } tAVRC_GET_APP_ATTR_TXT_CMD;
@@ -1098,7 +1186,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t attr_id;
   uint8_t num_val;
   uint8_t vals[AVRC_MAX_APP_ATTR_SIZE];
@@ -1108,7 +1196,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_id;
   uint16_t charsets[AVRC_MAX_CHARSET_SIZE];
 } tAVRC_INFORM_CHARSET_CMD;
@@ -1117,7 +1205,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t battery_status;
 } tAVRC_BATTERY_STATUS_CMD;
 
@@ -1125,7 +1213,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_attr;
   uint32_t attrs[AVRC_MAX_ELEM_ATTR_SIZE];
 } tAVRC_GET_ELEM_ATTRS_CMD;
@@ -1134,8 +1222,8 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
-  uint8_t event_id;
+  tAVRC_OP opcode;
+  tAVRC_EVT event_id;
   uint32_t param;
 } tAVRC_REG_NOTIF_CMD;
 
@@ -1143,7 +1231,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint16_t player_id;
 } tAVRC_SET_ADDR_PLAYER_CMD;
 
@@ -1151,7 +1239,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint16_t player_id;
 } tAVRC_SET_BR_PLAYER_CMD;
 
@@ -1159,7 +1247,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t volume;
 } tAVRC_SET_VOLUME_CMD;
 
@@ -1167,7 +1255,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t scope;
   uint32_t start_item;
   uint32_t end_item;
@@ -1179,7 +1267,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint16_t uid_counter;
   uint8_t direction;
   tAVRC_UID folder_uid;
@@ -1189,7 +1277,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t scope;
   tAVRC_UID uid;
   uint16_t uid_counter;
@@ -1201,7 +1289,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   tAVRC_FULL_NAME string;
 } tAVRC_SEARCH_CMD;
 
@@ -1209,7 +1297,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t scope;
   tAVRC_UID uid;
   uint16_t uid_counter;
@@ -1219,7 +1307,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t scope;
   tAVRC_UID uid;
   uint16_t uid_counter;
@@ -1229,21 +1317,21 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t scope;
 } tAVRC_GET_NUM_OF_ITEMS_CMD;
 
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
 } tAVRC_CMD;
 
 /* Continue and Abort */
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (assigned by AVRC_BldCommand according to pdu) */
+  tAVRC_OP opcode;
   uint8_t target_pdu;
 } tAVRC_NEXT_CMD;
 
@@ -1281,8 +1369,7 @@ typedef union {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t capability_id;
   uint8_t count;
   tAVRC_CAPS_PARAM param;
@@ -1292,8 +1379,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_attr;
   uint8_t attrs[AVRC_MAX_APP_ATTR_SIZE];
 } tAVRC_LIST_APP_ATTR_RSP;
@@ -1302,8 +1388,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_val;
   uint8_t vals[AVRC_MAX_APP_ATTR_SIZE];
 } tAVRC_LIST_APP_VALUES_RSP;
@@ -1312,8 +1397,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_val;
   tAVRC_APP_SETTING* p_vals;
 } tAVRC_GET_CUR_APP_VALUE_RSP;
@@ -1322,8 +1406,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_attr;
   tAVRC_APP_SETTING_TEXT* p_attrs;
 } tAVRC_GET_APP_ATTR_TXT_RSP;
@@ -1332,8 +1415,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint32_t song_len;
   uint32_t song_pos;
   uint8_t play_status;
@@ -1372,9 +1454,8 @@ typedef union {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
-  uint8_t event_id;
+  tAVRC_OP opcode;
+  tAVRC_EVT event_id;
   tAVRC_NOTIF_RSP_PARAM param;
 } tAVRC_REG_NOTIF_RSP;
 
@@ -1382,8 +1463,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t volume;
 } tAVRC_SET_VOLUME_RSP;
 
@@ -1391,8 +1471,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint16_t uid_counter;
   uint32_t num_items;
   uint16_t charset_id;
@@ -1404,8 +1483,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint16_t uid_counter;
   uint16_t item_count;
   tAVRC_ITEM* p_item_list;
@@ -1415,8 +1493,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint32_t num_items;
 } tAVRC_CHG_PATH_RSP;
 
@@ -1424,8 +1501,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t num_attrs;
   tAVRC_ATTR_ENTRY* p_attrs;
 } tAVRC_GET_ATTRS_RSP;
@@ -1434,8 +1510,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint16_t uid_counter;
   uint32_t num_items;
 } tAVRC_GET_NUM_OF_ITEMS_RSP;
@@ -1444,8 +1519,7 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint16_t uid_counter;
   uint32_t num_items;
 } tAVRC_SEARCH_RSP;
@@ -1453,16 +1527,14 @@ typedef struct {
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
   uint8_t target_pdu;
 } tAVRC_NEXT_RSP;
 
 typedef struct {
   uint8_t pdu;
   tAVRC_STS status;
-  uint8_t opcode; /* Op Code (copied from avrc_cmd.opcode by AVRC_BldResponse
-                     user. invalid one to generate according to pdu) */
+  tAVRC_OP opcode;
 } tAVRC_RSP;
 
 typedef union {
@@ -1492,5 +1564,12 @@ typedef union {
   tAVRC_RSP play_item;                         /* PlayItem */
   tAVRC_RSP add_to_play;                       /* AddToNowPlaying */
 } tAVRC_RESPONSE;
+
+namespace std {
+template <>
+struct formatter<tAVRC_STS> : enum_formatter<tAVRC_STS> {};
+template <>
+struct formatter<tAVRC_OP> : string_formatter<tAVRC_OP, avrc_op_text> {};
+}  // namespace std
 
 #endif

@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import pprint
 import struct
 from typing import Final, Self, TypeAlias, cast
 
+from bumble import core
 from bumble import l2cap
 from bumble import rfcomm
 
@@ -37,6 +38,19 @@ _logger = logging.getLogger(__name__)
 Bearer: TypeAlias = rfcomm.DLC | l2cap.ClassicChannel
 
 FINAL_FLAG = 0x80
+
+
+class Error(core.ProtocolError):
+    """Exception raised for errors in the OBEX protocol."""
+
+    def __init__(self, response_code: ResponseCode, message: str):
+        super().__init__(
+            error_code=response_code,
+            error_namespace='OBEX',
+            error_name=response_code.name,
+            details=message,
+        )
+        self.response_code = response_code
 
 
 class Version(enum.IntEnum):
@@ -77,6 +91,8 @@ class HeaderIdentifier(enum.IntEnum):
     PERMISSIONS = 0xD6
     SINGLE_RESPONSE_MODE = 0x97
     SINGLE_RESPONSE_MODE_PARAMETERS = 0x98
+    IMG_HANDLE = 0x30
+    IMG_DESCRIPTOR = 0x71
 
     def __str__(self) -> str:
         return f'{self.name}[0x{self.value:02X}]'  # pylint: disable=bad-whitespace
@@ -213,7 +229,10 @@ class Header:
                 return struct.pack('>BH', self.id, len(value_bytes) + 3) + value_bytes
             case 0b01:
                 # 2-bytes big-endian unsigned length(including header), byte sequence
-                return struct.pack('>BH', self.id, len(self.value) + 3) + self.value
+                return struct.pack(
+                    '>BH', self.id,
+                    len(self.value) +
+                    3) + self.value  # pyrefly: ignore[bad-argument-type, unsupported-operation]
             case 0b10:
                 # 1 byte quantity
                 return struct.pack('>BB', self.id, self.value)
@@ -253,6 +272,8 @@ class Headers:
     permissions: int | None = None
     single_response_mode: int | None = None
     single_response_mode_parameters: int | None = None
+    img_handle: str | None = None
+    img_descriptor: bytes | None = None
 
     @classmethod
     def parse_from(cls, data: bytes, offset: int = 0) -> tuple[int, Self]:
@@ -526,6 +547,10 @@ class ConnectResponse(Response):
         ) + header_bytes)
 
 
+class ObexConnectionError(Exception):
+    """Exception raised for errors in the OBEX connection."""
+
+
 class ClientSession:
     """OBEX client session."""
 
@@ -538,6 +563,7 @@ class ClientSession:
         self.bearer = bearer
         self._reassembler = SduReassembler(self._on_sdu)
         self.bearer.sink = self._reassembler.feed
+        self.bearer.on(self.bearer.EVENT_CLOSE, self._on_close)
 
     async def send_request(self, request: Request) -> Response:
         """Sends a request."""
@@ -546,6 +572,11 @@ class ClientSession:
         self.last_request_opcode = request.opcode
         self._pending_response = asyncio.get_running_loop().create_future()
         return await self._pending_response
+
+    def _on_close(self) -> None:
+        """Handles bearer closure."""
+        if self._pending_response and not self._pending_response.done():
+            self._pending_response.set_exception(ObexConnectionError('Connection closed'))
 
     def _on_sdu(self, pdu: bytes) -> None:
         """Handles an incoming PDU."""

@@ -29,7 +29,7 @@
 
 #include "bta/mock/bta_gatt_api_mock.h"
 #include "bta/test/common/bta_gatt_queue_mock.h"
-#include "gatt/database_builder.h"
+#include "stack/gatt/database_builder.h"
 #include "stack/include/bt_uuid16.h"
 #include "stack/mock/mock_stack_btm_interface.h"
 #include "stack/mock/mock_stack_security_client_interface.h"
@@ -68,6 +68,7 @@ protected:
   void TearDown() override {
     gatt::SetMockBtaGattQueue(nullptr);
     gatt::SetMockBtaGattInterface(nullptr);
+    reset_mock_security_client_interface();
     delete devices_;
   }
 
@@ -137,9 +138,9 @@ TEST_F(VolumeControllerDevicesTest, test_disconnect) {
   devices_->Add(test_address_1, true);
   VolumeControllerDevice* test_device_0 = devices_->FindByAddress(test_address_0);
   test_device_0->connection_id = 0x0005;
-  tGATT_IF gatt_if = 8;
+  AppId app_id = 8;
   EXPECT_CALL(gatt_interface, Close(test_device_0->connection_id));
-  devices_->Disconnect(gatt_if);
+  devices_->Disconnect(app_id);
 }
 
 TEST_F(VolumeControllerDevicesTest, test_control_point_operation) {
@@ -261,6 +262,7 @@ protected:
 
   void TearDown() override {
     reset_mock_btm_client_interface();
+    reset_mock_security_client_interface();
     gatt::SetMockBtaGattQueue(nullptr);
     gatt::SetMockBtaGattInterface(nullptr);
     delete device;
@@ -616,7 +618,7 @@ TEST_F(VolumeControllerDeviceTest, test_services_changed) {
 TEST_F(VolumeControllerDeviceTest, test_enqueue_initial_requests) {
   SetSampleDatabase1();
 
-  tGATT_IF gatt_if = 0x0001;
+  AppId app_id = 0x0001;
   std::vector<uint8_t> register_for_notification_data({0x01, 0x00});
 
   std::map<uint16_t, uint16_t> expected_subscriptions{
@@ -639,14 +641,14 @@ TEST_F(VolumeControllerDeviceTest, test_enqueue_initial_requests) {
   for (auto const& handle_pair : expected_subscriptions) {
     EXPECT_CALL(gatt_queue, WriteDescriptor(_, handle_pair.second, register_for_notification_data,
                                             GATT_WRITE, _, _));
-    EXPECT_CALL(gatt_interface, RegisterForNotifications(gatt_if, _, handle_pair.first));
+    EXPECT_CALL(gatt_interface, RegisterForNotifications(app_id, _, handle_pair.first));
   }
 
   auto chrc_read_cb = [](uint16_t /*conn_id*/, tGATT_STATUS /*status*/, uint16_t /*handle*/,
                          uint16_t /*len*/, uint8_t* /*value*/, void* /*data*/) {};
   auto cccd_write_cb = [](uint16_t /*conn_id*/, tGATT_STATUS /*status*/, uint16_t /*handle*/,
                           uint16_t /*len*/, const uint8_t* /*value*/, void* /*data*/) {};
-  ASSERT_EQ(true, device->EnqueueInitialRequests(gatt_if, chrc_read_cb, cccd_write_cb));
+  ASSERT_EQ(true, device->EnqueueInitialRequests(app_id, chrc_read_cb, cccd_write_cb));
   Mock::VerifyAndClearExpectations(&gatt_queue);
   Mock::VerifyAndClearExpectations(&gatt_interface);
 }
@@ -776,7 +778,7 @@ TEST_F(VolumeControllerDeviceTest,
        test_enqueue_remaining_requests_multiread_single_read_remaining) {
   SetSampleDatabase3();
 
-  tGATT_IF gatt_if = 0x0001;
+  AppId app_id = 0x0001;
   std::vector<uint8_t> register_for_notification_data({0x01, 0x00});
 
   // The amount of attributes read at once is limited by the MTU size - 1 (here 22)
@@ -825,7 +827,7 @@ TEST_F(VolumeControllerDeviceTest,
   // occupy 25 octets. That fits under the limit of 27 > 25 + 1 octets.
   // Singular read should be used to read handle 0x0029.
   device->mtu_ = 27;
-  device->EnqueueRemainingRequests(gatt_if, chrc_read_cb, chrc_multi_read_cb, cccd_write_cb);
+  device->EnqueueRemainingRequests(app_id, chrc_read_cb, chrc_multi_read_cb, cccd_write_cb);
 
   Mock::VerifyAndClearExpectations(&gatt_queue);
   Mock::VerifyAndClearExpectations(&gatt_interface);
@@ -840,7 +842,7 @@ TEST_F(VolumeControllerDeviceTest,
 TEST_F(VolumeControllerDeviceTest, test_enqueue_remaining_requests_multiread) {
   SetSampleDatabase1();
 
-  tGATT_IF gatt_if = 0x0001;
+  AppId app_id = 0x0001;
   std::vector<uint8_t> register_for_notification_data({0x01, 0x00});
 
   // The amount of attributes read at once is limited by the MTU size - 1 (here 22)
@@ -906,7 +908,7 @@ TEST_F(VolumeControllerDeviceTest, test_enqueue_remaining_requests_multiread) {
   auto cccd_write_cb = [](uint16_t /*conn_id*/, tGATT_STATUS /*status*/, uint16_t /*handle*/,
                           uint16_t /*len*/, const uint8_t* /*value*/, void* /*data*/) {};
 
-  device->EnqueueRemainingRequests(gatt_if, chrc_read_cb, chrc_multi_read_cb, cccd_write_cb);
+  device->EnqueueRemainingRequests(app_id, chrc_read_cb, chrc_multi_read_cb, cccd_write_cb);
 
   Mock::VerifyAndClearExpectations(&gatt_queue);
   Mock::VerifyAndClearExpectations(&gatt_interface);

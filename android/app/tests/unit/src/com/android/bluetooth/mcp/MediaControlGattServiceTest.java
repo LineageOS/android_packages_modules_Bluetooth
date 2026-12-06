@@ -18,6 +18,7 @@
 package com.android.bluetooth.mcp;
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -36,11 +37,11 @@ import android.bluetooth.BluetoothGattService;
 import android.os.Looper;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.le_audio.LeAudioService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -58,13 +59,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 /** Test cases for {@link MediaControlGattService}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class MediaControlGattServiceTest {
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
@@ -94,8 +94,7 @@ public class MediaControlGattServiceTest {
         doReturn(true).when(mGattServer).addService(any(BluetoothGattService.class));
         doReturn(Collections.emptySet()).when(mAdapterService).getBondedDevices();
         doReturn(BluetoothDevice.ACCESS_ALLOWED).when(mMcpService).getDeviceAuthorization(any());
-
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
+        mockProfiles(mAdapterService, mLeAudioService);
 
         mMediaControlGattService =
                 new MediaControlGattService(mAdapterService, mMcpService, mCallback, TEST_CCID);
@@ -1625,5 +1624,34 @@ public class MediaControlGattServiceTest {
 
         // Verify that track title is updated to empty string
         assertThat(trackTitleChar.getStringValue(0)).isEmpty();
+    }
+
+    @Test
+    public void testOnDeviceAuthorizationRemoved() {
+        BluetoothGattService service = initAllFeaturesGattService();
+        BluetoothGattCharacteristic characteristic =
+                service.getCharacteristic(MediaControlGattService.UUID_TRACK_POSITION);
+
+        prepareConnectedDevicesCccVal(
+                characteristic, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE.clone());
+
+        mMediaControlGattService.onDeviceAuthorizationRemoved(mCurrentDevice);
+
+        verify(mAdapterService)
+                .setMetadata(
+                        eq(mCurrentDevice),
+                        eq(BluetoothDevice.METADATA_GMCS_CCCD),
+                        eq(new byte[0]));
+    }
+
+    @Test
+    public void testOnDeviceAuthorizationRemoved_whenCccValuesNull() {
+        initAllFeaturesGattService();
+        BluetoothDevice device = getTestDevice(0);
+
+        mMediaControlGattService.onDeviceAuthorizationRemoved(device);
+
+        verify(mAdapterService)
+                .setMetadata(eq(device), eq(BluetoothDevice.METADATA_GMCS_CCCD), eq(new byte[0]));
     }
 }

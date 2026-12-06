@@ -47,9 +47,11 @@ static struct btm_client_interface_t btm_client_interface = {
                         .BTM_RequestPeerSCA = ::BTM_RequestPeerSCA,
                         .BTM_GetPeerSCA = ::BTM_GetPeerSCA,
                         .BTM_IsPhy2mSupported = ::BTM_IsPhy2mSupported,
+                        .BTM_IsPhyHDTSupported = ::BTM_IsPhyHDTSupported,
                         .BTM_GetHCIConnHandle = ::BTM_GetHCIConnHandle,
                         .BTM_IsAclConnectionUpAndHandleValid =
                                 ::BTM_IsAclConnectionUpAndHandleValid,
+                        .BTM_IsBleConnection = ::BTM_IsBleConnection,
                 },
 
         .link_policy =
@@ -57,7 +59,7 @@ static struct btm_client_interface_t btm_client_interface = {
                         .BTM_GetRole = ::BTM_GetRole,
                         .BTM_SetPowerMode = ::BTM_SetPowerMode,
                         .BTM_SetSsrParams = ::BTM_SetSsrParams,
-                        .BTM_SwitchRoleToCentral = ::BTM_SwitchRoleToCentral,
+                        .BTM_SwitchRole = ::BTM_SwitchRole,
                         .BTM_block_role_switch_for = ::BTM_block_role_switch_for,
                         .BTM_block_sniff_mode_for = ::BTM_block_sniff_mode_for,
                         .BTM_unblock_role_switch_for = ::BTM_unblock_role_switch_for,
@@ -77,7 +79,8 @@ static struct btm_client_interface_t btm_client_interface = {
                         .BTM_BleObserve = ::BTM_BleObserve,
                         .BTM_SetBleDataLength = ::BTM_SetBleDataLength,
                         .BTM_BleReadControllerFeatures = ::BTM_BleReadControllerFeatures,
-                        .BTM_BleSetPrefConnParams = ::BTM_BleSetPrefConnParams,
+                        .BTM_BleSetPpcp = ::BTM_BleSetPpcp,
+                        .BTM_BleSetAppPrefConnParams = ::BTM_BleSetAppPrefConnParams,
                         .BTM_UseLeLink = ::BTM_UseLeLink,
                         .BTM_IsRemoteVersionReceived = ::BTM_IsRemoteVersionReceived,
                         .BTM_SetConsolidationCallback = ::BTM_SetConsolidationCallback,
@@ -95,6 +98,8 @@ static struct btm_client_interface_t btm_client_interface = {
                         .BTM_SetEScoMode = ::BTM_SetEScoMode,
                         .BTM_GetScoDebugDump = ::BTM_GetScoDebugDump,
                         .BTM_IsScoActiveByBdaddr = ::BTM_IsScoActiveByBdaddr,
+                        .BTM_IsAgSwbSupported = ::BTM_IsAgSwbSupported,
+                        .BTM_RegisterAgCallbacks = ::BTM_RegisterAgCallbacks,
                 },
 
         .local =

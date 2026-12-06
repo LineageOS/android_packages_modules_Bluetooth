@@ -19,59 +19,79 @@ package com.android.bluetooth.le_audio
 import android.util.Log
 import com.android.bluetooth.btservice.AdapterService
 
-internal class LeAudioPeripheralNativeCallback(
+private const val TAG = "LeAudioPeripheralNativeCallback'"
+
+class LeAudioPeripheralNativeCallback(
     private val adapterService: AdapterService,
     private val service: LeAudioPeripheralService,
 ) {
 
     fun onInitialized() {
-        Log.d(TAG, "onInitialized")
+        Log.v(TAG, "onInitialized")
         service.post { it.handleNativeEventNativeInitialized() }
     }
 
     fun onConnectionStateChanged(address: ByteArray, state: Int) {
         val device = adapterService.getDeviceFromByte(address)
-        Log.d(
+        Log.v(
             TAG,
             "onConnectionStateChanged: state=${connectionStateToString(state)}, device=$device",
         )
         service.post { it.onConnectionStateChanged(device, state) }
     }
 
+    fun onDeviceRemoved(address: ByteArray) {
+        val device = adapterService.getDeviceFromByte(address)
+        Log.d(TAG, "onDeviceRemoved: device=$device")
+        service.post { it.onDeviceRemoved(device) }
+    }
+
     fun onStreamStartRequest(address: ByteArray, requests: List<StreamStartRequestInfo>) {
         val device = adapterService.getDeviceFromByte(address)
-        Log.d(TAG, "onStreamEnableRequest: device=$device, requests=$requests")
+        Log.v(TAG, "onStreamEnableRequest: device=$device, requests=$requests")
         service.post { service.onStreamEnableRequest(device, requests) }
     }
 
     fun onStreamStarted(address: ByteArray, streamId: Int, audioContextType: Int) {
-        Log.d(TAG, "onStreamStarted")
+        Log.v(TAG, "onStreamStarted")
         val device = adapterService.getDeviceFromByte(address)
         service.post { it.onStreamStarted(device, streamId, audioContextType) }
     }
 
     fun onStreamMetadataUpdated(address: ByteArray, streamId: Int, audioContextType: Int) {
-        Log.d(TAG, "onStreamMetadataUpdated")
+        Log.v(TAG, "onStreamMetadataUpdated")
         val device = adapterService.getDeviceFromByte(address)
         service.post { it.onStreamMetadataUpdated(device, streamId, audioContextType) }
     }
 
     fun onSinkStreamReady(address: ByteArray) {
-        Log.d(TAG, "onSinkStreamReady")
+        Log.v(TAG, "onSinkStreamReady")
         val device = adapterService.getDeviceFromByte(address)
         service.post { it.onSinkStreamReady(device) }
     }
 
     fun onSourceStreamReady(address: ByteArray) {
-        Log.d(TAG, "onSourceStreamReady")
+        Log.v(TAG, "onSourceStreamReady")
         val device = adapterService.getDeviceFromByte(address)
         service.post { it.onSourceStreamReady(device) }
     }
 
     fun onStreamStopped(address: ByteArray, streamId: Int) {
-        Log.d(TAG, "onStreamStopped")
+        Log.v(TAG, "onStreamStopped")
         val device = adapterService.getDeviceFromByte(address)
         service.post { it.onStreamStopped(device, streamId) }
+    }
+
+    fun onRestoreAvailableAudioContexts(
+        address: ByteArray,
+        sinkContextType: Int,
+        sourceContextType: Int,
+    ) {
+        Log.d(TAG, "onRestoreAvailableAudioContexts")
+        val device = adapterService.getDeviceFromByte(address)
+        service.post {
+            it.onRestoreAvailableAudioContexts(device, sinkContextType, sourceContextType)
+        }
     }
 
     private fun connectionStateToString(state: Int): String =
@@ -85,6 +105,5 @@ internal class LeAudioPeripheralNativeCallback(
         // Do not modify without updating the HAL bt_le_server_audio.h files.
         const val CONNECTION_STATE_DISCONNECTED = 0
         const val CONNECTION_STATE_CONNECTED = 1
-        private val TAG = LeAudioPeripheralNativeCallback::class.java.simpleName
     }
 }

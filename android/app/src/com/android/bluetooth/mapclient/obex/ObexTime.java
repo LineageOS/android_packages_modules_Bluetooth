@@ -18,13 +18,12 @@ package com.android.bluetooth.mapclient;
 
 import android.annotation.SuppressLint;
 
-import com.android.bluetooth.Utils;
+import com.android.bluetooth.Util;
 
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
@@ -32,27 +31,28 @@ import java.util.regex.Pattern;
 
 public final class ObexTime {
 
+    /*
+     * Match OBEX time string: YYYYMMDDTHHMMSS with optional UTF offset +/-hhmm
+     *
+     * Matched groups are numberes as follows:
+     *
+     *     YYYY MM DD T HH MM SS + hh mm
+     *     ^^^^ ^^ ^^   ^^ ^^ ^^ ^ ^^ ^^
+     *     1    2  3    4  5  6  8 9  10
+     *                          |---7---|
+     *
+     * All groups are guaranteed to be numeric so conversion will always succeed (except group 8
+     * which is either + or -)
+     */
+    private static final Pattern TIMESTAMP_PATTERN =
+            Pattern.compile(
+                    "(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})(([+-])(\\d{2})(\\d{2})"
+                            + ")?");
+
     private Instant mInstant;
 
     public ObexTime(String time) {
-        /*
-         * Match OBEX time string: YYYYMMDDTHHMMSS with optional UTF offset +/-hhmm
-         *
-         * Matched groups are numberes as follows:
-         *
-         *     YYYY MM DD T HH MM SS + hh mm
-         *     ^^^^ ^^ ^^   ^^ ^^ ^^ ^ ^^ ^^
-         *     1    2  3    4  5  6  8 9  10
-         *                          |---7---|
-         *
-         * All groups are guaranteed to be numeric so conversion will always succeed (except group 8
-         * which is either + or -)
-         */
-        Pattern p =
-                Pattern.compile(
-                        "(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})(([+-])(\\d{2})(\\d{2})"
-                                + ")?");
-        Matcher m = p.matcher(time);
+        Matcher m = TIMESTAMP_PATTERN.matcher(time);
 
         if (m.matches()) {
             /*
@@ -100,23 +100,8 @@ public final class ObexTime {
         }
     }
 
-    public ObexTime(Date date) {
-        mInstant = date.toInstant();
-    }
-
     public ObexTime(Instant instant) {
         mInstant = instant;
-    }
-
-    /**
-     * @deprecated Use #{@link #getInstant()} instead.
-     */
-    @Deprecated
-    public Date getTime() {
-        if (mInstant == null) {
-            return null;
-        }
-        return Date.from(mInstant);
     }
 
     public Instant getInstant() {
@@ -134,7 +119,7 @@ public final class ObexTime {
                 GregorianCalendar.from(ZonedDateTime.ofInstant(mInstant, ZoneId.systemDefault()));
 
         /* note that months are numbered stating from 0 */
-        return Utils.formatSimple(
+        return Util.formatSimple(
                 "%04d%02d%02dT%02d%02d%02d",
                 cal.get(Calendar.YEAR),
                 cal.get(Calendar.MONTH) + 1,

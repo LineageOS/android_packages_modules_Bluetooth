@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"Failas neišsiųstas į „<xliff:g id="RECIPIENT">%1$s</xliff:g>“."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"Failas: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"Uždaryti"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"„Bluetooth“ OBEX bendrinimas"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"Akumuliatorių keitimo paslaugos"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"„BassClient“ paslauga"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"Gerai"</string>
     <string name="unknown_file" msgid="3719981572107052685">"Nežinomas failas"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"Nėra programos, kurią naudojant būtų galima tvarkyti šio tipo failą. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE Audio"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"Prijunkite „LE Audio“ įrenginį, kad galėtumėte pradėti klausyti"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"Klausykitės „<xliff:g id="STREAM_NAME">%1$s</xliff:g>“ garso srauto „<xliff:g id="DEVICE_NAME">%2$s</xliff:g>“"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"Yra atvirų garso srautų"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"Pasirinkite garso srautą, kurio norite klausytis įrenginyje „<xliff:g id="DEVICE_NAME">%1$s</xliff:g>“"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"Prisijungti"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"Nepavyko prisijungti prie „<xliff:g id="STREAM_NAME">%1$s</xliff:g>“ garso srauto „<xliff:g id="DEVICE_NAME">%2$s</xliff:g>“."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"Garso srautas atjungtas dėl silpno signalo"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"Garso srautas gali būti nestabilus dėl silpno signalo"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"Netoliese"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"Nežinomas srautas"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"įrenginiai"</string>
 </resources>

@@ -32,16 +32,16 @@ class ScanNativeCallback(
     fun onScanResult(
         eventType: Int,
         addressType: Int,
-        address: String?,
+        address: String,
         primaryPhy: Int,
         secondaryPhy: Int,
         advertisingSid: Int,
         txPower: Int,
         rssi: Int,
         periodicAdvInt: Int,
-        advData: ByteArray?,
-        originalAddress: String?,
-    ) = doOnScanThread {
+        advData: ByteArray,
+        originalAddress: String,
+    ) = scanController.post {
         onScanResult(
             eventType,
             addressType,
@@ -57,10 +57,9 @@ class ScanNativeCallback(
         )
     }
 
-    fun onScannerRegistered(status: Int, scannerId: Int, uuidMsb: Long, uuidLsb: Long) =
-        doOnScanThread {
-            onScannerRegistered(status, scannerId, UUID(uuidMsb, uuidLsb))
-        }
+    fun onScannerRegistered(status: Int, scannerId: Int, uuid: UUID) = scanController.post {
+        onScannerRegistered(status, ScannerId(scannerId), uuid)
+    }
 
     fun onScanFilterEnableDisabled(action: Int, status: Int, scannerId: Int) {
         Log.d(
@@ -114,18 +113,20 @@ class ScanNativeCallback(
         scannerId: Int,
         reportType: Int,
         numRecords: Int,
-        recordData: ByteArray?,
+        recordData: ByteArray,
     ) {
         Log.d(
             TAG,
             "onBatchScanReports(): status=$status, scannerId=$scannerId, reportType=$reportType," +
                 " reportType=$reportType",
         )
-        doOnScanThread { onBatchScanReports(status, scannerId, reportType, numRecords, recordData) }
+        scanController.post {
+            onBatchScanReports(status, ScannerId(scannerId), reportType, numRecords, recordData)
+        }
     }
 
-    fun onBatchScanThresholdCrossed(scannerId: Int) = doOnScanThread {
-        onBatchScanThresholdCrossed(scannerId)
+    fun onBatchScanThresholdCrossed(scannerId: Int) = scanController.post {
+        onBatchScanThresholdCrossed(ScannerId(scannerId))
     }
 
     fun createOnTrackAdvFoundLostObject(
@@ -159,27 +160,24 @@ class ScanNativeCallback(
             timeStamp,
         )
 
-    fun onTrackAdvFoundLost(trackingInfo: AdvtFilterOnFoundOnLostInfo) = doOnScanThread {
+    fun onTrackAdvFoundLost(trackingInfo: AdvtFilterOnFoundOnLostInfo) = scanController.post {
         onTrackAdvFoundLost(trackingInfo)
     }
 
-    fun onScanParamSetupCompleted(status: Int, scannerId: Int) = doOnScanThread {
-        onScanParamSetupCompleted(status, scannerId)
+    fun onScanParamSetupCompleted(status: Int, scannerId: Int) {
+        Log.d(TAG, "onScanParamSetupCompleted(status=$status, scannerId=$scannerId)")
     }
 
-    fun onMsftAdvMonitorAdd(filter_index: Int, monitor_handle: Int, status: Int) = doOnScanThread {
-        onMsftAdvMonitorAdd(filter_index, monitor_handle, status)
-    }
+    fun onMsftAdvMonitorAdd(filter_index: Int, monitor_handle: Int, status: Int) =
+        scanController.post {
+            onMsftAdvMonitorAdd(filter_index, monitor_handle, status)
+        }
 
-    fun onMsftAdvMonitorRemove(filter_index: Int, status: Int) = doOnScanThread {
+    fun onMsftAdvMonitorRemove(filter_index: Int, status: Int) = scanController.post {
         onMsftAdvMonitorRemove(filter_index, status)
     }
 
-    fun onMsftAdvMonitorEnable(enable: Boolean, status: Int) = doOnScanThread {
+    fun onMsftAdvMonitorEnable(enable: Boolean, status: Int) = scanController.post {
         onMsftAdvMonitorEnable(enable, status)
-    }
-
-    private fun doOnScanThread(block: ScanController.() -> Unit) = scanController.doOnScanThread {
-        scanController.block()
     }
 }

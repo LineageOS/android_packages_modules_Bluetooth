@@ -22,20 +22,24 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Resources
 import android.os.Process
-import android.platform.test.annotations.EnableFlags
 import android.platform.test.flag.junit.DeviceFlagsValueProvider
 import android.platform.test.flag.junit.SetFlagsRule
 import androidx.test.core.app.ApplicationProvider
-import com.android.bluetooth.flags.Flags
+import com.android.modules.utils.build.SdkLevel
 import com.android.server.bluetooth.BluetoothComponent
 import com.android.tests.bluetooth.FlagsWrapper
 import com.google.common.truth.Truth.assertThat
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.MockedStatic
+import org.mockito.Mockito.mockStatic
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters
 import org.robolectric.Shadows.shadowOf
@@ -53,9 +57,21 @@ class BluetoothComponentTest(flags: FlagsWrapper) {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
+    private lateinit var sdkLevelMock: MockedStatic<SdkLevel>
+
+    @Before
+    fun setUp() {
+        sdkLevelMock = mockStatic(SdkLevel::class.java)
+    }
+
+    @After
+    fun tearDown() {
+        sdkLevelMock.close()
+    }
+
     @Test
     fun `create instance with valid values`() {
-        val component = setup()
+        val component = setupComponent()
 
         assertThat(component.packageName).isEqualTo(PACKAGE_NAME)
         assertThat(component.componentName.packageName).isEqualTo(PACKAGE_NAME)
@@ -67,36 +83,91 @@ class BluetoothComponentTest(flags: FlagsWrapper) {
         BluetoothComponent(context)
     }
 
-    @EnableFlags(
-        Flags.FLAG_VALIDATE_BLUETOOTH_NAME_IN_PLATFORM_CONFIG,
-        android.bluetooth.platform.flags.Flags.FLAG_STRICT_CONFIGURATION_IN_SYSTEM_SERVER,
-    )
+    @Test(expected = IllegalStateException::class)
+    fun `when disabled Bluetooth package - throw exception`() {
+        val pm = shadowOf(context.packageManager)
+
+        val componentName = ComponentName(PACKAGE_NAME, BLUETOOTH_SERVICE)
+
+        val serviceInfo =
+            ServiceInfo().apply {
+                packageName = PACKAGE_NAME
+                name = BLUETOOTH_SERVICE
+                enabled = true // service enabled
+                applicationInfo =
+                    ApplicationInfo().apply {
+                        flags = ApplicationInfo.FLAG_SYSTEM
+                        enabled = false // But application is disabled
+                    }
+            }
+        pm.addOrUpdateService(serviceInfo)
+
+        val intentFilter = IntentFilter(IAdapter::class.java.name)
+        pm.addIntentFilterForService(componentName, intentFilter)
+        pm.setPackagesForUid(Process.BLUETOOTH_UID, PACKAGE_NAME)
+
+        BluetoothComponent(context)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `when disabled Bluetooth component at runtime - throw exception`() {
+        setupPackage(context)
+
+        val componentName = ComponentName(PACKAGE_NAME, BLUETOOTH_SERVICE)
+
+        context.packageManager.setComponentEnabledSetting(
+            componentName,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            0,
+        )
+
+        BluetoothComponent(context)
+    }
+
+    @Test
+    fun `when enabled Bluetooth component at runtime - do not throw exception`() {
+        setupPackage(context)
+
+        val componentName = ComponentName(PACKAGE_NAME, BLUETOOTH_SERVICE)
+
+        context.packageManager.setComponentEnabledSetting(
+            componentName,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            0,
+        )
+        BluetoothComponent(context)
+    }
+
+    @Test
+    fun `when component disabled but in safe mode - do not throw exception`() {
+        shadowOf(context.packageManager).setSafeMode(true)
+
+        `when disabled Bluetooth component at runtime - throw exception`()
+    }
+
     @Test(expected = IllegalStateException::class)
     fun `when system config is invalid - throw exception`() {
-        setup("my.pkg.name")
+        sdkLevelMock.`when`<Boolean> { SdkLevel.isAtLeastC() }.thenReturn(true)
+        setupComponent("my.pkg.name")
     }
 
-    @EnableFlags(
-        Flags.FLAG_VALIDATE_BLUETOOTH_NAME_IN_PLATFORM_CONFIG,
-        android.bluetooth.platform.flags.Flags.FLAG_STRICT_CONFIGURATION_IN_SYSTEM_SERVER,
-    )
     @Test
     fun `when system config is missing - can create`() {
-        setup("")
+        sdkLevelMock.`when`<Boolean> { SdkLevel.isAtLeastC() }.thenReturn(true)
+        setupComponent("")
     }
 
-    @EnableFlags(
-        Flags.FLAG_VALIDATE_BLUETOOTH_NAME_IN_PLATFORM_CONFIG,
-        android.bluetooth.platform.flags.Flags.FLAG_STRICT_CONFIGURATION_IN_SYSTEM_SERVER,
-    )
     @Test
     fun `when system config is invalid but safe mode is on - can create`() {
-        setup("my.pkg.name", true)
+        sdkLevelMock.`when`<Boolean> { SdkLevel.isAtLeastC() }.thenReturn(true)
+        shadowOf(context.packageManager).setSafeMode(true)
+
+        setupComponent("my.pkg.name")
     }
 
     @Test
     fun `when UID has multiples packages - can create with valid values`() {
-        setupPackage(context, false)
+        setupPackage(context)
 
         // Only the last call to setPackagesForUid is taken into consideration
         shadowOf(context.packageManager)
@@ -117,27 +188,26 @@ class BluetoothComponentTest(flags: FlagsWrapper) {
     companion object {
         const val BLUETOOTH_SERVICE = "my.awesome.bluetooth.service"
 
-        internal fun setup(
-            config_systemBluetoothStack: String = PACKAGE_NAME,
-            safeMode: Boolean = false,
+        internal fun setupComponent(
+            config_systemBluetoothStack: String = PACKAGE_NAME
         ): BluetoothComponent {
             val context = ApplicationProvider.getApplicationContext<Context>()
 
             ShadowBluetoothResources.configValue = config_systemBluetoothStack
-            setupPackage(context, safeMode)
+            setupPackage(context)
 
             return BluetoothComponent(context)
         }
 
-        private fun setupPackage(context: Context, safeMode: Boolean) {
+        private fun setupPackage(context: Context) {
             val pm = shadowOf(context.packageManager)
-            pm.setSafeMode(safeMode)
 
             val componentName = ComponentName(PACKAGE_NAME, BLUETOOTH_SERVICE)
 
             val serviceInfo =
                 ServiceInfo().apply {
-                    this.packageName = PACKAGE_NAME
+                    packageName = PACKAGE_NAME
+                    enabled = true
                     name = BLUETOOTH_SERVICE
                     applicationInfo =
                         ApplicationInfo().apply { flags = ApplicationInfo.FLAG_SYSTEM }
@@ -149,13 +219,7 @@ class BluetoothComponentTest(flags: FlagsWrapper) {
             pm.setPackagesForUid(Process.BLUETOOTH_UID, PACKAGE_NAME)
         }
 
-        @JvmStatic
-        @Parameters(name = "{0}")
-        fun getParams() =
-            FlagsWrapper.progressionOf(
-                android.bluetooth.platform.flags.Flags.FLAG_STRICT_CONFIGURATION_IN_SYSTEM_SERVER,
-                Flags.FLAG_VALIDATE_BLUETOOTH_NAME_IN_PLATFORM_CONFIG,
-            )
+        @JvmStatic @Parameters(name = "{0}") fun getParams() = FlagsWrapper.progressionOf()
     }
 }
 

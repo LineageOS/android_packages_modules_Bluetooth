@@ -28,7 +28,8 @@
 #include "bta_le_audio_broadcaster_api.h"
 #include "main/shim/le_advertising_manager.h"
 
-namespace {
+namespace bluetooth::le_audio::broadcaster {
+
 template <int S, typename StateT = uint8_t>
 class StateMachine {
 public:
@@ -45,8 +46,6 @@ protected:
 private:
   StateT state_;
 };
-} /* namespace */
-
 /* Broadcast Stream state machine possible states:
  * Stopped    - No broadcast Audio Stream is being transmitted.
  * Configuring- Configuration process was started.
@@ -82,8 +81,6 @@ private:
  *              The Broadcast Source may also transmit control parameters in
  *              control packets within the broadcast Audio Stream.
  */
-namespace bluetooth::le_audio {
-namespace broadcaster {
 
 class IBroadcastStateMachineCallbacks;
 
@@ -120,7 +117,7 @@ public:
   static constexpr uint8_t kPaIntervalMin = 0x50; /* 80 * 1.25 = 100ms */
   // LEA broadcast assigned register id, use positive number 0x1
   // this should not matter since
-  // le_advertising_manager will maintain the reg_id together with client_id
+  // le_advertising_manager will maintain the reg_id together with app_id
   // and java/jni is using negative number
   static constexpr uint8_t kLeAudioBroadcastRegId = 0x1;
   // Matching the ADDRESS_TYPE_* enums from Java
@@ -170,15 +167,14 @@ public:
   virtual bluetooth::le_audio::BroadcastId GetBroadcastId() const = 0;
   virtual const bluetooth::le_audio::BasicAudioAnnouncementData& GetBroadcastAnnouncement()
           const = 0;
-  virtual void UpdateBroadcastAnnouncement(
-          bluetooth::le_audio::BasicAudioAnnouncementData announcement) = 0;
   virtual bool IsPublicBroadcast() = 0;
   virtual std::string GetBroadcastName() = 0;
   virtual const bluetooth::le_audio::PublicBroadcastAnnouncementData&
   GetPublicBroadcastAnnouncement() const = 0;
-  virtual void UpdatePublicBroadcastAnnouncement(
-          uint32_t broadcast_id, const std::string& broadcast_name,
-          const bluetooth::le_audio::PublicBroadcastAnnouncementData& announcement) = 0;
+  virtual void UpdateBroadcastInfo(
+          const std::string& broadcast_name,
+          const bluetooth::le_audio::BasicAudioAnnouncementData& broadcast_announcement,
+          const bluetooth::le_audio::PublicBroadcastAnnouncementData& public_announcement) = 0;
   virtual void OnCreateAnnouncement(uint8_t advertising_sid, int8_t tx_power, uint8_t status) = 0;
   virtual void OnEnableAnnouncement(bool enable, uint8_t status) = 0;
   virtual void OnUpdateAnnouncement(uint8_t status) = 0;
@@ -238,5 +234,4 @@ std::ostream& operator<<(
         std::ostream& os,
         const bluetooth::le_audio::broadcaster::BroadcastStateMachineConfig& machine);
 
-} /* namespace broadcaster */
-}  // namespace bluetooth::le_audio
+}  // namespace bluetooth::le_audio::broadcaster

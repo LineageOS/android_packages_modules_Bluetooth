@@ -65,9 +65,11 @@ public:
                         std::chrono::microseconds period);
 
   /**
-   * Post an event which cancels the current task asynchronously
+   * Post an event which cancels the current task asynchronously.
+   * Returns a future that resolves when the timer is fully canceled. If the timer task was
+   * running when Cancel is called then the future also waits for the completion of the task.
    */
-  void Cancel();
+  std::future<void> Cancel();
 
   /**
    * Post an event which cancels the current task and wait for the cancellation
@@ -82,7 +84,6 @@ public:
   bool IsScheduled() const;
 
 private:
-  base::WeakPtr<MessageLoopThread> message_loop_thread_weak_ptr_;
   MessageLoopThread* message_loop_thread_;
   base::CancelableClosure task_wrapper_;
   base::RepeatingClosure task_;

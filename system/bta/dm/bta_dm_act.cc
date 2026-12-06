@@ -27,10 +27,10 @@
 
 #include "bta/dm/bta_dm_act.h"
 
-#include <android_bluetooth_sysprop.h>
 #include <base/location.h>
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
@@ -40,7 +40,6 @@
 
 #include "bta/dm/bta_dm_device_search.h"
 #include "bta/dm/bta_dm_disc.h"
-#include "bta/dm/bta_dm_gatt_client.h"
 #include "bta/dm/bta_dm_int.h"
 #include "bta/dm/bta_dm_pm_offload.h"
 #include "bta/dm/bta_dm_sec_int.h"
@@ -52,7 +51,7 @@
 #include "bta/include/bta_sec_api.h"
 #include "bta/sys/bta_sys.h"
 #include "btif/include/btif_dm.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "gd/os/rand.h"
 #include "hci/controller.h"
 #include "internal_include/bt_target.h"
@@ -60,7 +59,6 @@
 #include "main/shim/btm_api.h"
 #include "main/shim/entry.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
 #include "stack/acl/acl.h"
 #include "stack/connection_manager/connection_manager.h"
 #include "stack/include/acl_api.h"
@@ -70,7 +68,6 @@
 #include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_inq.h"
 #include "stack/include/btm_status.h"
-#include "stack/include/gatt_api.h"
 #include "stack/include/l2cap_interface.h"
 #include "stack/include/main_thread.h"
 #include "stack/include/stack_le_connection.h"
@@ -83,6 +80,7 @@ static void bta_dm_check_av();
 /* Extended Inquiry Response */
 static void bta_dm_set_eir(char* local_name);
 
+static void bta_dm_disable_conn_down_timer(std::promise<void> disable_promise);
 static void bta_dm_disable_conn_down_timer_cback(void* data);
 static void bta_dm_rm_cback(tBTA_SYS_CONN_STATUS status, tBTA_SYS_ID id, uint8_t app_id,
                             const RawAddress& peer_addr);
@@ -90,6 +88,7 @@ static void bta_dm_adjust_roles();
 static void bta_dm_adjust_roles_delayed();
 static void bta_dm_ctrl_features_rd_cmpl_cback(tHCI_STATUS result);
 static tBTA_DM_CONNECTION_INFO bta_dm_get_conn_info(const RawAddress& target);
+static std::optional<std::promise<void>> local_disable_promise = std::nullopt;
 
 static const char kPropertySniffOffloadEnabled[] = "persist.bluetooth.sniff_offload.enabled";
 
@@ -105,9 +104,6 @@ static const char kPropertySniffOffloadEnabled[] = "persist.bluetooth.sniff_offl
 /* Swich delay values (in milliseconds) */
 #define MAX_SWITCH_DELAY_MS 1500
 #define MIN_SWITCH_DELAY_MS 1000
-
-/* Sysprop path for page timeout */
-#define PROPERTY_PAGE_TIMEOUT "bluetooth.core.classic.page_timeout"
 
 namespace {
 
@@ -141,13 +137,13 @@ const WaitForAllAclConnectionsToDrain* WaitForAllAclConnectionsToDrain::FromAlar
 static void bta_dm_delay_role_switch_cback(void* data);
 static void bta_dm_wait_for_acl_to_drain_cback(void* data);
 
-/** Initialises the BT device manager */
-void bta_dm_enable(tBTA_DM_SEC_CBACK* p_sec_cback, tBTA_DM_ACL_CBACK* p_acl_cback) {
-  if (p_acl_cback != NULL) {
+/** Initializes the BT device manager */
+void bta_dm_enable(const tBTA_DM_SEC_CBACK& sec_cback, tBTA_DM_ACL_CBACK* p_acl_cback) {
+  if (p_acl_cback != nullptr) {
     bta_dm_acl_cb.p_acl_cback = p_acl_cback;
   }
 
-  bta_dm_sec_enable(p_sec_cback);
+  bta_dm_sec_enable(sec_cback);
 }
 
 /*******************************************************************************
@@ -208,14 +204,15 @@ void BTA_dm_on_hw_off() {
   bta_dm_search_stop();
 }
 
-void BTA_dm_on_hw_on(const std::string local_name) {
+void BTA_dm_on_hw_on(std::string local_name, std::promise<void> enable_promise) {
   uint8_t key_mask = 0;
   tBTA_BLE_LOCAL_ID_KEYS id_key;
 
   // make sure the control block is properly initialized
   bta_dm_init_cb();
 
-  bta_dm_disc_start(osi_property_get_bool("bluetooth.gatt.delay_close.enabled", true));
+  bta_dm_disc_start(
+          bluetooth::os::GetSystemPropertyBool("bluetooth.gatt.delay_close.enabled", true));
 
   memset(&bta_dm_conn_srvcs, 0, sizeof(bta_dm_conn_srvcs));
   memset(&bta_dm_di_cb, 0, sizeof(tBTA_DM_DI_CB));
@@ -234,18 +231,19 @@ void BTA_dm_on_hw_on(const std::string local_name) {
 
   if (key_mask & BTA_BLE_LOCAL_KEY_TYPE_ER) {
     get_security_client_interface().BTM_BleLoadLocalKeys(BTA_BLE_LOCAL_KEY_TYPE_ER,
-                                                             (tBTM_BLE_LOCAL_KEYS*)&er);
+                                                         (tBTM_BLE_LOCAL_KEYS*)&er);
   }
   if (key_mask & BTA_BLE_LOCAL_KEY_TYPE_ID) {
     get_security_client_interface().BTM_BleLoadLocalKeys(BTA_BLE_LOCAL_KEY_TYPE_ID,
-                                                             (tBTM_BLE_LOCAL_KEYS*)&id_key);
+                                                         (tBTM_BLE_LOCAL_KEYS*)&id_key);
   }
 
   btm_dm_sec_init();
   btm_sec_on_hw_on();
 
   get_btm_client_interface().link_policy.BTM_WritePageTimeout(
-          osi_property_get_int32(PROPERTY_PAGE_TIMEOUT, p_bta_dm_cfg->page_timeout));
+          android::sysprop::bluetooth::Core::getClassicPageTimeout().value_or(
+                  p_bta_dm_cfg->page_timeout));
 
   if (android::sysprop::bluetooth::Ble::vnd_included()) {
     get_btm_client_interface().ble.BTM_BleReadControllerFeatures(
@@ -253,34 +251,21 @@ void BTA_dm_on_hw_on(const std::string local_name) {
   } else {
     // Set controller features even if vendor support is not included
     if (bta_dm_acl_cb.p_acl_cback) {
-      bta_dm_acl_cb.p_acl_cback(BTA_DM_LE_FEATURES_READ, NULL);
+      bta_dm_acl_cb.p_acl_cback(BTA_DM_LE_FEATURES_READ, nullptr);
     }
   }
 
   // Read low power processor offload features
   if (bta_dm_acl_cb.p_acl_cback) {
-    bta_dm_acl_cb.p_acl_cback(BTA_DM_LPP_OFFLOAD_FEATURES_READ, NULL);
+    bta_dm_acl_cb.p_acl_cback(BTA_DM_LPP_OFFLOAD_FEATURES_READ, nullptr);
   }
-
-  // Synchronize with the controller before continuing
-  std::promise<void> enable_promise;
-  std::future<void> enable_future = enable_promise.get_future();
-
-  bta_dm_le_rand(get_main_thread()->BindOnce(
-          [](const std::string local_name, std::promise<void> enable_promise, uint64_t /*value*/) {
-            BTIF_dm_enable(std::move(local_name));
-            enable_promise.set_value();
-          },
-          std::move(local_name), std::move(enable_promise)));
 
   bta_sys_rm_register(bta_dm_rm_cback);
 
   // If sniff is offload, no need to handle it in the stack
-  if (osi_property_get_bool(kPropertySniffOffloadEnabled, false)) {
+  if (bluetooth::os::GetSystemPropertyBool(kPropertySniffOffloadEnabled, false)) {
     log::info("Sniff offloaded. Skip bta_dm_init_pm.");
-    if (com_android_bluetooth_flags_sniff_offload_with_vsc_based_control()) {
-      bta_dm_init_pm_offload();
-    }
+    bta_dm_init_pm_offload();
   } else {
     // Initialize bluetooth low power manager
     bta_dm_init_pm();
@@ -288,11 +273,18 @@ void BTA_dm_on_hw_on(const std::string local_name) {
 
   bta_dm_disc_gattc_register();
 
-  enable_future.wait();
+  // Synchronize with the controller before continuing.
+  // In test this can be immediate, so keep it at end of this function.
+  bta_dm_le_rand(get_main_thread()->BindOnce(
+          [](std::string local_name, std::promise<void> enable_promise, uint64_t /*value*/) {
+            BTIF_dm_enable(std::move(local_name));
+            enable_promise.set_value();
+          },
+          std::move(local_name), std::move(enable_promise)));
 }
 
 /** Disables the BT device manager */
-void bta_dm_disable() {
+void bta_dm_disable(std::promise<void> disable_promise) {
   // Set l2cap idle timeout to 0 (so BTE immediately disconnects ACL link after last channel is
   // closed)
   if (!stack::l2cap::get_interface().L2CA_SetIdleTimeoutByBdAddr(RawAddress::kAny, 0,
@@ -317,7 +309,7 @@ void bta_dm_disable() {
   }
 
   // if sniff is offload, no need to handle it in the stack
-  if (osi_property_get_bool(kPropertySniffOffloadEnabled, false)) {
+  if (bluetooth::os::GetSystemPropertyBool(kPropertySniffOffloadEnabled, false)) {
     log::info("Sniff offloaded. Skip bta_dm_disable_pm.");
   } else {
     // Disable bluetooth low power manager
@@ -339,16 +331,18 @@ void bta_dm_disable() {
     switch (disable_delay_ms) {
       case 0:
         log::debug("Immediately disabling device manager");
-        bta_dm_disable_conn_down_timer_cback(nullptr);
+        bta_dm_disable_conn_down_timer(std::move(disable_promise));
         break;
       default:
         log::debug("Set timer to delay disable initiation:{} ms", disable_delay_ms);
+        local_disable_promise = std::move(disable_promise);
         alarm_set_on_mloop(bta_dm_cb.disable_timer, disable_delay_ms,
                            bta_dm_disable_conn_down_timer_cback, nullptr);
     }
   } else {
     log::debug("Set timer to wait for all ACL connections to close:{} ms",
                first_pass.TimeToWaitInMs());
+    local_disable_promise = std::move(disable_promise);
     alarm_set_on_mloop(bta_dm_cb.disable_timer, first_pass.time_to_wait_in_ms,
                        bta_dm_wait_for_acl_to_drain_cback, first_pass.AlarmCallbackData());
   }
@@ -399,7 +393,9 @@ static void bta_dm_wait_for_acl_to_drain_cback(void* data) {
     BTIF_dm_disable();
 
     log::info("Stack device manager shutdown completed");
-    future_ready(stack_manager_get_hack_future(), FUTURE_SUCCESS);
+    std::promise<void> disable_promise = std::move(*local_disable_promise);
+    local_disable_promise.reset();
+    disable_promise.set_value();
   }
 }
 
@@ -466,10 +462,10 @@ void bta_dm_process_remove_device(const RawAddress& bd_addr) {
   // Conclude service search if it was pending
   bta_dm_disc_remove_device(bd_addr);
 
-  if (bta_dm_sec_cb.p_sec_cback) {
+  if (bta_dm_sec_cb.sec_cback) {
     tBTA_DM_SEC sec_event;
     sec_event.dev_unpair.bd_addr = bd_addr;
-    bta_dm_sec_cb.p_sec_cback(BTA_DM_DEV_UNPAIRED_EVT, &sec_event);
+    bta_dm_sec_cb.sec_cback(BTA_DM_DEV_UNPAIRED_EVT, &sec_event);
   }
 }
 
@@ -594,7 +590,7 @@ static void handle_role_change(const RawAddress& bd_addr, tHCI_ROLE new_role,
       // More than one connections and the AV connection is role switched to peripheral switch it
       // back to central and remove the switch policy
       const tBTM_STATUS status =
-              get_btm_client_interface().link_policy.BTM_SwitchRoleToCentral(bd_addr);
+              get_btm_client_interface().link_policy.BTM_SwitchRole(bd_addr, HCI_ROLE_CENTRAL);
       switch (status) {
         case tBTM_STATUS::BTM_SUCCESS:
           log::debug("Role policy already set to central peer:{}", bd_addr);
@@ -668,9 +664,11 @@ static BtaDmLink* allocate_link_for(const RawAddress& bd_addr, tBT_TRANSPORT tra
   return nullptr;
 }
 
-static tBTA_PREF_ROLES get_preferred_role() {
-  if (!com_android_bluetooth_flags_role_contention_policy()) {
-    return BTA_ANY_ROLE;
+static std::optional<tBTA_PREF_ROLES> s_test_default_preferred_role;
+
+static tBTA_PREF_ROLES get_default_preferred_role() {
+  if (s_test_default_preferred_role.has_value()) {
+    return s_test_default_preferred_role.value();
   }
 
   auto sysprop_value = android::sysprop::bluetooth::Core::getClassicPreferredRole();
@@ -715,7 +713,7 @@ static void bta_dm_acl_up(const AclLinkSpec& link_spec, uint16_t acl_handle,
   log::info("Acl connected peer:{} transport:{} handle:{}", bd_addr, bt_transport_text(transport),
             acl_handle);
 
-  p_link->pref_role = get_preferred_role();
+  p_link->pref_role = get_default_preferred_role();
   p_link->reset_device_info();
   p_link->transport = transport;
 
@@ -789,7 +787,7 @@ static void bta_dm_acl_down(const AclLinkSpec& link_spec) {
   if (bta_dm_cb.disabling && !BTM_GetNumAclLinks()) {
     // Start a timer to make sure that the profiles get the disconnect event.
     alarm_set_on_mloop(bta_dm_cb.disable_timer, DISABLE_CONN_DOWN_TIMER_MS,
-                       bta_dm_disable_conn_down_timer_cback, NULL);
+                       bta_dm_disable_conn_down_timer_cback, nullptr);
   }
 
   if (bta_dm_acl_cb.p_acl_cback) {
@@ -828,7 +826,7 @@ static void bta_dm_check_av() {
     if (p_link->is_active() && p_link->is_av_active()) {
       // make central and take away the role switch policy
       const tBTM_STATUS status =
-              get_btm_client_interface().link_policy.BTM_SwitchRoleToCentral(p_link->addr);
+              get_btm_client_interface().link_policy.BTM_SwitchRole(p_link->addr, HCI_ROLE_CENTRAL);
       switch (status) {
         case tBTM_STATUS::BTM_SUCCESS:
           log::debug("Role policy already set to central peer:{}", p_link->addr);
@@ -847,6 +845,14 @@ static void bta_dm_check_av() {
   }
 }
 
+static void bta_dm_disable_conn_down_timer(std::promise<void> disable_promise) {
+  // disable the power management module
+  bta_dm_disable_pm();
+
+  bta_dm_cb.disabling = false;
+  log::info("Stack device manager shutdown completed");
+  disable_promise.set_value();
+}
 /*******************************************************************************
  *
  * Function         bta_dm_disable_conn_down_timer_cback
@@ -858,12 +864,10 @@ static void bta_dm_check_av() {
  *
  ******************************************************************************/
 static void bta_dm_disable_conn_down_timer_cback(void* /* data */) {
-  // disable the power management module
-  bta_dm_disable_pm();
-
-  bta_dm_cb.disabling = false;
-  log::info("Stack device manager shutdown completed");
-  future_ready(stack_manager_get_hack_future(), FUTURE_SUCCESS);
+  log::assert_that(local_disable_promise.has_value(), "Disabling Bluetooth without promise set");
+  std::promise<void> disable_promise = std::move(*local_disable_promise);
+  local_disable_promise.reset();
+  bta_dm_disable_conn_down_timer(std::move(disable_promise));
 }
 
 /*******************************************************************************
@@ -941,62 +945,34 @@ static void bta_dm_rm_cback(tBTA_SYS_CONN_STATUS status, tBTA_SYS_ID id, uint8_t
  ******************************************************************************/
 static void bta_dm_delay_role_switch_cback(void* /* data */) { bta_dm_adjust_roles(); }
 
-// TODO (b/472561734): Remove this function once the flag role_contention_policy is shipped
-static void adjust_roles(bool delay_role_switch) {
-  for (uint8_t i = 0; i < bta_dm_cb.link_db.count; i++) {
-    auto& link = bta_dm_cb.link_db.links[i];
+/*******************************************************************************
+ *
+ * Function         get_target_role
+ *
+ * Description      Get the target role for the given link
+ *
+ * Returns          The target role for the given link
+ *
+ ******************************************************************************/
+static tHCI_ROLE get_target_role(const BtaDmLink& link) {
+  switch (link.pref_role) {
+    case BTA_PERIPHERAL_ROLE_ONLY:
+      return HCI_ROLE_PERIPHERAL;
 
-    // Ignore non-connected or non-BR/EDR devices
-    if (!link.is_active() || link.transport != BT_TRANSPORT_BR_EDR) {
-      continue;
-    }
+    case BTA_CENTRAL_ROLE_ONLY:
+      return HCI_ROLE_CENTRAL;
 
-    // If there is only one connection, switch roles is not needed unless central role is preferred
-    if (bta_dm_cb.link_db.count <= 1 && link.pref_role != BTA_CENTRAL_ROLE_ONLY) {
-      continue;
-    }
+    case BTA_CENTRAL_ROLE_PREF:
+    case BTA_ANY_ROLE:
+      return bta_dm_cb.link_db.count > 1 ? HCI_ROLE_CENTRAL : HCI_ROLE_UNKNOWN;
 
-    // Initiating immediate role switch with certain remote devices has caused issues due to role
-    // switch colliding with link encryption setup and causing encryption and in turn link loss.
-    if (link.pref_role != BTA_PERIPHERAL_ROLE_ONLY && !delay_role_switch) {
-      const tBTM_STATUS status =
-              get_btm_client_interface().link_policy.BTM_SwitchRoleToCentral(link.addr);
-      switch (status) {
-        case tBTM_STATUS::BTM_SUCCESS:
-          log::debug("Role policy already set to central peer:{}", link.addr);
-          break;
-        case tBTM_STATUS::BTM_CMD_STARTED:
-          log::debug("Role policy started to central peer:{}", link.addr);
-          break;
-        default:
-          log::warn("Unable to set role policy to central peer:{}", link.addr);
-          break;
-      }
-    } else {
-      uint64_t delay =
-              bluetooth::os::GenerateRandom() % (MAX_SWITCH_DELAY_MS - MIN_SWITCH_DELAY_MS) +
-              MIN_SWITCH_DELAY_MS;
-      log::debug("Set timer to delay role switch:{}", delay);
-      alarm_set_on_mloop(bta_dm_cb.switch_delay_timer, delay, bta_dm_delay_role_switch_cback, NULL);
-    }
+    default:
+      return HCI_ROLE_UNKNOWN;
   }
 }
 
-/*******************************************************************************
- *
- * Function         bta_dm_adjust_roles
- *
- * Description      Adjust roles
- *
- * Returns          void
- *
- ******************************************************************************/
-static void bta_dm_adjust_roles() {
-  if (!com_android_bluetooth_flags_role_contention_policy()) {
-    adjust_roles(false);
-    return;
-  }
-
+// TODO: Remove this function once the flag force_preferred_role is shipped
+static void bta_dm_adjust_roles_() {
   if (alarm_is_scheduled(bta_dm_cb.switch_delay_timer)) {
     alarm_cancel(bta_dm_cb.switch_delay_timer);
   }
@@ -1027,7 +1003,7 @@ static void bta_dm_adjust_roles() {
     }
 
     const tBTM_STATUS status =
-            get_btm_client_interface().link_policy.BTM_SwitchRoleToCentral(link.addr);
+            get_btm_client_interface().link_policy.BTM_SwitchRole(link.addr, HCI_ROLE_CENTRAL);
     switch (status) {
       case tBTM_STATUS::BTM_SUCCESS:
         log::debug("Role policy already set to central peer:{}", link.addr);
@@ -1042,11 +1018,18 @@ static void bta_dm_adjust_roles() {
   }
 }
 
-static void bta_dm_adjust_roles_delayed() {
-  // Initiating immediate role switch with certain remote devices has caused issues due to role
-  // switch colliding with link encryption setup and causing encryption and in turn link loss.
-  if (!com_android_bluetooth_flags_role_contention_policy()) {
-    adjust_roles(true);
+/*******************************************************************************
+ *
+ * Function         bta_dm_adjust_roles
+ *
+ * Description      Adjust roles
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+static void bta_dm_adjust_roles() {
+  if (!com_android_bluetooth_flags_force_preferred_role()) {
+    bta_dm_adjust_roles_();
     return;
   }
 
@@ -1054,10 +1037,75 @@ static void bta_dm_adjust_roles_delayed() {
     alarm_cancel(bta_dm_cb.switch_delay_timer);
   }
 
+  auto& link_db = bta_dm_cb.link_db;
+
+  // Ignore when there are only two connections and both are to the same device, and the
+  // preferred role is not peripheral
+  if (link_db.count == 2 && link_db.le_count == 1 &&
+      link_db.links[0].addr == link_db.links[1].addr &&
+      get_default_preferred_role() != BTA_PERIPHERAL_ROLE_ONLY) {
+    log::debug("Skipping role switch because both connections are to the same device {}",
+               link_db.links[0].addr);
+    return;
+  }
+
+  for (uint8_t i = 0; i < link_db.count; i++) {
+    auto& link = link_db.links[i];
+
+    if (!link.is_active()) {
+      continue;
+    }
+
+    // Ignore non-BR/EDR connections
+    if (link.transport != BT_TRANSPORT_BR_EDR) {
+      continue;
+    }
+
+    tHCI_ROLE target_role = get_target_role(link);
+    if (target_role == HCI_ROLE_UNKNOWN) {
+      continue;
+    }
+
+    tHCI_ROLE current_role = HCI_ROLE_UNKNOWN;
+    if (get_btm_client_interface().link_policy.BTM_GetRole(
+                link.addr, link.transport, &current_role) != tBTM_STATUS::BTM_SUCCESS) {
+      log::warn("Unable to get role for peer:{}", link.addr);
+      continue;
+    }
+
+    if (current_role == target_role) {
+      continue;
+    }
+
+    log::info("Current role {} does not match target role {}; forcing switch for peer:{}",
+              RoleText(current_role), RoleText(target_role), link.addr);
+    const tBTM_STATUS status =
+            get_btm_client_interface().link_policy.BTM_SwitchRole(link.addr, target_role);
+    switch (status) {
+      case tBTM_STATUS::BTM_SUCCESS:
+        log::debug("Role policy already set to {} peer:{}", RoleText(target_role), link.addr);
+        break;
+      case tBTM_STATUS::BTM_CMD_STARTED:
+        log::debug("Role policy started to {} peer:{}", RoleText(target_role), link.addr);
+        break;
+      default:
+        log::warn("Unable to set role policy to {} peer:{}", RoleText(target_role), link.addr);
+        break;
+    }
+  }
+}
+
+static void bta_dm_adjust_roles_delayed() {
+  // Initiating immediate role switch with certain remote devices has caused issues due to role
+  // switch colliding with link encryption setup and causing encryption and in turn link loss.
+  if (alarm_is_scheduled(bta_dm_cb.switch_delay_timer)) {
+    alarm_cancel(bta_dm_cb.switch_delay_timer);
+  }
+
   uint64_t delay = bluetooth::os::GenerateRandom() % (MAX_SWITCH_DELAY_MS - MIN_SWITCH_DELAY_MS) +
                    MIN_SWITCH_DELAY_MS;
   log::debug("Set timer to delay role switch:{}", delay);
-  alarm_set_on_mloop(bta_dm_cb.switch_delay_timer, delay, bta_dm_delay_role_switch_cback, NULL);
+  alarm_set_on_mloop(bta_dm_cb.switch_delay_timer, delay, bta_dm_delay_role_switch_cback, nullptr);
 }
 
 /*******************************************************************************
@@ -1117,7 +1165,7 @@ static void bta_dm_set_eir(char* local_name) {
   }
 
   // if local name is not provided, get it from controller
-  if (local_name == NULL) {
+  if (local_name == nullptr) {
     if (get_btm_client_interface().local.BTM_ReadLocalDeviceName((const char**)&local_name) !=
         tBTM_STATUS::BTM_SUCCESS) {
       log::error("Fail to read local device name for EIR");
@@ -1163,7 +1211,7 @@ static void bta_dm_set_eir(char* local_name) {
   UINT8_TO_STREAM(p, local_name_len + 1);
   UINT8_TO_STREAM(p, data_type);
 
-  if (local_name != NULL) {
+  if (local_name != nullptr) {
     memcpy(p, local_name, local_name_len);
     p += local_name_len;
   }
@@ -1291,7 +1339,7 @@ static void bta_dm_set_eir(char* local_name) {
     free_eir_length -= p_bta_dm_eir_cfg->bta_dm_eir_manufac_spec_len + 2;
 
   } else {
-    p_length = NULL;
+    p_length = nullptr;
   }
 
   // if Inquiry Tx Resp Power compiled
@@ -1382,7 +1430,7 @@ void bta_dm_eir_update_cust_uuid(const tBTA_CUSTOM_UUID& curr, bool adding) {
 
   // Update EIR when UUIDs are changed
   if (c_uu_idx <= BTA_EIR_SERVER_NUM_CUSTOM_UUID) {
-    bta_dm_set_eir(NULL);
+    bta_dm_set_eir(nullptr);
   }
 #endif
 }
@@ -1412,7 +1460,7 @@ void bta_dm_eir_update_uuid(uint16_t uuid16, bool adding) {
     get_btm_client_interface().eir.BTM_RemoveEirService(bta_dm_cb.eir_uuid, uuid16);
   }
 
-  bta_dm_set_eir(NULL);
+  bta_dm_set_eir(nullptr);
 }
 
 BtaDmLink* find_link(const RawAddress& bd_addr, tBT_TRANSPORT /* transport */) {
@@ -1509,12 +1557,22 @@ bool bta_dm_check_if_only_hd_connected(const RawAddress& peer_addr) {
 
 /** This function set the maximum transmission packet size */
 void bta_dm_ble_set_data_length(const RawAddress& bd_addr) {
-  uint16_t max_len =
-          bluetooth::shim::GetController()->GetLeMaximumDataLength().supported_max_tx_octets_;
+  uint16_t max_tx_octets = 0;
+  if (bluetooth::shim::GetController()->IsLeHdtSupported() &&
+      bluetooth::shim::GetController()->IsSupported(
+              bluetooth::hci::OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2)) {
+    max_tx_octets = bluetooth::shim::GetController()
+                            ->GetLeMaximumDataLengthV2(bluetooth::hci::Controller::kNoPhySelected)
+                            .supported_max_tx_octets_;
+  } else {
+    max_tx_octets =
+            bluetooth::shim::GetController()->GetLeMaximumDataLength().supported_max_tx_octets_;
+  }
 
-  if (get_btm_client_interface().ble.BTM_SetBleDataLength(
-              bd_addr, max_len, /* is_privileged_client */ false) != tBTM_STATUS::BTM_SUCCESS) {
-    log::info("Unable to set ble data length:{}", max_len);
+  if (get_btm_client_interface().ble.BTM_SetBleDataLength(bd_addr, max_tx_octets,
+                                                          /* is_privileged_client */ false) !=
+      tBTM_STATUS::BTM_SUCCESS) {
+    log::info("Unable to set ble data length:{}", max_tx_octets);
   }
 }
 
@@ -1627,30 +1685,6 @@ void bta_dm_clear_event_filter(void) {
 
 /*******************************************************************************
  *
- * Function         bta_dm_clear_event_mask
- *
- * Description      Clears out the event mask in the controller.
- *
- ******************************************************************************/
-void bta_dm_clear_event_mask(void) {
-  log::verbose("bta_dm_clear_event_mask in bta_dm_act");
-  bluetooth::shim::BTM_ClearEventMask();
-}
-
-/*******************************************************************************
- *
- * Function         bta_dm_clear_filter_accept_list
- *
- * Description      Clears out the connect list in the controller.
- *
- ******************************************************************************/
-void bta_dm_clear_filter_accept_list(void) {
-  log::verbose("bta_dm_clear_filter_accept_list in bta_dm_act");
-  bluetooth::shim::BTM_ClearFilterAcceptList();
-}
-
-/*******************************************************************************
- *
  * Function         bta_dm_disconnect_all_acls
  *
  * Description      Disconnects all ACL connections.
@@ -1677,20 +1711,6 @@ void bta_dm_le_rand(bluetooth::hci::LeRandCallback cb) {
 
 /*******************************************************************************
  *
- * Function        BTA_DmSetEventFilterConnectionSetupAllDevices
- *
- * Description    Tell the controller to allow all devices
- *
- * Parameters
- *
- *******************************************************************************/
-void bta_dm_set_event_filter_connection_setup_all_devices() {
-  // Autoplumbed
-  bluetooth::shim::BTM_SetEventFilterConnectionSetupAllDevices();
-}
-
-/*******************************************************************************
- *
  * Function        BTA_DmAllowWakeByHid
  *
  * Description     Allow the device to be woken by HID devices
@@ -1698,8 +1718,8 @@ void bta_dm_set_event_filter_connection_setup_all_devices() {
  * Parameters      std::vector of Classic Address and LE (Address, Address Type)
  *
  *******************************************************************************/
-void bta_dm_allow_wake_by_hid(std::vector<RawAddress> classic_hid_devices,
-                              std::vector<std::pair<RawAddress, uint8_t>> le_hid_devices) {
+void bta_dm_allow_wake_by_hid(const std::vector<RawAddress>& classic_hid_devices,
+                              const std::vector<std::pair<RawAddress, uint8_t>>& le_hid_devices) {
   // If there are any entries in the classic hid list, we should also make
   // the adapter connectable for classic.
   if (classic_hid_devices.size() > 0) {
@@ -1708,52 +1728,7 @@ void bta_dm_allow_wake_by_hid(std::vector<RawAddress> classic_hid_devices,
     }
   }
 
-  bluetooth::shim::BTM_AllowWakeByHid(std::move(classic_hid_devices), std::move(le_hid_devices));
-}
-
-/*******************************************************************************
- *
- * Function        BTA_DmRestoreFilterAcceptList
- *
- * Description    Floss: Restore the state of the for the filter accept list
- *
- * Parameters
- *
- *******************************************************************************/
-void bta_dm_restore_filter_accept_list(std::vector<std::pair<RawAddress, uint8_t>> le_devices) {
-  // Autoplumbed
-  bluetooth::shim::BTM_RestoreFilterAcceptList(le_devices);
-}
-
-/*******************************************************************************
- *
- * Function       BTA_DmSetDefaultEventMaskExcept
- *
- * Description    Floss: Set the default event mask for Classic and LE except
- *                the given values (they will be disabled in the final set
- *                mask).
- *
- * Parameters     Bits set for event mask and le event mask that should be
- *                disabled in the final value.
- *
- *******************************************************************************/
-void bta_dm_set_default_event_mask_except(uint64_t mask, uint64_t le_mask) {
-  // Autoplumbed
-  bluetooth::shim::BTM_SetDefaultEventMaskExcept(mask, le_mask);
-}
-
-/*******************************************************************************
- *
- * Function        BTA_DmSetEventFilterInquiryResultAllDevices
- *
- * Description    Floss: Set the event filter to inquiry result device all
- *
- * Parameters
- *
- *******************************************************************************/
-void bta_dm_set_event_filter_inquiry_result_all_devices() {
-  // Autoplumbed
-  bluetooth::shim::BTM_SetEventFilterInquiryResultAllDevices();
+  bluetooth::shim::BTM_AllowWakeByHid(classic_hid_devices, le_hid_devices);
 }
 
 /*******************************************************************************
@@ -1797,7 +1772,7 @@ static void bta_dm_ctrl_features_rd_cmpl_cback(tHCI_STATUS result) {
   log::verbose("status = {}", result);
   if (result == HCI_SUCCESS) {
     if (bta_dm_acl_cb.p_acl_cback) {
-      bta_dm_acl_cb.p_acl_cback(BTA_DM_LE_FEATURES_READ, NULL);
+      bta_dm_acl_cb.p_acl_cback(BTA_DM_LE_FEATURES_READ, nullptr);
     }
   } else {
     log::error("Ctrl BLE feature read failed: status :{}", result);
@@ -1817,6 +1792,11 @@ void bta_dm_acl_up(const AclLinkSpec& link_spec, uint16_t acl_handle, bool local
 void bta_dm_acl_down(const AclLinkSpec& link_spec) { ::bta_dm_acl_down(link_spec); }
 void bta_dm_init_cb() { ::bta_dm_init_cb(); }
 void bta_dm_deinit_cb() { ::bta_dm_deinit_cb(); }
+void bta_dm_adjust_roles() { ::bta_dm_adjust_roles(); }
+void bta_dm_set_default_preferred_role_for_testing(std::optional<tBTA_PREF_ROLES> preferred_role) {
+  s_test_default_preferred_role = preferred_role;
+}
+tHCI_ROLE get_target_role(const BtaDmLink& link) { return ::get_target_role(link); }
 
 }  // namespace testing
 }  // namespace legacy

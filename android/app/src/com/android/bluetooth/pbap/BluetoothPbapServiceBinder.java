@@ -26,6 +26,7 @@ import android.bluetooth.IBluetoothPbap;
 import android.content.AttributionSource;
 import android.util.Log;
 
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder;
 
@@ -55,8 +56,8 @@ class BluetoothPbapServiceBinder extends IBluetoothPbap.Stub implements IProfile
         }
 
         if (!Util.checkProfileAvailable(service, TAG)
-                || !Util.checkCallerIsSystemOrActiveOrManagedUser(service, TAG)
-                || !Util.enforceConnectPermissionForDataDelivery(service, source, TAG)) {
+                || !PermissionUtil.callerIsSystemOrActiveOrManagedUser(service, TAG)
+                || !PermissionUtil.enforceConnectForDataDelivery(service, source, TAG)) {
             return null;
         }
 
@@ -65,7 +66,7 @@ class BluetoothPbapServiceBinder extends IBluetoothPbap.Stub implements IProfile
 
     @Override
     public List<BluetoothDevice> getConnectedDevices(AttributionSource source) {
-        Log.d(TAG, "getConnectedDevices");
+        Log.v(TAG, "getConnectedDevices");
         BluetoothPbapService service = getService(source);
         if (service == null) {
             return Collections.emptyList();
@@ -76,7 +77,7 @@ class BluetoothPbapServiceBinder extends IBluetoothPbap.Stub implements IProfile
     @Override
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(
             int[] states, AttributionSource source) {
-        Log.d(TAG, "getDevicesMatchingConnectionStates");
+        Log.v(TAG, "getDevicesMatchingConnectionStates");
         BluetoothPbapService service = getService(source);
         if (service == null) {
             return Collections.emptyList();
@@ -105,6 +106,7 @@ class BluetoothPbapServiceBinder extends IBluetoothPbap.Stub implements IProfile
         }
 
         service.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null);
+        service.associateDevice(device, source);
         return service.setConnectionPolicy(device, connectionPolicy);
     }
 

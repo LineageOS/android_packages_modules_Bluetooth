@@ -29,6 +29,7 @@ import static java.util.Objects.requireNonNull;
 import static java.util.Objects.requireNonNullElseGet;
 
 import android.annotation.NonNull;
+import android.app.ActivityManager;
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothA2dp.OptionalCodecsPreferenceStatus;
 import android.bluetooth.BluetoothA2dp.OptionalCodecsSupportStatus;
@@ -49,6 +50,7 @@ import android.media.BluetoothProfileConnectionInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemProperties;
 import android.sysprop.BluetoothProperties;
 import android.util.Log;
 
@@ -101,6 +103,7 @@ public class A2dpService extends ConnectableProfile {
     private static final int MAX_A2DP_STATE_MACHINES = 50;
     // A2DP Offload Enabled in platform
     private final boolean mA2dpOffloadEnabled;
+    private final boolean mUseForegroundPriority;
 
     private final AudioManagerAudioDeviceCallback mAudioManagerAudioDeviceCallback =
             new AudioManagerAudioDeviceCallback();
@@ -138,6 +141,14 @@ public class A2dpService extends ConnectableProfile {
         mAudioManager = requireNonNull(obtainSystemService(AudioManager.class));
         mActiveDeviceManager = activeDeviceManager;
         mCompanionDeviceManager = companionDeviceManager;
+
+        ActivityManager am = getSystemService(ActivityManager.class);
+        boolean isLowRam = am != null && am.isLowRamDevice();
+        boolean isBatteryless = SystemProperties.getBoolean("ro.config.batteryless", false);
+
+        mUseForegroundPriority = isBatteryless && isLowRam;
+        Log.i(TAG, "Using foreground priority intent broadcasts: " + mUseForegroundPriority);
+
         mLooper = requireNonNull(looper);
         mHandler = new Handler(mLooper);
 
@@ -149,7 +160,8 @@ public class A2dpService extends ConnectableProfile {
         mNativeInterface.init(
                 mMaxConnectedAudioDevices,
                 mA2dpCodecConfig.codecConfigPriorities(),
-                mA2dpCodecConfig.codecConfigOffloading());
+                mA2dpCodecConfig.codecConfigOffloading(),
+                getStorage().getA2dpDevicesWithOptionalCodecsDisabled());
 
         mA2dpOffloadEnabled = getAdapterService().isA2dpOffloadEnabled();
         Log.d(TAG, "A2DP offload flag set to " + mA2dpOffloadEnabled);
@@ -314,7 +326,9 @@ public class A2dpService extends ConnectableProfile {
     public boolean okToConnect(BluetoothDevice device, boolean isOutgoingRequest) {
         Log.i(TAG, "okToConnect: device " + device + " isOutgoingRequest: " + isOutgoingRequest);
         // Check if this is an incoming connection in Quiet mode.
-        if (getAdapterService().isQuietModeEnabled() && !isOutgoingRequest) {
+        if (!Flags.limitQuietModeToAutoconnect()
+                && getAdapterService().isQuietModeEnabled()
+                && !isOutgoingRequest) {
             Log.e(TAG, "okToConnect: cannot connect to " + device + " : quiet mode enabled");
             return false;
         }
@@ -333,7 +347,7 @@ public class A2dpService extends ConnectableProfile {
             var matched = getAdapterService().interopMatchDevice(feature, device);
             Log.d(TAG, "INTEROP_DISABLE_PROFILE_FALLBACK: matched=" + matched);
             if (!isOutgoingRequest && !matched) {
-                final var headset = getAdapterService().getHeadsetService();
+                final var headset = getAdapterService().getProfileManager().getHeadset();
                 if (headset.isPresent() && headset.get().okToAcceptConnection(device, true)) {
                     Log.d(
                             TAG,
@@ -419,6 +433,13 @@ public class A2dpService extends ConnectableProfile {
                 previousActiveDevice = mActiveDevice;
                 mActiveDevice = null;
             }
+
+            // Make sure the volume is stored before the device is removed from active status.
+            getAdapterService()
+                    .getProfileManager()
+                    .getAvrcpTarget()
+                    .ifPresent(avrcpTarget -> avrcpTarget.handleA2dpActiveDeviceChanged(null));
+
             updateAndBroadcastActiveDevice(null);
 
             // Make sure the Audio Manager knows the previous active device is no longer active.
@@ -530,8 +551,31 @@ public class A2dpService extends ConnectableProfile {
                                     + device
                                     + "): Cannot set as active in native "
                                     + "layer");
-                    // Remove active device and stop playing audio.
-                    removeActiveDevice(true);
+                    if (Flags.a2dpActiveDeviceRollbackOnSwitchFailure()) {
+                        // Revert mActiveDevice to the previous active device if the native layer
+                        // fails to set the active device.
+                        mActiveDevice = previousActiveDevice;
+                        A2dpStateMachine prevSm =
+                                previousActiveDevice != null
+                                        ? mStateMachines.get(previousActiveDevice)
+                                        : null;
+                        if (prevSm != null && prevSm.getConnectionState() == STATE_CONNECTED) {
+                            updateLowLatencyAudioSupport(previousActiveDevice);
+                        } else if (previousActiveDevice != null) {
+                            // If previous device has already disconnected, cleanly clear active
+                            // status.
+                            Log.e(
+                                    TAG,
+                                    "setActiveDevice("
+                                            + device
+                                            + "): failed to revert to previous active device, "
+                                            + "previous device disconnected");
+                            removeActiveDevice(true);
+                        }
+                    } else {
+                        // Remove active device and stop playing audio.
+                        removeActiveDevice(true);
+                    }
                     return false;
                 }
                 // Send an intent with the active device codec config
@@ -544,9 +588,11 @@ public class A2dpService extends ConnectableProfile {
 
             // Tasks of Bluetooth are done, and now restore the AudioManager side.
             int rememberedVolume = -1;
-            final var avrcpTarget = getAdapterService().getAvrcpTargetService();
+            final var avrcpTarget = getAdapterService().getProfileManager().getAvrcpTarget();
             if (avrcpTarget.isPresent()) {
                 rememberedVolume = avrcpTarget.get().getRememberedVolumeForDevice(newActiveDevice);
+                // Make sure the volume is stored before the device is set to active.
+                avrcpTarget.get().handleA2dpActiveDeviceChanged(newActiveDevice);
             }
             // Make sure the Audio Manager knows the previous Active device is disconnected,
             // and the new Active device is connected.
@@ -570,6 +616,10 @@ public class A2dpService extends ConnectableProfile {
         synchronized (mStateMachines) {
             return mActiveDevice;
         }
+    }
+
+    public boolean useForegroundPriority() {
+        return mUseForegroundPriority;
     }
 
     private boolean isActiveDevice(BluetoothDevice device) {
@@ -597,6 +647,9 @@ public class A2dpService extends ConnectableProfile {
         Log.d(TAG, "Saved connectionPolicy " + device + " = " + connectionPolicy);
 
         getAdapterService().setProfileConnectionPolicy(device, getProfileId(), connectionPolicy);
+        if (Flags.a2dpForwardConnectionPolicyToBtif()) {
+            mNativeInterface.setConnectionPolicy(device, connectionPolicy);
+        }
 
         if (connectionPolicy == CONNECTION_POLICY_ALLOWED) {
             connect(device);
@@ -608,7 +661,8 @@ public class A2dpService extends ConnectableProfile {
 
     public void setAvrcpAbsoluteVolume(int volume) {
         getAdapterService()
-                .getAvrcpTargetService()
+                .getProfileManager()
+                .getAvrcpTarget()
                 .ifPresent(avrcpTarget -> avrcpTarget.sendVolumeChanged(volume));
     }
 
@@ -710,7 +764,11 @@ public class A2dpService extends ConnectableProfile {
             return;
         }
         updateLowLatencyAudioSupport(device);
-        mA2dpCodecConfig.enableOptionalCodecs(device, codecStatus);
+        if (Flags.a2dpStoreOptionalCodecsDisabledDevicesInNative()) {
+            mNativeInterface.setOptionalCodecsEnabled(device, true);
+        } else {
+            mA2dpCodecConfig.enableOptionalCodecs(device, codecStatus);
+        }
     }
 
     /**
@@ -734,13 +792,17 @@ public class A2dpService extends ConnectableProfile {
             Log.e(TAG, "disableOptionalCodecs: No optional codecs");
             return;
         }
-        BluetoothCodecStatus codecStatus = getCodecStatus(device);
-        if (codecStatus == null) {
-            Log.e(TAG, "disableOptionalCodecs: Codec status is null");
-            return;
-        }
         updateLowLatencyAudioSupport(device);
-        mA2dpCodecConfig.disableOptionalCodecs(device, codecStatus.getCodecConfig());
+        if (Flags.a2dpStoreOptionalCodecsDisabledDevicesInNative()) {
+            mNativeInterface.setOptionalCodecsEnabled(device, false);
+        } else {
+            BluetoothCodecStatus codecStatus = getCodecStatus(device);
+            if (codecStatus == null) {
+                Log.e(TAG, "disableOptionalCodecs: Codec status is null");
+                return;
+            }
+            mA2dpCodecConfig.disableOptionalCodecs(device, codecStatus.getCodecConfig());
+        }
     }
 
     /**
@@ -775,7 +837,7 @@ public class A2dpService extends ConnectableProfile {
     }
 
     /**
-     * Sets the optional codecs to be set to the passed in value
+     * Save the optional codecs status for device in storage and reconfigure codec config.
      *
      * @param device is the remote bluetooth device
      * @param value is the new status for the optional codecs.
@@ -783,6 +845,16 @@ public class A2dpService extends ConnectableProfile {
     public void setOptionalCodecsEnabled(
             BluetoothDevice device, @OptionalCodecsPreferenceStatus int value) {
         getStorage().setA2dpOptionalCodecsEnabled(device, value);
+        if (Flags.a2dpMergeOptionalCodecsEnableDisableApi()) {
+            switch (value) {
+                case BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED -> enableOptionalCodecs(device);
+                case BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED -> disableOptionalCodecs(device);
+                // OPTIONAL_CODECS_PREF_UNKNOWN Enable optional codec by default.
+                default -> {
+                    enableOptionalCodecs(device);
+                }
+            }
+        }
     }
 
     /**
@@ -830,7 +902,7 @@ public class A2dpService extends ConnectableProfile {
                 sm = getOrCreateStateMachine(device);
             }
             if (sm != null) {
-                sm.sendMessage(A2dpStateMachine.MESSAGE_CONNECTION_STATE_CHANGED, state);
+                sm.sendMessage(A2dpStateMachine.MESSAGE_CONNECTION_STATE_CHANGED, state, reason);
             } else {
                 Log.e(TAG, "onConnectionStateChangedFromNative(" + device + "): no state machine");
             }
@@ -1100,12 +1172,6 @@ public class A2dpService extends ConnectableProfile {
     @VisibleForTesting
     void updateAndBroadcastActiveDevice(BluetoothDevice device) {
         Log.d(TAG, "updateAndBroadcastActiveDevice(" + device + ")");
-
-        // Make sure volume has been store before device been remove from active.
-        getAdapterService()
-                .getAvrcpTargetService()
-                .ifPresent(avrcpTarget -> avrcpTarget.handleA2dpActiveDeviceChanged(device));
-
         getAdapterService().handleActiveDeviceChange(getProfileId(), device);
 
         BluetoothStatsLog.write(
@@ -1134,8 +1200,9 @@ public class A2dpService extends ConnectableProfile {
     }
 
     @Override
-    public void handleBondStateChanged(BluetoothDevice device, int fromState, int toState) {
-        mHandler.post(() -> bondStateChanged(device, toState));
+    public void handleBondStateChanged(
+            BluetoothDevice device, int fromState, int toState, int transport) {
+        mHandler.post(() -> bondStateChanged(device, toState, transport));
     }
 
     /**
@@ -1147,10 +1214,18 @@ public class A2dpService extends ConnectableProfile {
      *     BluetoothDevice#BOND_BONDED}.
      */
     @VisibleForTesting
-    void bondStateChanged(BluetoothDevice device, int bondState) {
-        Log.d(TAG, "Bond state changed for device: " + device + " state: " + bondState);
+    void bondStateChanged(BluetoothDevice device, int bondState, int transport) {
+        Log.d(
+                TAG,
+                "Bond state changed for device: "
+                        + device
+                        + " state: "
+                        + bondState
+                        + " transport: "
+                        + transport);
         // Remove state machine if the bonding for a device is removed
-        if (bondState != BluetoothDevice.BOND_NONE) {
+        if (bondState != BluetoothDevice.BOND_NONE
+                || (Flags.manageBondsByTransport() && transport == BluetoothDevice.TRANSPORT_LE)) {
             return;
         }
         synchronized (mStateMachines) {
@@ -1220,13 +1295,24 @@ public class A2dpService extends ConnectableProfile {
         }
         if (supportsOptional) {
             int enabled = getOptionalCodecsEnabled(device);
-            switch (enabled) {
-                case BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED -> enableOptionalCodecs(device);
-                case BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED -> disableOptionalCodecs(device);
-                // OPTIONAL_CODECS_PREF_UNKNOWN Enable optional codec by default.
-                default -> {
+            if (Flags.a2dpMergeOptionalCodecsEnableDisableApi()) {
+                if (enabled == BluetoothA2dp.OPTIONAL_CODECS_PREF_UNKNOWN) {
+                    // Enable optional codec by default.
                     setOptionalCodecsEnabled(device, BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED);
-                    enableOptionalCodecs(device);
+                } else {
+                    setOptionalCodecsEnabled(device, enabled);
+                }
+            } else {
+                switch (enabled) {
+                    case BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED -> enableOptionalCodecs(device);
+                    case BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED ->
+                            disableOptionalCodecs(device);
+                    // OPTIONAL_CODECS_PREF_UNKNOWN Enable optional codec by default.
+                    default -> {
+                        setOptionalCodecsEnabled(
+                                device, BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED);
+                        enableOptionalCodecs(device);
+                    }
                 }
             }
         }
@@ -1287,7 +1373,8 @@ public class A2dpService extends ConnectableProfile {
             }
         }
         getAdapterService()
-                .getAvrcpTargetService()
+                .getProfileManager()
+                .getAvrcpTarget()
                 .ifPresent(
                         avrcpTarget ->
                                 avrcpTarget.handleA2dpConnectionStateChanged(device, toState));
@@ -1322,7 +1409,7 @@ public class A2dpService extends ConnectableProfile {
             ProfileService.println(
                     sb,
                     "  "
-                            + BluetoothCodecConfig.getCodecName(codecConfig.getCodecType())
+                            + codecConfig.getExtendedCodecType().getCodecName()
                             + ": "
                             + codecConfig.getCodecPriority());
         }
@@ -1336,17 +1423,6 @@ public class A2dpService extends ConnectableProfile {
         for (A2dpStateMachine sm : mStateMachines.values()) {
             sm.dump(sb);
         }
-    }
-
-    public void switchCodecByBufferSize(BluetoothDevice device, boolean isLowLatency) {
-        if (Flags.a2dpHandleSaReconfigInNative()) {
-            throw new IllegalStateException("Reconfig is in native");
-        }
-        if (getOptionalCodecsEnabled(device) != BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED) {
-            return;
-        }
-        mA2dpCodecConfig.switchCodecByBufferSize(
-                device, isLowLatency, getCodecStatus(device).getCodecConfig().getCodecType());
     }
 
     /**

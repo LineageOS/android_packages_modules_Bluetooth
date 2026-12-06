@@ -35,6 +35,10 @@ void LogMetricClassicPairingEvent(const Address& /* address */, uint16_t /* hand
                                   uint16_t /* cmd_status */, uint16_t /* reason_code */,
                                   int64_t /* event_value */) {}
 
+void LogMetricBluetoothPairingTypeEvent(const hci::Address& /* address */, int /* transport */,
+                                        const PairingType& /* pairing_type */, bool /* is_ctkd */,
+                                        bool /* success */, uint8_t /* fail_reason */) {}
+
 void LogMetricSocketConnectionState(
         const Address& /* address */, int /* port */, int /* type */,
         android::bluetooth::SocketConnectionstateEnum /* connection_state */,
@@ -129,8 +133,7 @@ void LogMetricLeAudioConnectionSessionReported(
         const std::vector<int32_t>& /*vendor_codec_id*/,
         const std::vector<int32_t>& /*sink_sampling_frequency_hz*/,
         const std::vector<int32_t>& /*source_sampling_frequency_hz*/,
-        const std::vector<bool>& /*is_dsa_active*/,
-        const std::vector<bool>& /*is_gmap_active*/) {}
+        const std::vector<bool>& /*is_dsa_active*/, const std::vector<bool>& /*is_gmap_active*/) {}
 
 void LogMetricLeAudioBroadcastSessionReported(int64_t /*duration_nanos*/) {}
 
@@ -146,8 +149,8 @@ void LogMetricsChannelSoundingRequesterSessionReported(
         android::bluetooth::ChannelSoundingType /*cs_type*/, int32_t /*min_subevent_len*/,
         int32_t /*min_subevent_len_count*/) {}
 
-void LogMetricBluetoothEnergyMonitorReported(
-        uint16_t /*bqr_version*/, const bqr::BqrEnergyMonitoringEventV7& /*event*/) {}
+void LogMetricBluetoothEnergyMonitorReported(uint16_t /*bqr_version*/,
+                                             const bqr::BqrEnergyMonitoringEventV7& /*event*/) {}
 
 void LogMetricBluetoothRFStatsReported(uint16_t /*bqr_version*/,
                                        const bqr::BqrRFStatsEvent& /*event*/) {}
@@ -159,5 +162,12 @@ void LogGattOffloadSessionStateChanged(
         int32_t /* gatt_characteristic_properties_bitmask */, int64_t /* session_duration_ms */,
         android::bluetooth::gatt::GattOffloadErrorEnum /* error_code */, int32_t /* uid */,
         const std::string& /* attribution_tag */) {}
+
+void LogBluetoothControllerError(uint16_t /*opcode*/, uint8_t /*status*/,
+                                 uint16_t /*manufacturer_id*/, uint16_t /*firmware_version*/) {}
+
+void LogBluetoothControllerError(uint32_t /*error_type*/, uint8_t /*error_code*/,
+                                 uint8_t /*vendor_error_code*/, uint16_t /*manufacturer_id*/,
+                                 uint16_t /*firmware_version*/) {}
 
 }  // namespace bluetooth::metrics

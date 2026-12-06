@@ -42,7 +42,6 @@ import java.util.Collections;
 import java.util.List;
 
 /** This class provides the APIs to control the Bluetooth PBAP Client Profile. */
-@Hide
 @SystemApi
 public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothPbapClient.class.getSimpleName();
@@ -67,7 +66,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
      * #STATE_DISCONNECTED}, {@link #STATE_CONNECTING}, {@link #STATE_CONNECTED}, {@link
      * #STATE_DISCONNECTING}.
      */
-    @Hide
     @SystemApi
     @SuppressLint("ActionValue")
     @RequiresBluetoothConnectPermission
@@ -104,7 +102,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
         mCloseGuard.open("close");
     }
 
-    @Hide
     @SuppressWarnings("Finalize") // TODO(b/314811467)
     protected void finalize() {
         if (mCloseGuard != null) {
@@ -118,7 +115,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
      * will return default error results once close() has been called. Multiple invocations of
      * close() are ok.
      */
-    @Hide
     @Override
     public synchronized void close() {
         mAdapter.closeProfileProxy(this);
@@ -209,7 +205,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -234,7 +229,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -261,7 +255,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -300,7 +293,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
      * @param connectionPolicy is the connection policy to set to for this profile
      * @return true if connectionPolicy is set, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -334,7 +326,6 @@ public final class BluetoothPbapClient implements BluetoothProfile, AutoCloseabl
      * @param device Bluetooth device
      * @return connection policy of the device
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})

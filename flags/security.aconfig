@@ -2,16 +2,6 @@ package: "com.android.bluetooth.flags"
 container: "com.android.bt"
 
 flag {
-  name: "btsec_cycle_irks"
-  namespace: "bluetooth"
-  description: "Change the IRK per BT spec when all devices are unbonded"
-  bug: "372714979"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
-}
-
-flag {
   name: "opp_check_content_uri_permissions"
   namespace: "bluetooth"
   description: "Check that the launching application for OPP has read access to the given content URI, on Android V+"
@@ -42,41 +32,13 @@ flag {
 }
 
 flag {
-    name: "use_array_instead_list_in_sec_dev_rec"
+    name: "validate_attribution_source_disavowal_leaf_only"
     namespace: "bluetooth"
-    description: "Use array instead of list in security device record"
-    bug: "444620685"
+    description: "Validate Bluetooth scan location disavowal against caller AttributionSource leaf node instead of terminal next node"
+    bug: "545270470"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
 }
 
-flag {
-    name: "prevent_jw_auto_accept"
-    namespace: "bluetooth"
-    description: "LE Just Works pairing must not be auto-approved even if the local IO capabilities are limited"
-    bug: "459944706"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
-flag {
-    name: "local_pin_key_type"
-    namespace: "bluetooth"
-    description: "Android Bluetooth must not set local pin key type to fixed for BR/EDR legacy pairing"
-    bug: "460620223"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "btsec_check_implicit_encryption_downgrade"
-    namespace: "bluetooth"
-    description: "Prevent implicit downgrade avoiding BLUFFS mitigation after forcing legacy pairing"
-    bug: "494009564"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}

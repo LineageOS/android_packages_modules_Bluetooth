@@ -21,7 +21,7 @@
 #include "bta/include/bta_av_api.h"
 #include "bta/include/bta_hfp_api.h"
 #include "bta/include/bta_sec_api.h"
-#include "main/shim/helpers.h"
+#include "hci/hci_packets.h"
 #include "stack/include/avdt_api.h"
 #include "stack/include/btm_api_types.h"
 
@@ -377,41 +377,41 @@ State MapAgOpenStatusToState(tBTA_AG_STATUS status) {
 
 static State MapL2capResultToState(tL2CAP_CONN l2cap_result) {
   switch (l2cap_result) {
-    case tL2CAP_CONN::L2CAP_CONN_OK:
+    case tL2CAP_CONN::OK:
       return State::L2CAP_CONN_STATUS_OK;
-    case tL2CAP_CONN::L2CAP_CONN_PENDING:
+    case tL2CAP_CONN::PENDING:
       return State::L2CAP_CONN_STATUS_PENDING;
-    case tL2CAP_CONN::L2CAP_CONN_NO_PSM:
+    case tL2CAP_CONN::NO_PSM:
       return State::L2CAP_CONN_STATUS_NO_PSM;
-    case tL2CAP_CONN::L2CAP_CONN_SECURITY_BLOCK:
+    case tL2CAP_CONN::SECURITY_BLOCK:
       return State::L2CAP_CONN_STATUS_SECURITY_BLOCK;
-    case tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES:
+    case tL2CAP_CONN::NO_RESOURCES:
       return State::L2CAP_CONN_STATUS_NO_RESOURCES;
-    case tL2CAP_CONN::L2CAP_CONN_TIMEOUT:
+    case tL2CAP_CONN::TIMEOUT:
       return State::L2CAP_CONN_STATUS_TIMEOUT;
-    case tL2CAP_CONN::L2CAP_CONN_OTHER_ERROR:
+    case tL2CAP_CONN::OTHER_ERROR:
       return State::L2CAP_CONN_STATUS_OTHER_ERROR;
-    case tL2CAP_CONN::L2CAP_CONN_ACL_CONNECTION_FAILED:
+    case tL2CAP_CONN::ACL_CONNECTION_FAILED:
       return State::L2CAP_CONN_STATUS_ACL_CONNECTION_FAILED;
-    case tL2CAP_CONN::L2CAP_CONN_CLIENT_SECURITY_CLEARANCE_FAILED:
+    case tL2CAP_CONN::CLIENT_SECURITY_CLEARANCE_FAILED:
       return State::L2CAP_CONN_STATUS_CLIENT_SECURITY_CLEARANCE_FAILED;
-    case tL2CAP_CONN::L2CAP_CONN_NO_LINK:
+    case tL2CAP_CONN::NO_LINK:
       return State::L2CAP_CONN_STATUS_NO_LINK;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_AUTHENTICATION:
+    case tL2CAP_CONN::INSUFFICIENT_AUTHENTICATION:
       return State::L2CAP_CONN_STATUS_INSUFFICIENT_AUTHENTICATION;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_AUTHORIZATION:
+    case tL2CAP_CONN::INSUFFICIENT_AUTHORIZATION:
       return State::L2CAP_CONN_STATUS_INSUFFICIENT_AUTHORIZATION;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_ENCRYP_KEY_SIZE:
+    case tL2CAP_CONN::INSUFFICIENT_ENCRYP_KEY_SIZE:
       return State::L2CAP_CONN_STATUS_INSUFFICIENT_ENCRYP_KEY_SIZE;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_ENCRYP:
+    case tL2CAP_CONN::INSUFFICIENT_ENCRYP:
       return State::L2CAP_CONN_STATUS_INSUFFICIENT_ENCRYP;
-    case tL2CAP_CONN::L2CAP_CONN_INVALID_SOURCE_CID:
+    case tL2CAP_CONN::INVALID_SOURCE_CID:
       return State::L2CAP_CONN_STATUS_INVALID_SOURCE_CID;
-    case tL2CAP_CONN::L2CAP_CONN_SOURCE_CID_ALREADY_ALLOCATED:
+    case tL2CAP_CONN::SOURCE_CID_ALREADY_ALLOCATED:
       return State::L2CAP_CONN_STATUS_SOURCE_CID_ALREADY_ALLOCATED;
-    case tL2CAP_CONN::L2CAP_CONN_UNACCEPTABLE_PARAMETERS:
+    case tL2CAP_CONN::UNACCEPTABLE_PARAMETERS:
       return State::L2CAP_CONN_STATUS_UNACCEPTABLE_PARAMETERS;
-    case tL2CAP_CONN::L2CAP_CONN_INVALID_PARAMETERS:
+    case tL2CAP_CONN::INVALID_PARAMETERS:
       return State::L2CAP_CONN_STATUS_INVALID_PARAMETERS;
     default:
       return State::L2CAP_CONN_STATUS_UNKNOWN_ERROR;
@@ -536,6 +536,84 @@ static State MapPortResultToState(tPORT_RESULT result) {
   }
 }
 
+static State MapPairingTypeToState(PairingAlgorithm algorithm, bool is_le) {
+  switch (algorithm) {
+    case PairingAlgorithm::SC:
+      return is_le ? State::LE_SECURE_CONNECTIONS : State::BREDR_SECURE_CONNECTIONS;
+    case PairingAlgorithm::SSP:
+      return State::BREDR_SSP;
+    case PairingAlgorithm::BREDR_LEGACY:
+      return State::BREDR_LEGACY;
+    case PairingAlgorithm::LE_LEGACY:
+      return State::LE_LEGACY;
+    default:
+      return State::STATE_UNKNOWN;
+  }
+}
+
+static State MapBtmStatusToState(tBTM_STATUS status) {
+  switch (status) {
+    case tBTM_STATUS::BTM_SUCCESS:
+      return State::SUCCESS;
+    case tBTM_STATUS::BTM_CMD_STARTED:
+      return State::START;
+    case tBTM_STATUS::BTM_BUSY:
+      return State::BTM_STATUS_BUSY;
+    case tBTM_STATUS::BTM_NO_RESOURCES:
+      return State::BTM_STATUS_NO_RESOURCES;
+    case tBTM_STATUS::BTM_MODE_UNSUPPORTED:
+      return State::BTM_STATUS_MODE_UNSUPPORTED;
+    case tBTM_STATUS::BTM_ILLEGAL_VALUE:
+      return State::BTM_STATUS_ILLEGAL_VALUE;
+    case tBTM_STATUS::BTM_WRONG_MODE:
+      return State::BTM_STATUS_WRONG_MODE;
+    case tBTM_STATUS::BTM_UNKNOWN_ADDR:
+      return State::BTM_STATUS_UNKNOWN_ADDR;
+    case tBTM_STATUS::BTM_DEVICE_TIMEOUT:
+      return State::BTM_STATUS_DEVICE_TIMEOUT;
+    case tBTM_STATUS::BTM_BAD_VALUE_RET:
+      return State::BTM_STATUS_BAD_VALUE_RET;
+    case tBTM_STATUS::BTM_ERR_PROCESSING:
+      return State::BTM_STATUS_ERR_PROCESSING;
+    case tBTM_STATUS::BTM_NOT_AUTHORIZED:
+      return State::BTM_STATUS_NOT_AUTHORIZED;
+    case tBTM_STATUS::BTM_DEV_RESET:
+      return State::BTM_STATUS_DEV_RESET;
+    case tBTM_STATUS::BTM_CMD_STORED:
+      return State::BTM_STATUS_CMD_STORED;
+    case tBTM_STATUS::BTM_ILLEGAL_ACTION:
+      return State::BTM_STATUS_ILLEGAL_ACTION;
+    case tBTM_STATUS::BTM_DELAY_CHECK:
+      return State::BTM_STATUS_DELAY_CHECK;
+    case tBTM_STATUS::BTM_SCO_BAD_LENGTH:
+      return State::BTM_STATUS_SCO_BAD_LENGTH;
+    case tBTM_STATUS::BTM_SUCCESS_NO_SECURITY:
+      return State::BTM_STATUS_SUCCESS_NO_SECURITY;
+    case tBTM_STATUS::BTM_FAILED_ON_SECURITY:
+      return State::BTM_STATUS_FAILED_ON_SECURITY;
+    case tBTM_STATUS::BTM_REPEATED_ATTEMPTS:
+      return State::BTM_STATUS_REPEATED_ATTEMPTS;
+    case tBTM_STATUS::BTM_MODE4_LEVEL4_NOT_SUPPORTED:
+      return State::BTM_STATUS_MODE4_LEVEL4_NOT_SUPPORTED;
+    case tBTM_STATUS::BTM_DEV_RESTRICT_LISTED:
+      return State::BTM_STATUS_DEV_RESTRICT_LISTED;
+    case tBTM_STATUS::BTM_ERR_KEY_MISSING:
+      return State::BTM_STATUS_ERR_KEY_MISSING;
+    case tBTM_STATUS::BTM_NOT_AUTHENTICATED:
+      return State::BTM_STATUS_NOT_AUTHENTICATED;
+    case tBTM_STATUS::BTM_NOT_ENCRYPTED:
+      return State::BTM_STATUS_NOT_ENCRYPTED;
+    case tBTM_STATUS::BTM_INSUFFICIENT_ENCRYPT_KEY_SIZE:
+      return State::BTM_STATUS_INSUFFICIENT_ENCRYPT_KEY_SIZE;
+    case tBTM_STATUS::BTM_MAX_STATUS_VALUE:
+      return State::BTM_STATUS_MAX_STATUS_VALUE;
+    case tBTM_STATUS::BTM_UNDEFINED:
+      return State::BTM_STATUS_UNDEFINED;
+    default:
+      return State::STATE_UNKNOWN;
+  }
+}
+
 void LogIncomingAclStartEvent(const hci::Address& address) {
   LogBluetoothEvent(address, EventType::ACL_CONNECTION_RESPONDER, State::START);
 }
@@ -601,6 +679,10 @@ void LogLePairingFail(const RawAddress& address, uint8_t failure_reason, bool is
                     MapSmpStatusCodeToState(static_cast<tSMP_STATUS>(failure_reason)));
 }
 
+void LogPairingType(const RawAddress& address, PairingAlgorithm pairing_type, bool is_le) {
+  LogBluetoothEvent(address, EventType::PAIRING_TYPE, MapPairingTypeToState(pairing_type, is_le));
+}
+
 void LogMetricLeConnectionStatus(hci::Address address, bool is_connect, hci::ErrorCode reason) {
   LogBluetoothEvent(address,
                     is_connect ? EventType::GATT_CONNECT_NATIVE : EventType::GATT_DISCONNECT_NATIVE,
@@ -661,6 +743,35 @@ void LogMetricScoLinkRemoved(hci::Address address) {
 
 void LogMetricScoCodec(hci::Address address, uint16_t codec) {
   LogBluetoothEvent(address, EventType::SCO_CODEC, bluetooth::metrics::MapScoCodecToState(codec));
+}
+
+void LogMetricHfpCodecNegotiationRequest(hci::Address address) {
+  LogBluetoothEvent(address, EventType::HFP_CODEC_NEGOTIATION,
+                    State::HFP_CODEC_NEGOTIATION_REQUEST);
+}
+
+void LogMetricHfpCodecNegotiationSuccess(hci::Address address) {
+  LogBluetoothEvent(address, EventType::HFP_CODEC_NEGOTIATION,
+                    State::HFP_CODEC_NEGOTIATION_SUCCESS);
+}
+
+void LogMetricHfpCodecNegotiationTimeout(hci::Address address) {
+  LogBluetoothEvent(address, EventType::HFP_CODEC_NEGOTIATION,
+                    State::HFP_CODEC_NEGOTIATION_FAIL_TIMEOUT);
+}
+
+void LogMetricHfpCodecNegotiationMismatch(hci::Address address) {
+  LogBluetoothEvent(address, EventType::HFP_CODEC_NEGOTIATION,
+                    State::HFP_CODEC_NEGOTIATION_FAIL_MISMATCH);
+}
+
+void LogMetricHfpCodecNegotiationFeatureFail(hci::Address address) {
+  LogBluetoothEvent(address, EventType::HFP_CODEC_NEGOTIATION,
+                    State::HFP_CODEC_NEGOTIATION_FAIL_REMOTE_FEATURE);
+}
+
+void LogMetricHfpCodecNegotiationCancel(hci::Address address) {
+  LogBluetoothEvent(address, EventType::HFP_CODEC_NEGOTIATION, State::HFP_CODEC_NEGOTIATION_CANCEL);
 }
 
 void LogMetricHfpStartStream(hci::Address address) {
@@ -783,6 +894,48 @@ void LogBondRepairComplete(hci::Address address, bt_bond_state_t state, uint8_t 
       mapped_state = MapHCIStatusToState(static_cast<tHCI_STATUS>(fail_reason));
     }
     LogBluetoothEvent(address, EventType::BOND_REPAIR_FAIL, mapped_state);
+  }
+}
+
+void LogPairingBtmStatusEvent(hci::Address address, tBTM_STATUS status) {
+  LogBluetoothEvent(address, EventType::BONDING, MapBtmStatusToState(status));
+}
+
+void LogA2dpRoleSwitchStarted(const RawAddress& address) {
+  LogBluetoothEvent(address, EventType::A2DP_ROLE_SWITCH, State::A2DP_ROLE_SWITCH_STARTED);
+}
+
+void LogA2dpRoleSwitchFailed(const RawAddress& address) {
+  LogBluetoothEvent(address, EventType::A2DP_ROLE_SWITCH, State::A2DP_ROLE_SWITCH_FAILED);
+}
+
+void LogTakSessionFailEvent(hci::Address address, tBTM_STATUS status) {
+  LogBluetoothEvent(address, EventType::TAK_SESSION_FAIL, MapBtmStatusToState(status));
+}
+
+// ErrorType enum values corresponding to BluetoothControllerErrorReported in
+// frameworks/proto_logging/stats/atoms/bluetooth/bluetooth_extension_atoms.proto
+constexpr int32_t kErrorTypeUnknown = 0;
+constexpr int32_t kErrorTypeHardwareError = 3;
+constexpr int32_t kErrorTypeCommandDisallowed = 4;
+constexpr int32_t kErrorTypeUnknownHciCommand = 5;
+constexpr int32_t kErrorTypeInvalidHciCommandParameters = 6;
+constexpr int32_t kErrorTypeOther = 7;
+
+int32_t GetControllerErrorTypeFromStatus(uint8_t status) {
+  switch (static_cast<hci::ErrorCode>(status)) {
+    case hci::ErrorCode::COMMAND_DISALLOWED:
+      return kErrorTypeCommandDisallowed;
+    case hci::ErrorCode::UNKNOWN_HCI_COMMAND:
+      return kErrorTypeUnknownHciCommand;
+    case hci::ErrorCode::HARDWARE_FAILURE:
+      return kErrorTypeHardwareError;
+    case hci::ErrorCode::INVALID_HCI_COMMAND_PARAMETERS:
+      return kErrorTypeInvalidHciCommandParameters;
+    case hci::ErrorCode::SUCCESS:
+      return kErrorTypeUnknown;
+    default:
+      return kErrorTypeOther;
   }
 }
 

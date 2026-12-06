@@ -17,16 +17,20 @@
 #include <aidl/android/hardware/bluetooth/BnBluetoothHci.h>
 #include <aidl/android/hardware/bluetooth/BnBluetoothHciCallbacks.h>
 #include <aidl/android/hardware/bluetooth/IBluetoothHci.h>
+#include <android/binder_ibinder_platform.h>
 #include <android/binder_manager.h>
 #include <bluetooth/log.h>
 #include <com_android_bluetooth_flags.h>
 
 #include <chrono>
 #include <format>
+#include <utility>
 
 #include "common/stop_watch.h"
 #include "common/watchdog.h"
 #include "hal/hci_backend.h"
+
+using namespace std::chrono_literals;
 
 namespace {
 static constexpr char kBluetoothAidlHalInterfaceName[] = "android.hardware.bluetooth.IBluetoothHci";
@@ -36,7 +40,8 @@ namespace bluetooth::hal {
 
 class AidlHciCallbacks : public ::aidl::android::hardware::bluetooth::BnBluetoothHciCallbacks {
 public:
-  AidlHciCallbacks(std::shared_ptr<HciBackendCallbacks> callbacks) : callbacks_(callbacks) {}
+  AidlHciCallbacks(std::shared_ptr<HciBackendCallbacks> callbacks)
+      : callbacks_(std::move(callbacks)) {}
 
   using AidlStatus = ::aidl::android::hardware::bluetooth::Status;
   ::ndk::ScopedAStatus initializationComplete(AidlStatus status) override {
@@ -81,6 +86,16 @@ public:
     return ::ndk::ScopedAStatus::ok();
   }
 
+protected:
+  ndk::SpAIBinder createBinder() override {
+    auto binder = BnBluetoothHciCallbacks::createBinder();
+    if (com_android_bluetooth_flags_hci_callbacks_set_inherit_rt()) {
+      log::info("HCI Callbacks set inherit RT");
+      AIBinder_setInheritRt(binder.get(), true);
+    }
+    return binder;
+  }
+
 private:
   std::shared_ptr<HciBackendCallbacks> callbacks_;
   static inline const std::chrono::milliseconds kTimeoutMs{4000};
@@ -98,17 +113,19 @@ public:
             ::ndk::ScopedAIBinder_DeathRecipient(AIBinder_DeathRecipient_new([](void* /* cookie*/) {
               log::error("The Bluetooth HAL service died. Dumping logs and crashing in 1 second.");
               common::StopWatch::DumpStopWatchLog();
+              common::Watchdog::Dump();
               // At shutdown, sometimes the HAL service gets killed before Bluetooth.
-              std::this_thread::sleep_for(std::chrono::seconds(1));
+              std::this_thread::sleep_for(1s);
               log::fatal("The Bluetooth HAL died.");
             }));
 
     auto death_link = AIBinder_linkToDeath(hci_->asBinder().get(), death_recipient_.get(), this);
     log::assert_that(death_link == STATUS_OK,
                      "Unable to set the death recipient for the Bluetooth HAL");
+    log::info("AidlHci constructor completed service: {}", service_name);
   }
 
-  ~AidlHci() {
+  ~AidlHci() override {
     auto death_unlink =
             AIBinder_unlinkToDeath(hci_->asBinder().get(), death_recipient_.get(), this);
     if (death_unlink != STATUS_OK) {
@@ -120,7 +137,7 @@ public:
     }
   }
 
-  void initialize(std::shared_ptr<HciBackendCallbacks> callbacks) {
+  void initialize(std::shared_ptr<HciBackendCallbacks> callbacks) override {
     hci_callbacks_ = ::ndk::SharedRefBase::make<AidlHciCallbacks>(callbacks);
     hci_->initialize(hci_callbacks_);
   }
@@ -141,9 +158,7 @@ private:
   std::shared_ptr<AidlHciCallbacks> hci_callbacks_;
 };
 
-std::shared_ptr<HciBackend> HciBackend::CreateAidl() {
-  return CreateAidl("");
-}
+std::shared_ptr<HciBackend> HciBackend::CreateAidl() { return CreateAidl(""); }
 
 std::shared_ptr<HciBackend> HciBackend::CreateAidl(const std::string& hci_instance_name) {
   const std::string bluetoothAidlHalServiceName =

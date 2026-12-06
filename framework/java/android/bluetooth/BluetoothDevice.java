@@ -25,6 +25,7 @@ import static java.util.Objects.requireNonNull;
 
 import android.annotation.BroadcastBehavior;
 import android.annotation.CallbackExecutor;
+import android.annotation.CheckResult;
 import android.annotation.FlaggedApi;
 import android.annotation.Hide;
 import android.annotation.IntDef;
@@ -141,9 +142,10 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *   <li>If {@link #EXTRA_DISCOVERY_RESULT_TYPE} is {@link #DEVICE_TYPE_CLASSIC}, it can contain
      *       {@link #EXTRA_UUID} for BR/EDR UUIDs.
      *   <li>If {@link #EXTRA_DISCOVERY_RESULT_TYPE} is {@link #DEVICE_TYPE_LE}, it can contain
-     *       {@link #EXTRA_UUID_LE} for LE UUIDs.
+     *       {@link #EXTRA_UUID_LE} for LE UUIDs and {@link #EXTRA_LE_APPEARANCE} for LE appearance.
      *   <li>If {@link #EXTRA_DISCOVERY_RESULT_TYPE} is {@link #DEVICE_TYPE_DUAL}, it can contain
-     *       {@link #EXTRA_UUID} for BR/EDR UUIDs and {@link #EXTRA_UUID_LE} for LE UUIDs.
+     *       {@link #EXTRA_UUID} for BR/EDR UUIDs, {@link #EXTRA_UUID_LE} for LE UUIDs and {@link
+     *       #EXTRA_LE_APPEARANCE} for LE appearance.
      * </ul>
      *
      * <p>{@link #EXTRA_UUID} includes BR/EDR UUIDs in the extended inquiry response (EIR). A {@code
@@ -157,6 +159,11 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * #EXTRA_UUID_LE} indicates the AD does not include Service UUID or Service DATA. An empty
      * {@link #EXTRA_UUID} indicates AD includes Service UUID and/or Service DATA, but the list is
      * empty.
+     *
+     * <p>{@link #EXTRA_LE_APPEARANCE} includes the LE Appearance value in the BLE advertising data
+     * (AD). Specifically, it includes the appearance data type, as defined by Bluetooth Core
+     * Specification Supplement (CSS). An {@link #LE_APPEARANCE_UNKNOWN} or absent {@link
+     * #EXTRA_LE_APPEARANCE} indicates the AD does not include appearance data.
      */
     // TODO: Change API to not broadcast RSSI if not available (incoming connection)
     // TODO: Remove the discovery result / UUID part in the Javadoc if the flag is not enabled.
@@ -166,6 +173,21 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     @RequiresPermission(BLUETOOTH_SCAN)
     @SdkConstant(SdkConstantType.BROADCAST_INTENT_ACTION)
     public static final String ACTION_FOUND = "android.bluetooth.device.action.FOUND";
+
+    /**
+     * This intent will be broadcasted for bonded devices after LE connection is established, if the
+     * LE Appearance value was not known already or changed.
+     *
+     * <p>Always contains the extra fields {@link #EXTRA_DEVICE} and {@link #EXTRA_LE_APPEARANCE}.
+     */
+    @SuppressLint("ActionValue")
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(BLUETOOTH_CONNECT)
+    @SdkConstant(SdkConstantType.BROADCAST_INTENT_ACTION)
+    @BroadcastBehavior(protectedBroadcast = true)
+    @FlaggedApi(Flags.FLAG_REPORT_LE_APPEARANCE_TO_APPS)
+    public static final String ACTION_LE_APPEARANCE_CHANGED =
+            "android.bluetooth.device.action.LE_APPEARANCE_CHANGED";
 
     /**
      * Broadcast Action: Bluetooth class of a remote device has changed.
@@ -257,10 +279,14 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * device is bonded (paired).
      *
      * <p>Always contains the extra fields {@link #EXTRA_DEVICE}, {@link #EXTRA_BOND_STATE}, and
-     * {@link #EXTRA_PREVIOUS_BOND_STATE}. Also, from {@link
-     * android.os.Build.VERSION_CODES#CINNAMON_BUN}, {@link #EXTRA_PAIRING_CONTEXT} will be
-     * available. An extra field {@link #EXTRA_UNBOND_REASON} will be present, if the {@link
-     * #EXTRA_BOND_STATE} is {@link #BOND_NONE}.
+     * {@link #EXTRA_PREVIOUS_BOND_STATE}. From {@link android.os.Build.VERSION_CODES#CINNAMON_BUN},
+     * {@link #EXTRA_PAIRING_CONTEXT} will be available. An extra field {@link #EXTRA_UNBOND_REASON}
+     * will be present, if the {@link #EXTRA_BOND_STATE} is {@link #BOND_NONE}. From the next SDK
+     * release post {@link android.os.Build.VERSION_CODES#CINNAMON_BUN}, {@link #EXTRA_TRANSPORT}
+     * will be available which indicates the transport(s) for which the new bond state applies.
+     * {@link #TRANSPORT_AUTO} will be used if the bond update is applicable for both BREDR and LE
+     * transport, while the specific transport will be used if the bond update is applicable for
+     * only one of the transports.
      */
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -275,7 +301,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * <p>Always contains the extra fields {@link #EXTRA_DEVICE} and {@link #EXTRA_BATTERY_LEVEL}.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -292,6 +317,8 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * <p>Always contains the extra fields {@link #EXTRA_DEVICE} and {@link
      * #EXTRA_LOW_LATENCY_BUFFER_SIZE}.
+     *
+     * @deprecated No longer supported
      */
     @Hide
     @SuppressLint("ActionValue")
@@ -299,6 +326,8 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     @SdkConstant(SdkConstantType.BROADCAST_INTENT_ACTION)
     @SystemApi
+    @Deprecated
+    @FlaggedApi(Flags.FLAG_A2DP_ACTION_SWITCH_BUFFER_SIZE_DEPRECATION)
     public static final String ACTION_SWITCH_BUFFER_SIZE =
             "android.bluetooth.device.action.SWITCH_BUFFER_SIZE";
 
@@ -367,10 +396,10 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public static final String EXTRA_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL";
 
     /** Used as the unknown value for {@link #EXTRA_BATTERY_LEVEL} and {@link #getBatteryLevel()} */
-    @Hide @SystemApi public static final int BATTERY_LEVEL_UNKNOWN = -1;
+    @SystemApi public static final int BATTERY_LEVEL_UNKNOWN = -1;
 
     /** Used as an error value for {@link #getBatteryLevel()} to represent bluetooth is off */
-    @Hide @SystemApi public static final int BATTERY_LEVEL_BLUETOOTH_OFF = -100;
+    @SystemApi public static final int BATTERY_LEVEL_BLUETOOTH_OFF = -100;
 
     /**
      * Used as a Parcelable {@link BluetoothDevice} extra field in every intent broadcast by this
@@ -420,6 +449,19 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public static final String EXTRA_CLASS = "android.bluetooth.device.extra.CLASS";
 
     /**
+     * Used as an integer extra field in {@link #ACTION_FOUND}, {@link
+     * #ACTION_LE_APPEARANCE_CHANGED} intents, and in {@code ACTION_*_CONNECTION_STATE_CHANGED}
+     * intents for audio related profiles. Contains the LE Appearance of the device.
+     */
+    @SuppressLint("ActionValue")
+    @FlaggedApi(Flags.FLAG_REPORT_LE_APPEARANCE_TO_APPS)
+    public static final String EXTRA_LE_APPEARANCE = "android.bluetooth.device.extra.LE_APPEARANCE";
+
+    /** Value indicating that the LE Appearance of the device is unknown. */
+    @FlaggedApi(Flags.FLAG_REPORT_LE_APPEARANCE_TO_APPS)
+    public static final int LE_APPEARANCE_UNKNOWN = 0;
+
+    /**
      * Used as an int extra field in {@link #ACTION_BOND_STATE_CHANGED} intents. Contains the bond
      * state of the remote device.
      *
@@ -436,10 +478,16 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public static final String EXTRA_PREVIOUS_BOND_STATE =
             "android.bluetooth.device.extra.PREVIOUS_BOND_STATE";
 
-    /** Used as a boolean extra field to indicate if audio buffer size is low latency or not */
+    /**
+     * Used as a boolean extra field to indicate if audio buffer size is low latency or not
+     *
+     * @deprecated No longer supported
+     */
     @Hide
     @SuppressLint("ActionValue")
     @SystemApi
+    @Deprecated
+    @FlaggedApi(Flags.FLAG_A2DP_ACTION_SWITCH_BUFFER_SIZE_DEPRECATION)
     public static final String EXTRA_LOW_LATENCY_BUFFER_SIZE =
             "android.bluetooth.device.extra.LOW_LATENCY_BUFFER_SIZE";
 
@@ -508,7 +556,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * <p>Note: Can be added as a hidden extra field for {@link #ACTION_BOND_STATE_CHANGED} when the
      * {@link #EXTRA_BOND_STATE} is {@link #BOND_NONE}
      */
-    @Hide
     @SystemApi
     @SuppressLint("ActionValue")
     public static final String EXTRA_UNBOND_REASON = "android.bluetooth.device.extra.REASON";
@@ -539,7 +586,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * initiator. Possible value are: {@link #EXTRA_PAIRING_INITIATOR_FOREGROUND}, {@link
      * #EXTRA_PAIRING_INITIATOR_BACKGROUND},
      */
-    @Hide
     @SystemApi
     @SuppressLint("ActionValue")
     public static final String EXTRA_PAIRING_INITIATOR =
@@ -553,7 +599,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * while the possible value for {@link #ACTION_BOND_STATE_CHANGED} is {@link
      * #PAIRING_CONTEXT_REPAIRING}.
      */
-    @FlaggedApi(Flags.FLAG_AUTONOMOUS_REPAIRING_INITIATION)
     @SuppressLint("ActionValue")
     public static final String EXTRA_PAIRING_CONTEXT =
             "android.bluetooth.device.extra.PAIRING_CONTEXT";
@@ -564,7 +609,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * #PAIRING_ALGORITHM_BREDR_LEGACY}, {@link #PAIRING_ALGORITHM_BREDR_SSP}, and {@link
      * #PAIRING_ALGORITHM_SC}.
      */
-    @FlaggedApi(Flags.FLAG_PROVIDE_PAIRING_ALGO)
     @SuppressLint("ActionValue")
     public static final String EXTRA_PAIRING_ALGORITHM =
             "android.bluetooth.device.extra.PAIRING_ALGORITHM";
@@ -629,10 +673,10 @@ public final class BluetoothDevice implements Parcelable, Attributable {
             "android.bluetooth.device.extra.ENCRYPTION_ENABLED";
 
     /** Bluetooth pairing initiator, Foreground App */
-    @Hide @SystemApi public static final int EXTRA_PAIRING_INITIATOR_FOREGROUND = 1;
+    @SystemApi public static final int EXTRA_PAIRING_INITIATOR_FOREGROUND = 1;
 
     /** Bluetooth pairing initiator, Background */
-    @Hide @SystemApi public static final int EXTRA_PAIRING_INITIATOR_BACKGROUND = 2;
+    @SystemApi public static final int EXTRA_PAIRING_INITIATOR_BACKGROUND = 2;
 
     /** Bluetooth device type, Unknown */
     public static final int DEVICE_TYPE_UNKNOWN = 0;
@@ -648,6 +692,7 @@ public final class BluetoothDevice implements Parcelable, Attributable {
 
     @Hide
     @Retention(RetentionPolicy.SOURCE)
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
     @IntDef(
             prefix = {"DEVICE_TYPE_"},
             value = {
@@ -657,6 +702,43 @@ public final class BluetoothDevice implements Parcelable, Attributable {
                 DEVICE_TYPE_UNKNOWN,
             })
     public @interface DeviceType {}
+
+    /**
+     * Indicates that there is no active Transient Application Key (TAK) session or the link is not
+     * encrypted using TAK.
+     */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public static final int TAK_STATE_NONE = 0;
+
+    /** Indicates that the stack is attempting to encrypt the link with TAK in central role */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public static final int TAK_STATE_ENCRYPTING = 1;
+
+    /**
+     * Indicates that the stack is waiting for the peer central device to encrypt the link with TAK
+     */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public static final int TAK_STATE_WAITING = 2;
+
+    /** Indicates link is encrypted with TAK */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public static final int TAK_STATE_ENCRYPTED = 3;
+
+    @Hide
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef(
+            prefix = {"TAK_STATE_"},
+            value = {
+                TAK_STATE_NONE,
+                TAK_STATE_ENCRYPTING,
+                TAK_STATE_WAITING,
+                TAK_STATE_ENCRYPTED,
+            })
+    public @interface TakState {}
 
     @Hide
     @RequiresBluetoothConnectPermission
@@ -705,135 +787,135 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public @interface MetadataKey {}
 
     /** Maximum length of a metadata entry, this is to avoid exploding Bluetooth disk usage */
-    @Hide @SystemApi public static final int METADATA_MAX_LENGTH = 2048;
+    @SystemApi public static final int METADATA_MAX_LENGTH = 2048;
 
     /**
      * Manufacturer name of this Bluetooth device Data type should be {@link String} as {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_MANUFACTURER_NAME = 0;
+    @SystemApi public static final int METADATA_MANUFACTURER_NAME = 0;
 
     /**
      * Model name of this Bluetooth device Data type should be {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_MODEL_NAME = 1;
+    @SystemApi public static final int METADATA_MODEL_NAME = 1;
 
     /**
      * Software version of this Bluetooth device Data type should be {@link String} as {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_SOFTWARE_VERSION = 2;
+    @SystemApi public static final int METADATA_SOFTWARE_VERSION = 2;
 
     /**
      * Hardware version of this Bluetooth device Data type should be {@link String} as {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_HARDWARE_VERSION = 3;
+    @SystemApi public static final int METADATA_HARDWARE_VERSION = 3;
 
     /**
      * Package name of the companion app, if any Data type should be {@link String} as {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_COMPANION_APP = 4;
+    @SystemApi public static final int METADATA_COMPANION_APP = 4;
 
     /** URI to the main icon shown on the settings UI Data type should be {@link Byte} array. */
-    @Hide @SystemApi public static final int METADATA_MAIN_ICON = 5;
+    @SystemApi public static final int METADATA_MAIN_ICON = 5;
 
     /**
      * Whether this device is an untethered headset with left, right and case Data type should be
      * {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_IS_UNTETHERED_HEADSET = 6;
+    @SystemApi public static final int METADATA_IS_UNTETHERED_HEADSET = 6;
 
     /** URI to icon of the left headset Data type should be {@link Byte} array. */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_LEFT_ICON = 7;
+    @SystemApi public static final int METADATA_UNTETHERED_LEFT_ICON = 7;
 
     /** URI to icon of the right headset Data type should be {@link Byte} array. */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_RIGHT_ICON = 8;
+    @SystemApi public static final int METADATA_UNTETHERED_RIGHT_ICON = 8;
 
     /** URI to icon of the headset charging case Data type should be {@link Byte} array. */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_CASE_ICON = 9;
+    @SystemApi public static final int METADATA_UNTETHERED_CASE_ICON = 9;
 
     /**
      * Battery level of left headset Data type should be {@link String} 0-100 as {@link Byte} array,
      * otherwise as invalid.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_LEFT_BATTERY = 10;
+    @SystemApi public static final int METADATA_UNTETHERED_LEFT_BATTERY = 10;
 
     /**
      * Battery level of right headset Data type should be {@link String} 0-100 as {@link Byte}
      * array, otherwise as invalid.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_RIGHT_BATTERY = 11;
+    @SystemApi public static final int METADATA_UNTETHERED_RIGHT_BATTERY = 11;
 
     /**
      * Battery level of the headset charging case Data type should be {@link String} 0-100 as {@link
      * Byte} array, otherwise as invalid.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_CASE_BATTERY = 12;
+    @SystemApi public static final int METADATA_UNTETHERED_CASE_BATTERY = 12;
 
     /**
      * Whether the left headset is charging Data type should be {@link String} as {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_LEFT_CHARGING = 13;
+    @SystemApi public static final int METADATA_UNTETHERED_LEFT_CHARGING = 13;
 
     /**
      * Whether the right headset is charging Data type should be {@link String} as {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_RIGHT_CHARGING = 14;
+    @SystemApi public static final int METADATA_UNTETHERED_RIGHT_CHARGING = 14;
 
     /**
      * Whether the headset charging case is charging Data type should be {@link String} as {@link
      * Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_CASE_CHARGING = 15;
+    @SystemApi public static final int METADATA_UNTETHERED_CASE_CHARGING = 15;
 
     /**
      * URI to the enhanced settings UI slice Data type should be {@link String} as {@link Byte}
      * array, null means the UI does not exist.
      */
-    @Hide @SystemApi public static final int METADATA_ENHANCED_SETTINGS_UI_URI = 16;
+    @SystemApi public static final int METADATA_ENHANCED_SETTINGS_UI_URI = 16;
 
     /**
      * Type of the Bluetooth device, must be within the list of BluetoothDevice.DEVICE_TYPE_* Data
      * type should be {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_DEVICE_TYPE = 17;
+    @SystemApi public static final int METADATA_DEVICE_TYPE = 17;
 
     /**
      * Battery level of the Bluetooth device, use when the Bluetooth device does not support HFP
      * battery indicator. Data type should be {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_MAIN_BATTERY = 18;
+    @SystemApi public static final int METADATA_MAIN_BATTERY = 18;
 
     /** Whether the device is charging. Data type should be {@link String} as {@link Byte} array. */
-    @Hide @SystemApi public static final int METADATA_MAIN_CHARGING = 19;
+    @SystemApi public static final int METADATA_MAIN_CHARGING = 19;
 
     /**
      * The battery threshold of the Bluetooth device to show low battery icon. Data type should be
      * {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_MAIN_LOW_BATTERY_THRESHOLD = 20;
+    @SystemApi public static final int METADATA_MAIN_LOW_BATTERY_THRESHOLD = 20;
 
     /**
      * The battery threshold of the left headset to show low battery icon. Data type should be
      * {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_LEFT_LOW_BATTERY_THRESHOLD = 21;
+    @SystemApi public static final int METADATA_UNTETHERED_LEFT_LOW_BATTERY_THRESHOLD = 21;
 
     /**
      * The battery threshold of the right headset to show low battery icon. Data type should be
      * {@link String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_RIGHT_LOW_BATTERY_THRESHOLD = 22;
+    @SystemApi public static final int METADATA_UNTETHERED_RIGHT_LOW_BATTERY_THRESHOLD = 22;
 
     /**
      * The battery threshold of the case to show low battery icon. Data type should be {@link
      * String} as {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_UNTETHERED_CASE_LOW_BATTERY_THRESHOLD = 23;
+    @SystemApi public static final int METADATA_UNTETHERED_CASE_LOW_BATTERY_THRESHOLD = 23;
 
     /** The metadata of the audio spatial data. Data type should be {@link Byte} array. */
     @Hide public static final int METADATA_SPATIAL_AUDIO = 24;
@@ -848,7 +930,7 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * The metadata of the Fast Pair for LE Audio capable devices. Data type should be {@link Byte}
      * array.
      */
-    @Hide @SystemApi public static final int METADATA_LE_AUDIO = 26;
+    @SystemApi public static final int METADATA_LE_AUDIO = 26;
 
     /**
      * The UUIDs (16-bit) of registered to CCC characteristics from Media Control services. Data
@@ -875,14 +957,14 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * "com.android.settings/.SettingsActivity") or the package name (e.g. "com.android.settings")
      * of the exclusive manager, provided as a {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_EXCLUSIVE_MANAGER = 29;
+    @SystemApi public static final int METADATA_EXCLUSIVE_MANAGER = 29;
 
     /**
      * URI of zoomed in icon (i.e.
      * content://com.example.fileprovider/example_bluetooth_metadata/f1234model.png). Data type
      * should be {@link Byte} array.
      */
-    @Hide @SystemApi public static final int METADATA_ZOOMED_IN_ICON = 30;
+    @SystemApi public static final int METADATA_ZOOMED_IN_ICON = 30;
 
     // DO NOT UPDATE ADDITIONAL METADATA_FOO
     // Instead, look into adding proper setter/getter
@@ -894,49 +976,48 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a
      * standard Bluetooth accessory or not listed in METADATA_DEVICE_TYPE_*.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_DEFAULT = "Default";
+    @SystemApi public static final String DEVICE_TYPE_DEFAULT = "Default";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a watch.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_WATCH = "Watch";
+    @SystemApi public static final String DEVICE_TYPE_WATCH = "Watch";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is an
      * untethered headset.
      */
-    @Hide @SystemApi
-    public static final String DEVICE_TYPE_UNTETHERED_HEADSET = "Untethered Headset";
+    @SystemApi public static final String DEVICE_TYPE_UNTETHERED_HEADSET = "Untethered Headset";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a
      * stylus.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_STYLUS = "Stylus";
+    @SystemApi public static final String DEVICE_TYPE_STYLUS = "Stylus";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a
      * speaker.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_SPEAKER = "Speaker";
+    @SystemApi public static final String DEVICE_TYPE_SPEAKER = "Speaker";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a
      * tethered headset.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_HEADSET = "Headset";
+    @SystemApi public static final String DEVICE_TYPE_HEADSET = "Headset";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a
      * Carkit.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_CARKIT = "Carkit";
+    @SystemApi public static final String DEVICE_TYPE_CARKIT = "Carkit";
 
     /**
      * Device type which is used in METADATA_DEVICE_TYPE Indicates this Bluetooth device is a
      * HearingAid.
      */
-    @Hide @SystemApi public static final String DEVICE_TYPE_HEARING_AID = "HearingAid";
+    @SystemApi public static final String DEVICE_TYPE_HEARING_AID = "HearingAid";
 
     /**
      * Broadcast Action: This intent is used to broadcast the {@link UUID} wrapped as a {@link
@@ -1007,7 +1088,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     private static final long CHANGE_TO_STRING_REDACTED = 265103382L;
 
     /** Broadcast Action: This intent is used to broadcast PAIRING CANCEL */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -1027,7 +1107,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * <p>This action can be cancelled with {@link #ACTION_CONNECTION_ACCESS_CANCEL}.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -1045,7 +1124,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * <p>See the extra fields {@link #EXTRA_CONNECTION_ACCESS_RESULT} and {@link
      * #EXTRA_ALWAYS_ALLOWED} for possible results.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -1055,7 +1133,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
             "android.bluetooth.device.action.CONNECTION_ACCESS_REPLY";
 
     /** Broadcast Action: This intent is used to broadcast CONNECTION ACCESS CANCEL */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -1083,19 +1160,18 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * #REQUEST_TYPE_PHONEBOOK_ACCESS}, {@link #REQUEST_TYPE_MESSAGE_ACCESS} and {@link
      * #REQUEST_TYPE_SIM_ACCESS}
      */
-    @Hide
     @SystemApi
     @SuppressLint("ActionValue")
     public static final String EXTRA_ACCESS_REQUEST_TYPE =
             "android.bluetooth.device.extra.ACCESS_REQUEST_TYPE";
 
-    @Hide @SystemApi public static final int REQUEST_TYPE_PROFILE_CONNECTION = 1;
+    @SystemApi public static final int REQUEST_TYPE_PROFILE_CONNECTION = 1;
 
-    @Hide @SystemApi public static final int REQUEST_TYPE_PHONEBOOK_ACCESS = 2;
+    @SystemApi public static final int REQUEST_TYPE_PHONEBOOK_ACCESS = 2;
 
-    @Hide @SystemApi public static final int REQUEST_TYPE_MESSAGE_ACCESS = 3;
+    @SystemApi public static final int REQUEST_TYPE_MESSAGE_ACCESS = 3;
 
-    @Hide @SystemApi public static final int REQUEST_TYPE_SIM_ACCESS = 4;
+    @SystemApi public static final int REQUEST_TYPE_SIM_ACCESS = 4;
 
     /**
      * Used as an extra field in {@link #ACTION_CONNECTION_ACCESS_REQUEST} intents, Contains package
@@ -1115,22 +1191,20 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * <p>Possible values are {@link #CONNECTION_ACCESS_YES} and {@link #CONNECTION_ACCESS_NO}.
      */
-    @Hide
     @SystemApi
     @SuppressLint("ActionValue")
     public static final String EXTRA_CONNECTION_ACCESS_RESULT =
             "android.bluetooth.device.extra.CONNECTION_ACCESS_RESULT";
 
-    @Hide @SystemApi public static final int CONNECTION_ACCESS_YES = 1;
+    @SystemApi public static final int CONNECTION_ACCESS_YES = 1;
 
-    @Hide @SystemApi public static final int CONNECTION_ACCESS_NO = 2;
+    @SystemApi public static final int CONNECTION_ACCESS_NO = 2;
 
     /**
      * Used as an extra field in {@link #ACTION_CONNECTION_ACCESS_REPLY} intents, Contains boolean
      * to indicate if the allowed response is once-for-all so that next request will be granted
      * without asking user again.
      */
-    @Hide
     @SystemApi
     @SuppressLint("ActionValue")
     public static final String EXTRA_ALWAYS_ALLOWED =
@@ -1143,31 +1217,31 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * A bond attempt failed because pins did not match, or remote device did not respond to pin
      * request in time
      */
-    @Hide @SystemApi public static final int UNBOND_REASON_AUTH_FAILED = 1;
+    @SystemApi public static final int UNBOND_REASON_AUTH_FAILED = 1;
 
     /** A bond attempt failed because the other side explicitly rejected bonding */
-    @Hide @SystemApi public static final int UNBOND_REASON_AUTH_REJECTED = 2;
+    @SystemApi public static final int UNBOND_REASON_AUTH_REJECTED = 2;
 
     /** A bond attempt failed because we canceled the bonding process */
-    @Hide @SystemApi public static final int UNBOND_REASON_AUTH_CANCELED = 3;
+    @SystemApi public static final int UNBOND_REASON_AUTH_CANCELED = 3;
 
     /** A bond attempt failed because we could not contact the remote device */
-    @Hide @SystemApi public static final int UNBOND_REASON_REMOTE_DEVICE_DOWN = 4;
+    @SystemApi public static final int UNBOND_REASON_REMOTE_DEVICE_DOWN = 4;
 
     /** A bond attempt failed because a discovery is in progress */
-    @Hide @SystemApi public static final int UNBOND_REASON_DISCOVERY_IN_PROGRESS = 5;
+    @SystemApi public static final int UNBOND_REASON_DISCOVERY_IN_PROGRESS = 5;
 
     /** A bond attempt failed because of authentication timeout */
-    @Hide @SystemApi public static final int UNBOND_REASON_AUTH_TIMEOUT = 6;
+    @SystemApi public static final int UNBOND_REASON_AUTH_TIMEOUT = 6;
 
     /** A bond attempt failed because of repeated attempts */
-    @Hide @SystemApi public static final int UNBOND_REASON_REPEATED_ATTEMPTS = 7;
+    @SystemApi public static final int UNBOND_REASON_REPEATED_ATTEMPTS = 7;
 
     /** A bond attempt failed because we received an Authentication Cancel by remote end */
-    @Hide @SystemApi public static final int UNBOND_REASON_REMOTE_AUTH_CANCELED = 8;
+    @SystemApi public static final int UNBOND_REASON_REMOTE_AUTH_CANCELED = 8;
 
     /** An existing bond was explicitly revoked */
-    @Hide @SystemApi public static final int UNBOND_REASON_REMOVED = 9;
+    @SystemApi public static final int UNBOND_REASON_REMOVED = 9;
 
     /** Indicates the pairing variant used. */
     @Hide
@@ -1190,7 +1264,7 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public static final int PAIRING_VARIANT_PIN = 0;
 
     /** The user will be prompted to enter a passkey */
-    @Hide @SystemApi public static final int PAIRING_VARIANT_PASSKEY = 1;
+    @SystemApi public static final int PAIRING_VARIANT_PASSKEY = 1;
 
     /**
      * The user will be prompted to confirm the passkey displayed on the screen or an app will
@@ -1199,31 +1273,31 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public static final int PAIRING_VARIANT_PASSKEY_CONFIRMATION = 2;
 
     /** The user will be prompted to accept or deny the incoming pairing request */
-    @Hide @SystemApi public static final int PAIRING_VARIANT_CONSENT = 3;
+    @SystemApi public static final int PAIRING_VARIANT_CONSENT = 3;
 
     /**
      * The user will be prompted to enter the passkey displayed on remote device This is used for
      * Bluetooth 2.1 pairing.
      */
-    @Hide @SystemApi public static final int PAIRING_VARIANT_DISPLAY_PASSKEY = 4;
+    @SystemApi public static final int PAIRING_VARIANT_DISPLAY_PASSKEY = 4;
 
     /**
      * The user will be prompted to enter the PIN displayed on remote device. This is used for
      * Bluetooth 2.0 pairing.
      */
-    @Hide @SystemApi public static final int PAIRING_VARIANT_DISPLAY_PIN = 5;
+    @SystemApi public static final int PAIRING_VARIANT_DISPLAY_PIN = 5;
 
     /**
      * The user will be prompted to accept or deny the OOB pairing request. This is used for
      * Bluetooth 2.1 secure simple pairing.
      */
-    @Hide @SystemApi public static final int PAIRING_VARIANT_OOB_CONSENT = 6;
+    @SystemApi public static final int PAIRING_VARIANT_OOB_CONSENT = 6;
 
     /**
      * The user will be prompted to enter a 16 digit pin or an app will enter a 16 digit pin for
      * user.
      */
-    @Hide @SystemApi public static final int PAIRING_VARIANT_PIN_16_DIGITS = 7;
+    @SystemApi public static final int PAIRING_VARIANT_PIN_16_DIGITS = 7;
 
     /**
      * Signals a request for user participation to begin the LE Legacy pairing process. Accepting
@@ -1231,14 +1305,12 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * rejecting or ignoring it results in immediate pairing failure. Note: This only authorizes the
      * process to start and does not constitute final pairing approval.
      */
-    @FlaggedApi(Flags.FLAG_AUTONOMOUS_REPAIRING_INITIATION)
     public static final int PAIRING_CONTEXT_USER_PARTICIPATION_REQUESTED = 0;
 
     /**
      * Indicates that the pairing process is initiated, and user approval is requested to complete
      * the pairing process.
      */
-    @FlaggedApi(Flags.FLAG_AUTONOMOUS_REPAIRING_INITIATION)
     public static final int PAIRING_CONTEXT_USER_APPROVAL_REQUESTED = 1;
 
     /**
@@ -1246,7 +1318,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * bond; rejection or ignoring preserves it. Failure results in immediate link disconnection and
      * an {@code ACTION_KEY_MISSING} intent broadcast.
      */
-    @FlaggedApi(Flags.FLAG_AUTONOMOUS_REPAIRING_INITIATION)
     public static final int PAIRING_CONTEXT_REPAIRING = 2;
 
     /**
@@ -1263,28 +1334,24 @@ public final class BluetoothDevice implements Parcelable, Attributable {
                 PAIRING_ALGORITHM_BREDR_SSP,
                 PAIRING_ALGORITHM_SC,
             })
-    @FlaggedApi(Flags.FLAG_PROVIDE_PAIRING_ALGO)
     public @interface PairingAlgorithm {}
 
     /**
      * Indicates usage of the LE Legacy pairing algorithm. Refer to Bluetooth Core Spec v6.2, Vol 1,
      * Part A, Section 5 for security requirements and procedure details.
      */
-    @FlaggedApi(Flags.FLAG_PROVIDE_PAIRING_ALGO)
     public static final int PAIRING_ALGORITHM_LE_LEGACY = 0;
 
     /**
      * Indicates usage of the BR/EDR Legacy pairing algorithm. Refer to Bluetooth Core Spec v6.2,
      * Vol 1, Part A, Section 5 for security requirements and procedure details.
      */
-    @FlaggedApi(Flags.FLAG_PROVIDE_PAIRING_ALGO)
     public static final int PAIRING_ALGORITHM_BREDR_LEGACY = 1;
 
     /**
      * Indicates usage of the BR/EDR Secure Simple Pairing (SSP) algorithm. Refer to Bluetooth Core
      * Spec v6.2, Vol 1, Part A, Section 5 for security requirements and procedure details.
      */
-    @FlaggedApi(Flags.FLAG_PROVIDE_PAIRING_ALGO)
     public static final int PAIRING_ALGORITHM_BREDR_SSP = 2;
 
     /**
@@ -1292,7 +1359,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * transports. Refer to Bluetooth Core Spec v6.2, Vol 1, Part A, Section 5 for security
      * requirements and procedure details.
      */
-    @FlaggedApi(Flags.FLAG_PROVIDE_PAIRING_ALGO)
     public static final int PAIRING_ALGORITHM_SC = 3;
 
     /**
@@ -1334,19 +1400,19 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * For {@link #getPhonebookAccessPermission}, {@link #setPhonebookAccessPermission}, {@link
      * #getMessageAccessPermission} and {@link #setMessageAccessPermission}.
      */
-    @Hide @SystemApi public static final int ACCESS_UNKNOWN = 0;
+    @SystemApi public static final int ACCESS_UNKNOWN = 0;
 
     /**
      * For {@link #getPhonebookAccessPermission}, {@link #setPhonebookAccessPermission}, {@link
      * #getMessageAccessPermission} and {@link #setMessageAccessPermission}.
      */
-    @Hide @SystemApi public static final int ACCESS_ALLOWED = 1;
+    @SystemApi public static final int ACCESS_ALLOWED = 1;
 
     /**
      * For {@link #getPhonebookAccessPermission}, {@link #setPhonebookAccessPermission}, {@link
      * #getMessageAccessPermission} and {@link #setMessageAccessPermission}.
      */
-    @Hide @SystemApi public static final int ACCESS_REJECTED = 2;
+    @SystemApi public static final int ACCESS_REJECTED = 2;
 
     @Hide
     @Retention(RetentionPolicy.SOURCE)
@@ -1406,7 +1472,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     public static final int PHY_LE_CODED = 3;
 
     /** Bluetooth LE HDT PHY. Used to refer to LE High Data Throughput Physical Channel. */
-    @FlaggedApi(Flags.FLAG_LEAUDIO_OVER_HDT_PHY_API)
     public static final int PHY_LE_HDT = 5;
 
     /** Phy mask values. */
@@ -1439,7 +1504,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * Bluetooth LE HDT PHY mask. Used to specify LE High Data Throughput Physical Channel as one of
      * many available options in a bitmask.
      */
-    @FlaggedApi(Flags.FLAG_LEAUDIO_OVER_HDT_PHY_API)
     public static final int PHY_LE_HDT_MASK = 1 << 4;
 
     /** No preferred coding when transmitting on the LE Coded PHY. */
@@ -1520,14 +1584,14 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     @Hide public static final int ON_HEAD_DETECTION_STATE_NOT_ON_HEAD = 2;
 
     /** Indicates default active audio device policy is applied to this device */
-    @Hide @SystemApi public static final int ACTIVE_AUDIO_DEVICE_POLICY_DEFAULT = 0;
+    @SystemApi public static final int ACTIVE_AUDIO_DEVICE_POLICY_DEFAULT = 0;
 
     /**
      * Indicates all profiles active audio device policy is applied to this device
      *
      * <p>all profiles are active upon device connection
      */
-    @Hide @SystemApi
+    @SystemApi
     public static final int ACTIVE_AUDIO_DEVICE_POLICY_ALL_PROFILES_ACTIVE_UPON_CONNECTION = 1;
 
     /**
@@ -1535,7 +1599,7 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * <p>all profiles are inactive upon device connection
      */
-    @Hide @SystemApi
+    @SystemApi
     public static final int ACTIVE_AUDIO_DEVICE_POLICY_ALL_PROFILES_INACTIVE_UPON_CONNECTION = 2;
 
     private static final String NULL_MAC_ADDRESS = "00:00:00:00:00:00";
@@ -1646,7 +1710,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @param source The associated {@link AttributionSource} for this device in this process
      */
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public void prepareToEnterProcess(@NonNull AttributionSource source) {
@@ -1655,8 +1718,8 @@ public final class BluetoothDevice implements Parcelable, Attributable {
 
     @Override
     public boolean equals(@Nullable Object o) {
-        if (o instanceof BluetoothDevice) {
-            return mAddress.equals(((BluetoothDevice) o).getAddress());
+        if (o instanceof BluetoothDevice other) {
+            return mAddress.equals(other.getAddress());
         }
         return false;
     }
@@ -1739,7 +1802,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return Anonymized bluetooth hardware address as string
      */
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @NonNull String getAnonymizedAddress() {
@@ -1753,7 +1815,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return Bluetooth identity address as a string
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1833,6 +1894,40 @@ public final class BluetoothDevice implements Parcelable, Attributable {
         return trim(alias);
     }
 
+    /**
+     * Get the Bluetooth LE Appearance of the remote device.
+     *
+     * <p>The LE Appearance values are defined by the Bluetooth SIG and provide a visual
+     * representation of the device type. For a complete list of valid LE Appearance values, refer
+     * to the <a
+     * href="https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Assigned_Numbers/out/en/Assigned_Numbers.pdf">Bluetooth
+     * Assigned Numbers</a> document.
+     *
+     * <p>This value is returned from the local cache and can be retrieved even when the device is
+     * disconnected. The value represents a static physical characteristic and typically stays
+     * constant throughout the lifetime of a device.
+     *
+     * <p>The cache is populated either by extracting Appearance AD type from LE advertisements
+     * during device discovery prior to pairing, or by performing a GATT read on the GAP service's
+     * Appearance characteristic on first LE connection.
+     *
+     * <p>According to the Bluetooth SIG GAP specifications, the Appearance characteristic does not
+     * support GATT notifications/indications. The changes to a device's appearance are only
+     * broadcasted for bonded devices using the {@link #ACTION_LE_APPEARANCE_CHANGED} intent
+     * containing the new {@link #EXTRA_LE_APPEARANCE} value.
+     *
+     * @return the LE Appearance value, or {@link #LE_APPEARANCE_UNKNOWN} if the appearance is
+     *     unknown or not yet available.
+     */
+    @RequiresLegacyBluetoothPermission
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(BLUETOOTH_CONNECT)
+    @FlaggedApi(Flags.FLAG_REPORT_LE_APPEARANCE_TO_APPS)
+    public int getLeAppearance() {
+        return callServiceIfEnabled(
+                s -> s.getRemoteLeAppearance(this, mAttributionSource), LE_APPEARANCE_UNKNOWN);
+    }
+
     @Hide
     @Retention(RetentionPolicy.SOURCE)
     @IntDef(
@@ -1883,7 +1978,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     Bluetooth is disabled or {@link #BATTERY_LEVEL_UNKNOWN} if device is disconnected, or
      *     does not have any battery reporting service, or return value is invalid
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -1961,7 +2055,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @param remoteP256Data - Out Of Band data (P256) or null
      * @return false on immediate error, true if bonding will begin
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -1996,7 +2089,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return true if bonding is initiated locally, false otherwise
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2039,7 +2131,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return true on success, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -2115,12 +2206,16 @@ public final class BluetoothDevice implements Parcelable, Attributable {
     }
 
     /**
-     * Get the bond state of the remote device.
+     * This API returns the bond state of the remote device.
+     *
+     * <p>Note: The bond state returned by this API may not correctly represent the actual bond
+     * state for all transports. To get the correct bond status for a specific transport, use {@link
+     * #getBondStatus(int)}
      *
      * <p>Possible values for the bond state are: {@link #BOND_NONE}, {@link #BOND_BONDING}, {@link
      * #BOND_BONDED}.
      *
-     * @return the bond state
+     * @return the bond state of the remote device
      */
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2150,7 +2245,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return true if we can bond without the dialog, false otherwise
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2164,7 +2258,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return package name of the application, or null of no application initiate bonding with this
      *     device
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2201,10 +2294,10 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * android.companion.CompanionDeviceManager#associate( AssociationRequest,
      * android.companion.CompanionDeviceManager.Callback, Handler)}).
      *
-     * @return whether the messages were successfully sent to try to connect all profiles
+     * @return {@link BluetoothStatusCodes#SUCCESS} upon successful initiation of the operation,
+     *     otherwise an error code.
      * @throws IllegalArgumentException if the device address is invalid
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
             allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED},
@@ -2233,25 +2326,59 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * Companion Device manager (see {@link android.companion.CompanionDeviceManager#associate(
      * AssociationRequest, android.companion.CompanionDeviceManager.Callback, Handler)}).
      *
-     * @return whether the messages were successfully sent to try to disconnect all profiles
+     * @return {@link BluetoothStatusCodes#SUCCESS} upon successful initiation of the operation,
+     *     otherwise an error code.
      * @throws IllegalArgumentException if the device address is invalid
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
             allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED},
             conditional = true)
     public @ConnectionReturnValues int disconnect() {
         if (DBG) log("disconnect()");
-        if (Flags.fixNoAclDisconnectedIntent()) {
-            return callServiceIfEnabled(
-                    s -> s.disconnectAllAcl(this, mAttributionSource),
-                    BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED);
-        } else {
-            return callServiceIfEnabled(
-                    s -> s.disconnectAllEnabledProfiles(this, mAttributionSource),
-                    BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED);
+        return callServiceIfEnabled(
+                s -> s.disconnectAllEnabledProfiles(this, mAttributionSource),
+                BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED);
+    }
+
+    /**
+     * Disconnects ACL links for this device.
+     *
+     * <p>If {@code transport} is {@link #TRANSPORT_AUTO}, it disconnects all ACL links for the
+     * device. Otherwise, it disconnects the ACL link for the specified transport.
+     *
+     * <p>Disconnection is asynchronous, so apps should listen to {@link #ACTION_ACL_DISCONNECTED}
+     * to verify whether disconnection was successful.
+     *
+     * <p>This method requires the calling app to have the {@link
+     * android.Manifest.permission#BLUETOOTH_CONNECT} permission. Additionally, an app must either
+     * have {@link android.Manifest.permission#BLUETOOTH_PRIVILEGED} or have a Companion Device
+     * Manager association with this device (see {@link
+     * android.companion.CompanionDeviceManager#associate(AssociationRequest,
+     * android.companion.CompanionDeviceManager.Callback, Handler)}).
+     *
+     * @param transport the transport to disconnect (e.g. {@link #TRANSPORT_AUTO}, {@link
+     *     #TRANSPORT_BREDR}, {@link #TRANSPORT_LE})
+     * @return {@link BluetoothStatusCodes#SUCCESS} upon successful setting, otherwise an error
+     *     code.
+     * @throws IllegalArgumentException if the transport is invalid
+     */
+    @CheckResult
+    @FlaggedApi(Flags.FLAG_ADD_FORCE_DISCONNECT_API)
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(
+            allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED},
+            conditional = true)
+    public @ConnectionReturnValues int disconnectAcl(@Transport int transport) {
+        if (DBG) log("disconnectAcl(transport=" + transport + ")");
+        if (transport != TRANSPORT_AUTO
+                && transport != TRANSPORT_BREDR
+                && transport != TRANSPORT_LE) {
+            throw new IllegalArgumentException("Invalid transport value: " + transport);
         }
+        return callServiceIfEnabled(
+                s -> s.disconnectAcl(this, transport, mAttributionSource),
+                BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED);
     }
 
     /**
@@ -2259,7 +2386,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return True if there is at least one open connection to this device.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2283,7 +2409,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return the ACL handle, or {@link BluetoothDevice#ERROR} if no connection currently exists on
      *     the given transport.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2298,7 +2423,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return True if there is at least one encrypted connection to this device.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2377,7 +2501,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     an ACL connection to the remote device was started or cached UUIDs will be broadcast with
      *     the specific transport.
      */
-    @FlaggedApi(Flags.FLAG_EXPLICIT_UUID_TRANSPORT_API)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public boolean fetchUuids(@Transport int transport) {
@@ -2439,7 +2562,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return False if the check fails, True if the process of initiating an ACL connection to the
      *     remote device was started or cached UUIDs will be broadcast with the specific transport.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -2507,7 +2629,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return true pin has been set false for error
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothConnectPermission
@@ -2550,7 +2671,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return Whether the phonebook access is allowed to this device. Can be {@link
      *     #ACCESS_UNKNOWN}, {@link #ACCESS_ALLOWED} or {@link #ACCESS_REJECTED}.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2578,7 +2698,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return true on success, false on error.
      * @throws IllegalStateException if Bluetooth is not turned ON.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2594,7 +2713,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return true on device in silence mode, otherwise false.
      * @throws IllegalStateException if Bluetooth is not turned ON.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2609,7 +2727,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     #ACCESS_REJECTED}.
      * @return Whether the value has been successfully set.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2624,7 +2741,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return Whether the message access is allowed to this device.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2642,7 +2758,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     permission is not being granted.
      * @return Whether the value has been successfully set.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2661,7 +2776,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return Whether the Sim access is allowed to this device.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -2679,7 +2793,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     permission is not being granted.
      * @return Whether the value has been successfully set.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -2946,7 +3059,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @deprecated Use {@link #connectGatt(BluetoothGattConnectionSettings, Executor,
      *     BluetoothGattCallback)}.
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @Deprecated
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -2978,7 +3090,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @deprecated Use {@link #connectGatt(BluetoothGattConnectionSettings, Executor,
      *     BluetoothGattCallback)}.
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @Deprecated
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -3014,7 +3125,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @deprecated Use {@link #connectGatt(BluetoothGattConnectionSettings, Executor,
      *     BluetoothGattCallback)}.
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @Deprecated
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -3056,7 +3166,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @deprecated Use {@link #connectGatt(BluetoothGattConnectionSettings, Executor,
      *     BluetoothGattCallback)}.
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @Deprecated
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -3102,7 +3211,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @deprecated Use {@link #connectGatt(BluetoothGattConnectionSettings, Executor,
      *     BluetoothGattCallback)}.
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @Deprecated
     @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -3142,7 +3250,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     operations.
      * @throws NullPointerException if gattConnectionSettings, callback or executor is null.
      */
-    @FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public @Nullable BluetoothGatt connectGatt(
@@ -3324,7 +3431,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *     BluetoothAdapter#METADATA_MAX_LENGTH} characters in length
      * @return true on success, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3344,12 +3450,190 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @param key must be within the list of BluetoothDevice.METADATA_*
      * @return Metadata of the key as byte array, null on error or not found
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public @Nullable byte[] getMetadata(@MetadataKey int key) {
         return callServiceIfEnabled(s -> s.getMetadata(this, key, mAttributionSource), null);
+    }
+
+    @Hide public static final int CARKIT_RDI_STRING_MAX_LENGTH = 256;
+
+    /**
+     * Sets the car manufacturer name (vehicle OEM) for this {@link BluetoothDevice}.
+     *
+     * <p>This is part of the dedicated CarKit Remote Device Identification (RDI) telemetry and
+     * represents the brand of the vehicle itself (e.g., "Toyota", "Ford").
+     *
+     * <p>This is distinct from:
+     *
+     * <ul>
+     *   <li>{@link #setHeadUnitManufacturerName(String)}, which represents the manufacturer of the
+     *       infotainment head unit hardware (which may be a tier-1 supplier like "Harman" or
+     *       "Pioneer").
+     *   <li>{@link #setMetadata(int, byte[])} with {@link #METADATA_MANUFACTURER_NAME}, which is
+     *       used for generic Bluetooth accessory manufacturer metadata and is not associated with
+     *       vehicle-specific RDI telemetry.
+     * </ul>
+     *
+     * @param value car manufacturer name to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setCarManufacturerName(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "car manufacturer name exceeds maximum length of "
+                            + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(
+                s -> s.setCarManufacturerName(this, value, mAttributionSource), false);
+    }
+
+    /**
+     * Sets the car model name for this {@link BluetoothDevice}.
+     *
+     * @param value car model name to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setCarModelName(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "car model name exceeds maximum length of " + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(s -> s.setCarModelName(this, value, mAttributionSource), false);
+    }
+
+    /**
+     * Sets the car model year for this {@link BluetoothDevice}.
+     *
+     * @param value model year to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setCarModelYear(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "car model year exceeds maximum length of " + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(s -> s.setCarModelYear(this, value, mAttributionSource), false);
+    }
+
+    /**
+     * Sets the head unit manufacturer name for this {@link BluetoothDevice}.
+     *
+     * <p>This is part of the dedicated CarKit Remote Device Identification (RDI) telemetry and
+     * represents the manufacturer of the infotainment head unit hardware (e.g., "Harman",
+     * "Pioneer").
+     *
+     * <p>This is distinct from:
+     *
+     * <ul>
+     *   <li>{@link #setCarManufacturerName(String)}, which represents the brand of the vehicle
+     *       itself (OEM).
+     *   <li>{@link #setMetadata(int, byte[])} with {@link #METADATA_MANUFACTURER_NAME}, which is
+     *       used for generic Bluetooth accessory manufacturer metadata and is not associated with
+     *       vehicle-specific RDI telemetry.
+     * </ul>
+     *
+     * @param value head unit manufacturer name to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setHeadUnitManufacturerName(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "head unit manufacturer name exceeds maximum length of "
+                            + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(
+                s -> s.setHeadUnitManufacturerName(this, value, mAttributionSource), false);
+    }
+
+    /**
+     * Sets the head unit model name for this {@link BluetoothDevice}.
+     *
+     * @param value head unit model name to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setHeadUnitModelName(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "head unit model name exceeds maximum length of "
+                            + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(
+                s -> s.setHeadUnitModelName(this, value, mAttributionSource), false);
+    }
+
+    /**
+     * Sets the head unit build for this {@link BluetoothDevice}.
+     *
+     * @param value head unit build to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setHeadUnitBuild(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "head unit build exceeds maximum length of " + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(
+                s -> s.setHeadUnitBuild(this, value, mAttributionSource), false);
+    }
+
+    /**
+     * Sets the head unit software version for this {@link BluetoothDevice}.
+     *
+     * @param value head unit software version to set
+     * @return true on success, false on error
+     * @throws IllegalArgumentException if the value length exceeds CARKIT_RDI_STRING_MAX_LENGTH
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ADD_CARKIT_RDI_METADATA_API)
+    public boolean setHeadUnitSoftwareVersion(@NonNull String value) {
+        requireNonNull(value);
+        if (value.length() > CARKIT_RDI_STRING_MAX_LENGTH) {
+            throw new IllegalArgumentException(
+                    "head unit software version exceeds maximum length of "
+                            + CARKIT_RDI_STRING_MAX_LENGTH);
+        }
+        return callServiceIfEnabled(
+                s -> s.setHeadUnitSoftwareVersion(this, value, mAttributionSource), false);
     }
 
     /**
@@ -3403,7 +3687,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return if call audio policy feature is supported by both local and remote device or not
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3427,7 +3710,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @param policies call audio policy preferences
      * @return whether audio policy was requested successfully or not
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3456,7 +3738,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return call audio policy as {@link BluetoothSinkAudioPolicy} object
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3472,7 +3753,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return true if the value is successfully set, false if there is a error when setting the
      *     value.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3518,7 +3798,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return whether the policy was set properly
      * @throws IllegalArgumentException if this BluetoothDevice object has an invalid address
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3537,7 +3816,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      *
      * @return active audio device policy of the device
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3570,7 +3848,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @throws IllegalArgumentException if the {@link BluetoothDevice} object has an invalid
      *     address.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3591,7 +3868,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @return {@code true} if the device is the preferred microphone for calls, {@code false}
      *     otherwise.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3621,7 +3897,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @param enabled True if the on-head detection is enabled, false if not enabled.
      * @return Whether the on-head detection enabled state was set properly.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3644,7 +3919,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @param isOnHead True if the device is on-head, false if it is not on-head.
      * @return Whether the on head detection state was set properly.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -3713,7 +3987,6 @@ public final class BluetoothDevice implements Parcelable, Attributable {
      * @param transport the transport to get the bond status for.
      * @return The bond status of this device, or null if the device is not bonded.
      */
-    @FlaggedApi(Flags.FLAG_ENABLE_GET_BOND_STATUS)
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public @Nullable BondStatus getBondStatus(@SupportedTransport int transport) {
@@ -3790,5 +4063,135 @@ public final class BluetoothDevice implements Parcelable, Attributable {
                         return new BluetoothAddress[size];
                     }
                 };
+    }
+
+    @Hide
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef(
+            value = {
+                BluetoothStatusCodes.SUCCESS,
+                BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
+                BluetoothStatusCodes.ERROR_UNKNOWN,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_NOT_CONNECTED,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_BONDED,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_STARTED,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_COMPLETE,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_USED_BY_OTHER_APP,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_PAIRING_IN_PROGRESS,
+                BluetoothStatusCodes.ERROR_TAK_ENCRYPTION_FAILED,
+                BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ALLOWED,
+                BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION,
+                BluetoothStatusCodes.ERROR_TIMEOUT,
+            })
+    public @interface TakStatusCode {}
+
+    /**
+     * Starts a Transient Application Key (TAK) session with the remote device. This allows a
+     * privileged application to provide a key to encrypt the connection without undergoing the
+     * standard Bluetooth pairing process.
+     *
+     * @param key The 128-bit Transient Application Key
+     * @param uuid An application-specific UUID to identify this TAK session.
+     * @param executor An Executor on which to invoke the callback.
+     * @param callback The callback to receive session state updates.
+     * @throws IllegalArgumentException if the key is not 16 bytes.
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void startTakSession(
+            @NonNull byte[] key,
+            @NonNull ParcelUuid uuid,
+            @NonNull @CallbackExecutor Executor executor,
+            @NonNull TakCallback callback) {
+        if (DBG) log("startTakSession()");
+
+        IBluetooth service = getService();
+        if (service == null) {
+            TakStatus errStatus =
+                    new TakStatus(
+                            uuid, TAK_STATE_NONE, BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED);
+            executor.execute(() -> callback.onTakSessionStatusChanged(this, errStatus));
+            return;
+        }
+
+        try {
+            int ret =
+                    service.startTakSession(
+                            this,
+                            key,
+                            uuid,
+                            new TakCallbackWrapper(callback, executor),
+                            mAttributionSource);
+            if (ret != BluetoothStatusCodes.SUCCESS) {
+                TakStatus errStatus = new TakStatus(uuid, TAK_STATE_NONE, ret);
+                executor.execute(() -> callback.onTakSessionStatusChanged(this, errStatus));
+            }
+        } catch (RemoteException e) {
+            Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
+        }
+    }
+
+    /**
+     * Get the status of the Tak session.
+     *
+     * @return the status of the session which includes the UUID, state, and error reason.
+     */
+    @SystemApi
+    @RequiresBluetoothConnectPermission
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public @Nullable TakStatus getTakStatus() {
+        if (DBG) log("getTakStatus()");
+        return callServiceIfEnabled(
+                s -> TakStatus.fromParcel(s.getTakStatus(this, mAttributionSource)), null);
+    }
+
+    /** Callback interface for Tak session events. */
+    @SystemApi
+    @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public interface TakCallback {
+        /**
+         * Called when the Tak session status has changed.
+         *
+         * <p>The following state transitions are possible during the session:
+         *
+         * <ul>
+         *   <li>{@link #TAK_STATE_ENCRYPTING} -> {@link #TAK_STATE_ENCRYPTED} (Success)
+         *   <li>{@link #TAK_STATE_ENCRYPTING} -> {@link #TAK_STATE_NONE} (Failure)
+         *   <li>{@link #TAK_STATE_WAITING} -> {@link #TAK_STATE_ENCRYPTED} (Success)
+         *   <li>{@link #TAK_STATE_WAITING} -> {@link #TAK_STATE_NONE} (Failure)
+         *   <li>{@link #TAK_STATE_NONE} (Immediate Failure)
+         * </ul>
+         *
+         * <p>Note: Only the {@link #TAK_STATE_NONE} state accompanies a non-success status code.
+         *
+         * @param device the remote device
+         * @param takStatus the status of the session
+         */
+        @FlaggedApi(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+        void onTakSessionStatusChanged(
+                @NonNull BluetoothDevice device, @NonNull TakStatus takStatus);
+    }
+
+    private static class TakCallbackWrapper extends IBluetoothTakCallback.Stub {
+        private final TakCallback mCallback;
+        private final Executor mExecutor;
+
+        TakCallbackWrapper(TakCallback callback, Executor executor) {
+            mCallback = callback;
+            mExecutor = executor;
+        }
+
+        @Override
+        public void onTakSessionStatusChanged(
+                BluetoothDevice device, TakStatus.InnerParcel takStatus) {
+            BluetoothUtils.executeFromBinder(
+                    mExecutor,
+                    () ->
+                            mCallback.onTakSessionStatusChanged(
+                                    device, TakStatus.fromParcel(takStatus)));
+        }
     }
 }

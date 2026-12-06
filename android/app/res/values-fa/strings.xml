@@ -19,7 +19,7 @@
     <string name="app_name" msgid="2326164424236203271">"بلوتوث"</string>
     <string name="permlab_bluetoothShareManager" msgid="5297865456717871041">"‏دسترسی به Download Manager."</string>
     <string name="permdesc_bluetoothShareManager" msgid="1588034776955941477">"‏به برنامه برای دسترسی به مدیر BluetoothShare و استفاده از آن برای انتقال فایل‌ها اجازه می‌دهد."</string>
-    <string name="permlab_bluetoothAcceptlist" msgid="5785922051395856524">"مجاز کردن دسترسی به دستگاه بلوتوثی."</string>
+    <string name="permlab_bluetoothAcceptlist" msgid="5785922051395856524">"مجاز کردن دسترسی دستگاه بلوتوثی."</string>
     <string name="permdesc_bluetoothAcceptlist" msgid="259308920158011885">"به برنامه اجازه می‌دهد موقتاً یک دستگاه بلوتوث را در فهرست مجاز قرار دهد؛ با این کار دستگاه موردنظر مجاز خواهد بود بدون تأیید کاربر برای این دستگاه فایل ارسال کند."</string>
     <string name="permlab_bluetoothBackup" msgid="49451988877877942">"مجاز کردن همه‌فرستی‌های «پشتیبان‌گیری بلوتوث»."</string>
     <string name="permdesc_bluetoothBackup" msgid="2871500153259509669">"به برنامه بلوتوث اجازه می‌دهد همه‌فرستی‌ها را برای راه‌اندازی پشتیبان‌گیری از داده‌های تنظیمات بپذیرد"</string>
@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"فایل به \"<xliff:g id="RECIPIENT">%1$s</xliff:g>\" ارسال نشد."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"فایل: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"بستن"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"‏هم‌رسانی ازطریق OBEX بلوتوث"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"سرویس باتری"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"‏سرویس BassClient"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"تأیید"</string>
     <string name="unknown_file" msgid="3719981572107052685">"فایل ناشناس"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"هیچ برنامه‌ای برای کار با این نوع فایل وجود ندارد.\n"</string>
@@ -133,12 +136,17 @@
     <string name="bluetooth_enabled_auto_on_message" msgid="2790514825041114851">"هرزمان خواستید می‌توانید این تنظیم را در «تنظیمات» تغییر دهید"</string>
     <string name="bluetooth_notification_group" msgid="7251886707585872194">"تغییر خودکار وضعیت بلوتوث"</string>
     <string name="auracast_notification_channel" msgid="5159181425358316696">"Auracast"</string>
-    <string name="auracast_notification_title" msgid="3101708313009368939">"جاری‌سازی <xliff:g id="STREAM_NAME">%1$s</xliff:g> صوتی دردسترس است"</string>
+    <string name="auracast_notification_title" msgid="3101708313009368939">"جاری‌سازی صوتی <xliff:g id="STREAM_NAME">%1$s</xliff:g> دردسترس است"</string>
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE Audio"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"‏برای شروع گوش دادن، دستگاه LE Audio را متصل کنید"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"به جاری‌سازی صوتی <xliff:g id="STREAM_NAME">%1$s</xliff:g> در <xliff:g id="DEVICE_NAME">%2$s</xliff:g> گوش کنید"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"باز کردن جاری‌سازی‌های صوتی دردسترس"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"جاری‌سازی صوتی را برای گوش دادن در <xliff:g id="DEVICE_NAME">%1$s</xliff:g> انتخاب کنید"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"متصل کردن"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"اتصال به جاری‌سازی صوتی <xliff:g id="STREAM_NAME">%1$s</xliff:g> در <xliff:g id="DEVICE_NAME">%2$s</xliff:g> شما ناموفق بود."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"جاری‌سازی صوتی به‌دلیل قدرت کم سیگنال قطع شد"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"جاری‌سازی صوتی ممکن است به‌دلیل قدرت کم سیگنال ناپایدار باشد"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"اطراف"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"جاری‌سازی ناشناس"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"دستگاه‌ها"</string>
 </resources>

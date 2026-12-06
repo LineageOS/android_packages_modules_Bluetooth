@@ -19,9 +19,13 @@
 #ifdef TARGET_FLOSS
 #include <signal.h>
 #endif
+
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/storage/storage_module.h>
+#include <bluetooth/sysprop.h>
 
+#include <cstdint>
 #include <map>
 #include <utility>
 #include <vector>
@@ -31,14 +35,14 @@
 #include "common/stop_watch.h"
 #include "hal/hci_hal.h"
 #include "hci/class_of_device.h"
+#include "hci/controller.h"
 #include "hci/hci_data_router.h"
 #include "hci/hci_metrics_logging.h"
 #include "hci/inquiry_interface.h"
 #include "os/alarm.h"
+#include "os/asserting_timed_guard.h"
 #include "os/queue.h"
-#include "os/system_properties.h"
 #include "packet/raw_builder.h"
-#include "storage/storage_module.h"
 
 namespace bluetooth {
 namespace hci {
@@ -60,6 +64,8 @@ using os::Alarm;
 using os::Handler;
 using std::unique_ptr;
 
+using namespace std::chrono_literals;
+
 static std::recursive_mutex life_cycle_guard;
 static bool life_cycle_stopped = true;
 
@@ -67,21 +73,22 @@ static bool life_cycle_stopped = true;
 // Signal to indicate the controller needs to be reset.
 const int SIG_RESET_CTRL = SIGUSR1;
 #endif
+static const std::chrono::milliseconds kIntervalMs = 1000ms;
 
 static std::chrono::milliseconds getHciTimeoutMs() {
-  static auto sHciTimeoutMs = std::chrono::milliseconds(bluetooth::os::GetSystemPropertyUint32Base(
+  static auto sHciTimeoutMs = std::chrono::milliseconds(bluetooth::os::GetSystemPropertyUint32(
           "bluetooth.hci.timeout_milliseconds", HciLayer::kHciTimeoutMs.count()));
   return sHciTimeoutMs;
 }
 
 static std::chrono::milliseconds getHciTimeoutRestartMs() {
   static auto sRestartHciTimeoutMs = std::chrono::milliseconds(
-          bluetooth::os::GetSystemPropertyUint32Base("bluetooth.hci.restart_timeout_milliseconds",
-                                                     HciLayer::kHciTimeoutRestartMs.count()));
+          bluetooth::os::GetSystemPropertyUint32("bluetooth.hci.restart_timeout_milliseconds",
+                                                 HciLayer::kHciTimeoutRestartMs.count()));
   return sRestartHciTimeoutMs;
 }
 
-static void fail_if_reset_complete_not_success(CommandCompleteView complete) {
+static void fail_if_reset_complete_not_success(const CommandCompleteView& complete) {
   auto reset_complete = ResetCompleteView::Create(complete);
   log::assert_that(reset_complete.IsValid(), "assert failed: reset_complete.IsValid()");
   log::assert_that(reset_complete.GetStatus() == ErrorCode::SUCCESS,
@@ -100,20 +107,20 @@ public:
   enum class WaitingFor { STATUS, COMPLETE, STATUS_OR_COMPLETE };
 
   CommandQueueEntry(unique_ptr<CommandBuilder> command_packet,
-                    ContextualOnceCallback<void(CommandCompleteView)> on_complete_function)
+                    ContextualOnceCallback<void(const CommandCompleteView&)> on_complete_function)
       : command(std::move(command_packet)),
         waiting_for_(WaitingFor::COMPLETE),
         on_complete(std::move(on_complete_function)) {}
 
   CommandQueueEntry(unique_ptr<CommandBuilder> command_packet,
-                    ContextualOnceCallback<void(CommandStatusView)> on_status_function)
+                    ContextualOnceCallback<void(const CommandStatusView&)> on_status_function)
       : command(std::move(command_packet)),
         waiting_for_(WaitingFor::STATUS),
         on_status(std::move(on_status_function)) {}
 
-  CommandQueueEntry(
-          unique_ptr<CommandBuilder> command_packet,
-          ContextualOnceCallback<void(CommandStatusOrCompleteView)> on_status_or_complete_function)
+  CommandQueueEntry(unique_ptr<CommandBuilder> command_packet,
+                    ContextualOnceCallback<void(const CommandStatusOrCompleteView&)>
+                            on_status_or_complete_function)
       : command(std::move(command_packet)),
         waiting_for_(WaitingFor::STATUS_OR_COMPLETE),
         on_status_or_complete(std::move(on_status_or_complete_function)) {}
@@ -122,40 +129,61 @@ public:
   unique_ptr<CommandView> command_view;
 
   WaitingFor waiting_for_;
-  ContextualOnceCallback<void(CommandStatusView)> on_status;
-  ContextualOnceCallback<void(CommandCompleteView)> on_complete;
-  ContextualOnceCallback<void(CommandStatusOrCompleteView)> on_status_or_complete;
+  ContextualOnceCallback<void(const CommandStatusView&)> on_status;
+  ContextualOnceCallback<void(const CommandCompleteView&)> on_complete;
+  ContextualOnceCallback<void(const CommandStatusOrCompleteView&)> on_status_or_complete;
 
   template <typename TView>
-  ContextualOnceCallback<void(TView)>* GetCallback() {
+  ContextualOnceCallback<void(const TView&)>* GetCallback() {
     return nullptr;
   }
 
   template <>
-  ContextualOnceCallback<void(CommandStatusView)>* GetCallback<CommandStatusView>() {
+  ContextualOnceCallback<void(const CommandStatusView&)>* GetCallback<CommandStatusView>() {
     return &on_status;
   }
 
   template <>
-  ContextualOnceCallback<void(CommandCompleteView)>* GetCallback<CommandCompleteView>() {
+  ContextualOnceCallback<void(const CommandCompleteView&)>* GetCallback<CommandCompleteView>() {
     return &on_complete;
   }
 
   template <>
-  ContextualOnceCallback<void(CommandStatusOrCompleteView)>*
+  ContextualOnceCallback<void(const CommandStatusOrCompleteView&)>*
   GetCallback<CommandStatusOrCompleteView>() {
     return &on_status_or_complete;
   }
 };
 
 struct HciLayer::impl {
+  void LogHciCommandError(OpCode op_code, ErrorCode status) {
+    if (status == ErrorCode::SUCCESS || op_code == OpCode::NONE) {
+      return;
+    }
+
+    bluetooth::metrics::LogBluetoothControllerError(static_cast<uint16_t>(op_code),
+                                                    static_cast<uint8_t>(status), manufacturer_id_,
+                                                    firmware_version_);
+  }
+
   impl(os::Handler* handler, hal::HciHal* hal, storage::StorageModule* storage, HciLayer& module)
       : hal_(hal), storage_(storage), module_(module), router_(handler, acl_queue_.GetUpEnd()) {
     handler_ = handler;
     hci_timeout_alarm_ = new Alarm(&handler->thread());
+    interval_ms_ = getHciTimeoutMs();
+    if (com_android_bluetooth_flags_improve_hci_event_response_handling() &&
+        android::sysprop::bluetooth::Hardware::degraded_performance_mode()) {
+      uint32_t total_timeout_ms = getHciTimeoutMs().count();
+      // Retry after every 1 second until total_timeout_ms is reached.
+      // This helps system to wakeup from suspend state after 1 second,
+      // rather than being in suspend for full timeout of 5 seconds.
+      interval_ms_ = kIntervalMs;
+      max_retries_ = (total_timeout_ms + interval_ms_.count() - 1) / interval_ms_.count();
+    }
   }
 
   ~impl() {
+    os::Handler* handler = handler_;
     handler_ = nullptr;
     incoming_acl_buffer_.Clear();
     incoming_sco_buffer_.Clear();
@@ -167,6 +195,7 @@ struct HciLayer::impl {
       delete hci_abort_alarm_;
     }
     command_queue_.clear();
+    handler->CallSynchronously([]() {});  // Make sure all events related to hci_layer are completed
   }
 
   void SetLeAclDataConsumer(LeAclDataConsumer* le_acl_data_consumer) {
@@ -176,7 +205,7 @@ struct HciLayer::impl {
     router_.SetClassicAclDataConsumer(classic_acl_data_consumer);
   }
 
-  void drop(EventView event) {
+  void drop(const EventView& event) {
     log::info("Dropping event {}", EventCodeText(event.GetEventCode()));
   }
 
@@ -185,7 +214,7 @@ struct HciLayer::impl {
     std::vector<uint8_t> bytes;
     BitInserter bi(bytes);
     packet->Serialize(bi);
-    hal_->sendAclData(bytes);
+    hal_->sendAclData(std::move(bytes));
   }
 
   void on_outbound_sco_ready() {
@@ -193,7 +222,7 @@ struct HciLayer::impl {
     std::vector<uint8_t> bytes;
     BitInserter bi(bytes);
     packet->Serialize(bi);
-    hal_->sendScoData(bytes);
+    hal_->sendScoData(std::move(bytes));
   }
 
   void on_outbound_iso_ready() {
@@ -201,17 +230,17 @@ struct HciLayer::impl {
     std::vector<uint8_t> bytes;
     BitInserter bi(bytes);
     packet->Serialize(bi);
-    hal_->sendIsoData(bytes);
+    hal_->sendIsoData(std::move(bytes));
   }
 
   template <typename TResponse>
   void enqueue_command(unique_ptr<CommandBuilder> command,
-                       ContextualOnceCallback<void(TResponse)> on_response) {
+                       ContextualOnceCallback<void(const TResponse&)> on_response) {
     command_queue_.emplace_back(std::move(command), std::move(on_response));
     send_next_command();
   }
 
-  void on_command_status(EventView event) {
+  void on_command_status(const EventView& event) {
     CommandStatusView response_view = CommandStatusView::Create(event);
     log::assert_that(response_view.IsValid(), "assert failed: response_view.IsValid()");
     OpCode op_code = response_view.GetCommandOpCode();
@@ -219,16 +248,36 @@ struct HciLayer::impl {
     if (status != ErrorCode::SUCCESS) {
       log::warn("Received UNEXPECTED command status:{} opcode:{}", ErrorCodeText(status),
                 OpCodeText(op_code));
+      LogHciCommandError(op_code, status);
     }
     handle_command_response<CommandStatusView>(event, "status");
   }
 
-  void on_command_complete(EventView event) {
+  void on_command_complete(const EventView& event) {
+    CommandCompleteView response_view = CommandCompleteView::Create(event);
+    if (response_view.IsValid()) {
+      OpCode op_code = response_view.GetCommandOpCode();
+      // Cache local controller manufacturer ID and firmware version so that subsequent
+      // controller errors can be tagged with hardware context in telemetry without
+      // introducing a dependency on higher stack layers.
+      if (op_code == OpCode::READ_LOCAL_VERSION_INFORMATION) {
+        auto view = ReadLocalVersionInformationCompleteView::Create(response_view);
+        if (view.IsValid() && view.GetStatus() == ErrorCode::SUCCESS) {
+          auto version_info = view.GetLocalVersionInformation();
+          manufacturer_id_ = version_info.manufacturer_name_;
+          firmware_version_ = version_info.lmp_subversion_;
+        }
+      }
+      bool is_vendor_specific = (static_cast<int>(op_code) >> 10) == 0x3f;
+      if (!is_vendor_specific && response_view.GetPayload().size() > 0) {
+        LogHciCommandError(op_code, static_cast<ErrorCode>(response_view.GetPayload()[0]));
+      }
+    }
     handle_command_response<CommandCompleteView>(event, "complete");
   }
 
   template <typename TResponse>
-  void handle_command_response(EventView event, std::string logging_id) {
+  void handle_command_response(const EventView& event, const std::string& logging_id) {
     TResponse response_view = TResponse::Create(event);
     log::assert_that(response_view.IsValid(), "assert failed: response_view.IsValid()");
     command_credits_ = response_view.GetNumHciCommandPackets();
@@ -297,7 +346,14 @@ struct HciLayer::impl {
     }
   }
 
-  void on_hci_timeout(OpCode op_code) {
+  void on_hci_timeout(OpCode op_code, uint8_t current_iteration) {
+    if (current_iteration < max_retries_) {
+      // Keep rescheduling till max retries (getHciTimeoutMs()) is reached.
+      hci_timeout_alarm_->Schedule(BindOnce(&impl::on_hci_timeout, common::Unretained(this),
+                                            op_code, current_iteration + 1),
+                                   interval_ms_);
+      return;
+    }
 #ifdef TARGET_FLOSS
     std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
     if (life_cycle_stopped) {
@@ -337,8 +393,11 @@ struct HciLayer::impl {
     waiting_command_ = OpCode::NONE;
 
     // Ignore the response, since we don't know what might come back.
+    // Android HCI requirements mendate the response to a ControllerDebugInfo command (0x15B)
+    // to be either a Command Complete event or a Unknown HCI command (0x01) status. But some
+    // non compliant controllers return command status with Command Disallowed (0x0d).
     enqueue_command(ControllerDebugInfoBuilder::Create(),
-                    handler_->BindOnce([](CommandCompleteView) {}));
+                    handler_->BindOnce([](const CommandStatusOrCompleteView&) {}));
     // Don't time out for this one;
     if (hci_timeout_alarm_ != nullptr) {
       hci_timeout_alarm_->Cancel();
@@ -379,15 +438,15 @@ struct HciLayer::impl {
     waiting_command_ = op_code;
     command_credits_ = 0;  // Only allow one outstanding command
     if (hci_timeout_alarm_ != nullptr) {
-      hci_timeout_alarm_->Schedule(
-              BindOnce(&impl::on_hci_timeout, common::Unretained(this), op_code),
-              getHciTimeoutMs());
+      hci_timeout_alarm_->Schedule(BindOnce(&impl::on_hci_timeout, common::Unretained(this),
+                                            op_code, 1 /* first_iteration */),
+                                   interval_ms_);
     } else {
       log::warn("{} sent without an hci-timeout timer", OpCodeText(op_code));
     }
   }
 
-  void register_event(EventCode event, ContextualCallback<void(EventView)> handler) {
+  void register_event(EventCode event, ContextualCallback<void(const EventView&)> handler) {
     log::assert_that(event != EventCode::LE_META_EVENT, "Can not register handler for {}",
                      EventCodeText(EventCode::LE_META_EVENT));
     // Allow GD Cert tests to register for CONNECTION_REQUEST
@@ -397,15 +456,16 @@ struct HciLayer::impl {
     }
     log::assert_that(event_handlers_.count(event) == 0, "Can not register a second handler for {}",
                      EventCodeText(event));
-    event_handlers_[event] = handler;
+    event_handlers_[event] = std::move(handler);
   }
 
   void unregister_event(EventCode event) { event_handlers_.erase(event); }
 
-  void register_le_event(SubeventCode event, ContextualCallback<void(LeMetaEventView)> handler) {
+  void register_le_event(SubeventCode event,
+                         ContextualCallback<void(const LeMetaEventView&)> handler) {
     log::assert_that(le_event_handlers_.count(event) == 0,
                      "Can not register a second handler for {}", SubeventCodeText(event));
-    le_event_handlers_[event] = handler;
+    le_event_handlers_[event] = std::move(handler);
   }
 
   void unregister_le_event(SubeventCode event) {
@@ -418,11 +478,11 @@ struct HciLayer::impl {
   }
 
   void register_development_event(DevelopmentSubeventCode event,
-                                  ContextualCallback<void(DevelopmentEventView)> handler) {
+                                  ContextualCallback<void(const DevelopmentEventView&)> handler) {
     log::assert_that(development_event_handlers_.count(event) == 0,
                      "Can not register a second handler for {}",
                      DevelopmentSubeventCodeText(event));
-    development_event_handlers_[event] = handler;
+    development_event_handlers_[event] = std::move(handler);
   }
 
   void unregister_development_event(DevelopmentSubeventCode event) {
@@ -436,10 +496,10 @@ struct HciLayer::impl {
   }
 
   void register_vs_event(VseSubeventCode event,
-                         ContextualCallback<void(VendorSpecificEventView)> handler) {
+                         ContextualCallback<void(const VendorSpecificEventView&)> handler) {
     log::assert_that(vs_event_handlers_.count(event) == 0,
                      "Can not register a second handler for {}", VseSubeventCodeText(event));
-    vs_event_handlers_[event] = handler;
+    vs_event_handlers_[event] = std::move(handler);
   }
 
   void unregister_vs_event(VseSubeventCode event) {
@@ -451,7 +511,7 @@ struct HciLayer::impl {
     vs_event_handlers_.erase(it);
   }
 
-  void register_vs_event_default(ContextualCallback<void(VendorSpecificEventView)> handler) {
+  void register_vs_event_default(ContextualCallback<void(const VendorSpecificEventView&)> handler) {
     vs_event_default_handler_ = std::move(handler);
   }
 
@@ -480,7 +540,7 @@ struct HciLayer::impl {
     }
   }
 
-  void on_hci_event(EventView event) {
+  void on_hci_event(const EventView& event) {
     log::assert_that(event.IsValid(), "assert failed: event.IsValid()");
     if (command_queue_.empty()) {
       auto event_code = event.GetEventCode();
@@ -551,7 +611,7 @@ struct HciLayer::impl {
     }
   }
 
-  void on_hardware_error(EventView event) {
+  void on_hardware_error(const EventView& event) {
     HardwareErrorView event_view = HardwareErrorView::Create(event);
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
 #ifdef TARGET_FLOSS
@@ -566,7 +626,7 @@ struct HciLayer::impl {
 #endif
   }
 
-  void on_le_meta_event(EventView event) {
+  void on_le_meta_event(const EventView& event) {
     LeMetaEventView meta_event_view = LeMetaEventView::Create(event);
     log::assert_that(meta_event_view.IsValid(), "assert failed: meta_event_view.IsValid()");
     SubeventCode subevent_code = meta_event_view.GetSubeventCode();
@@ -577,7 +637,7 @@ struct HciLayer::impl {
     le_event_handlers_[subevent_code](meta_event_view);
   }
 
-  void on_development_event(EventView event) {
+  void on_development_event(const EventView& event) {
     DevelopmentEventView development_event_view = DevelopmentEventView::Create(event);
     log::assert_that(development_event_view.IsValid(),
                      "assert failed: development_event_view.IsValid()");
@@ -590,7 +650,7 @@ struct HciLayer::impl {
     development_event_handlers_[subevent_code](development_event_view);
   }
 
-  void on_vs_event(EventView event) {
+  void on_vs_event(const EventView& event) {
     VendorSpecificEventView vs_event_view = VendorSpecificEventView::Create(event);
     log::assert_that(vs_event_view.IsValid(), "assert failed: vs_event_view.IsValid()");
     VseSubeventCode subevent_code = vs_event_view.GetSubeventCode();
@@ -611,17 +671,20 @@ struct HciLayer::impl {
   // Command Handling
   std::list<CommandQueueEntry> command_queue_;
 
-  std::map<EventCode, ContextualCallback<void(EventView)>> event_handlers_;
-  std::map<SubeventCode, ContextualCallback<void(LeMetaEventView)>> le_event_handlers_;
-  std::map<DevelopmentSubeventCode, ContextualCallback<void(DevelopmentEventView)>>
+  std::map<EventCode, ContextualCallback<void(const EventView&)>> event_handlers_;
+  std::map<SubeventCode, ContextualCallback<void(const LeMetaEventView&)>> le_event_handlers_;
+  std::map<DevelopmentSubeventCode, ContextualCallback<void(const DevelopmentEventView&)>>
           development_event_handlers_;
-  std::map<VseSubeventCode, ContextualCallback<void(VendorSpecificEventView)>> vs_event_handlers_;
-  std::optional<ContextualCallback<void(VendorSpecificEventView)>> vs_event_default_handler_;
+  std::map<VseSubeventCode, ContextualCallback<void(const VendorSpecificEventView&)>>
+          vs_event_handlers_;
+  std::optional<ContextualCallback<void(const VendorSpecificEventView&)>> vs_event_default_handler_;
 
   OpCode waiting_command_{OpCode::NONE};
   uint8_t command_credits_{1};  // Send reset first
   Alarm* hci_timeout_alarm_{nullptr};
   Alarm* hci_abort_alarm_{nullptr};
+  std::chrono::milliseconds interval_ms_{};
+  uint8_t max_retries_{1};
 
   // Acl packets
   BidiQueue<AclView, AclBuilder> acl_queue_{3 /* TODO: Set queue depth */};
@@ -639,6 +702,8 @@ struct HciLayer::impl {
   uint16_t vendor_connection_handle_min_{0};
   uint16_t vendor_connection_handle_max_{0};
   ContextualCallback<void(uint16_t, std::vector<uint8_t>)> vendor_specific_acl_handler_{};
+  uint16_t manufacturer_id_{0};
+  uint16_t firmware_version_{0};
 };
 
 // All functions here are running on the HAL thread
@@ -665,8 +730,7 @@ struct HciLayer::hal_callbacks : public hal::HciHalCallbacks {
             std::make_shared<std::vector<uint8_t>>(std::move(data_bytes)));
     auto acl_view = AclView::Create(packet);
 
-    if (com_android_bluetooth_flags_report_vendor_events_from_acl() &&
-        module_.impl_->vendor_connection_handle_min_ > 0) {
+    if (module_.impl_->vendor_connection_handle_min_ > 0) {
       log::assert_that(acl_view.IsValid(), "invalid acl packet");
       uint16_t handle = acl_view.GetHandle();
       if (handle >= module_.impl_->vendor_connection_handle_min_ &&
@@ -737,39 +801,41 @@ common::BidiQueueEnd<IsoBuilder, IsoView>* HciLayer::GetIsoQueueEnd() {
   return impl_->iso_queue_.GetUpEnd();
 }
 
-void HciLayer::EnqueueCommand(unique_ptr<CommandBuilder> command,
-                              ContextualOnceCallback<void(CommandCompleteView)> on_complete) {
+void HciLayer::EnqueueCommand(
+        unique_ptr<CommandBuilder> command,
+        ContextualOnceCallback<void(const CommandCompleteView&)> on_complete) {
   std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
   if (life_cycle_stopped) {
     return;
   }
-  impl_->handler_->CallOn(impl_, &impl::enqueue_command<CommandCompleteView>, std::move(command),
-                          std::move(on_complete));
+  impl_->handler_->CallOn(impl_, &impl::enqueue_command<const CommandCompleteView&>,
+                          std::move(command), std::move(on_complete));
 }
 
 void HciLayer::EnqueueCommand(unique_ptr<CommandBuilder> command,
-                              ContextualOnceCallback<void(CommandStatusView)> on_status) {
+                              ContextualOnceCallback<void(const CommandStatusView&)> on_status) {
   std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
   if (life_cycle_stopped) {
     return;
   }
-  impl_->handler_->CallOn(impl_, &impl::enqueue_command<CommandStatusView>, std::move(command),
-                          std::move(on_status));
+  impl_->handler_->CallOn(impl_, &impl::enqueue_command<const CommandStatusView&>,
+                          std::move(command), std::move(on_status));
 }
 
 void HciLayer::EnqueueCommand(
         unique_ptr<CommandBuilder> command,
-        ContextualOnceCallback<void(CommandStatusOrCompleteView)> on_status_or_complete) {
-  impl_->handler_->CallOn(impl_, &impl::enqueue_command<CommandStatusOrCompleteView>,
+        ContextualOnceCallback<void(const CommandStatusOrCompleteView&)> on_status_or_complete) {
+  impl_->handler_->CallOn(impl_, &impl::enqueue_command<const CommandStatusOrCompleteView&>,
                           std::move(command), std::move(on_status_or_complete));
 }
 
-void HciLayer::RegisterEventHandler(EventCode event, ContextualCallback<void(EventView)> handler) {
+void HciLayer::RegisterEventHandler(EventCode event,
+                                    ContextualCallback<void(const EventView&)> handler) {
   std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
   if (life_cycle_stopped) {
     return;
   }
-  impl_->handler_->CallOn(impl_, &impl::register_event, event, handler);
+  impl_->handler_->CallOn(impl_, &impl::register_event, event, std::move(handler));
 }
 
 void HciLayer::UnregisterEventHandler(EventCode event) {
@@ -781,12 +847,12 @@ void HciLayer::UnregisterEventHandler(EventCode event) {
 }
 
 void HciLayer::RegisterLeEventHandler(SubeventCode event,
-                                      ContextualCallback<void(LeMetaEventView)> handler) {
+                                      ContextualCallback<void(const LeMetaEventView&)> handler) {
   std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
   if (life_cycle_stopped) {
     return;
   }
-  impl_->handler_->CallOn(impl_, &impl::register_le_event, event, handler);
+  impl_->handler_->CallOn(impl_, &impl::register_le_event, event, std::move(handler));
 }
 
 void HciLayer::UnregisterLeEventHandler(SubeventCode event) {
@@ -798,7 +864,8 @@ void HciLayer::UnregisterLeEventHandler(SubeventCode event) {
 }
 
 void HciLayer::RegisterDevelopmentEventHandler(
-        DevelopmentSubeventCode event, ContextualCallback<void(DevelopmentEventView)> handler) {
+        DevelopmentSubeventCode event,
+        ContextualCallback<void(const DevelopmentEventView&)> handler) {
   std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
   if (life_cycle_stopped) {
     return;
@@ -815,7 +882,7 @@ void HciLayer::UnregisterDevelopmentEventHandler(DevelopmentSubeventCode event) 
 }
 
 void HciLayer::RegisterVendorSpecificEventHandler(
-        VseSubeventCode event, ContextualCallback<void(VendorSpecificEventView)> handler) {
+        VseSubeventCode event, ContextualCallback<void(const VendorSpecificEventView&)> handler) {
   std::unique_lock<std::recursive_mutex> lock(life_cycle_guard);
   if (life_cycle_stopped) {
     return;
@@ -832,7 +899,7 @@ void HciLayer::UnregisterVendorSpecificEventHandler(VseSubeventCode event) {
 }
 
 void HciLayer::RegisterDefaultVendorSpecificEventHandler(
-        ContextualCallback<void(VendorSpecificEventView)> handler) {
+        ContextualCallback<void(const VendorSpecificEventView&)> handler) {
   impl_->handler_->CallOn(impl_, &impl::register_vs_event_default, handler);
 }
 
@@ -853,7 +920,7 @@ void HciLayer::RegisterVendorSpecificAclHandler(
         ContextualCallback<void(uint16_t, std::vector<uint8_t>)> handler) {
   impl_->handler_->Post(common::BindOnce(
           [](impl* p_impl, ContextualCallback<void(uint16_t, std::vector<uint8_t>)> handler) {
-            p_impl->vendor_specific_acl_handler_ = handler;
+            p_impl->vendor_specific_acl_handler_ = std::move(handler);
           },
           impl_, handler));
 }
@@ -863,7 +930,7 @@ void HciLayer::UnregisterVendorSpecificAclHandler() {
           common::BindOnce([](impl* p_impl) { p_impl->vendor_specific_acl_handler_ = {}; }, impl_));
 }
 
-void HciLayer::on_disconnection_complete(EventView event_view) {
+void HciLayer::on_disconnection_complete(const EventView& event_view) {
   auto disconnection_view = DisconnectionCompleteView::Create(event_view);
   if (!disconnection_view.IsValid()) {
     log::info("Dropping invalid disconnection packet");
@@ -875,7 +942,7 @@ void HciLayer::on_disconnection_complete(EventView event_view) {
   Disconnect(handle, reason);
 }
 
-void HciLayer::on_connection_request(EventView event_view) {
+void HciLayer::on_connection_request(const EventView& event_view) {
   auto view = ConnectionRequestView::Create(event_view);
   if (!view.IsValid()) {
     log::info("Dropping invalid connection request packet");
@@ -905,18 +972,18 @@ void HciLayer::on_connection_request(EventView event_view) {
 }
 
 void HciLayer::Disconnect(uint16_t handle, ErrorCode reason) {
-  std::unique_lock<std::mutex> lock(callback_handlers_guard_);
+  os::AssertingTimedGuard lock(callback_handlers_guard_);
   for (auto callback : disconnect_handlers_) {
     callback(handle, reason);
   }
 }
 
 void HciLayer::RegisterForDisconnects(ContextualCallback<void(uint16_t, ErrorCode)> on_disconnect) {
-  std::unique_lock<std::mutex> lock(callback_handlers_guard_);
+  os::AssertingTimedGuard lock(callback_handlers_guard_);
   disconnect_handlers_.push_back(on_disconnect);
 }
 
-void HciLayer::on_read_remote_version_complete(EventView event_view) {
+void HciLayer::on_read_remote_version_complete(const EventView& event_view) {
   auto view = ReadRemoteVersionInformationCompleteView::Create(event_view);
   log::assert_that(view.IsValid(), "Read remote version information packet invalid");
   ReadRemoteVersion(view.GetStatus(), view.GetConnectionHandle(), view.GetVersion(),
@@ -925,24 +992,24 @@ void HciLayer::on_read_remote_version_complete(EventView event_view) {
 
 void HciLayer::ReadRemoteVersion(hci::ErrorCode hci_status, uint16_t handle, uint8_t version,
                                  uint16_t manufacturer_name, uint16_t sub_version) {
-  std::unique_lock<std::mutex> lock(callback_handlers_guard_);
+  os::AssertingTimedGuard lock(callback_handlers_guard_);
   for (auto callback : read_remote_version_handlers_) {
     callback(hci_status, handle, version, manufacturer_name, sub_version);
   }
 }
 
 AclConnectionInterface* HciLayer::GetAclConnectionInterface(
-        ContextualCallback<void(EventView)> event_handler,
+        ContextualCallback<void(const EventView&)> event_handler,
         ContextualCallback<void(uint16_t, ErrorCode)> on_disconnect,
-        ContextualCallback<void(Address, ClassOfDevice)> on_connection_request,
+        ContextualCallback<void(Address, const ClassOfDevice&)> on_connection_request,
         ContextualCallback<void(hci::ErrorCode hci_status, uint16_t, uint8_t version,
                                 uint16_t manufacturer_name, uint16_t sub_version)>
                 on_read_remote_version) {
   {
-    std::unique_lock<std::mutex> lock(callback_handlers_guard_);
-    disconnect_handlers_.push_back(on_disconnect);
-    read_remote_version_handlers_.push_back(on_read_remote_version);
-    on_acl_connection_request_ = on_connection_request;
+    os::AssertingTimedGuard lock(callback_handlers_guard_);
+    disconnect_handlers_.push_back(std::move(on_disconnect));
+    read_remote_version_handlers_.push_back(std::move(on_read_remote_version));
+    on_acl_connection_request_ = std::move(on_connection_request);
   }
   for (const auto event : AclConnectionEvents) {
     RegisterEventHandler(event, event_handler);
@@ -955,22 +1022,22 @@ void HciLayer::PutAclConnectionInterface() {
     UnregisterEventHandler(event);
   }
   {
-    std::unique_lock<std::mutex> lock(callback_handlers_guard_);
+    os::AssertingTimedGuard lock(callback_handlers_guard_);
     disconnect_handlers_.clear();
     read_remote_version_handlers_.clear();
   }
 }
 
 LeAclConnectionInterface* HciLayer::GetLeAclConnectionInterface(
-        ContextualCallback<void(LeMetaEventView)> event_handler,
+        ContextualCallback<void(const LeMetaEventView&)> event_handler,
         ContextualCallback<void(uint16_t, ErrorCode)> on_disconnect,
         ContextualCallback<void(hci::ErrorCode hci_status, uint16_t, uint8_t version,
                                 uint16_t manufacturer_name, uint16_t sub_version)>
                 on_read_remote_version) {
   {
-    std::unique_lock<std::mutex> lock(callback_handlers_guard_);
-    disconnect_handlers_.push_back(on_disconnect);
-    read_remote_version_handlers_.push_back(on_read_remote_version);
+    os::AssertingTimedGuard lock(callback_handlers_guard_);
+    disconnect_handlers_.push_back(std::move(on_disconnect));
+    read_remote_version_handlers_.push_back(std::move(on_read_remote_version));
   }
   for (const auto event : LeConnectionManagementEvents) {
     RegisterLeEventHandler(event, event_handler);
@@ -983,21 +1050,21 @@ void HciLayer::PutLeAclConnectionInterface() {
     UnregisterLeEventHandler(event);
   }
   {
-    std::unique_lock<std::mutex> lock(callback_handlers_guard_);
+    os::AssertingTimedGuard lock(callback_handlers_guard_);
     disconnect_handlers_.clear();
     read_remote_version_handlers_.clear();
   }
 }
 
 void HciLayer::RegisterForScoConnectionRequests(
-        common::ContextualCallback<void(Address, ClassOfDevice, ConnectionRequestLinkType)>
+        common::ContextualCallback<void(Address, const ClassOfDevice&, ConnectionRequestLinkType)>
                 on_sco_connection_request) {
-  std::unique_lock<std::mutex> lock(callback_handlers_guard_);
-  on_sco_connection_request_ = on_sco_connection_request;
+  os::AssertingTimedGuard lock(callback_handlers_guard_);
+  on_sco_connection_request_ = std::move(on_sco_connection_request);
 }
 
 SecurityInterface* HciLayer::GetSecurityInterface(
-        ContextualCallback<void(EventView)> event_handler) {
+        ContextualCallback<void(const EventView&)> event_handler) {
   for (const auto event : SecurityEvents) {
     RegisterEventHandler(event, event_handler);
   }
@@ -1005,7 +1072,7 @@ SecurityInterface* HciLayer::GetSecurityInterface(
 }
 
 LeSecurityInterface* HciLayer::GetLeSecurityInterface(
-        ContextualCallback<void(LeMetaEventView)> event_handler) {
+        ContextualCallback<void(const LeMetaEventView&)> event_handler) {
   for (const auto subevent : LeSecurityEvents) {
     RegisterLeEventHandler(subevent, event_handler);
   }
@@ -1013,7 +1080,7 @@ LeSecurityInterface* HciLayer::GetLeSecurityInterface(
 }
 
 LeAdvertisingInterface* HciLayer::GetLeAdvertisingInterface(
-        ContextualCallback<void(LeMetaEventView)> event_handler) {
+        ContextualCallback<void(const LeMetaEventView&)> event_handler) {
   for (const auto subevent : LeAdvertisingEvents) {
     RegisterLeEventHandler(subevent, event_handler);
   }
@@ -1027,7 +1094,7 @@ void HciLayer::ReleaseLeAdvertisingInterface() {
 }
 
 LeScanningInterface* HciLayer::GetLeScanningInterface(
-        ContextualCallback<void(LeMetaEventView)> event_handler) {
+        ContextualCallback<void(const LeMetaEventView&)> event_handler) {
   for (const auto subevent : LeScanningEvents) {
     RegisterLeEventHandler(subevent, event_handler);
   }
@@ -1041,7 +1108,7 @@ void HciLayer::ReleaseLeScanningInterface() {
 }
 
 LeIsoInterface* HciLayer::GetLeIsoInterface(
-        ContextualCallback<void(LeMetaEventView)> event_handler) {
+        ContextualCallback<void(const LeMetaEventView&)> event_handler) {
   for (const auto subevent : LeIsoEvents) {
     RegisterLeEventHandler(subevent, event_handler);
   }
@@ -1049,7 +1116,7 @@ LeIsoInterface* HciLayer::GetLeIsoInterface(
 }
 
 DistanceMeasurementInterface* HciLayer::GetDistanceMeasurementInterface(
-        ContextualCallback<void(LeMetaEventView)> event_handler) {
+        ContextualCallback<void(const LeMetaEventView&)> event_handler) {
   for (const auto subevent : DistanceMeasurementEvents) {
     RegisterLeEventHandler(subevent, event_handler);
   }
@@ -1063,7 +1130,7 @@ void HciLayer::ReleaseDistanceMeasurementInterface() {
 }
 
 std::unique_ptr<InquiryInterface> HciLayer::GetInquiryInterface(
-        ContextualCallback<void(EventView)> event_handler) {
+        ContextualCallback<void(const EventView&)> event_handler) {
   for (const auto event : InquiryEvents) {
     RegisterEventHandler(event, event_handler);
   }

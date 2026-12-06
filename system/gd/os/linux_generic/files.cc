@@ -18,12 +18,12 @@
 
 #include <bluetooth/log.h>
 #include <fcntl.h>
-#include <libgen.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <streambuf>
 #include <string>
@@ -107,29 +107,35 @@ bool WriteToFile(const std::string& path, const std::string& data) {
   const std::string temp_path = path + ".new";
 
   // Extract directory from file path (e.g. /data/misc/bluedroid).
-  // TODO: switch to std::filesystem::path::parent_path
-  std::string directory_path;
-  {
-    // Make a temporary variable as inputs to dirname() will be modified and return value points to
-    // input char array temp_path_for_dir must not be destroyed until results from dirname is
-    // appended to directory_path
-    std::string temp_path_for_dir(path);
-    directory_path.append(dirname(temp_path_for_dir.data()));
-  }
+  std::filesystem::path p(path);
+  std::string directory_path = p.parent_path().string();
   if (directory_path.empty()) {
-    log::error("error extracting directory from '{}', error: {}", path, strerror(errno));
-    return false;
+    directory_path = ".";
   }
 
-  int dir_fd = open(directory_path.c_str(), O_RDONLY | O_DIRECTORY);
+  int dir_fd = open(directory_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (dir_fd < 0) {
     log::error("unable to open dir '{}', error: {}", directory_path, strerror(errno));
+    log::error("Current process UID: {}, GID: {}", getuid(), getgid());
+    struct stat dir_stat;
+    if (stat(directory_path.c_str(), &dir_stat) == 0) {
+      log::error("Dir owner UID: {}, GID: {}, mode: 0x{:x}", dir_stat.st_uid, dir_stat.st_gid,
+                 dir_stat.st_mode);
+    } else {
+      log::error("unable to stat dir '{}', error: {}", directory_path, strerror(errno));
+    }
     return false;
   }
 
-  FILE* fp = std::fopen(temp_path.c_str(), "wt");
+  FILE* fp = std::fopen(temp_path.c_str(), "wte");
   if (!fp) {
     log::error("unable to open file '{}', error: {}", temp_path, strerror(errno));
+    log::error("Current process UID: {}, GID: {}", getuid(), getgid());
+    struct stat file_stat;
+    if (stat(temp_path.c_str(), &file_stat) == 0) {
+      log::error("Existing temp file owner UID: {}, GID: {}, mode: 0x{:x}", file_stat.st_uid,
+                 file_stat.st_gid, file_stat.st_mode);
+    }
     HandleError(temp_path, &dir_fd, &fp);
     return false;
   }
@@ -165,7 +171,7 @@ bool WriteToFile(const std::string& path, const std::string& data) {
   if (chmod(temp_path.c_str(), S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP) != 0) {
     log::error("unable to change file permissions '{}', error: {}", temp_path, strerror(errno));
 
-    struct stat dirstat {};
+    struct stat dirstat{};
     if (fstat(dir_fd, &dirstat) == 0) {
       log::error("dir st_mode = 0x{:02x}", dirstat.st_mode);
       log::error("dir uid = {}", dirstat.st_uid);
@@ -174,7 +180,7 @@ bool WriteToFile(const std::string& path, const std::string& data) {
       log::error("unable to call fstat on the directory, error: {}", strerror(errno));
     }
 
-    struct stat filestat {};
+    struct stat filestat{};
     if (stat(temp_path.c_str(), &filestat) == 0) {
       log::error("file st_mode = 0x{:02x}", filestat.st_mode);
       log::error("file uid = {}", filestat.st_uid);
@@ -191,6 +197,16 @@ bool WriteToFile(const std::string& path, const std::string& data) {
   if (std::rename(temp_path.c_str(), path.c_str()) != 0) {
     log::error("unable to commit file from '{}' to '{}', error: {}", temp_path, path,
                strerror(errno));
+    log::error("Current process UID: {}, GID: {}", getuid(), getgid());
+    struct stat temp_stat, dest_stat;
+    if (stat(temp_path.c_str(), &temp_stat) == 0) {
+      log::error("Temp file owner UID: {}, GID: {}, mode: 0x{:x}", temp_stat.st_uid,
+                 temp_stat.st_gid, temp_stat.st_mode);
+    }
+    if (stat(path.c_str(), &dest_stat) == 0) {
+      log::error("Dest file owner UID: {}, GID: {}, mode: 0x{:x}", dest_stat.st_uid,
+                 dest_stat.st_gid, dest_stat.st_mode);
+    }
     HandleError(temp_path, &dir_fd, &fp);
     return false;
   }

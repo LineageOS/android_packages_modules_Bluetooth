@@ -170,7 +170,7 @@ bool ParseAseStatusCodecConfiguredStateParams(struct ase_codec_configured_state_
     rsp.codec_spec_conf = std::vector<uint8_t>(value, value + codec_spec_conf_len);
   }
 
-  log::info(
+  log::verbose(
           "Codec configuration\n\tFraming: 0x{:x}\n\tPreferred PHY: "
           "0x{:x}\n\tPreferred retransmission number: 0x{:x}\n\tMax transport "
           "latency: 0x{:x}\n\tPresence delay min: 0x{:x}\n\tPresence delay max: "
@@ -204,7 +204,7 @@ bool ParseAseStatusQosConfiguredStateParams(struct ase_qos_configured_state_para
   STREAM_TO_UINT16(rsp.max_transport_latency, value);
   STREAM_TO_UINT24(rsp.pres_delay, value);
 
-  log::info(
+  log::verbose(
           "Codec QoS Configured\n\tCIG: 0x{:x}\n\tCIS: 0x{:x}\n\tSDU interval: "
           "0x{:x}\n\tFraming: 0x{:x}\n\tPHY: 0x{:x}\n\tMax SDU: "
           "0x{:x}\n\tRetransmission number: 0x{:x}\n\tMax transport latency: "
@@ -238,10 +238,8 @@ bool ParseAseStatusTransientStateParams(struct ase_transient_state_params& rsp, 
     rsp.metadata = std::vector<uint8_t>(value, value + metadata_len);
   }
 
-  log::info(
-          "Status enabling/streaming/disabling\n\tCIG: 0x{:x}\n\tCIS: "
-          "0x{:x}\n\tMetadata: {}",
-          rsp.cig_id, rsp.cis_id, base::HexEncode(rsp.metadata.data(), rsp.metadata.size()));
+  log::verbose("Status enabling/streaming/disabling\n\tCIG: 0x{:x}\n\tCIS: 0x{:x}\n\tMetadata: {}",
+               rsp.cig_id, rsp.cis_id, base::HexEncode(rsp.metadata.data(), rsp.metadata.size()));
 
   return true;
 }
@@ -269,7 +267,7 @@ bool ParseAseCtpNotification(struct ctp_ntf& ntf, uint16_t len, const uint8_t* v
     STREAM_TO_UINT8(entry.response_code, value);
     STREAM_TO_UINT8(entry.reason, value);
 
-    ntf.entries.push_back(std::move(entry));
+    ntf.entries.push_back(entry);
   }
 
   log::info("Control point notification\n\tOpcode: {} (0x{:x})\n\tNum ASE IDs: {}",
@@ -279,9 +277,9 @@ bool ParseAseCtpNotification(struct ctp_ntf& ntf, uint16_t len, const uint8_t* v
             "\n\tASE ID[0x{:x}] response: {} (0x{:x}) reason: {} (0x{:x})", ntf.entries[i].ase_id,
             ctp_response_code_map_string[ntf.entries[i].response_code],
             ntf.entries[i].response_code,
-            ((ctp_response_code_map.count(ntf.entries[i].response_code) != 0)
-                     ? (*ctp_response_code_map[ntf.entries[i].response_code])[ntf.entries[i].reason]
-                     : ""),
+            (ctp_response_code_map.count(ntf.entries[i].response_code) != 0)
+                    ? (*ctp_response_code_map[ntf.entries[i].response_code])[ntf.entries[i].reason]
+                    : "",
             ntf.entries[i].reason);
   }
 
@@ -334,7 +332,7 @@ bool PrepareAseCtpCodecConfig(const std::vector<struct ctp_codec_conf>& confs,
     UINT8_TO_STREAM(msg, conf.codec_config.size());
     ARRAY_TO_STREAM(msg, conf.codec_config.data(), static_cast<int>(conf.codec_config.size()));
 
-    log::info(
+    log::verbose(
             "Codec configuration\n\tAse id: 0x{:x}\n\tTarget latency: "
             "0x{:x}\n\tTarget PHY: 0x{:x}\n\tCoding format: 0x{:x}\n\tVendor codec "
             "company ID: 0x{:x}\n\tVendor codec ID: 0x{:x}\n\tCodec config len: "
@@ -361,8 +359,8 @@ bool PrepareAseCtpConfigQos(const std::vector<struct ctp_qos_conf>& confs,
 
   for (const struct ctp_qos_conf& conf : confs) {
     UINT8_TO_STREAM(msg, conf.ase_id);
-    UINT8_TO_STREAM(msg, conf.cig);
-    UINT8_TO_STREAM(msg, conf.cis);
+    UINT8_TO_STREAM(msg, conf.cig_id);
+    UINT8_TO_STREAM(msg, conf.cis_id);
     UINT24_TO_STREAM(msg, conf.sdu_interval);
     UINT8_TO_STREAM(msg, conf.framing);
     UINT8_TO_STREAM(msg, conf.phy);
@@ -371,12 +369,12 @@ bool PrepareAseCtpConfigQos(const std::vector<struct ctp_qos_conf>& confs,
     UINT16_TO_STREAM(msg, conf.max_transport_latency);
     UINT24_TO_STREAM(msg, conf.pres_delay);
 
-    log::info(
+    log::verbose(
             "QoS configuration\n\tAse id: 0x{:x}\n\tcig: 0x{:x}\n\tCis: "
             "0x{:x}\n\tSDU interval: 0x{:x}\n\tFraming: 0x{:x}\n\tPhy: "
             "0x{:x}\n\tMax sdu size: 0x{:x}\n\tRetrans nb: 0x{:x}\n\tMax Transport "
             "latency: 0x{:x}\n\tPres delay: 0x{:x}",
-            conf.ase_id, conf.cig, conf.cis, conf.sdu_interval, conf.framing, conf.phy,
+            conf.ase_id, conf.cig_id, conf.cis_id, conf.sdu_interval, conf.framing, conf.phy,
             conf.max_sdu, conf.retrans_nb, conf.max_transport_latency, conf.pres_delay);
   }
 
@@ -390,7 +388,7 @@ bool PrepareAseCtpEnable(const std::vector<struct ctp_enable>& confs, std::vecto
   }
 
   if (confs.size() > UINT8_MAX) {
-    log::error("To many ASEs to update metadata");
+    log::error("Too many ASEs to enable");
     return false;
   }
 
@@ -418,8 +416,100 @@ bool PrepareAseCtpEnable(const std::vector<struct ctp_enable>& confs, std::vecto
     UINT8_TO_STREAM(msg, conf.metadata.size());
     ARRAY_TO_STREAM(msg, conf.metadata.data(), static_cast<int>(conf.metadata.size()));
 
-    log::info("Enable\n\tAse id: 0x{:x}\n\tMetadata: {}", conf.ase_id,
-              base::HexEncode(conf.metadata.data(), conf.metadata.size()));
+    log::verbose("Enable\n\tAse id: 0x{:x}\n\tMetadata: {}", conf.ase_id,
+                 base::HexEncode(conf.metadata.data(), conf.metadata.size()));
+  }
+
+  return true;
+}
+
+bool PrepareAseCtpFastEnable(const std::vector<struct ctp_fast_enable>& confs,
+                             std::vector<uint8_t>& value) {
+  if (confs.size() == 0) {
+    log::error("Configuration set is empty!");
+    return false;
+  }
+
+  if (confs.size() > UINT8_MAX) {
+    log::error("Too many ASEs to fast enable");
+    return false;
+  }
+
+  size_t msg_len =
+          std::accumulate(confs.begin(), confs.end(),
+                          confs.size() * kCtpFastEnableMinLen + kAseNumSize + kCtpOpSize,
+                          [](size_t cur_len, auto const& conf) {
+                            return cur_len + conf.codec_config.size() + conf.metadata.size();
+                          });
+
+  if (msg_len > GATT_MAX_ATTR_LEN) {
+    log::error("Message length above GATT maximum");
+    return false;
+  }
+
+  value.resize(msg_len);
+  log::info("Fast Enable len size = {}", msg_len);
+
+  uint8_t* msg = value.data();
+  UINT8_TO_STREAM(msg, kCtpOpcodeFastEnable);
+  UINT8_TO_STREAM(msg, confs.size());
+
+  for (const struct ctp_fast_enable& conf : confs) {
+    UINT8_TO_STREAM(msg, conf.ase_id);
+    UINT8_TO_STREAM(msg, conf.codec_id.coding_format);
+    UINT16_TO_STREAM(msg, conf.codec_id.vendor_company_id);
+    UINT16_TO_STREAM(msg, conf.codec_id.vendor_codec_id);
+    UINT8_TO_STREAM(msg, conf.cig_id);
+    UINT8_TO_STREAM(msg, conf.cis_id);
+    UINT8_TO_STREAM(msg, conf.config_id);
+
+    UINT8_TO_STREAM(msg, conf.codec_config.size());
+    ARRAY_TO_STREAM(msg, conf.codec_config.data(), static_cast<int>(conf.codec_config.size()));
+
+    UINT24_TO_STREAM(msg, conf.sdu_interval);
+    UINT8_TO_STREAM(msg, conf.framing);
+    UINT8_TO_STREAM(msg, conf.phy);
+    UINT8_TO_STREAM(msg, conf.coded_rates);
+    UINT16_TO_STREAM(msg, conf.hdt_rates);
+    UINT16_TO_STREAM(msg, conf.max_sdu);
+    UINT8_TO_STREAM(msg, conf.retrans_nb);
+    UINT16_TO_STREAM(msg, conf.max_transport_latency);
+    UINT24_TO_STREAM(msg, conf.pres_delay);
+
+    UINT8_TO_STREAM(msg, conf.metadata.size());
+    ARRAY_TO_STREAM(msg, conf.metadata.data(), static_cast<int>(conf.metadata.size()));
+
+    std::stringstream conf_ents_str;
+    if (utils::IsCodecUsingLtvFormat(conf.codec_id)) {
+      types::LeAudioLtvMap ltv;
+      if (ltv.Parse(conf.codec_config.data(), conf.codec_config.size())) {
+        for (const auto& [type, value] : ltv.Values()) {
+          conf_ents_str << "\ttype: " << std::to_string(type)
+                        << "\tlen: " << std::to_string(value.size())
+                        << "\tdata: " << base::HexEncode(value.data(), value.size()) << "\n";
+        }
+      }
+    }
+
+    if (conf_ents_str.str().empty()) {
+      conf_ents_str << "\tcodec_config: "
+                    << base::HexEncode(conf.codec_config.data(), conf.codec_config.size());
+    }
+
+    log::info(
+            "FastEnable\n\tASE id: {:#x}\n\tCoding format: {:#x}\n\tVendor codec "
+            "Company ID: {:#x}\n\tVendor codec ID: {:#x}\n\tCodec config len: "
+            "{}\n\tCodec spec conf: \n{}\n\tCIG: {:#x}\n\tCIS: "
+            "{:#x}\n\tSDU interval: {:#x}\n\tFraming: {:#x}\n\tPHY: "
+            "{:#x}\n\tCodedRates: {:#x}\n\tHDT Rates: {:#x}\n\tMax sdu size: {:#x}\n\tRetrans nb: "
+            "{:#x}\n\tMax Transport "
+            "latency: {:#x}\n\tPres delay: {:#x}\n\tMetadata: {}",
+            conf.ase_id, conf.codec_id.coding_format, conf.codec_id.vendor_company_id,
+            conf.codec_id.vendor_codec_id, static_cast<int>(conf.codec_config.size()),
+            conf_ents_str.str(), conf.cig_id, conf.cis_id, conf.sdu_interval, conf.framing,
+            conf.phy, conf.coded_rates, conf.hdt_rates, conf.max_sdu, conf.retrans_nb,
+            conf.max_transport_latency, conf.pres_delay,
+            base::HexEncode(conf.metadata.data(), conf.metadata.size()));
   }
 
   return true;
@@ -495,7 +585,7 @@ bool PrepareAseCtpUpdateMetadata(const std::vector<struct ctp_update_metadata>& 
   }
 
   if (confs.size() > UINT8_MAX) {
-    log::error("To many ASEs to update metadata");
+    log::error("Too many ASEs to update metadata");
     return false;
   }
 
@@ -523,8 +613,8 @@ bool PrepareAseCtpUpdateMetadata(const std::vector<struct ctp_update_metadata>& 
     UINT8_TO_STREAM(msg, conf.metadata.size());
     ARRAY_TO_STREAM(msg, conf.metadata.data(), static_cast<int>(conf.metadata.size()));
 
-    log::info("Update Metadata\n\tAse id: 0x{:x}\n\tMetadata: {}", conf.ase_id,
-              base::HexEncode(conf.metadata.data(), conf.metadata.size()));
+    log::verbose("Update Metadata\n\tAse id: 0x{:x}\n\tMetadata: {}", conf.ase_id,
+                 base::HexEncode(conf.metadata.data(), conf.metadata.size()));
   }
 
   return true;
@@ -557,8 +647,8 @@ int ParseSinglePac(std::vector<struct acs_ac_record>& pac_recs, uint16_t len,
   struct acs_ac_record rec;
   uint8_t codec_spec_cap_len, metadata_len;
 
-  if (len < kAcsPacRecordMinLen) {
-    log::error("Wrong len of PAC record ({}!={})", len, kAcsPacRecordMinLen);
+  if (len < le_audio::pacs::kPacRecordMinLen) {
+    log::error("Wrong len of PAC record ({}!={})", len, le_audio::pacs::kPacRecordMinLen);
     pac_recs.clear();
     return -1;
   }
@@ -567,11 +657,11 @@ int ParseSinglePac(std::vector<struct acs_ac_record>& pac_recs, uint16_t len,
   STREAM_TO_UINT16(rec.codec_id.vendor_company_id, value);
   STREAM_TO_UINT16(rec.codec_id.vendor_codec_id, value);
   STREAM_TO_UINT8(codec_spec_cap_len, value);
-  len -= kAcsPacRecordMinLen - kAcsPacMetadataLenLen;
+  len -= le_audio::pacs::kPacRecordMinLen - le_audio::pacs::kPacMetadataLenLen;
 
-  if (len < codec_spec_cap_len + kAcsPacMetadataLenLen) {
+  if (len < codec_spec_cap_len + le_audio::pacs::kPacMetadataLenLen) {
     log::error("Wrong len of PAC record (codec specific capabilities) ({}!={})", len,
-               codec_spec_cap_len + kAcsPacMetadataLenLen);
+               codec_spec_cap_len + le_audio::pacs::kPacMetadataLenLen);
     pac_recs.clear();
     return -1;
   }
@@ -590,7 +680,7 @@ int ParseSinglePac(std::vector<struct acs_ac_record>& pac_recs, uint16_t len,
   len -= codec_spec_cap_len;
 
   STREAM_TO_UINT8(metadata_len, value);
-  len -= kAcsPacMetadataLenLen;
+  len -= le_audio::pacs::kPacMetadataLenLen;
 
   if (len < metadata_len) {
     log::error("Wrong len of PAC record (metadata) ({}!={})", len, metadata_len);
@@ -612,14 +702,15 @@ int ParseSinglePac(std::vector<struct acs_ac_record>& pac_recs, uint16_t len,
 }
 
 bool ParsePacs(std::vector<struct acs_ac_record>& pac_recs, uint16_t len, const uint8_t* value) {
-  if (len < kAcsPacDiscoverRspMinLen) {
-    log::error("Wrong len of PAC characteristic ({}!={})", len, kAcsPacDiscoverRspMinLen);
+  if (len < le_audio::pacs::kPacDiscoverRspMinLen) {
+    log::error("Wrong len of PAC characteristic ({}!={})", len,
+               le_audio::pacs::kPacDiscoverRspMinLen);
     return false;
   }
 
   uint8_t pac_rec_nb;
   STREAM_TO_UINT8(pac_rec_nb, value);
-  len -= kAcsPacDiscoverRspMinLen;
+  len -= le_audio::pacs::kPacDiscoverRspMinLen;
 
   pac_recs.reserve(pac_rec_nb);
   for (int i = 0; i < pac_rec_nb; i++) {
@@ -645,7 +736,7 @@ bool ParseAudioLocations(types::AudioLocations& audio_locations, uint16_t len,
 
   STREAM_TO_UINT32(audio_locations, value);
 
-  log::info("Audio locations: {}", audio_locations.to_string());
+  log::verbose("Audio locations: {}", audio_locations.to_string());
 
   return true;
 }
@@ -660,7 +751,7 @@ bool ParseSupportedAudioContexts(types::BidirectionalPair<types::AudioContexts>&
   STREAM_TO_UINT16(contexts.sink.value_ref(), value);
   STREAM_TO_UINT16(contexts.source.value_ref(), value);
 
-  log::info(
+  log::verbose(
           "Supported Audio Contexts:\n\tSupported Sink Contexts: {}\n\tSupported "
           "Source Contexts: {}",
           contexts.sink.to_string(), contexts.source.to_string());
@@ -697,7 +788,7 @@ bool ParseTmapRole(std::bitset<16>& role, uint16_t len, const uint8_t* value) {
 
   STREAM_TO_UINT16(role, value);
 
-  log::info(", Telephony Media Audio Profile Role:\n\tRole: {}", role.to_string());
+  log::verbose(", Telephony Media Audio Profile Role:\n\tRole: {}", role.to_string());
 
   return true;
 }

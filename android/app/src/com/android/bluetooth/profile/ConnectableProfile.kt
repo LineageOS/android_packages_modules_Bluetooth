@@ -22,6 +22,7 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothProfile.A2DP
 import android.bluetooth.BluetoothProfile.A2DP_SINK
 import android.bluetooth.BluetoothProfile.BATTERY
+import android.bluetooth.BluetoothProfile.CCP_CLIENT
 import android.bluetooth.BluetoothProfile.CONNECTION_POLICY_ALLOWED
 import android.bluetooth.BluetoothProfile.CONNECTION_POLICY_UNKNOWN
 import android.bluetooth.BluetoothProfile.CSIP_SET_COORDINATOR
@@ -45,11 +46,13 @@ import android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
 import android.bluetooth.BluetoothProfile.VOLUME_CONTROL
 import android.bluetooth.BluetoothProfile.getProfileName
 import android.bluetooth.BluetoothUuid
+import android.content.AttributionSource
 import android.os.ParcelUuid
 import android.util.Log
 import com.android.bluetooth.Util
 import com.android.bluetooth.Util.arrayContains
 import com.android.bluetooth.btservice.AdapterService
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.hid.HidHostService
 import com.android.bluetooth.storage.BluetoothStorageManager
 
@@ -78,7 +81,7 @@ constructor(
     open fun okToConnect(device: BluetoothDevice): Boolean {
         val log = "okToConnect($device): Connect rejected: "
         // Check if this is an incoming connection in Quiet mode.
-        if (adapterService.isQuietModeEnabled) {
+        if (!Flags.limitQuietModeToAutoconnect() && adapterService.isQuietModeEnabled) {
             Log.e(name, "${log}quiet mode enabled")
             return false
         }
@@ -142,8 +145,18 @@ constructor(
     ): Boolean
 
     /** Process a change in the bonding state for a device */
-    open fun handleBondStateChanged(device: BluetoothDevice, fromState: Int, toState: Int) {
+    open fun handleBondStateChanged(
+        device: BluetoothDevice,
+        fromState: Int,
+        toState: Int,
+        transport: Int,
+    ) {
         Log.w(name, "handleBondStateChanged(): Called but not implemented")
+    }
+
+    /** Add the associated package to the device */
+    open fun associateDevice(device: BluetoothDevice, source: AttributionSource?) {
+        adapterService.addAssociatedPackage(device, source?.packageName)
     }
 
     companion object {
@@ -193,6 +206,8 @@ constructor(
                     localDeviceUuids.arrayContains(BluetoothUuid.MNS) &&
                         remoteDeviceUuids.arrayContains(BluetoothUuid.MAS)
                 MCP_CLIENT -> remoteDeviceUuids.arrayContains(BluetoothUuid.GENERIC_MEDIA_CONTROL)
+                CCP_CLIENT ->
+                    remoteDeviceUuids.arrayContains(BluetoothUuid.GENERIC_TELEPHONY_BEARER_SERVICE)
                 PAN -> remoteDeviceUuids.arrayContains(BluetoothUuid.NAP)
                 PBAP_CLIENT ->
                     localDeviceUuids.arrayContains(BluetoothUuid.PBAP_PCE) &&
@@ -200,16 +215,13 @@ constructor(
                 SAP -> remoteDeviceUuids.arrayContains(BluetoothUuid.SAP)
                 VOLUME_CONTROL -> remoteDeviceUuids.arrayContains(BluetoothUuid.VOLUME_CONTROL)
                 HID_DEVICE ->
-                    adapterService
-                        .getStartedConnectableProfile(id)
-                        .filter { p -> p.getConnectionState(device) == STATE_DISCONNECTED }
-                        .isPresent
-                MAP,
+                    adapterService.profileManager.hidDevice?.getConnectionState(device) ==
+                        STATE_DISCONNECTED
+                MAP ->
+                    adapterService.profileManager.map?.getConnectionState(device) == STATE_CONNECTED
                 PBAP ->
-                    adapterService
-                        .getStartedConnectableProfile(id)
-                        .filter { p -> p.getConnectionState(device) == STATE_CONNECTED }
-                        .isPresent
+                    adapterService.profileManager.pbap?.getConnectionState(device) ==
+                        STATE_CONNECTED
                 else -> {
                     Log.wtf(TAG, "isSupported(): Called by $profile but not implemented")
                     false

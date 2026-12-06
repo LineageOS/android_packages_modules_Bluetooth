@@ -12,61 +12,88 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import threading
 import time
 
-from mmi2grpc._audio import AudioSignal
-from mmi2grpc._helpers import assert_description, match_description
-from mmi2grpc._proxy import ProfileProxy
-from mmi2grpc._rootcanal import Dongle
-from pandora.host_grpc import Host
-from pandora.host_pb2 import RANDOM
-from pandora.security_grpc import Security, SecurityStorage
-from pandora.security_pb2 import LE_LEVEL3, PairingEventAnswer
+import grpc
+from pandora._utils import StreamStream
+from pandora.audio_control_grpc import AudioControl
+from pandora.audio_control_pb2 import (
+    AUDIO_MODE_IN_COMMUNICATION,
+    AUDIO_MODE_NORMAL,
+)
 from pandora.gatt_grpc import GATT
-from pandora.le_audio_grpc import LeAudio
-from pandora.le_audio_pb2 import LeAudioPlaybackAudioRequest, AUDIO_USAGE_MEDIA, \
-    GROUP_STREAM_STATUS_STREAMING, AUDIO_USAGE_VOICE_COMMUNICATION, \
-    AUDIO_USAGE_NOTIFICATION_RINGTONE
 from pandora.hfp_grpc import HFP
+from pandora.host_grpc import Host
+from pandora.host_pb2 import RANDOM, Connection
+from pandora.le_audio_grpc import LeAudio
+from pandora.le_audio_pb2 import (
+    AUDIO_SOURCE_VOICE_COMMUNICATION,
+    AUDIO_USAGE_MEDIA,
+    AUDIO_USAGE_VOICE_COMMUNICATION,
+    GROUP_STREAM_STATUS_STREAMING,
+)
+from pandora.mediaplayer_grpc import MediaPlayer
+from pandora.mediaplayer_pb2 import REPEAT_ALL
+from pandora.security_grpc import Security, SecurityStorage
+from pandora.security_pb2 import LE_LEVEL3, PairingEvent, PairingEventAnswer
+from pandora.telecom_grpc import Telecom
+from pandora.telecom_pb2 import (
+    CALL_STATE_RINGING,
+    DIRECTION_INCOMING,
+)
 from pandora.vcp_grpc import VCP
 from pandora.vcp_pb2 import CONNECTION_POLICY_ALLOWED, CONNECTION_POLICY_FORBIDDEN
 
+from mmi2grpc._helpers import assert_description, match_description
+from mmi2grpc._proxy import ProfileProxy
+from mmi2grpc._rootcanal import Dongle, RootCanal
+
 IXIT_PHONE_NUMBER = 1234567890
-AUDIO_SIGNAL_AMPLITUDE = 0.8
-AUDIO_SIGNAL_SAMPLING_RATE = 44100
 
 
 class TMAPProxy(ProfileProxy):
 
-    def __init__(self, channel, rootcanal, modem):
+    def __init__(self, channel: grpc.Channel, rootcanal: RootCanal) -> None:
         super().__init__(channel)
-        self.security_storage = SecurityStorage(channel)
-        self.rootcanal = rootcanal
-        self.gatt = GATT(channel)
-        self.host = Host(channel)
-        self.le_audio = LeAudio(channel)
-        self.hfp = HFP(channel)
-        self.vcp = VCP(channel)
-        self.security = Security(channel)
-        self.pairing_events = self.security.OnPairing()
-        self.discovered_services = None
-        self.connection = None
-        self.modem = modem
+        self.security_storage: SecurityStorage = SecurityStorage(channel)
+        self.rootcanal: RootCanal = rootcanal
+        self.gatt: GATT = GATT(channel)
+        self.host: Host = Host(channel)
+        self.le_audio: LeAudio = LeAudio(channel)
+        self.audio_control: AudioControl = AudioControl(channel)
+        self.hfp: HFP = HFP(channel)
+        self.vcp: VCP = VCP(channel)
+        self.mediaplayer: MediaPlayer = MediaPlayer(channel)
+        self.security: Security = Security(channel)
+        self.pairing_events: StreamStream[PairingEventAnswer,
+                                          PairingEvent] = self.security.OnPairing()
+        self.connection: Connection | None = None
+        self.telecom: Telecom = Telecom(channel)
 
-        def convert_frame(data):
-            return LeAudioPlaybackAudioRequest(data=data)
-
-        self.audio = AudioSignal(
-            lambda frames: self.le_audio.LeAudioPlaybackAudio(map(convert_frame, frames)),
-            AUDIO_SIGNAL_AMPLITUDE, AUDIO_SIGNAL_SAMPLING_RATE)
-
-    def test_started(self, test: str, **kwargs):
+    def test_started(self, test: str, **kwargs) -> str:
         self.rootcanal.select_pts_dongle(Dongle.LAIRD_BL654)
         return "OK"
 
+    def __del__(self) -> None:
+        if self.connection is not None:
+            with contextlib.suppress(Exception):
+                self.host.Disconnect(connection=self.connection)
+            self.connection = None
+        with contextlib.suppress(Exception):
+            self.hfp.DeclineCall()
+        with contextlib.suppress(Exception):
+            self.mediaplayer.StopTestPlayback()
+        with contextlib.suppress(Exception):
+            self.audio_control.StopRecording()
+        with contextlib.suppress(Exception):
+            self.audio_control.ClearCommunicationDevice()
+        with contextlib.suppress(Exception):
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_NORMAL)
+
     @assert_description
-    def _mmi_20100(self, test, pts_addr: bytes, **kwargs):
+    def _mmi_20100(self, test: str, pts_addr: bytes, **kwargs) -> str:
         """
         Please initiate a GATT connection to the PTS.
 
@@ -76,12 +103,18 @@ class TMAPProxy(ProfileProxy):
         """
 
         self.security_storage.DeleteBond(public=pts_addr)
+        if self.connection is not None:
+            with contextlib.suppress(Exception):
+                self.host.Disconnect(connection=self.connection)
+            self.connection = None
         self.connection = self.host.ConnectLE(own_address_type=RANDOM, public=pts_addr).connection
+        assert self.connection is not None
 
-        def secure():
+        def secure() -> None:
+            assert self.connection is not None
             self.security.Secure(connection=self.connection, le=LE_LEVEL3)
 
-        threading.Thread(target=secure).start()
+        threading.Thread(target=secure, daemon=True).start()
 
         # It may happen that VCP write triggered by Audio Framework happens too early,
         # when the service is not yet ready on the remote side. We will enable VCP
@@ -91,11 +124,10 @@ class TMAPProxy(ProfileProxy):
         return "OK"
 
     @match_description
-    def _mmi_2004(self, pts_addr: bytes, passkey: str, **kwargs):
+    def _mmi_2004(self, pts_addr: bytes, passkey: str, **kwargs) -> str:
         """
         Please confirm that 6 digit number is matched with (?P<passkey>[0-9]+).
         """
-
         for event in self.pairing_events:
             if event.address == pts_addr and event.numeric_comparison == int(passkey):
                 self.pairing_events.send(PairingEventAnswer(
@@ -104,11 +136,11 @@ class TMAPProxy(ProfileProxy):
                 ))
                 return "OK"
 
-        raise AssertionError(
-            f"Passkey {passkey} not matched with any pairing event for {pts_addr}.")
+        raise AssertionError(f"Passkey {passkey} not matched with any pairing event for"
+                             f" {pts_addr.hex()}.")
 
     @match_description
-    def _mmi_20106(self, test: str, characteristic_name: str, type: str, **kwargs):
+    def _mmi_20106(self, test: str, characteristic_name: str, type: str, **kwargs) -> str:
         """
         Please write to Client Characteristic Configuration Descriptor
         of (?P<characteristic_name>(ASE Control Point))
@@ -118,7 +150,7 @@ class TMAPProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def MMI_TMAP_CONFIGURE_TO_STREAMING(self, test: str, **kwargs):
+    def MMI_TMAP_CONFIGURE_TO_STREAMING(self, test: str, **kwargs) -> str:
         """
         Please configure to Streaming state by starting the CAP Unicast Audio
         Start Procedure. In order to start the CAP Unicast Audio Start
@@ -126,20 +158,38 @@ class TMAPProxy(ProfileProxy):
         establishes the call with confirmation from the Upper Tester.
         """
 
-        def start_playback():
-            self.audio.start()
+        assert self.connection is not None
 
-        playback_thread = threading.Thread(target=start_playback)
-        self.le_audio.Open(connection=self.connection)
-        self.le_audio.LeAudioStart(connection=self.connection,
-                                   audioUsage=AUDIO_USAGE_VOICE_COMMUNICATION |
-                                   AUDIO_USAGE_NOTIFICATION_RINGTONE)
-        playback_thread.start()
-        playback_thread.join()
+        def start_streaming() -> None:
+            self.le_audio.Open(connection=self.connection)
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_IN_COMMUNICATION)
+            self.audio_control.SetCommunicationDevice(connection=self.connection)
+            self.audio_control.StartRecording(
+                connection=self.connection,
+                audio_source=AUDIO_SOURCE_VOICE_COMMUNICATION,
+            )
+            self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+            self.mediaplayer.StartTestPlayback(
+                audio_usage=AUDIO_USAGE_VOICE_COMMUNICATION,
+                metadata_tag="VX_AOSP_BIDIRECTIONAL",
+            )
+            with contextlib.suppress(grpc.RpcError):
+                self.le_audio.LeAudioWaitGroupStreamStatusChanged(
+                    connection=self.connection,
+                    groupStreamStatus=GROUP_STREAM_STATUS_STREAMING,
+                )
+                time.sleep(1)
+                self.telecom.CreateConnection(
+                    number=str(IXIT_PHONE_NUMBER),
+                    direction=DIRECTION_INCOMING,
+                )
+
+        threading.Thread(target=start_streaming, daemon=True).start()
+
         return "OK"
 
     @assert_description
-    def MMI_TMAP_START_CCP_DISCOVERY(self, **kwargs):
+    def MMI_TMAP_START_CCP_DISCOVERY(self, **kwargs) -> str:
         """
         Please click ok when the tester is ready to discover Generic Telephone
         Bearer Service
@@ -148,114 +198,126 @@ class TMAPProxy(ProfileProxy):
         return "OK"
 
     @assert_description
-    def MMI_TMAP_ORDER_IUT_START_INCOMING_CALL(self, **kwargs):
+    def MMI_TMAP_ORDER_IUT_START_INCOMING_CALL(self, **kwargs) -> str:
         """
         Please order IUT to receive an incoming call, accepts and establishes
         the call with confirmation from the Upper Tester
         """
 
-        def enable_call():
-            self.modem.call(IXIT_PHONE_NUMBER)
+        try:
+            self.telecom.WaitCallState(state=CALL_STATE_RINGING, timeout=5)
+        except Exception:
 
-        threading.Thread(target=enable_call).start()
-        self.log("Waiting for the group to enter the streaming state.")
-        self.le_audio.LeAudioWaitGroupStreamStatusChanged(
-            connection=self.connection, groupStreamStatus=GROUP_STREAM_STATUS_STREAMING)
-        self.log("The group is in the streaming state.")
-        self.hfp.AnswerCall()
+            def enable_call() -> None:
+                self.telecom.CreateConnection(number=str(IXIT_PHONE_NUMBER),
+                                              direction=DIRECTION_INCOMING)
+
+            threading.Thread(target=enable_call, daemon=True).start()
+            self.telecom.WaitCallState(state=CALL_STATE_RINGING)
+
+        time.sleep(2)
+        self.telecom.AnswerCall()
         return "OK"
 
     @assert_description
-    def MMI_TMAP_IUT_START_CAP_UNICAST_AUDIO_START_PROCEDURE_UMS(self, **kwargs):
+    def MMI_TMAP_IUT_START_CAP_UNICAST_AUDIO_START_PROCEDURE_UMS(self, **kwargs) -> str:
         """
         Please click Ok when IUT is ready to start the CAP Unicast Audio Start
         Procedure.
         """
 
-        def start_playback():
-            self.audio.start()
-
-        playback_thread = threading.Thread(target=start_playback)
+        assert self.connection is not None
         self.le_audio.Open(connection=self.connection)
-        self.le_audio.LeAudioStart(connection=self.connection, audioUsage=AUDIO_USAGE_MEDIA)
-        playback_thread.start()
-        playback_thread.join()
+        self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+        self.mediaplayer.StartTestPlayback(audio_usage=AUDIO_USAGE_MEDIA)
         return "OK"
 
     @match_description
-    def MMI_BAP_IUT_WRITE_CONFIG_CODEC_STREAMING_STATE(self, ase_count: int, ase_direction: str,
-                                                       config_setting: str, **kwargs):
-        """
-        Please configure (?P<ase_count>\d+) (?P<ase_direction>SINK|SOURCE) ASE with Config Setting:
-         (?P<config_setting>[\w_]+).
-        After that,
-        configure to streaming state.
+    def MMI_BAP_IUT_WRITE_CONFIG_CODEC_STREAMING_STATE(self, ase_count: str, ase_direction: str,
+                                                       config_setting: str, **kwargs) -> str:
+        r"""
+        Please configure (?P<ase_count>\d+) (?P<ase_direction>SINK|SOURCE)
+        ASE with Config Setting: (?P<config_setting>[\w_]+).
+        After that, configure to streaming state.
         """
 
-        def start_playback():
-            self.audio.start()
-
-        playback_thread = threading.Thread(target=start_playback)
+        assert self.connection is not None
         self.le_audio.Open(connection=self.connection)
-        self.le_audio.LeAudioStart(connection=self.connection, audioUsage=AUDIO_USAGE_MEDIA)
-        playback_thread.start()
-        playback_thread.join()
+        self.mediaplayer.SetRepeatMode(mode=REPEAT_ALL)
+        self.mediaplayer.StartTestPlayback(audio_usage=AUDIO_USAGE_MEDIA)
         return "OK"
 
     @assert_description
-    def MMI_IUT_VERIFY_AUDIO_STREAM_DATA(self, **kwargs):
+    def MMI_IUT_VERIFY_AUDIO_STREAM_DATA(self, **kwargs) -> str:
         """
         After processed audio stream data, please click OK.
         """
         return "OK"
 
     @match_description
-    def _mmi_20107(self, test: str, characteristic_name: str, handle: str, **kwargs):
-        """
+    def _mmi_20107(self, test: str, characteristic_name: str, handle: str, **kwargs) -> str:
+        r"""
         Please send Read Request to read (?P<characteristic_name>.*) characteristic
         with handle = (?P<handle>\S*).
         """
 
         # Enable VCP, so that the notifications are sent from the remote.
+        assert self.connection is not None
         self.vcp.SetConnectionPolicy(connection=self.connection, policy=CONNECTION_POLICY_ALLOWED)
+        self.vcp.WaitConnect(connection=self.connection)
 
-        handle = int(handle, base=16)
+        handle_int = int(handle, base=16)
         self.gatt.ReadCharacteristicFromHandle(
             connection=self.connection,
-            handle=handle,
+            handle=handle_int,
         )
 
         return "OK"
 
+    def _terminate_call(self) -> None:
+        with contextlib.suppress(Exception):
+            self.telecom.DeclineCall()
+            self.mediaplayer.StopTestPlayback()
+            self.audio_control.StopRecording()
+            self.audio_control.ClearCommunicationDevice()
+            self.audio_control.SetAudioMode(audio_mode=AUDIO_MODE_NORMAL)
+
     @match_description
-    def _mmi_20110(self, volume_setting: str, **kwargs):
-        """
-        Please send write request to handle 0x024A with following value.
+    def _mmi_20110(self, test: str, volume_setting: str, **kwargs) -> str:
+        r"""
+        Please send write request to handle 0x[0-9A-Fa-f]{4} with following value.
         Volume Control Point:
             Op Code: \[4 \(0x04\)]\ Set Absolute Volume
             Change
             Counter: <WildCard: Exists>
             Volume Setting: \[(?P<volume_setting>\d+) \(0x[0-9a-fA-F]+\)\].*
         """
-        # Wait a couple seconds so the VCP is ready (subscriptions and reads are completed)
-        time.sleep(4)
+        assert self.connection is not None
+        self.vcp.SetConnectionPolicy(connection=self.connection, policy=CONNECTION_POLICY_ALLOWED)
+        self.vcp.WaitConnect(connection=self.connection)
         volume_value = int(volume_setting)
         self.log(f"Set device volume={volume_value}")
         self.vcp.SetDeviceVolume(connection=self.connection, volume=volume_value)
+        time.sleep(2)
+
+        if "BV-01-C" in test or volume_value == 0:
+            timer = threading.Timer(interval=3.0, function=self._terminate_call)
+            timer.daemon = True
+            timer.start()
 
         return "OK"
 
     @assert_description
-    def MMI_TMAP_SEND_ORIGINATE_CALL(self, **kwargs):
+    def MMI_TMAP_SEND_ORIGINATE_CALL(self, **kwargs) -> str:
         """
         Click OK will send CCP Originate Call.
         """
         return "OK"
 
     @assert_description
-    def MMI_TMAP_ORDER_IUT_TERMINATE_CALL(self, **kwargs):
+    def MMI_TMAP_ORDER_IUT_TERMINATE_CALL(self, **kwargs) -> str:
         """
         Please order IUT to hang up the call
         """
-        self.hfp.DeclineCall()
+        self._terminate_call()
         return "OK"

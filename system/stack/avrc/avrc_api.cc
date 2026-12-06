@@ -23,62 +23,52 @@
  ******************************************************************************/
 #include "stack/include/avrc_api.h"
 
-#include <android_bluetooth_sysprop.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
-#include <com_android_bluetooth_flags.h>
 #include <string.h>
 
+#include <array>
 #include <cstdint>
 
 #include "avrc_int.h"
-#include "avrcp.sysprop.h"
-#include "btif/include/btif_config.h"
+#include "avrcp_controller.sysprop.h"
+#include "avrcp_target.sysprop.h"
 #include "internal_include/bt_target.h"
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
 #include "osi/include/fixed_queue.h"
-#include "osi/include/properties.h"
 #include "stack/avct/avct_defs.h"
 #include "stack/include/avct_api.h"
 #include "stack/include/avrc_defs.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/bt_uuid16.h"
-#include "storage/config_keys.h"
 
 using namespace bluetooth;
+
+namespace {
+
+enum class tAVRC_DROP_CODE : uint8_t {
+  NONE = 0,                // Do not drop; message is complete and valid.
+  CMD = 1,                 // Drop; command processed and dropped, buffer not freed.
+  REQ_CONT = 2,            // Drop; continuation pending, request sent to peer.
+  HANDLED_INTERNALLY = 3,  // Drop; handled and responded to internally.
+  FREE = 4,                // Drop and free buffer.
+  MISSING_START = 5,       // Drop; fragment received without start fragment.
+};
+
+}  // namespace
 
 /*****************************************************************************
  *  Global data
  ****************************************************************************/
 
-#define AVRC_MAX_RCV_CTRL_EVT AVCT_BROWSE_UNCONG_IND_EVT
-
 #ifndef MAX
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
-
-static const uint8_t avrc_ctrl_event_map[] = {
-        AVRC_OPEN_IND_EVT,         /* AVCT_CONNECT_CFM_EVT */
-        AVRC_OPEN_IND_EVT,         /* AVCT_CONNECT_IND_EVT */
-        AVRC_CLOSE_IND_EVT,        /* AVCT_DISCONNECT_CFM_EVT */
-        AVRC_CLOSE_IND_EVT,        /* AVCT_DISCONNECT_IND_EVT */
-        AVRC_CONG_IND_EVT,         /* AVCT_CONG_IND_EVT */
-        AVRC_UNCONG_IND_EVT,       /* AVCT_UNCONG_IND_EVT */
-        AVRC_BROWSE_OPEN_IND_EVT,  /* AVCT_BROWSE_CONN_CFM_EVT   */
-        AVRC_BROWSE_OPEN_IND_EVT,  /* AVCT_BROWSE_CONN_IND_EVT   */
-        AVRC_BROWSE_CLOSE_IND_EVT, /* AVCT_BROWSE_DISCONN_CFM_EVT */
-        AVRC_BROWSE_CLOSE_IND_EVT, /* AVCT_BROWSE_DISCONN_IND_EVT */
-        AVRC_BROWSE_CONG_IND_EVT,  /* AVCT_BROWSE_CONG_IND_EVT    */
-        AVRC_BROWSE_UNCONG_IND_EVT /* AVCT_BROWSE_UNCONG_IND_EVT  */
-};
-
-/* use this unused opcode to indication no need to call the callback function */
-#define AVRC_OP_DROP 0xFE
-/* use this unused opcode to indication no need to call the callback function &
- * free buffer */
-#define AVRC_OP_DROP_N_FREE 0xFD
 
 #define AVRC_OP_UNIT_INFO_RSP_LEN 8
 #define AVRC_OP_SUB_UNIT_INFO_RSP_LEN 8
@@ -89,19 +79,7 @@ static const uint8_t avrc_ctrl_event_map[] = {
 #define AVRC_MSG_MASK_IS_CONTINUATION_RSP 0x02
 
 static void avrc_start_cmd_timer(uint8_t handle, uint8_t label, uint8_t msg_mask);
-
-/******************************************************************************
- *
- * Function         avrcp_absolute_volume_is_enabled
- *
- * Description      Check if config support advance control (absolute volume)
- *
- * Returns          return true if absolute_volume is enabled
- *
- *****************************************************************************/
-bool avrcp_absolute_volume_is_enabled() {
-  return android::sysprop::bluetooth::Avrcp::absolute_volume();
-}
+static void avrc_flush_vendor_cmd_q(uint8_t handle);
 
 /******************************************************************************
  *
@@ -113,7 +91,7 @@ bool avrcp_absolute_volume_is_enabled() {
  *
  *****************************************************************************/
 bool avrcp_controller_cover_art_enabled() {
-  return android::sysprop::bluetooth::Avrcp::isAvrcpControllerCoverArtEnabled();
+  return android::sysprop::bluetooth::AvrcpController::IsCoverArtEnabled();
 }
 
 /******************************************************************************
@@ -126,8 +104,52 @@ bool avrcp_controller_cover_art_enabled() {
  *
  *****************************************************************************/
 bool avrcp_controller_browsing_enabled() {
-  return android::sysprop::bluetooth::Avrcp::isAvrcpControllerBrowsingEnabled();
+  return android::sysprop::bluetooth::AvrcpController::IsBrowsingEnabled();
 }
+
+/******************************************************************************
+ *
+ * Function         avrcp_controller_absolute_volume_enabled
+ *
+ * Description      Check if absolute volume is enabled for controller in config
+ *
+ * Returns          return true if absolute volume is enabled for controller
+ *
+ *****************************************************************************/
+bool avrcp_controller_absolute_volume_enabled() {
+  android::sysprop::bluetooth::AvrcpController::GetVolumeStrategy_values strategy =
+          android::sysprop::bluetooth::AvrcpController::GetVolumeStrategy();
+  return strategy !=
+         android::sysprop::bluetooth::AvrcpController::GetVolumeStrategy_values::RELATIVE;
+}
+
+/******************************************************************************
+ *
+ * Function         avrcp_target_absolute_volume_enabled
+ *
+ * Description      Check if absolute volume is enabled for target in config
+ *
+ * Returns          return true if absolute volume is enabled for target
+ *
+ *****************************************************************************/
+bool avrcp_target_absolute_volume_enabled() {
+  return android::sysprop::bluetooth::AvrcpTarget::IsAbsoluteVolumeEnabled();
+}
+
+static const std::array<tAVRC_EVENT, 12> avrc_ctrl_event_map = {
+        AVRC_OPEN_IND_EVT,          // tAVCT_EVENT::CONNECT_CFM
+        AVRC_OPEN_IND_EVT,          // tAVCT_EVENT::CONNECT_IND
+        AVRC_CLOSE_IND_EVT,         // tAVCT_EVENT::DISCONNECT_CFM
+        AVRC_CLOSE_IND_EVT,         // tAVCT_EVENT::DISCONNECT_IND
+        AVRC_CONG_IND_EVT,          // tAVCT_EVENT::CONG_IND
+        AVRC_UNCONG_IND_EVT,        // tAVCT_EVENT::UNCONG_IND
+        AVRC_BROWSE_OPEN_IND_EVT,   // tAVCT_EVENT::BROWSE_CONN_CFM
+        AVRC_BROWSE_OPEN_IND_EVT,   // tAVCT_EVENT::BROWSE_CONN_IND
+        AVRC_BROWSE_CLOSE_IND_EVT,  // tAVCT_EVENT::BROWSE_DISCONN_CFM
+        AVRC_BROWSE_CLOSE_IND_EVT,  // tAVCT_EVENT::BROWSE_DISCONN_IND
+        AVRC_BROWSE_CONG_IND_EVT,   // tAVCT_EVENT::BROWSE_CONG_IND
+        AVRC_BROWSE_UNCONG_IND_EVT  // tAVCT_EVENT::BROWSE_UNCONG_IND
+};
 
 /******************************************************************************
  *
@@ -139,43 +161,43 @@ bool avrcp_controller_browsing_enabled() {
  * Returns          Nothing.
  *
  *****************************************************************************/
-static void avrc_ctrl_cback(uint8_t handle, uint8_t event, uint16_t result,
+static void avrc_ctrl_cback(uint8_t handle, tAVCT_EVENT event, AvctResult result,
                             const RawAddress* peer_addr) {
-  uint8_t avrc_event;
+  size_t event_idx = static_cast<size_t>(event);
+  if (event_idx >= avrc_ctrl_event_map.size()) {
+    log::warn("Received unknown avct event:{}", event);
+    return;
+  }
+  tAVRC_EVENT avrc_event = avrc_ctrl_event_map[event_idx];
 
-  if (event <= AVRC_MAX_RCV_CTRL_EVT && avrc_cb.ccb[handle].ctrl_cback) {
-    avrc_event = avrc_ctrl_event_map[event];
-    if (event == AVCT_CONNECT_CFM_EVT) {
-      if (result != 0) { /* failed */
+  if (avrc_cb.ccb[handle].ctrl_cback) {
+    if (event == tAVCT_EVENT::CONNECT_CFM) {
+      if (result != AvctResult::kSuccess) { /* failed */
         avrc_event = AVRC_CLOSE_IND_EVT;
       }
     }
     avrc_cb.ccb[handle].ctrl_cback.Run(handle, avrc_event, result, peer_addr);
   }
 
-  if ((event == AVCT_DISCONNECT_CFM_EVT) || (event == AVCT_DISCONNECT_IND_EVT)) {
-    avrc_flush_cmd_q(handle);
+  if ((event == tAVCT_EVENT::DISCONNECT_CFM) || (event == tAVCT_EVENT::DISCONNECT_IND)) {
+    avrc_flush_vendor_cmd_q(handle);
     alarm_free(avrc_cb.ccb_int[handle].tle);
-    avrc_cb.ccb_int[handle].tle = NULL;
+    avrc_cb.ccb_int[handle].tle = nullptr;
   }
 }
 
-/******************************************************************************
+/**
+ * Flush vendor command queue for the specified AVRC handle.
  *
- * Function         avrc_flush_cmd_q
- *
- * Description      Flush command queue for the specified avrc handle
- *
- * Returns          Nothing.
- *
- *****************************************************************************/
-void avrc_flush_cmd_q(uint8_t handle) {
+ * @param handle AVRC handle.
+ */
+static void avrc_flush_vendor_cmd_q(uint8_t handle) {
   log::verbose("AVRC: Flushing command queue for handle=0x{:02x}", handle);
   avrc_cb.ccb_int[handle].flags &= ~AVRC_CB_FLAGS_RSP_PENDING;
 
   alarm_cancel(avrc_cb.ccb_int[handle].tle);
-  fixed_queue_free(avrc_cb.ccb_int[handle].cmd_q, osi_free);
-  avrc_cb.ccb_int[handle].cmd_q = NULL;
+  fixed_queue_free(avrc_cb.ccb_int[handle].vendor_cmd_q, osi_free);
+  avrc_cb.ccb_int[handle].vendor_cmd_q = nullptr;
 }
 
 /******************************************************************************
@@ -195,8 +217,8 @@ static void avrc_process_timeout(void* data) {
 
   /* Notify app */
   if (avrc_cb.ccb[param->handle].ctrl_cback) {
-    avrc_cb.ccb[param->handle].ctrl_cback.Run(param->handle, AVRC_CMD_TIMEOUT_EVT, param->label,
-                                              NULL);
+    avrc_cb.ccb[param->handle].ctrl_cback.Run(param->handle, AVRC_CMD_TIMEOUT_EVT,
+                                              AvctResult::kFail, nullptr);
   }
 
   /* If vendor command timed-out, then send next command in the queue */
@@ -219,7 +241,8 @@ void avrc_send_next_vendor_cmd(uint8_t handle) {
   BT_HDR* p_next_cmd;
   uint8_t next_label;
 
-  while ((p_next_cmd = (BT_HDR*)fixed_queue_try_dequeue(avrc_cb.ccb_int[handle].cmd_q)) != NULL) {
+  while ((p_next_cmd = (BT_HDR*)fixed_queue_try_dequeue(avrc_cb.ccb_int[handle].vendor_cmd_q)) !=
+         nullptr) {
     p_next_cmd->event &= 0xFF;                      /* opcode */
     next_label = (p_next_cmd->layer_specific) >> 8; /* extract label */
     p_next_cmd->layer_specific &= 0xFF;             /* AVCT_DATA_CTRL or AVCT_DATA_BROWSE */
@@ -228,14 +251,14 @@ void avrc_send_next_vendor_cmd(uint8_t handle) {
                  std::format_ptr(p_next_cmd), handle, next_label);
 
     /* Send the message */
-    if ((AVCT_MsgReq(handle, next_label, AVCT_CMD, p_next_cmd)) == AVCT_SUCCESS) {
+    if ((AVCT_ControlMsgReq(handle, next_label, AVCT_CMD, p_next_cmd)) == AvctResult::kSuccess) {
       /* Start command timer to wait for response */
       avrc_start_cmd_timer(handle, next_label, AVRC_MSG_MASK_IS_VENDOR_CMD);
       return;
     }
   }
 
-  if (p_next_cmd == NULL) {
+  if (p_next_cmd == nullptr) {
     /* cmd queue empty */
     avrc_cb.ccb_int[handle].flags &= ~AVRC_CB_FLAGS_RSP_PENDING;
   }
@@ -279,6 +302,27 @@ static uint8_t* avrc_get_data_ptr(BT_HDR* p_pkt) { return (uint8_t*)(p_pkt + 1) 
 
 /******************************************************************************
  *
+ * Function         avrc_allocate_packet
+ *
+ * Description      Allocates and initializes a BT_HDR buffer.
+ *
+ * Returns          A pointer to the allocated BT_HDR buffer.
+ *
+ *****************************************************************************/
+static BT_HDR* avrc_allocate_packet(size_t buf_size = BT_DEFAULT_BUFFER_SIZE, uint16_t offset = 0,
+                                    uint16_t len = 0, uint16_t layer_specific = 0,
+                                    uint16_t event = 0) {
+  BT_HDR* p_pkt = static_cast<BT_HDR*>(osi_calloc(buf_size));
+  log::assert_that(p_pkt != nullptr, "Unable to allocate avrc packet memory");
+  p_pkt->offset = offset;
+  p_pkt->len = len;
+  p_pkt->layer_specific = layer_specific;
+  p_pkt->event = event;
+  return p_pkt;
+}
+
+/******************************************************************************
+ *
  * Function         avrc_copy_packet
  *
  * Description      Copies an AVRC packet to a new buffer. In the new buffer,
@@ -290,11 +334,10 @@ static uint8_t* avrc_get_data_ptr(BT_HDR* p_pkt) { return (uint8_t*)(p_pkt + 1) 
 static BT_HDR* avrc_copy_packet(BT_HDR* p_pkt, int rsp_pkt_len) {
   const int offset = MAX(AVCT_MSG_OFFSET, p_pkt->offset);
   const int pkt_len = MAX(rsp_pkt_len, p_pkt->len);
-  BT_HDR* p_pkt_copy = (BT_HDR*)osi_calloc(BT_HDR_SIZE + offset + pkt_len);
+  BT_HDR* p_pkt_copy = avrc_allocate_packet(BT_HDR_SIZE + offset + pkt_len, offset, p_pkt->len,
+                                            p_pkt->layer_specific, p_pkt->event);
 
-  /* Copy the packet header, set the new offset, and copy the payload */
-  memcpy(p_pkt_copy, p_pkt, BT_HDR_SIZE);
-  p_pkt_copy->offset = offset;
+  // Copy the payload
   uint8_t* p_data = avrc_get_data_ptr(p_pkt);
   uint8_t* p_data_copy = avrc_get_data_ptr(p_pkt_copy);
   memcpy(p_data_copy, p_data, p_pkt->len);
@@ -324,16 +367,16 @@ static void avrc_prep_end_frag(uint8_t handle) {
    * "End Fragment Response" Errata:
    * https://www.bluetooth.org/errata/errata_view.cfm?errata_id=4383
    */
-  p_orig_data = ((uint8_t*)(p_fcb->p_fmsg + 1) + p_fcb->p_fmsg->offset);
+  p_orig_data = avrc_get_data_ptr(p_fcb->p_fmsg);
   rsp_type = ((*p_orig_data) & AVRC_CTYPE_MASK);
 
   p_pkt_new = p_fcb->p_fmsg;
   p_pkt_new->len -= (AVRC_MAX_CTRL_DATA_LEN - AVRC_VENDOR_HDR_SIZE - AVRC_MIN_META_HDR_SIZE);
   p_pkt_new->offset += (AVRC_MAX_CTRL_DATA_LEN - AVRC_VENDOR_HDR_SIZE - AVRC_MIN_META_HDR_SIZE);
-  p_data = (uint8_t*)(p_pkt_new + 1) + p_pkt_new->offset;
+  p_data = avrc_get_data_ptr(p_pkt_new);
   *p_data++ = rsp_type;
   *p_data++ = (AVRC_SUB_PANEL << AVRC_SUBTYPE_SHIFT);
-  *p_data++ = AVRC_OP_VENDOR;
+  *p_data++ = static_cast<uint8_t>(tAVRC_OP::VENDOR);
   AVRC_CO_ID_TO_BE_STREAM(p_data, AVRC_CO_METADATA);
   *p_data++ = p_fcb->frag_pdu;
   *p_data++ = AVRC_PKT_END;
@@ -348,11 +391,11 @@ static void avrc_prep_end_frag(uint8_t handle) {
  *
  * Description      This function sends a continue response fragment
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_HANDLE if handle is invalid.
+ * Returns          AvctResult::kSuccess if successful.
+ *                  AvctResult::kBadHandle if handle is invalid.
  *
  *****************************************************************************/
-static uint16_t avrc_send_continue_frag(uint8_t handle, uint8_t label) {
+static AvctResult avrc_send_continue_frag(uint8_t handle, uint8_t label) {
   tAVRC_FRAG_CB* p_fcb;
   BT_HDR *p_pkt_old, *p_pkt;
   uint8_t *p_old, *p_data;
@@ -365,13 +408,11 @@ static uint16_t avrc_send_continue_frag(uint8_t handle, uint8_t label) {
   if (p_pkt->len > AVRC_MAX_CTRL_DATA_LEN) {
     int offset_len = MAX(AVCT_MSG_OFFSET, p_pkt->offset);
     p_pkt_old = p_fcb->p_fmsg;
-    p_pkt = (BT_HDR*)osi_calloc(AVRC_PACKET_LEN + offset_len + BT_HDR_SIZE);
-    p_pkt->len = AVRC_MAX_CTRL_DATA_LEN;
-    p_pkt->offset = AVCT_MSG_OFFSET;
-    p_pkt->layer_specific = p_pkt_old->layer_specific;
-    p_pkt->event = p_pkt_old->event;
-    p_old = (uint8_t*)(p_pkt_old + 1) + p_pkt_old->offset;
-    p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+    p_pkt = avrc_allocate_packet(AVRC_PACKET_LEN + offset_len + BT_HDR_SIZE, AVCT_MSG_OFFSET,
+                                 AVRC_MAX_CTRL_DATA_LEN, p_pkt_old->layer_specific,
+                                 p_pkt_old->event);
+    p_old = avrc_get_data_ptr(p_pkt_old);
+    p_data = avrc_get_data_ptr(p_pkt);
     memcpy(p_data, p_old, AVRC_MAX_CTRL_DATA_LEN);
     /* use AVRC continue packet type */
     p_data += AVRC_VENDOR_HDR_SIZE;
@@ -385,9 +426,9 @@ static uint16_t avrc_send_continue_frag(uint8_t handle, uint8_t label) {
   } else {
     /* end fragment. clean the control block */
     p_fcb->frag_enabled = false;
-    p_fcb->p_fmsg = NULL;
+    p_fcb->p_fmsg = nullptr;
   }
-  return AVCT_MsgReq(handle, label, cr, p_pkt);
+  return AVCT_ControlMsgReq(handle, label, cr, p_pkt);
 }
 
 /******************************************************************************
@@ -396,12 +437,12 @@ static uint16_t avrc_send_continue_frag(uint8_t handle, uint8_t label) {
  *
  * Description      This function processes received vendor command.
  *
- * Returns          if not NULL, the response to send right away.
+ * Returns          if not nullptr, the response to send right away.
  *
  *****************************************************************************/
 static BT_HDR* avrc_proc_vendor_command(uint8_t handle, uint8_t label, BT_HDR* p_pkt,
                                         tAVRC_MSG_VENDOR* p_msg) {
-  BT_HDR* p_rsp = NULL;
+  BT_HDR* p_rsp = nullptr;
   uint8_t* p_data;
   uint8_t* p_begin;
   uint8_t pkt_type;
@@ -409,7 +450,7 @@ static BT_HDR* avrc_proc_vendor_command(uint8_t handle, uint8_t label, BT_HDR* p
   tAVRC_STS status = AVRC_STS_NO_ERROR;
   tAVRC_FRAG_CB* p_fcb;
 
-  p_begin = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+  p_begin = avrc_get_data_ptr(p_pkt);
   p_data = p_begin + AVRC_VENDOR_HDR_SIZE;
   pkt_type = *(p_data + 1) & AVRC_PKT_TYPE_MASK;
 
@@ -426,7 +467,7 @@ static BT_HDR* avrc_proc_vendor_command(uint8_t handle, uint8_t label, BT_HDR* p
         case AVRC_PDU_ABORT_CONTINUATION_RSP:
           /* aborted by CT - send accept response */
           abort_frag = true;
-          p_begin = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+          p_begin = avrc_get_data_ptr(p_pkt);
           *p_begin = (AVRC_RSP_ACCEPT & AVRC_CTYPE_MASK);
           if (*(p_data + 4) != p_fcb->frag_pdu) {
             *p_begin = (AVRC_RSP_REJ & AVRC_CTYPE_MASK);
@@ -436,14 +477,14 @@ static BT_HDR* avrc_proc_vendor_command(uint8_t handle, uint8_t label, BT_HDR* p
             UINT16_TO_BE_STREAM(p_data, 0);
             p_pkt->len = (p_data - p_begin);
           }
-          AVCT_MsgReq(handle, label, AVCT_RSP, p_pkt);
-          p_msg->hdr.opcode = AVRC_OP_DROP; /* used the p_pkt to send response */
+          AVCT_ControlMsgReq(handle, label, AVCT_RSP, p_pkt);
+          p_msg->hdr.opcode = tAVRC_OP::DROP;
           break;
 
         case AVRC_PDU_REQUEST_CONTINUATION_RSP:
           if (*(p_data + 4) == p_fcb->frag_pdu) {
             avrc_send_continue_frag(handle, label);
-            p_msg->hdr.opcode = AVRC_OP_DROP_N_FREE;
+            p_msg->hdr.opcode = tAVRC_OP::DROP_N_FREE;
           } else {
             /* the pdu id does not match - reject the command using the current
              * GKI buffer */
@@ -470,15 +511,13 @@ static BT_HDR* avrc_proc_vendor_command(uint8_t handle, uint8_t label, BT_HDR* p
   }
 
   if (status != AVRC_STS_NO_ERROR) {
-    p_rsp = (BT_HDR*)osi_calloc(BT_DEFAULT_BUFFER_SIZE);
-    p_rsp->offset = p_pkt->offset;
-    p_data = (uint8_t*)(p_rsp + 1) + p_pkt->offset;
+    p_rsp = avrc_allocate_packet(BT_DEFAULT_BUFFER_SIZE, p_pkt->offset, AVRC_VENDOR_HDR_SIZE + 5);
+    p_data = avrc_get_data_ptr(p_rsp);
     *p_data++ = AVRC_RSP_REJ;
     p_data += AVRC_VENDOR_HDR_SIZE; /* pdu */
     *p_data++ = 0;                  /* pkt_type */
     UINT16_TO_BE_STREAM(p_data, 1); /* len */
     *p_data++ = status;             /* error code */
-    p_rsp->len = AVRC_VENDOR_HDR_SIZE + 5;
   }
 
   return p_rsp;
@@ -491,25 +530,25 @@ static BT_HDR* avrc_proc_vendor_command(uint8_t handle, uint8_t label, BT_HDR* p
  * Description      This function processes metadata fragmenation
  *                  and reassembly
  *
- * Returns          0, to report the message with msg_cback .
+ * Returns          tAVRC_DROP_CODE::NONE, to report the message with msg_cback .
  *
  *****************************************************************************/
-static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR** pp_pkt,
-                                 tAVRC_MSG_VENDOR* p_msg) {
+static tAVRC_DROP_CODE avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR** pp_pkt,
+                                         tAVRC_MSG_VENDOR* p_msg) {
   BT_HDR* p_pkt = *pp_pkt;
   uint8_t* p_data;
-  uint8_t drop_code = 0;
+  tAVRC_DROP_CODE drop_code = tAVRC_DROP_CODE::NONE;
   bool buf_overflow = false;
-  BT_HDR* p_rsp = NULL;
-  BT_HDR* p_cmd = NULL;
+  BT_HDR* p_rsp = nullptr;
+  BT_HDR* p_cmd = nullptr;
   bool req_continue = false;
-  BT_HDR* p_pkt_new = NULL;
+  BT_HDR* p_pkt_new = nullptr;
   uint8_t pkt_type;
   tAVRC_RASM_CB* p_rcb;
   tAVRC_NEXT_CMD avrc_cmd;
   tAVRC_STS status;
 
-  p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+  p_data = avrc_get_data_ptr(p_pkt);
 
   /* Skip over vendor header (ctype, subunit*, opcode, CO_ID) */
   p_data += AVRC_VENDOR_HDR_SIZE;
@@ -531,15 +570,14 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
     if (pkt_type == AVRC_PKT_START) {
       /* Allocate buffer for re-assembly */
       p_rcb->rasm_pdu = *p_data;
-      p_rcb->p_rmsg = (BT_HDR*)osi_calloc(BT_DEFAULT_BUFFER_SIZE);
-      /* Copy START packet to buffer for re-assembling fragments */
-      memcpy(p_rcb->p_rmsg, p_pkt, sizeof(BT_HDR)); /* Copy bt hdr */
+      p_rcb->p_rmsg = avrc_allocate_packet(BT_DEFAULT_BUFFER_SIZE, 0, p_pkt->len,
+                                           p_pkt->layer_specific, p_pkt->event);
 
       /* Copy metadata message */
-      memcpy((uint8_t*)(p_rcb->p_rmsg + 1), (uint8_t*)(p_pkt + 1) + p_pkt->offset, p_pkt->len);
+      memcpy(avrc_get_data_ptr(p_rcb->p_rmsg), avrc_get_data_ptr(p_pkt), p_pkt->len);
 
       /* offset of start of metadata response in reassembly buffer */
-      p_rcb->p_rmsg->offset = p_rcb->rasm_offset = 0;
+      p_rcb->rasm_offset = 0;
 
       /*
        * Free original START packet, replace with pointer to
@@ -554,15 +592,15 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
        */
       p_rcb->p_rmsg->offset += p_rcb->p_rmsg->len;
       req_continue = true;
-    } else if (p_rcb->p_rmsg == NULL) {
+    } else if (p_rcb->p_rmsg == nullptr) {
       /* Received a CONTINUE/END, but no corresponding START
                       (or previous fragmented response was dropped) */
       log::verbose(
-              "Received a CONTINUE/END without no corresponding START (or previous "
+              "Received a CONTINUE/END without a corresponding START (or previous "
               "fragmented response was dropped)");
-      drop_code = 5;
+      drop_code = tAVRC_DROP_CODE::MISSING_START;
       osi_free(p_pkt);
-      *pp_pkt = NULL;
+      *pp_pkt = nullptr;
     } else {
       /* get size of buffer holding assembled message */
       /*
@@ -582,16 +620,15 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
       }
 
       /* copy contents of p_pkt to p_rx_msg */
-      memcpy((uint8_t*)(p_rcb->p_rmsg + 1) + p_rcb->p_rmsg->offset,
-             (uint8_t*)(p_pkt + 1) + p_pkt->offset, p_pkt->len);
+      memcpy(avrc_get_data_ptr(p_rcb->p_rmsg), avrc_get_data_ptr(p_pkt), p_pkt->len);
 
       if (pkt_type == AVRC_PKT_END) {
         p_rcb->p_rmsg->offset = p_rcb->rasm_offset;
         p_rcb->p_rmsg->len += p_pkt->len;
         p_pkt_new = p_rcb->p_rmsg;
         p_rcb->rasm_offset = 0;
-        p_rcb->p_rmsg = NULL;
-        p_msg->p_vendor_data = (uint8_t*)(p_pkt_new + 1) + p_pkt_new->offset;
+        p_rcb->p_rmsg = nullptr;
+        p_msg->p_vendor_data = avrc_get_data_ptr(p_pkt_new);
         p_msg->hdr.ctype = p_msg->p_vendor_data[0] & AVRC_CTYPE_MASK;
         /* 6 = ctype, subunit*, opcode & CO_ID */
         p_msg->p_vendor_data += AVRC_VENDOR_HDR_SIZE;
@@ -604,7 +641,7 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
       } else {
         p_rcb->p_rmsg->offset += p_pkt->len;
         p_rcb->p_rmsg->len += p_pkt->len;
-        p_pkt_new = NULL;
+        p_pkt_new = nullptr;
         req_continue = true;
       }
       osi_free(p_pkt);
@@ -615,29 +652,29 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
   if (cr == AVCT_CMD) {
     p_rsp = avrc_proc_vendor_command(handle, label, *pp_pkt, p_msg);
     if (p_rsp) {
-      AVCT_MsgReq(handle, label, AVCT_RSP, p_rsp);
+      AVCT_ControlMsgReq(handle, label, AVCT_RSP, p_rsp);
       osi_free_and_reset((void**)pp_pkt);
-      drop_code = 3;
-    } else if (p_msg->hdr.opcode == AVRC_OP_DROP) {
-      drop_code = 1;
-    } else if (p_msg->hdr.opcode == AVRC_OP_DROP_N_FREE) {
-      drop_code = 4;
+      drop_code = tAVRC_DROP_CODE::HANDLED_INTERNALLY;
+    } else if (p_msg->hdr.opcode == tAVRC_OP::DROP) {
+      drop_code = tAVRC_DROP_CODE::CMD;
+    } else if (p_msg->hdr.opcode == tAVRC_OP::DROP_N_FREE) {
+      drop_code = tAVRC_DROP_CODE::FREE;
     }
 
   } else if (cr == AVCT_RSP) {
     if (req_continue) {
       avrc_cmd.pdu = AVRC_PDU_REQUEST_CONTINUATION_RSP;
-      drop_code = 2;
+      drop_code = tAVRC_DROP_CODE::REQ_CONT;
     } else if (buf_overflow) {
       /* Incoming message too big to fit in BT_DEFAULT_BUFFER_SIZE. Send abort
        * to peer  */
       avrc_cmd.pdu = AVRC_PDU_ABORT_CONTINUATION_RSP;
-      drop_code = 4;
+      drop_code = tAVRC_DROP_CODE::FREE;
     } else {
       return drop_code;
     }
     avrc_cmd.status = AVRC_STS_NO_ERROR;
-    avrc_cmd.opcode = AVRC_OP_INVALID;
+    avrc_cmd.opcode = tAVRC_OP::INVALID;
     avrc_cmd.target_pdu = p_rcb->rasm_pdu;
 
     tAVRC_COMMAND avrc_command;
@@ -653,7 +690,54 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
 
 /******************************************************************************
  *
- * Function         avrc_msg_cback
+ * Function         avrc_msg_browse_cback
+ *
+ * Description      This is the callback function used by AVCTP to report
+ *                  received AVRCP browsing messages.
+ *
+ * Returns          Nothing.
+ *
+ *****************************************************************************/
+static void avrc_msg_browse_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_pkt) {
+  if (cr == AVCT_REJ) {
+    log::warn("Browse message rejected by peer (handle={}). Removing connection.", handle);
+    osi_free(p_pkt);
+    AVCT_RemoveConnection(handle);
+    return;
+  } else if (cr == AVCT_RSP) {
+    log::verbose("AVRC: stopping timer (handle=0x{:02x})", handle);
+    alarm_cancel(avrc_cb.ccb_int[handle].tle);
+  }
+
+  if (cr == AVCT_RSP && avrc_cb.ccb[handle].is_controller) {
+    // If browse response received and operating as a controller, then
+    // check queue for additional commands to send
+    avrc_send_next_vendor_cmd(handle);
+  }
+
+  uint8_t* p_data = avrc_get_data_ptr(p_pkt);
+  tAVRC_MSG msg = {
+          .browse =
+                  {
+                          .hdr.ctype = cr,
+                          .hdr.opcode = tAVRC_OP::BROWSE,
+                          .p_browse_data = p_data,
+                          .browse_len = p_pkt->len,
+                          .p_browse_pkt = p_pkt,
+                  },
+  };
+  if (avrc_cb.ccb[handle].msg_browse_cback) {
+    avrc_cb.ccb[handle].msg_browse_cback.Run(handle, label, tAVRC_OP::BROWSE, &msg);
+  } else {
+    log::warn("No browse callback registered for handle {}", handle);
+  }
+
+  osi_free_and_reset(reinterpret_cast<void**>(&msg.browse.p_browse_pkt));
+}
+
+/******************************************************************************
+ *
+ * Function         avrc_msg_control_cback
  *
  * Description      This is the callback function used by AVCTP to report
  *                  received AV control messages.
@@ -661,14 +745,14 @@ static uint8_t avrc_proc_far_msg(uint8_t handle, uint8_t label, uint8_t cr, BT_H
  * Returns          Nothing.
  *
  *****************************************************************************/
-static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_pkt) {
-  uint8_t opcode;
+static void avrc_msg_control_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_pkt) {
+  tAVRC_OP opcode;
   tAVRC_MSG msg;
   uint8_t* p_data;
   uint8_t* p_begin;
   bool drop = false;
   bool do_free = true;
-  BT_HDR* p_rsp = NULL;
+  BT_HDR* p_rsp = nullptr;
   uint8_t* p_rsp_data;
   int xx;
   bool reject = false;
@@ -682,10 +766,9 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
   }
 
   if (cr == AVCT_REJ) {
-    /* The peer thinks that this PID is no longer open - remove this handle */
-    /*  */
+    // The peer thinks that this profile ID is no longer open so remove this handle
     osi_free(p_pkt);
-    AVCT_RemoveConn(handle);
+    AVCT_RemoveConnection(handle);
     return;
   } else if (cr == AVCT_RSP) {
     /* Received response. Stop command timeout timer */
@@ -693,33 +776,25 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
     alarm_cancel(avrc_cb.ccb_int[handle].tle);
   }
 
-  p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+  p_data = avrc_get_data_ptr(p_pkt);
   memset(&msg, 0, sizeof(tAVRC_MSG));
 
-  if (p_pkt->layer_specific == AVCT_DATA_BROWSE) {
-    opcode = AVRC_OP_BROWSE;
-    msg.browse.hdr.ctype = cr;
-    msg.browse.p_browse_data = p_data;
-    msg.browse.browse_len = p_pkt->len;
-    msg.browse.p_browse_pkt = p_pkt;
-  } else {
-    if (p_pkt->len < AVRC_AVC_HDR_SIZE) {
-      log::warn("message length {} too short: must be at least {}", p_pkt->len, AVRC_AVC_HDR_SIZE);
-      osi_free(p_pkt);
-      return;
-    }
-    msg.hdr.ctype = p_data[0] & AVRC_CTYPE_MASK;
-    log::verbose("handle:{}, ctype:{}, offset:{}, len: {}", handle, msg.hdr.ctype, p_pkt->offset,
-                 p_pkt->len);
-    msg.hdr.subunit_type = (p_data[1] & AVRC_SUBTYPE_MASK) >> AVRC_SUBTYPE_SHIFT;
-    msg.hdr.subunit_id = p_data[1] & AVRC_SUBID_MASK;
-    opcode = p_data[2];
+  if (p_pkt->len < AVRC_AVC_HDR_SIZE) {
+    log::warn("message length {} too short: must be at least {}", p_pkt->len, AVRC_AVC_HDR_SIZE);
+    osi_free(p_pkt);
+    return;
   }
+  msg.hdr.ctype = p_data[0] & AVRC_CTYPE_MASK;
+  log::verbose("handle:{}, ctype:{}, offset:{}, len: {}", handle, msg.hdr.ctype, p_pkt->offset,
+               p_pkt->len);
+  msg.hdr.subunit_type = (p_data[1] & AVRC_SUBTYPE_MASK) >> AVRC_SUBTYPE_SHIFT;
+  msg.hdr.subunit_id = p_data[1] & AVRC_SUBID_MASK;
+  opcode = static_cast<tAVRC_OP>(p_data[2]);
 
-  if (((avrc_cb.ccb[handle].control & AVRC_CT_TARGET) && (cr == AVCT_CMD)) ||
-      ((avrc_cb.ccb[handle].control & AVRC_CT_CONTROL) && (cr == AVCT_RSP))) {
+  if ((avrc_cb.ccb[handle].is_target && (cr == AVCT_CMD)) ||
+      (avrc_cb.ccb[handle].is_controller && (cr == AVCT_RSP))) {
     switch (opcode) {
-      case AVRC_OP_UNIT_INFO:
+      case tAVRC_OP::UNIT_INFO:
         if (cr == AVCT_CMD) {
           /* send the response to the peer */
           p_rsp = avrc_copy_packet(p_pkt, AVRC_OP_UNIT_INFO_RSP_LEN);
@@ -727,14 +802,14 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
           *p_rsp_data = AVRC_RSP_IMPL_STBL;
           /* check & set the offset. set response code, set subunit_type &
              subunit_id,
-             set AVRC_OP_UNIT_INFO */
+             set tAVRC_OP::UNIT_INFO */
           /* 3 bytes: ctype, subunit*, opcode */
           p_rsp_data += AVRC_AVC_HDR_SIZE;
           *p_rsp_data++ = 7;
           /* Panel subunit & id=0 */
           *p_rsp_data++ = (AVRC_SUB_PANEL << AVRC_SUBTYPE_SHIFT);
           AVRC_CO_ID_TO_BE_STREAM(p_rsp_data, avrc_cb.ccb[handle].company_id);
-          p_rsp->len = (uint16_t)(p_rsp_data - (uint8_t*)(p_rsp + 1) - p_rsp->offset);
+          p_rsp->len = (uint16_t)(p_rsp_data - avrc_get_data_ptr(p_rsp));
           cr = AVCT_RSP;
           p_drop_msg = "auto respond";
         } else {
@@ -754,7 +829,7 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
         }
         break;
 
-      case AVRC_OP_SUB_INFO:
+      case tAVRC_OP::SUB_INFO:
         if (cr == AVCT_CMD) {
           /* send the response to the peer */
           p_rsp = avrc_copy_packet(p_pkt, AVRC_OP_SUB_UNIT_INFO_RSP_LEN);
@@ -762,13 +837,13 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
           *p_rsp_data = AVRC_RSP_IMPL_STBL;
           /* check & set the offset. set response code, set (subunit_type &
              subunit_id),
-             set AVRC_OP_SUB_INFO, set (page & extention code) */
+             set tAVRC_OP::SUB_INFO, set (page & extension code) */
           p_rsp_data += 4;
           /* Panel subunit & id=0 */
           *p_rsp_data++ = (AVRC_SUB_PANEL << AVRC_SUBTYPE_SHIFT);
           memset(p_rsp_data, AVRC_CMD_OPRND_PAD, AVRC_SUBRSP_OPRND_BYTES);
           p_rsp_data += AVRC_SUBRSP_OPRND_BYTES;
-          p_rsp->len = (uint16_t)(p_rsp_data - (uint8_t*)(p_rsp + 1) - p_rsp->offset);
+          p_rsp->len = (uint16_t)(p_rsp_data - avrc_get_data_ptr(p_rsp));
           cr = AVCT_RSP;
           p_drop_msg = "auto responded";
         } else {
@@ -793,8 +868,8 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
         }
         break;
 
-      case AVRC_OP_VENDOR: {
-        p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+      case tAVRC_OP::VENDOR: {
+        p_data = avrc_get_data_ptr(p_pkt);
         p_begin = p_data;
         if (p_pkt->len < AVRC_VENDOR_HDR_SIZE) /* 6 = ctype, subunit*, opcode & CO_ID */
         {
@@ -811,7 +886,7 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
         p_msg->p_vendor_data = p_data;
         p_msg->vendor_len = p_pkt->len - (p_data - p_begin);
 
-        uint8_t drop_code = 0;
+        tAVRC_DROP_CODE drop_code = tAVRC_DROP_CODE::NONE;
         if (p_msg->company_id == AVRC_CO_METADATA) {
           /* Validate length for metadata message */
           if (p_pkt->len < (AVRC_VENDOR_HDR_SIZE + AVRC_MIN_META_HDR_SIZE)) {
@@ -825,26 +900,29 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
 
           /* Check+handle fragmented messages */
           drop_code = avrc_proc_far_msg(handle, label, cr, &p_pkt, p_msg);
-          if (drop_code > 0) {
+          if (drop_code != tAVRC_DROP_CODE::NONE) {
             drop = true;
           }
         }
-        if (drop_code > 0) {
-          if (drop_code != 4) {
+        if (drop_code != tAVRC_DROP_CODE::NONE) {
+          if (drop_code != tAVRC_DROP_CODE::FREE) {
             do_free = false;
           }
           switch (drop_code) {
-            case 1:
+            case tAVRC_DROP_CODE::CMD:
               p_drop_msg = "sent_frag";
               break;
-            case 2:
+            case tAVRC_DROP_CODE::REQ_CONT:
               p_drop_msg = "req_cont";
               break;
-            case 3:
+            case tAVRC_DROP_CODE::HANDLED_INTERNALLY:
               p_drop_msg = "sent_frag3";
               break;
-            case 4:
+            case tAVRC_DROP_CODE::FREE:
               p_drop_msg = "sent_frag_free";
+              break;
+            case tAVRC_DROP_CODE::MISSING_START:
+              p_drop_msg = "sent_fragd";
               break;
             default:
               p_drop_msg = "sent_fragd";
@@ -852,12 +930,12 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
         }
         /* If vendor response received, and did not ask for continuation */
         /* then check queue for additional commands to send */
-        if ((cr == AVCT_RSP) && (drop_code != 2)) {
+        if ((cr == AVCT_RSP) && (drop_code != tAVRC_DROP_CODE::REQ_CONT)) {
           avrc_send_next_vendor_cmd(handle);
         }
       } break;
 
-      case AVRC_OP_PASS_THRU:
+      case tAVRC_OP::PASS_THRU:
         if (p_pkt->len < 5) /* 3 bytes: ctype, subunit*, opcode & op_id & len */
         {
           if (cr == AVCT_CMD) {
@@ -869,34 +947,19 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
         }
         p_data += AVRC_AVC_HDR_SIZE; /* skip the first 3 bytes: ctype, subunit*,
                                         opcode */
-        msg.pass.op_id = (AVRC_PASS_OP_ID_MASK & *p_data);
-        if (AVRC_PASS_STATE_MASK & *p_data) {
-          msg.pass.state = true;
-        } else {
-          msg.pass.state = false;
-        }
+        msg.pass_thru.op_id = (AVRC_PASS_THRU_OP_ID_MASK & *p_data);
+        msg.pass_thru.state =
+                (*p_data & AVRC_PASS_THRU_STATE_MASK) ? AVRC_STATE_RELEASE : AVRC_STATE_PRESS;
         p_data++;
-        msg.pass.pass_len = *p_data++;
-        if (msg.pass.pass_len != p_pkt->len - 5) {
-          msg.pass.pass_len = p_pkt->len - 5;
+        msg.pass_thru.len = *p_data++;
+        if (msg.pass_thru.len != p_pkt->len - 5) {
+          msg.pass_thru.len = p_pkt->len - 5;
         }
-        if (msg.pass.pass_len) {
-          msg.pass.p_pass_data = p_data;
-        } else {
-          msg.pass.p_pass_data = NULL;
-        }
-        break;
-
-      case AVRC_OP_BROWSE:
-        /* If browse response received, then check queue for additional commands
-         * to send */
-        if (cr == AVCT_RSP) {
-          avrc_send_next_vendor_cmd(handle);
-        }
+        msg.pass_thru.p_data = msg.pass_thru.len ? p_data : nullptr;
         break;
 
       default:
-        if ((avrc_cb.ccb[handle].control & AVRC_CT_TARGET) && (cr == AVCT_CMD)) {
+        if (avrc_cb.ccb[handle].is_target && (cr == AVCT_CMD)) {
           /* reject unsupported opcode */
           reject = true;
         }
@@ -905,9 +968,7 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
     }
   } else /* drop the event */
   {
-    if (opcode != AVRC_OP_BROWSE) {
-      drop = true;
-    }
+    drop = true;
   }
 
   if (reject) {
@@ -922,20 +983,16 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
 
   if (p_rsp) {
     /* set to send response right away */
-    AVCT_MsgReq(handle, label, cr, p_rsp);
+    AVCT_ControlMsgReq(handle, label, cr, p_rsp);
     drop = true;
   }
 
   if (!drop) {
     msg.hdr.opcode = opcode;
-    avrc_cb.ccb[handle].msg_cback.Run(handle, label, opcode, &msg);
+    avrc_cb.ccb[handle].msg_control_cback.Run(handle, label, opcode, &msg);
   } else {
-    log::warn("{} msg handle:{}, control:{}, cr:{}, opcode:x{:x}", p_drop_msg, handle,
-              avrc_cb.ccb[handle].control, cr, opcode);
-  }
-
-  if (opcode == AVRC_OP_BROWSE && msg.browse.p_browse_pkt == NULL) {
-    do_free = false;
+    log::warn("{} msg handle:{}, target:{}, controller:{}, cr:{}, opcode:{}", p_drop_msg, handle,
+              avrc_cb.ccb[handle].is_target, avrc_cb.ccb[handle].is_controller, cr, opcode);
   }
 
   if (do_free) {
@@ -956,40 +1013,37 @@ static void avrc_msg_cback(uint8_t handle, uint8_t label, uint8_t cr, BT_HDR* p_
  *                      None.
  *
  * Returns          pointer to a valid GKI buffer if successful.
- *                  NULL if p_msg is NULL.
+ *                  nullptr if p_msg is nullptr.
  *
  *****************************************************************************/
-static BT_HDR* avrc_pass_msg(tAVRC_MSG_PASS* p_msg) {
-  log::assert_that(p_msg != NULL, "assert failed: p_msg != NULL");
-  log::assert_that(AVRC_CMD_BUF_SIZE > (AVRC_MIN_CMD_LEN + p_msg->pass_len),
-                   "assert failed: AVRC_CMD_BUF_SIZE > (AVRC_MIN_CMD_LEN + "
-                   "p_msg->pass_len)");
+static BT_HDR* avrc_pass_thru_msg(tAVRC_MSG_PASS_THRU* p_msg) {
+  log::assert_that(p_msg != nullptr, "assert failed: p_msg != nullptr");
+  log::assert_that(AVRC_CMD_BUF_SIZE > (AVRC_MIN_CMD_LEN + p_msg->len),
+                   "assert failed: AVRC_CMD_BUF_SIZE > (AVRC_MIN_CMD_LEN + p_msg->len)");
 
-  BT_HDR* p_cmd = (BT_HDR*)osi_calloc(AVRC_CMD_BUF_SIZE);
-  p_cmd->offset = AVCT_MSG_OFFSET;
-  p_cmd->layer_specific = AVCT_DATA_CTRL;
+  BT_HDR* p_cmd = avrc_allocate_packet(AVRC_CMD_BUF_SIZE, AVCT_MSG_OFFSET, 0, AVCT_DATA_CTRL);
 
-  uint8_t* p_data = (uint8_t*)(p_cmd + 1) + p_cmd->offset;
+  uint8_t* p_data = avrc_get_data_ptr(p_cmd);
   *p_data++ = (p_msg->hdr.ctype & AVRC_CTYPE_MASK);
   *p_data++ = (AVRC_SUB_PANEL << AVRC_SUBTYPE_SHIFT); /* Panel subunit & id=0 */
-  *p_data++ = AVRC_OP_PASS_THRU;
-  *p_data = (AVRC_PASS_OP_ID_MASK & p_msg->op_id);
+  *p_data++ = static_cast<uint8_t>(tAVRC_OP::PASS_THRU);
+  *p_data = (AVRC_PASS_THRU_OP_ID_MASK & p_msg->op_id);
   if (p_msg->state) {
-    *p_data |= AVRC_PASS_STATE_MASK;
+    *p_data |= AVRC_PASS_THRU_STATE_MASK;
   }
   p_data++;
 
   if (p_msg->op_id == AVRC_ID_VENDOR) {
-    *p_data++ = p_msg->pass_len;
-    if (p_msg->pass_len && p_msg->p_pass_data) {
-      memcpy(p_data, p_msg->p_pass_data, p_msg->pass_len);
-      p_data += p_msg->pass_len;
+    *p_data++ = p_msg->len;
+    if (p_msg->len && p_msg->p_data) {
+      memcpy(p_data, p_msg->p_data, p_msg->len);
+      p_data += p_msg->len;
     }
   } else {
     /* set msg len to 0 for other op_id */
     *p_data++ = 0;
   }
-  p_cmd->len = (uint16_t)(p_data - (uint8_t*)(p_cmd + 1) - p_cmd->offset);
+  p_cmd->len = (uint16_t)(p_data - avrc_get_data_ptr(p_cmd));
 
   return p_cmd;
 }
@@ -1004,19 +1058,15 @@ static BT_HDR* avrc_pass_msg(tAVRC_MSG_PASS* p_msg) {
  *
  *****************************************************************************/
 uint16_t AVRC_GetControlProfileVersion() {
-  char volume_disabled[PROPERTY_VALUE_MAX] = {0};
-  osi_property_get("persist.bluetooth.disableabsvol", volume_disabled, "false");
+  uint16_t profile_version = AVRC_REV_1_4;
+  std::string avrcp_version =
+          bluetooth::os::GetSystemProperty(AVRC_CONTROL_VERSION_PROPERTY).value_or(AVRC_1_4_STRING);
 
-  uint16_t profile_version = AVRC_REV_1_3;
-  char avrcp_version[PROPERTY_VALUE_MAX] = {0};
-  osi_property_get(AVRC_CONTROL_VERSION_PROPERTY, avrcp_version,
-                   strncmp(volume_disabled, "true", 4) == 0 ? AVRC_1_3_STRING : AVRC_1_4_STRING);
-
-  if (!strncmp(AVRC_1_6_STRING, avrcp_version, sizeof(AVRC_1_6_STRING))) {
+  if (avrcp_version == AVRC_1_6_STRING) {
     profile_version = AVRC_REV_1_6;
-  } else if (!strncmp(AVRC_1_5_STRING, avrcp_version, sizeof(AVRC_1_5_STRING))) {
+  } else if (avrcp_version == AVRC_1_5_STRING) {
     profile_version = AVRC_REV_1_5;
-  } else if (!strncmp(AVRC_1_4_STRING, avrcp_version, sizeof(AVRC_1_4_STRING))) {
+  } else if (avrcp_version == AVRC_1_4_STRING) {
     profile_version = AVRC_REV_1_4;
   }
 
@@ -1034,19 +1084,15 @@ uint16_t AVRC_GetControlProfileVersion() {
  *****************************************************************************/
 uint16_t AVRC_GetProfileVersion() {
   uint16_t profile_version = AVRC_REV_1_4;
-  char avrcp_version[PROPERTY_VALUE_MAX] = {0};
+  std::string avrcp_version;
 
-  if (!com_android_bluetooth_flags_avrcp_16_default()) {
-    osi_property_get(AVRC_VERSION_PROPERTY, avrcp_version, AVRC_1_5_STRING);
-  } else {
-    osi_property_get(AVRC_VERSION_PROPERTY, avrcp_version, AVRC_1_6_STRING);
-  }
+  avrcp_version = bluetooth::os::GetSystemProperty(AVRC_VERSION_PROPERTY).value_or(AVRC_1_6_STRING);
 
-  if (!strncmp(AVRC_1_6_STRING, avrcp_version, sizeof(AVRC_1_6_STRING))) {
+  if (avrcp_version == AVRC_1_6_STRING) {
     profile_version = AVRC_REV_1_6;
-  } else if (!strncmp(AVRC_1_5_STRING, avrcp_version, sizeof(AVRC_1_5_STRING))) {
+  } else if (avrcp_version == AVRC_1_5_STRING) {
     profile_version = AVRC_REV_1_5;
-  } else if (!strncmp(AVRC_1_3_STRING, avrcp_version, sizeof(AVRC_1_3_STRING))) {
+  } else if (avrcp_version == AVRC_1_3_STRING) {
     profile_version = AVRC_REV_1_3;
   }
 
@@ -1075,52 +1121,52 @@ uint16_t AVRC_GetProfileVersion() {
  *                      p_ccb->p_ctrl_cback:  Pointer to control callback
  *                                            function.
  *
- *                      p_ccb->p_msg_cback:  Pointer to message callback
- *                                            function.
+ *                      p_ccb->msg_control_cback:  Pointer to message callback
+ *                                                 function.
  *
  *                      p_ccb->conn: AVCTP connection role.  This is set to
  *                      AVCTP_INT for initiator connections and AVCTP_ACP
  *                      for acceptor connections.
  *
- *                      p_ccb->control: Control role.  This is set to
- *                      AVRC_CT_TARGET for target connections, AVRC_CT_CONTROL
- *                      for control connections or
- *                      (AVRC_CT_TARGET|AVRC_CT_CONTROL)
- *                      for connections that support both roles.
+ *                      p_ccb->is_target: Target role supported.
+ *                      p_ccb->is_controller: Controller role supported.
  *
  *                      peer_addr: BD address of peer device.  This value is
  *                      only used for initiator connections; for acceptor
- *                      connections it can be set to NULL.
+ *                      connections it can be set to nullptr.
  *
  *                  Output Parameters:
  *                      p_handle: Pointer to handle.  This parameter is only
- *                                valid if AVRC_SUCCESS is returned.
+ *                                valid if AvctResult::kSuccess is returned.
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_NO_RESOURCES if there are not enough resources to open
+ * Returns          AvctResult::kSuccess if successful.
+ *                  AvctResult::kNoResources if there are not enough resources to open
  *                  the connection.
  *
  *****************************************************************************/
-uint16_t AVRC_Open(uint8_t* p_handle, tAVRC_CONN_CB* p_ccb, const RawAddress& peer_addr) {
+AvctResult AVRC_Open(uint8_t* p_handle, tAVRC_CONN_CB* p_ccb, const RawAddress& peer_addr) {
   tAVCT_CC cc = {
-          .p_ctrl_cback = avrc_ctrl_cback,         /* Control callback */
-          .p_msg_cback = avrc_msg_cback,           /* Message callback */
-          .pid = UUID_SERVCLASS_AV_REMOTE_CONTROL, /* Profile ID */
-          .role = p_ccb->conn,                     /* Initiator/acceptor role */
-          .control = p_ccb->control,               /* Control role (Control/Target) */
+          .p_ctrl_cback = avrc_ctrl_cback,                /* Control callback */
+          .p_msg_control_cback = avrc_msg_control_cback,  /* Control message callback */
+          .p_msg_browse_cback = avrc_msg_browse_cback,    /* Browse message callback */
+          .profile_id = UUID_SERVCLASS_AV_REMOTE_CONTROL, /* Profile ID */
+          .role = p_ccb->conn,                            /* Initiator/acceptor role */
+          .is_controller = p_ccb->is_controller,
+          .is_target = p_ccb->is_target,
+          .is_passive = p_ccb->is_passive, /* If conflict, allow the other side to succeed */
   };
 
-  uint16_t status = AVCT_CreateConn(p_handle, &cc, peer_addr);
-  if (status == AVCT_SUCCESS) {
+  AvctResult status = AVCT_CreateConnection(peer_addr, cc, p_handle);
+  if (status == AvctResult::kSuccess) {
     avrc_cb.ccb[*p_handle] = *p_ccb;
     memset(&avrc_cb.ccb_int[*p_handle], 0, sizeof(tAVRC_CONN_INT_CB));
     memset(&avrc_cb.fcb[*p_handle], 0, sizeof(tAVRC_FRAG_CB));
     memset(&avrc_cb.rcb[*p_handle], 0, sizeof(tAVRC_RASM_CB));
     avrc_cb.ccb_int[*p_handle].tle = alarm_new("avrcp.commandTimer");
-    avrc_cb.ccb_int[*p_handle].cmd_q = fixed_queue_new(SIZE_MAX);
+    avrc_cb.ccb_int[*p_handle].vendor_cmd_q = fixed_queue_new(SIZE_MAX);
   }
-  log::verbose("role: {}, control:0x{:x} status:{}, handle:{}", avct_role_text(cc.role), cc.control,
-               status, *p_handle);
+  log::verbose("role: {}, target:{}, controller:{} status:{}, handle:{}", avct_role_text(cc.role),
+               cc.is_target, cc.is_controller, status, *p_handle);
 
   return status;
 }
@@ -1139,14 +1185,14 @@ uint16_t AVRC_Open(uint8_t* p_handle, tAVRC_CONN_CB* p_ccb, const RawAddress& pe
  *                  Output Parameters:
  *                      None.
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_HANDLE if handle is invalid.
+ * Returns          AvctResult::kSuccess if successful.
+ *                  AvctResult::kBadHandle if handle is invalid.
  *
  *****************************************************************************/
-uint16_t AVRC_Close(uint8_t handle) {
+AvctResult AVRC_Close(uint8_t handle) {
   log::verbose("handle:{}", handle);
-  avrc_flush_cmd_q(handle);
-  return AVCT_RemoveConn(handle);
+  avrc_flush_vendor_cmd_q(handle);
+  return AVCT_RemoveConnection(handle);
 }
 
 /******************************************************************************
@@ -1158,12 +1204,12 @@ uint16_t AVRC_Close(uint8_t handle) {
  *                  acceptor, as determined by the p_conn_role.
  *                  The handle is returned by a previous call to AVRC_Open.
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_NO_RESOURCES if there are not enough resources to open
+ * Returns          AvctResult::kSuccess if successful.
+ *                  AvctResult::kNoResources if there are not enough resources to open
  *                  the connection.
  *
  *****************************************************************************/
-uint16_t AVRC_OpenBrowse(uint8_t handle, tAVCT_ROLE conn_role) {
+AvctResult AVRC_OpenBrowse(uint8_t handle, tAVCT_ROLE conn_role) {
   return AVCT_CreateBrowse(handle, conn_role);
 }
 
@@ -1175,46 +1221,28 @@ uint16_t AVRC_OpenBrowse(uint8_t handle, tAVCT_ROLE conn_role) {
  *                  This function is called when the
  *                  application is no longer using a connection.
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_HANDLE if handle is invalid.
+ * Returns          AvctResult::kSuccess if successful.
+ *                  AvctResult::kBadHandle if handle is invalid.
  *
  *****************************************************************************/
-uint16_t AVRC_CloseBrowse(uint8_t handle) { return AVCT_RemoveBrowse(handle); }
+AvctResult AVRC_CloseBrowse(uint8_t handle) { return AVCT_RemoveBrowse(handle); }
 
-/******************************************************************************
- *
- * Function         AVRC_MsgReq
- *
- * Description      This function is used to send the AVRCP byte stream in p_pkt
- *                  down to AVCTP.
- *
- *                  It is expected that p_pkt->offset is at least
- *                  AVCT_MSG_OFFSET
- *                  p_pkt->layer_specific is AVCT_DATA_CTRL or AVCT_DATA_BROWSE
- *                  p_pkt->event is AVRC_OP_VENDOR, AVRC_OP_PASS_THRU or
- *                  AVRC_OP_BROWSE
- *                  The above BT_HDR settings are set by the AVRC_Bld*
- *                  functions.
- *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_HANDLE if handle is invalid.
- *
- *****************************************************************************/
+/* See header file for documentation. */
 /* legacy and new avrcp send the different packet format for VENDOR op */
-uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt,
-                     bool is_new_avrcp) {
+AvctResult AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt,
+                       bool vendor_header_present) {
   uint8_t* p_data;
   uint8_t cr = AVCT_CMD;
   bool chk_frag = true;
-  uint8_t* p_start = NULL;
+  uint8_t* p_start = nullptr;
   tAVRC_FRAG_CB* p_fcb;
   uint16_t len;
-  uint16_t status;
+  AvctResult status;
   uint8_t msg_mask = 0;
   uint16_t peer_mtu;
 
   if (!p_pkt) {
-    return AVRC_BAD_PARAM;
+    return AvctResult::kBadParam;
   }
 
   log::verbose("handle = {} label = {} ctype = {} len = {}", handle, label, ctype, p_pkt->len);
@@ -1222,18 +1250,18 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
     cr = AVCT_RSP;
   }
 
-  if (p_pkt->event == AVRC_OP_VENDOR) {
-    if (is_new_avrcp) {
-      p_start = (uint8_t*)(p_pkt + 1) + p_pkt->offset + AVRC_VENDOR_HDR_SIZE;
+  if (static_cast<tAVRC_OP>(p_pkt->event) == tAVRC_OP::VENDOR) {
+    if (vendor_header_present) {
+      p_start = avrc_get_data_ptr(p_pkt) + AVRC_VENDOR_HDR_SIZE;
     } else {
       /* add AVRCP Vendor Dependent headers */
-      p_start = ((uint8_t*)(p_pkt + 1) + p_pkt->offset);
+      p_start = avrc_get_data_ptr(p_pkt);
       p_pkt->offset -= AVRC_VENDOR_HDR_SIZE;
       p_pkt->len += AVRC_VENDOR_HDR_SIZE;
-      p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+      p_data = avrc_get_data_ptr(p_pkt);
       *p_data++ = (ctype & AVRC_CTYPE_MASK);
       *p_data++ = (AVRC_SUB_PANEL << AVRC_SUBTYPE_SHIFT);
-      *p_data++ = AVRC_OP_VENDOR;
+      *p_data++ = static_cast<uint8_t>(tAVRC_OP::VENDOR);
       AVRC_CO_ID_TO_BE_STREAM(p_data, AVRC_CO_METADATA);
 
       /* Check if this is a AVRC_PDU_REQUEST_CONTINUATION_RSP */
@@ -1246,17 +1274,17 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
         }
       }
     }
-  } else if (p_pkt->event == AVRC_OP_PASS_THRU) {
+  } else if (static_cast<tAVRC_OP>(p_pkt->event) == tAVRC_OP::PASS_THRU) {
     /* add AVRCP Pass Through headers */
-    p_start = ((uint8_t*)(p_pkt + 1) + p_pkt->offset);
+    p_start = avrc_get_data_ptr(p_pkt);
     p_pkt->offset -= AVRC_PASS_THRU_SIZE;
     p_pkt->len += AVRC_PASS_THRU_SIZE;
-    p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+    p_data = avrc_get_data_ptr(p_pkt);
     *p_data++ = (ctype & AVRC_CTYPE_MASK);
     *p_data++ = (AVRC_SUB_PANEL << AVRC_SUBTYPE_SHIFT);
-    *p_data++ = AVRC_OP_PASS_THRU; /* opcode */
-    *p_data++ = AVRC_ID_VENDOR;    /* operation id */
-    *p_data++ = 5;                 /* operation data len */
+    *p_data++ = static_cast<uint8_t>(tAVRC_OP::PASS_THRU); /* opcode */
+    *p_data++ = AVRC_ID_VENDOR;                            /* operation id */
+    *p_data++ = 5;                                         /* operation data len */
     AVRC_CO_ID_TO_BE_STREAM(p_data, AVRC_CO_METADATA);
   } else {
     chk_frag = false;
@@ -1269,17 +1297,17 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
       log::error("bigger than peer mtu (p_pkt->len({}) > peer_mtu({}-{}))", p_pkt->len, peer_mtu,
                  AVCT_HDR_LEN_SINGLE);
       osi_free(p_pkt);
-      return AVRC_MSG_TOO_BIG;
+      return AvctResult::kMsgTooBig;
     }
   }
 
   /* abandon previous fragments */
   p_fcb = &avrc_cb.fcb[handle];
 
-  if (p_fcb == NULL) {
-    log::error("p_fcb is NULL");
+  if (p_fcb == nullptr) {
+    log::error("p_fcb is nullptr");
     osi_free(p_pkt);
-    return AVRC_NOT_OPEN;
+    return AvctResult::kNotOpen;
   }
 
   if (p_fcb->frag_enabled) {
@@ -1293,19 +1321,17 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
    * check for fragmentation only on the response */
   if ((cr == AVCT_RSP) && (chk_frag)) {
     if (p_pkt->len > AVRC_MAX_CTRL_DATA_LEN) {
-      int offset_len = MAX(AVCT_MSG_OFFSET, p_pkt->offset);
-      BT_HDR* p_pkt_new = (BT_HDR*)osi_calloc(AVRC_PACKET_LEN + offset_len + BT_HDR_SIZE);
-      if (p_start != NULL) {
+      if (p_start != nullptr) {
         p_fcb->frag_enabled = true;
         p_fcb->p_fmsg = p_pkt;
         p_fcb->frag_pdu = *p_start;
+
+        int offset_len = MAX(AVCT_MSG_OFFSET, p_pkt->offset);
+        BT_HDR* p_pkt_new =
+                avrc_allocate_packet(AVRC_PACKET_LEN + offset_len + BT_HDR_SIZE, p_pkt->offset,
+                                     AVRC_MAX_CTRL_DATA_LEN, p_pkt->layer_specific, p_pkt->event);
         p_pkt = p_pkt_new;
-        p_pkt_new = p_fcb->p_fmsg;
-        p_pkt->len = AVRC_MAX_CTRL_DATA_LEN;
-        p_pkt->offset = p_pkt_new->offset;
-        p_pkt->layer_specific = p_pkt_new->layer_specific;
-        p_pkt->event = p_pkt_new->event;
-        p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
+        p_data = avrc_get_data_ptr(p_pkt);
         p_start -= AVRC_VENDOR_HDR_SIZE;
         memcpy(p_data, p_start, AVRC_MAX_CTRL_DATA_LEN);
         /* use AVRC start packet type */
@@ -1324,10 +1350,10 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
         /* TODO: Is this "else" block valid? Remove it? */
         log::error("no buffers for fragmentation");
         osi_free(p_pkt);
-        return AVRC_NO_RESOURCES;
+        return AvctResult::kNoResources;
       }
     }
-  } else if ((p_pkt->event == AVRC_OP_VENDOR) && (cr == AVCT_CMD) &&
+  } else if ((static_cast<tAVRC_OP>(p_pkt->event) == tAVRC_OP::VENDOR) && (cr == AVCT_CMD) &&
              (avrc_cb.ccb_int[handle].flags & AVRC_CB_FLAGS_RSP_PENDING) &&
              !(msg_mask & AVRC_MSG_MASK_IS_CONTINUATION_RSP)) {
     /* If we are sending a vendor specific command, and a response is pending,
@@ -1343,13 +1369,17 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
     p_pkt->layer_specific = (label << 8) | (p_pkt->layer_specific & 0xFF);
 
     /* Enqueue the command */
-    fixed_queue_enqueue(avrc_cb.ccb_int[handle].cmd_q, p_pkt);
-    return AVRC_SUCCESS;
+    fixed_queue_enqueue(avrc_cb.ccb_int[handle].vendor_cmd_q, p_pkt);
+    return AvctResult::kSuccess;
   }
 
   /* Send the message */
-  status = AVCT_MsgReq(handle, label, cr, p_pkt);
-  if ((status == AVCT_SUCCESS) && (cr == AVCT_CMD)) {
+  if (p_pkt->layer_specific == AVCT_DATA_BROWSE) {
+    status = AVCT_BrowseMsgReq(handle, label, cr, p_pkt);
+  } else {
+    status = AVCT_ControlMsgReq(handle, label, cr, p_pkt);
+  }
+  if ((status == AvctResult::kSuccess) && (cr == AVCT_CMD)) {
     /* If a command was successfully sent, indicate that a response is pending
      */
     avrc_cb.ccb_int[handle].flags |= AVRC_CB_FLAGS_RSP_PENDING;
@@ -1361,85 +1391,24 @@ uint16_t AVRC_MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt
   return status;
 }
 
-/******************************************************************************
- *
- * Function         AVRC_PassCmd
- *
- * Description      Send a PASS THROUGH command to the peer device.  This
- *                  function can only be called for controller role connections.
- *                  Any response message from the peer is passed back through
- *                  the tAVRC_MSG_CBACK callback function.
- *
- *                  Input Parameters:
- *                      handle: Handle of this connection.
- *
- *                      label: Transaction label.
- *
- *                      p_msg: Pointer to PASS THROUGH message structure.
- *
- *                  Output Parameters:
- *                      None.
- *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_HANDLE if handle is invalid.
- *
- *****************************************************************************/
-uint16_t AVRC_PassCmd(uint8_t handle, uint8_t label, tAVRC_MSG_PASS* p_msg) {
-  BT_HDR* p_buf;
-  uint16_t status = AVRC_NO_RESOURCES;
+// See header for documentation.
+AvctResult AVRC_PassThruCmd(uint8_t handle, uint8_t label, tAVRC_MSG_PASS_THRU* p_msg) {
   if (!p_msg) {
-    return AVRC_BAD_PARAM;
+    return AvctResult::kBadParam;
   }
-
   p_msg->hdr.ctype = AVRC_CMD_CTRL;
-  p_buf = avrc_pass_msg(p_msg);
-  if (p_buf) {
-    status = AVCT_MsgReq(handle, label, AVCT_CMD, p_buf);
-    if (status == AVCT_SUCCESS) {
-      /* Start command timer to wait for response */
-      avrc_start_cmd_timer(handle, label, 0);
-    }
+  AvctResult status = AVCT_ControlMsgReq(handle, label, AVCT_CMD, avrc_pass_thru_msg(p_msg));
+  if (status == AvctResult::kSuccess) {
+    /* Start command timer to wait for response */
+    avrc_start_cmd_timer(handle, label, 0);
   }
   return status;
 }
 
-/******************************************************************************
- *
- * Function         AVRC_PassRsp
- *
- * Description      Send a PASS THROUGH response to the peer device.  This
- *                  function can only be called for target role connections.
- *                  This function must be called when a PASS THROUGH command
- *                  message is received from the peer through the
- *                  tAVRC_MSG_CBACK callback function.
- *
- *                  Input Parameters:
- *                      handle: Handle of this connection.
- *
- *                      label: Transaction label.  Must be the same value as
- *                      passed with the command message in the callback
- *                      function.
- *
- *                      p_msg: Pointer to PASS THROUGH message structure.
- *
- *                  Output Parameters:
- *                      None.
- *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_HANDLE if handle is invalid.
- *
- *****************************************************************************/
-uint16_t AVRC_PassRsp(uint8_t handle, uint8_t label, tAVRC_MSG_PASS* p_msg) {
-  BT_HDR* p_buf;
-  if (!p_msg) {
-    return AVRC_BAD_PARAM;
-  }
-
-  p_buf = avrc_pass_msg(p_msg);
-  if (p_buf) {
-    return AVCT_MsgReq(handle, label, AVCT_RSP, p_buf);
-  }
-  return AVRC_NO_RESOURCES;
+// See header for documentation.
+AvctResult AVRC_PassThruRsp(uint8_t handle, uint8_t label, tAVRC_MSG_PASS_THRU* p_msg) {
+  return p_msg ? AVCT_ControlMsgReq(handle, label, AVCT_RSP, avrc_pass_thru_msg(p_msg))
+               : AvctResult::kBadParam;
 }
 
 /******************************************************************************
@@ -1481,7 +1450,7 @@ void AVRC_UpdateCcb(RawAddress addr, uint32_t company_id) {
   for (uint8_t i = 0; i < AVCT_NUM_CONN; i++) {
     log::info("handle:{}, update cback:0x{:0x}", i, company_id);
     if (avrc_cb.ccb[i].company_id == company_id) {
-      avrc_cb.ccb[i].ctrl_cback.Run(i, AVRC_CLOSE_IND_EVT, 0, &addr);
+      avrc_cb.ccb[i].ctrl_cback.Run(i, AVRC_CLOSE_IND_EVT, AvctResult::kSuccess, &addr);
     }
   }
 }

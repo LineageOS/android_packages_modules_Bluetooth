@@ -18,6 +18,9 @@
 
 #include <base/functional/bind.h>
 #include <base/functional/callback.h>
+#include <bluetooth/storage/device.h>
+#include <bluetooth/storage/storage_module.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
@@ -39,11 +42,9 @@
 #include "hci/hci_layer.h"
 #include "hci/hci_layer_fake.h"
 #include "hci/hci_packets.h"
-#include "os/system_properties.h"
 #include "os/thread.h"
 #include "packet/raw_builder.h"
-#include "storage/device.h"
-#include "storage/storage_module.h"
+#include "stack/include/btm_client_interface.h"
 
 using ::testing::_;
 using ::testing::Eq;
@@ -55,6 +56,10 @@ using packet::kLittleEndian;
 using packet::PacketView;
 using packet::RawBuilder;
 
+// TODO(b/459944050): Delete BTM logs when scan multiplexing feature is done and logs are migrated.
+tBTM_CB btm_cb;
+bluetooth::common::TimestamperInMilliseconds timestamper_in_milliseconds;
+
 namespace {
 
 // Event type fields.
@@ -63,17 +68,6 @@ static constexpr uint16_t kConnectable = 0x1;
 static constexpr uint16_t kScannable = 0x2;
 static constexpr uint16_t kScanResponse = 0x8;
 static constexpr uint16_t kLegacy = 0x10;
-
-// Test variables for scan multiplexing tests.
-static constexpr bluetooth::hci::LeScanType TEST_JAVA_SCAN_TYPE =
-        bluetooth::hci::LeScanType::ACTIVE;
-static constexpr bluetooth::hci::ScannerId TEST_JAVA_SCANNER_ID = 1;
-static constexpr uint16_t TEST_JAVA_SCAN_INTERVAL_1M = 200;
-static constexpr uint16_t TEST_JAVA_SCAN_WINDOW_1M = 250;
-static constexpr uint16_t TEST_JAVA_SCAN_INTERVAL_CODED = 300;
-static constexpr uint16_t TEST_JAVA_SCAN_WINDOW_CODED = 350;
-static constexpr uint8_t TEST_JAVA_SCAN_PHY = 5;
-static constexpr uint8_t TEST_DISCOVERY_DURATION = 10;
 
 hci::AdvertisingPacketContentFilterCommand make_filter(const hci::ApcfFilterType& filter_type) {
   hci::AdvertisingPacketContentFilterCommand filter{};
@@ -140,6 +134,18 @@ hci::LeAdvertisingResponse make_advertising_report() {
 namespace bluetooth {
 namespace hci {
 namespace {
+
+// Test variables for scan multiplexing tests.
+static constexpr bluetooth::hci::LeScanType TEST_JAVA_SCAN_TYPE =
+        bluetooth::hci::LeScanType::ACTIVE;
+static constexpr bluetooth::hci::ScannerId TEST_JAVA_SCANNER_ID = 1;
+static constexpr uint16_t TEST_JAVA_SCAN_INTERVAL_1M = 200;
+static constexpr uint16_t TEST_JAVA_SCAN_WINDOW_1M = 250;
+static constexpr uint16_t TEST_JAVA_SCAN_INTERVAL_CODED = 300;
+static constexpr uint16_t TEST_JAVA_SCAN_WINDOW_CODED = 350;
+static constexpr uint8_t TEST_MULTI_PHY_MASK =
+        LeScanningManagerImpl::k1mPhyMask | LeScanningManagerImpl::kCodedPhyMask;
+static constexpr uint8_t TEST_SCAN_DURATION = 10;
 
 class TestController : public testing::MockController {
 public:
@@ -212,19 +218,19 @@ public:
               (override));
   MOCK_METHOD(void, OnSetScannerParameterComplete, (ScannerId scanner_id, ScanningStatus status),
               (override));
-  MOCK_METHOD(void, OnScanResult,
+  MOCK_METHOD((void), OnScanResult,
               (uint16_t event_type, uint8_t address_type, Address address, uint8_t primary_phy,
                uint8_t secondary_phy, uint8_t advertising_sid, int8_t tx_power, int8_t rssi,
                uint16_t periodic_advertising_interval, std::vector<uint8_t> advertising_data),
               (override));
-  MOCK_METHOD(void, OnTrackAdvFoundLost,
+  MOCK_METHOD((void), OnTrackAdvFoundLost,
               (bluetooth::hci::AdvertisingFilterOnFoundOnLostInfo on_found_on_lost_info),
               (override));
-  MOCK_METHOD(void, OnBatchScanReports,
-              (int client_if, int status, int report_format, int num_records,
+  MOCK_METHOD((void), OnBatchScanReports,
+              (int app_id, int status, int report_format, int num_records,
                std::vector<uint8_t> data),
               (override));
-  MOCK_METHOD(void, OnBatchScanThresholdCrossed, (int client_if), (override));
+  MOCK_METHOD((void), OnBatchScanThresholdCrossed, (int app_id), (override));
   MOCK_METHOD(void, OnTimeout, (), (override));
   MOCK_METHOD(void, OnFilterEnable, (Enable enable, uint8_t status), (override));
   MOCK_METHOD(void, OnFilterParamSetup,
@@ -262,15 +268,13 @@ protected:
   void TearDown() override {
     sync_client_handler();
     if (le_scanning_manager != nullptr) {
-      client_handler_->Synchronize(std::chrono::milliseconds(20));
+      client_handler_->Synchronize(20ms);
     }
     test_le_address_manager_.reset();
     test_controller_.reset();
     test_hci_layer_.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     delete client_handler_;
     delete thread_;
   }
@@ -285,7 +289,7 @@ protected:
   }
 
   void sync_client_handler() {
-    log::assert_that(thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2)),
+    log::assert_that(thread_->GetReactor()->WaitForIdle(2s),
                      "assert failed: thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2))");
   }
 
@@ -329,9 +333,127 @@ protected:
     LeScanningManagerTest::SetUp();
     com_android_bluetooth_flags_reset_flags();
     test_controller_->AddSupported(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS);
+    test_controller_->AddSupported(OpCode::LE_ADV_FILTER);
     test_controller_->AddSupported(OpCode::LE_SET_EXTENDED_SCAN_ENABLE);
     test_controller_->SetBleExtendedAdvertisingSupport(true);
+
+    hci::Controller::VendorCapabilities vendor_caps = {};
+    vendor_caps.total_num_of_advt_tracked_ = 5;
+    EXPECT_CALL(*test_controller_, GetVendorCapabilities())
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(::testing::Return(vendor_caps));
     start_le_scanning_manager();
+
+    ASSERT_EQ(OpCode::LE_ADV_FILTER, test_hci_layer_->GetCommand().GetOpCode());
+    test_hci_layer_->IncomingEvent(LeAdvFilterReadExtendedFeaturesCompleteBuilder::Create(
+            1, ErrorCode::SUCCESS, 0x01, 0x01));
+  }
+
+  void start_java_scan() {
+    // Set Java scan parameters for 1m and coded phy and enable Java scan
+    le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                           TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
+                                           TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
+                                           TEST_JAVA_SCAN_WINDOW_CODED, TEST_MULTI_PHY_MASK);
+    le_scanning_manager->Scan(true);
+    sync_client_handler();
+
+    // Check if scan parameters were set successfully to requested Java scan parameters
+    auto parameter_command = test_hci_layer_->GetCommand();
+    auto parameter_command_view = LeSetExtendedScanParametersView::Create(
+            LeScanningCommandView::Create(parameter_command));
+    ASSERT_TRUE(parameter_command_view.IsValid());
+    ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+    auto scan_parameters = parameter_command_view.GetParameters();
+    ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+    ASSERT_EQ(scan_parameters[0].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+    ASSERT_EQ(scan_parameters[0].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_1M);
+    ASSERT_EQ(scan_parameters[0].le_scan_window_, TEST_JAVA_SCAN_WINDOW_1M);
+
+    ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+    ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+    ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+
+    // Capture the scan enable command
+    auto enable_command = test_hci_layer_->GetCommand();
+    ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+  }
+
+  void start_java_scan_1m_phy_low_latency() {
+    // Set Java scan parameters for 1m phy low latency and enable Java scan
+    le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                           LeScanningManagerImpl::kLeScanIntervalLowLatency,
+                                           LeScanningManagerImpl::kLeScanWindowLowLatency, 0, 0, 0,
+                                           LeScanningManagerImpl::k1mPhyMask);
+    le_scanning_manager->Scan(true);
+    sync_client_handler();
+
+    // Check if scan parameters were set successfully to requested Java scan parameters
+    auto parameter_command = test_hci_layer_->GetCommand();
+    auto parameter_command_view = LeSetExtendedScanParametersView::Create(
+            LeScanningCommandView::Create(parameter_command));
+    ASSERT_TRUE(parameter_command_view.IsValid());
+    ASSERT_EQ(parameter_command_view.GetScanningPhys(), LeScanningManagerImpl::k1mPhyMask);
+    auto scan_parameters = parameter_command_view.GetParameters();
+    ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(1));
+
+    ASSERT_EQ(scan_parameters[0].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+    ASSERT_EQ(scan_parameters[0].le_scan_interval_,
+              LeScanningManagerImpl::kLeScanIntervalLowLatency);
+    ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+    // Capture the scan enable command
+    auto enable_command = test_hci_layer_->GetCommand();
+    ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+  }
+
+  void start_discovery() {
+    // Start discovery
+    le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+    sync_client_handler();
+
+    // Check if scan parameters were set successfully to 1m low latency
+    auto parameter_command = test_hci_layer_->GetCommand();
+    auto parameter_command_view = LeSetExtendedScanParametersView::Create(
+            LeScanningCommandView::Create(parameter_command));
+    ASSERT_TRUE(parameter_command_view.IsValid());
+    ASSERT_EQ(parameter_command_view.GetScanningPhys(), LeScanningManagerImpl::k1mPhyMask);
+    auto scan_parameters = parameter_command_view.GetParameters();
+    ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(1));
+
+    ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+    ASSERT_EQ(scan_parameters[0].le_scan_interval_,
+              LeScanningManagerImpl::kLeScanIntervalLowLatency);
+    ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+    // Capture the scan enable command
+    auto enable_command = test_hci_layer_->GetCommand();
+    ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+  }
+
+  void start_csis_scan() {
+    // Start CSIS scan
+    le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+    sync_client_handler();
+
+    // Check if scan parameters were set successfully to 1m low latency
+    auto parameter_command = test_hci_layer_->GetCommand();
+    auto parameter_command_view = LeSetExtendedScanParametersView::Create(
+            LeScanningCommandView::Create(parameter_command));
+    ASSERT_TRUE(parameter_command_view.IsValid());
+    ASSERT_EQ(parameter_command_view.GetScanningPhys(), LeScanningManagerImpl::k1mPhyMask);
+    auto scan_parameters = parameter_command_view.GetParameters();
+    ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(1));
+
+    ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+    ASSERT_EQ(scan_parameters[0].le_scan_interval_,
+              LeScanningManagerImpl::kLeScanIntervalLowLatency);
+    ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+    // Capture the scan enable command
+    auto enable_command = test_hci_layer_->GetCommand();
+    ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
   }
 };
 
@@ -428,7 +550,6 @@ TEST_F(LeScanningManagerTest, scan_filter_add_ad_type_not_supported_test) {
 TEST_F(LeScanningManagerExtendedTest, is_coded_phy_supported_test) {
   int scan_phy = 4;  // BluetoothDevice.PHY_LE_CODED_MASK
 
-  start_le_scanning_manager();
   le_scanning_manager->SetScanParameters(LeScanType::ACTIVE, 1, 0x0004, 4800, 1, 0x0004, 4800,
                                          scan_phy);
   le_scanning_manager->Scan(true);
@@ -443,7 +564,6 @@ TEST_F(LeScanningManagerExtendedTest, is_coded_phy_supported_test) {
 TEST_F(LeScanningManagerExtendedTest, is_multiple_phy_supported_test) {
   int scan_phy = 5;  // BluetoothDevice.PHY_LE_1M_MASK | BluetoothDevice.PHY_LE_CODED_MASK
 
-  start_le_scanning_manager();
   le_scanning_manager->SetScanParameters(LeScanType::ACTIVE, 1, 0x0004, 4800, 1, 0x0004, 4800,
                                          scan_phy);
   le_scanning_manager->Scan(true);
@@ -460,27 +580,7 @@ TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_start_java_scan) {
   set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
 
   // Set Java scan parameters and enable Java scan
-  le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
-                                         TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
-                                         TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
-                                         TEST_JAVA_SCAN_WINDOW_CODED, TEST_JAVA_SCAN_PHY);
-  le_scanning_manager->Scan(true);
-
-  // Check if scan parameters were set successfully to requested Java scan parameters
-  auto command_view = LeSetExtendedScanParametersView::Create(
-          LeScanningCommandView::Create(test_hci_layer_->GetCommand()));
-  ASSERT_TRUE(command_view.IsValid());
-  ASSERT_EQ(command_view.GetScanningPhys(), TEST_JAVA_SCAN_PHY);
-  auto scan_parameters = command_view.GetParameters();
-  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
-
-  ASSERT_EQ(scan_parameters[0].le_scan_type_, TEST_JAVA_SCAN_TYPE);
-  ASSERT_EQ(scan_parameters[0].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_1M);
-  ASSERT_EQ(scan_parameters[0].le_scan_window_, TEST_JAVA_SCAN_WINDOW_1M);
-
-  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
-  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
-  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+  start_java_scan();
 }
 
 // Test for 'update_start_scan' when we have discovery start request while no scan is ongoing
@@ -488,19 +588,15 @@ TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_start_discovery) {
   set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
 
   // Start discovery
-  le_scanning_manager->StartDiscovery(TEST_DISCOVERY_DURATION);
+  start_discovery();
+}
 
-  // Check if scan parameters were set successfully to 1m low latency
-  auto command_view = LeSetExtendedScanParametersView::Create(
-          LeScanningCommandView::Create(test_hci_layer_->GetCommand()));
-  ASSERT_TRUE(command_view.IsValid());
-  ASSERT_EQ(command_view.GetScanningPhys(), LeScanningManagerImpl::k1mPhyMask);
-  auto scan_parameters = command_view.GetParameters();
-  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(1));
+// Test for 'update_start_scan' when we have Csis scan start request while no scan is ongoing
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_start_csis_scan) {
+  com::android::bluetooth::flags::provider_->migrate_btm_scan_to_gd(true);
 
-  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
-  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
-  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+  // Start Csis scan
+  start_csis_scan();
 }
 
 // Test for 'update_stop_scan' when we have Java scan stop request while only Java scan is ongoing
@@ -524,11 +620,11 @@ TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_stop_java_scan) {
   sync_client_handler();
 }
 
-// Test for 'update_stop_scan' when we hava discovery stop request while only discovery is ongoing
+// Test for 'update_stop_scan' when we have a discovery stop request while only discovery is ongoing
 TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_stop_discovery) {
   set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
   // Start discovery
-  le_scanning_manager->StartDiscovery(TEST_DISCOVERY_DURATION);
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
   ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS, test_hci_layer_->GetCommand().GetOpCode());
   test_hci_layer_->IncomingEvent(
           LeSetExtendedScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
@@ -543,6 +639,564 @@ TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_stop_discovery) {
   test_hci_layer_->IncomingEvent(
           LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
   sync_client_handler();
+}
+
+// Test for 'update_stop_scan' when we have a CSIS scan stop request while only CSIS scan is ongoing
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_stop_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+  // Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  // Stop CSIS scan, should successfully dispatch a command to the controller
+  le_scanning_manager->StopCsisScan();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_java_ongoing_start_java_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Set Java scan parameters and enable Java scan
+  start_java_scan();
+
+  // 2. Second scan: Set new Java scan parameters and start new scan while previous Java scan is
+  // ongoing
+  le_scanning_manager->SetScanParameters(
+          bluetooth::hci::LeScanType::PASSIVE, TEST_JAVA_SCANNER_ID,
+          LeScanningManagerImpl::kLeScanIntervalLowLatency,
+          LeScanningManagerImpl::kLeScanWindowLowLatency, TEST_JAVA_SCANNER_ID,
+          LeScanningManagerImpl::kLeScanIntervalLowLatency,
+          LeScanningManagerImpl::kLeScanWindowLowLatency, TEST_MULTI_PHY_MASK);
+  le_scanning_manager->Scan(true);
+  sync_client_handler();
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if scan parameters were set successfully to requested Java scan parameters
+  auto new_parameter_command = test_hci_layer_->GetCommand();
+  auto new_parameter_command_view = LeSetExtendedScanParametersView::Create(
+          LeScanningCommandView::Create(new_parameter_command));
+  ASSERT_TRUE(new_parameter_command_view.IsValid());
+  ASSERT_EQ(new_parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto new_scan_parameters = new_parameter_command_view.GetParameters();
+  ASSERT_EQ(new_scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(new_scan_parameters[0].le_scan_type_, bluetooth::hci::LeScanType::PASSIVE);
+  ASSERT_EQ(new_scan_parameters[0].le_scan_interval_,
+            LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(new_scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(new_scan_parameters[1].le_scan_type_, bluetooth::hci::LeScanType::PASSIVE);
+  ASSERT_EQ(new_scan_parameters[1].le_scan_interval_,
+            LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(new_scan_parameters[1].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_java_ongoing_start_discovery) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Set non low latency Java scan parameters and enable Java scan
+  start_java_scan();
+
+  // 2. Second scan: Start discovery, which will set low latency scan parameters while keeping coded
+  // phy part of Java scan alive
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if scan parameters were set successfully to 1m low latency, while keeping coded Java scan
+  // alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_java_ongoing_start_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Set non low latency Java scan parameters and enable Java scan
+  start_java_scan();
+
+  // 2. Second scan: Start CSIS scan, which will set low latency scan parameters while keeping coded
+  // phy part of Java scan alive
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if scan parameters were set successfully to 1m low latency, while keeping coded Java scan
+  // alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_discovery_ongoing_start_discovery) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start discovery
+  start_discovery();
+
+  // 2. Second scan: Start discovery again
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_discovery_ongoing_start_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start discovery
+  start_discovery();
+
+  // 2. Second scan: Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_discovery_ongoing_start_java_scan_coded) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start discovery
+  start_discovery();
+
+  // 2. Second scan: Set Java scan parameters and enable Java scan with coded phy configured
+  le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                         TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
+                                         TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
+                                         TEST_JAVA_SCAN_WINDOW_CODED, TEST_MULTI_PHY_MASK);
+  le_scanning_manager->Scan(true);
+  sync_client_handler();
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if coded Java scan parameters were set successfully, while keeping 1m low latency scan
+  // for discovery alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+
+  // Capture the scan enable command
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_csis_scan_ongoing_start_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start CSIS scan
+  start_csis_scan();
+
+  // 2. Second scan: Start CSIS scan again
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_csis_scan_ongoing_start_discovery) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start CSIS scan
+  start_csis_scan();
+
+  // 2. Second scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest, scan_multiplexing_csis_scan_ongoing_start_java_scan_coded) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start CSIS scan
+  start_csis_scan();
+
+  // 2. Second scan: Set Java scan parameters and enable Java scan with coded phy configured
+  le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                         TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
+                                         TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
+                                         TEST_JAVA_SCAN_WINDOW_CODED, TEST_MULTI_PHY_MASK);
+  le_scanning_manager->Scan(true);
+  sync_client_handler();
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if coded Java scan parameters were set successfully, while keeping 1m low latency scan
+  // for CSIS scan alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+
+  // Capture the scan enable command
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_java_scan_and_discovery_ongoing_start_java_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+  // 1. First scan: Start Java scan with 1m phy low latency parameters
+  start_java_scan_1m_phy_low_latency();
+
+  // 2. Second scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start Java scan with coded phy configured
+  le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                         TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
+                                         TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
+                                         TEST_JAVA_SCAN_WINDOW_CODED, TEST_MULTI_PHY_MASK);
+  le_scanning_manager->Scan(true);
+  sync_client_handler();
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if coded Java scan parameters were set successfully, while keeping 1m low latency scan
+  // for discovery alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+
+  // Capture the scan enable command
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_java_scan_and_discovery_ongoing_start_discovery) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start Java scan with 1m phy low latency parameters
+  start_java_scan_1m_phy_low_latency();
+
+  // 2. Second scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start discovery again
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Again check there are no extra commands, and the previous 1m low latency scan was left as it
+  // was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_java_scan_and_discovery_ongoing_start_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start Java scan with 1m phy low latency parameters
+  start_java_scan_1m_phy_low_latency();
+
+  // 2. Second scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Again check there are no extra commands, and the previous 1m low latency scan was left as it
+  // was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_java_scan_and_csis_scan_ongoing_start_java_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start Java scan with 1m phy low latency parameters
+  start_java_scan_1m_phy_low_latency();
+
+  // 2. Second scan: Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start Java scan with coded phy configured
+  le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                         TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
+                                         TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
+                                         TEST_JAVA_SCAN_WINDOW_CODED, TEST_MULTI_PHY_MASK);
+  le_scanning_manager->Scan(true);
+  sync_client_handler();
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if coded Java scan parameters were set successfully, while keeping 1m low latency scan
+  // for CSIS scan alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+
+  // Capture the scan enable command
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_java_scan_and_csis_scan_ongoing_start_discovery) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start Java scan with 1m phy low latency parameters
+  start_java_scan_1m_phy_low_latency();
+
+  // 2. Second scan: Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Again check there are no extra commands, and the previous 1m low latency scan was left as it
+  // was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_java_scan_and_csis_scan_ongoing_start_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start Java scan with 1m phy low latency parameters
+  start_java_scan_1m_phy_low_latency();
+
+  // 2. Second scan: Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start CSIS scan again
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Again check there are no extra commands, and the previous 1m low latency scan was left as it
+  // was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_discovery_and_csis_scan_ongoing_start_java_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start discovery
+  start_discovery();
+
+  // 2. Second scan: Start CSIS scan
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start Java scan with coded phy configured
+  le_scanning_manager->SetScanParameters(TEST_JAVA_SCAN_TYPE, TEST_JAVA_SCANNER_ID,
+                                         TEST_JAVA_SCAN_INTERVAL_1M, TEST_JAVA_SCAN_WINDOW_1M,
+                                         TEST_JAVA_SCANNER_ID, TEST_JAVA_SCAN_INTERVAL_CODED,
+                                         TEST_JAVA_SCAN_WINDOW_CODED, TEST_MULTI_PHY_MASK);
+  le_scanning_manager->Scan(true);
+  sync_client_handler();
+
+  // Capture the scan disable command, since when we start a new scan with new parameters we need to
+  // stop the ongoing scan
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, disable_command.GetOpCode());
+
+  // Check if coded Java scan parameters were set successfully, while keeping 1m low latency scan
+  // for discovery and CSIS scan alive
+  auto parameter_command = test_hci_layer_->GetCommand();
+  auto parameter_command_view =
+          LeSetExtendedScanParametersView::Create(LeScanningCommandView::Create(parameter_command));
+  ASSERT_TRUE(parameter_command_view.IsValid());
+  ASSERT_EQ(parameter_command_view.GetScanningPhys(), TEST_MULTI_PHY_MASK);
+  auto scan_parameters = parameter_command_view.GetParameters();
+  ASSERT_EQ(scan_parameters.size(), static_cast<size_t>(2));
+
+  ASSERT_EQ(scan_parameters[0].le_scan_type_, LeScanType::ACTIVE);
+  ASSERT_EQ(scan_parameters[0].le_scan_interval_, LeScanningManagerImpl::kLeScanIntervalLowLatency);
+  ASSERT_EQ(scan_parameters[0].le_scan_window_, LeScanningManagerImpl::kLeScanWindowLowLatency);
+
+  ASSERT_EQ(scan_parameters[1].le_scan_type_, TEST_JAVA_SCAN_TYPE);
+  ASSERT_EQ(scan_parameters[1].le_scan_interval_, TEST_JAVA_SCAN_INTERVAL_CODED);
+  ASSERT_EQ(scan_parameters[1].le_scan_window_, TEST_JAVA_SCAN_WINDOW_CODED);
+
+  // Capture the scan enable command
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, enable_command.GetOpCode());
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_discovery_and_csis_scan_ongoing_start_discovery) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start CSIS scan
+  start_csis_scan();
+
+  // 2. Second scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start discovery again
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Again check there are no extra commands, and the previous 1m low latency scan was left as it
+  // was
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerExtendedTest,
+       scan_multiplexing_discovery_and_csis_scan_ongoing_start_csis_scan) {
+  set_com_android_bluetooth_flags_migrate_btm_scan_to_gd(true);
+
+  // 1. First scan: Start CSIS scan
+  start_csis_scan();
+
+  // 2. Second scan: Start discovery
+  le_scanning_manager->StartDiscovery(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Check there are no extra commands, and the previous 1m low latency scan was left as it was
+  test_hci_layer_->AssertNoQueuedCommand();
+
+  // 3. Third scan: Start CSIS scan again
+  le_scanning_manager->StartCsisScan(TEST_SCAN_DURATION);
+  sync_client_handler();
+
+  // Again check there are no extra commands, and the previous 1m low latency scan was left as it
+  // was
+  test_hci_layer_->AssertNoQueuedCommand();
 }
 
 TEST_F(LeScanningManagerAndroidHciTest, startup_teardown) {}
@@ -1044,7 +1698,7 @@ TEST_F(LeScanningManagerTest, directed_advertising_report_test) {
   // This test ensures the event is correctly handled without crashing.
   Address address({0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc});
   Address direct_address({0x12, 0x34, 0x56, 0x78, 0x9a, 0xbd});
-  uint8_t rssi = -70;
+  int8_t rssi = -70;
   DirectAddressType address_type = DirectAddressType::RANDOM_DEVICE_ADDRESS;
   LeDirectedAdvertisingResponse response(DirectAdvertisingEventType::ADV_DIRECT_IND,
                                          DirectAdvertisingAddressType::PUBLIC_DEVICE_ADDRESS,
@@ -1071,11 +1725,11 @@ TEST_F(LeScanningManagerTest, periodic_advertising_sync_established_test) {
   uint8_t advertising_sid = 0x05;
   SecondaryPhyType phy = SecondaryPhyType::LE_1M;
   uint16_t interval = 0x00A0;
-  Address advertisier_address({0x11, 0x22, 0x33, 0x44, 0x55, 0x66});
+  Address advertiser_address({0x11, 0x22, 0x33, 0x44, 0x55, 0x66});
   ClockAccuracy clock_accuracy = ClockAccuracy::PPM_100;
   int reg_id = 1;
   AddressWithType address_with_type =
-          AddressWithType(advertisier_address, AddressType::PUBLIC_DEVICE_ADDRESS);
+          AddressWithType(advertiser_address, AddressType::PUBLIC_DEVICE_ADDRESS);
 
   // Start the sync process first
   uint16_t skip = 0;
@@ -1091,7 +1745,7 @@ TEST_F(LeScanningManagerTest, periodic_advertising_sync_established_test) {
 
   test_hci_layer_->IncomingLeMetaEvent(LePeriodicAdvertisingSyncEstablishedBuilder::Create(
           status, sync_handle, advertising_sid, AddressType::PUBLIC_DEVICE_ADDRESS,
-          advertisier_address, phy, interval, clock_accuracy));
+          advertiser_address, phy, interval, clock_accuracy));
   sync_client_handler();
 }
 
@@ -1115,7 +1769,7 @@ TEST_F(LeScanningManagerTest, periodic_advertising_sync_transfer_received_test) 
   AddressType address_type = AddressType::PUBLIC_DEVICE_ADDRESS;
   SecondaryPhyType phy = SecondaryPhyType::LE_1M;
   uint16_t interval = 0x0100;
-  ClockAccuracy clock_accuracy = ClockAccuracy ::PPM_100;
+  ClockAccuracy clock_accuracy = ClockAccuracy::PPM_100;
 
   // The transfer event is dispatched internally, but this test verifies the event is processed.
   test_hci_layer_->IncomingLeMetaEvent(LePeriodicAdvertisingSyncTransferReceivedBuilder::Create(
@@ -1341,7 +1995,7 @@ TEST_F(LeScanningManagerAndroidHciTest, on_advertisement_tracking_unregistered) 
   // The filter index is not registered with TrackAdvertiser, so no callback is expected.
   EXPECT_CALL(mock_callbacks_, OnTrackAdvFoundLost(_)).Times(0);
 
-  VseSubeventCode subevent_code = VseSubeventCode ::BLE_THRESHOLD;
+  VseSubeventCode subevent_code = VseSubeventCode::BLE_THRESHOLD;
   std::unique_ptr<BasePacketBuilder> payload = std::make_unique<RawBuilder>();
   // Simulate an advertisement tracking event using the new helper method.
   auto event_builder =
@@ -1410,7 +2064,32 @@ TEST_F(LeScanningManagerAndroidHciTest, on_advertisement_tracking_with_info) {
   sync_client_handler();
 }
 
-TEST_F(LeScanningManagerAndroidHciTest, on_batch_scan_disable_complete_test) {
+TEST_F(LeScanningManagerAndroidHciTest, batch_scan_disable__when_not_running__do_nothing) {
+  le_scanning_manager->BatchScanDisable();
+  test_hci_layer_->AssertNoQueuedCommand();
+  sync_client_handler();
+  test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(LeScanningManagerTest, on_batch_scan_disable_complete_test) {
+  test_controller_->AddSupported(OpCode::LE_BATCH_SCAN);
+  start_le_scanning_manager();
+  le_scanning_manager->BatchScanConfigStorage(100, 0, 95, 0x01);
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetStorageParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  le_scanning_manager->BatchScanEnable(BatchScanMode::FULL, 2400, 2400,
+                                       BatchScanDiscardRule::OLDEST);
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
   le_scanning_manager->BatchScanDisable();
   sync_client_handler();
   ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
@@ -1604,6 +2283,410 @@ TEST_F(LeScanningManagerTest, CompensationValueOutOfRangeHigh) {
 
   test_hci_layer_->IncomingLeMetaEvent(LeAdvertisingReportBuilder::Create({report}));
   sync_client_handler();
+}
+
+// Test for lifecycle synchronization when only batch scan is enabled.
+// Verifies that enabling batch scan registers with LeAddressManager, and when
+// OnPause/OnResume are invoked during address/list rotation, batch scan is
+// disabled and re-enabled automatically.
+TEST_F(LeScanningManagerTest, batch_scan_on_pause_on_resume_test) {
+  set_com_android_bluetooth_flags_sync_batch_scan_with_address_manager(true);
+  test_controller_->AddSupported(OpCode::LE_BATCH_SCAN);
+  start_le_scanning_manager();
+
+  // 1. Configure batch scan storage and enable batch scan without enabling standard scan.
+  le_scanning_manager->BatchScanConfigStorage(100, 0, 95, 0x01);
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetStorageParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  le_scanning_manager->BatchScanEnable(BatchScanMode::FULL, 2400, 2400,
+                                       BatchScanDiscardRule::OLDEST);
+  sync_client_handler();
+  auto batch_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, batch_enable_cmd.GetOpCode());
+  auto batch_enable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(batch_enable_cmd)));
+  ASSERT_TRUE(batch_enable_view.IsValid());
+  ASSERT_EQ(batch_enable_view.GetFullModeEnabled(), 0x01);
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  // 2. Verify that enabling batch scan registers the scanning callback with LeAddressManager.
+  ASSERT_NE(test_le_address_manager_->client_, nullptr);
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
+
+  // 3. Trigger OnPause from LeAddressManager (e.g., random address rotation or list update).
+  // Verify that an LE_BATCH_SCAN command with SET_SCAN_PARAMETERS opcode is enqueued to disable it.
+  test_le_address_manager_->client_->OnPause();
+  sync_client_handler();
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, disable_command.GetOpCode());
+  auto disable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(disable_command)));
+  ASSERT_TRUE(disable_view.IsValid());
+  ASSERT_EQ(disable_view.GetTruncatedModeEnabled(), 0x00);
+  ASSERT_EQ(disable_view.GetFullModeEnabled(), 0x00);
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  // 4. Trigger OnResume from LeAddressManager after rotation completes.
+  // Verify that batch scan is re-enabled using the stored configuration parameters.
+  test_le_address_manager_->client_->OnResume();
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, enable_command.GetOpCode());
+  auto enable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(enable_command)));
+  ASSERT_TRUE(enable_view.IsValid());
+  ASSERT_EQ(enable_view.GetFullModeEnabled(), 0x01);
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  // 5. Explicitly disable batch scan. Since neither standard nor batch scan is active,
+  // verify that check_and_unregister_address_manager unregisters the client.
+  le_scanning_manager->BatchScanDisable();
+  sync_client_handler();
+  auto disable_command_2 = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, disable_command_2.GetOpCode());
+  auto disable_view_2 = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(disable_command_2)));
+  ASSERT_TRUE(disable_view_2.IsValid());
+  ASSERT_EQ(disable_view_2.GetTruncatedModeEnabled(), 0x00);
+  ASSERT_EQ(disable_view_2.GetFullModeEnabled(), 0x00);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::UNREGISTERED);
+}
+
+// Test for combined execution of standard LE scanning and batch scan.
+// Verifies that when both standard and batch scans are active simultaneously:
+// - OnPause disables both batch scan and standard scan in correct order.
+// - OnResume re-enables both standard scan and batch scan.
+// - Stopping only standard scan does NOT unregister from LeAddressManager because batch scan is
+// still active.
+// - Disabling batch scan afterward unregisters from LeAddressManager only when both are inactive.
+TEST_F(LeScanningManagerTest, standard_and_batch_scan_combined_pause_resume_test) {
+  set_com_android_bluetooth_flags_sync_batch_scan_with_address_manager(true);
+  test_controller_->AddSupported(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS);
+  test_controller_->AddSupported(OpCode::LE_ADV_FILTER);
+  test_controller_->AddSupported(OpCode::LE_SET_EXTENDED_SCAN_ENABLE);
+  test_controller_->AddSupported(OpCode::LE_BATCH_SCAN);
+  test_controller_->SetBleExtendedAdvertisingSupport(true);
+
+  start_le_scanning_manager();
+
+  ASSERT_EQ(OpCode::LE_ADV_FILTER, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(LeAdvFilterReadExtendedFeaturesCompleteBuilder::Create(
+          1, ErrorCode::SUCCESS, 0x01, 0x01));
+
+  // 1. Enable batch scan and verify registration with LeAddressManager.
+  le_scanning_manager->BatchScanConfigStorage(100, 0, 95, 0x01);
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetStorageParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  le_scanning_manager->BatchScanEnable(BatchScanMode::FULL, 2400, 2400,
+                                       BatchScanDiscardRule::OLDEST);
+  sync_client_handler();
+  auto batch_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, batch_enable_cmd.GetOpCode());
+  auto batch_enable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(batch_enable_cmd)));
+  ASSERT_TRUE(batch_enable_view.IsValid());
+  ASSERT_EQ(batch_enable_view.GetFullModeEnabled(), 0x01);
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
+
+  // 2. Enable standard LE scanning so that both standard and batch scans are running.
+  le_scanning_manager->Scan(true);
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  auto std_scan_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, std_scan_enable_cmd.GetOpCode());
+  auto std_scan_enable_view =
+          LeSetExtendedScanEnableView::Create(LeScanningCommandView::Create(std_scan_enable_cmd));
+  ASSERT_TRUE(std_scan_enable_view.IsValid());
+  ASSERT_EQ(std_scan_enable_view.GetEnable(), Enable::ENABLED);
+
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  // 3. Trigger OnPause during address rotation or list update.
+  // Verify that batch scan is disabled first, followed by standard LE scan.
+  test_le_address_manager_->client_->OnPause();
+  sync_client_handler();
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, disable_command.GetOpCode());
+  auto disable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(disable_command)));
+  ASSERT_TRUE(disable_view.IsValid());
+  ASSERT_EQ(disable_view.GetTruncatedModeEnabled(), 0x00);
+  ASSERT_EQ(disable_view.GetFullModeEnabled(), 0x00);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  auto scan_disable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, scan_disable_cmd.GetOpCode());
+  auto scan_disable_view =
+          LeSetExtendedScanEnableView::Create(LeScanningCommandView::Create(scan_disable_cmd));
+  ASSERT_TRUE(scan_disable_view.IsValid());
+  ASSERT_EQ(scan_disable_view.GetEnable(), Enable::DISABLED);
+
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  // 4. Trigger OnResume upon completion of address/list change.
+  // Verify that standard LE scan is enabled first, followed by batch scan.
+  test_le_address_manager_->client_->OnResume();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  auto scan_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, scan_enable_cmd.GetOpCode());
+  auto scan_enable_view =
+          LeSetExtendedScanEnableView::Create(LeScanningCommandView::Create(scan_enable_cmd));
+  ASSERT_TRUE(scan_enable_view.IsValid());
+  ASSERT_EQ(scan_enable_view.GetEnable(), Enable::ENABLED);
+
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  auto enable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, enable_command.GetOpCode());
+  auto enable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(enable_command)));
+  ASSERT_TRUE(enable_view.IsValid());
+  ASSERT_EQ(enable_view.GetFullModeEnabled(), 0x01);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  // 5. Stop only standard LE scanning. Since batch scan remains active,
+  // check_and_unregister_address_manager must NOT unregister from LeAddressManager.
+  le_scanning_manager->Scan(false);
+  auto scan_disable_cmd_2 = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, scan_disable_cmd_2.GetOpCode());
+  auto scan_disable_view_2 =
+          LeSetExtendedScanEnableView::Create(LeScanningCommandView::Create(scan_disable_cmd_2));
+  ASSERT_TRUE(scan_disable_view_2.IsValid());
+  ASSERT_EQ(scan_disable_view_2.GetEnable(), Enable::DISABLED);
+
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
+
+  // 6. Finally disable batch scan. Now that both standard and batch scans are inactive,
+  // check_and_unregister_address_manager must unregister from LeAddressManager.
+  le_scanning_manager->BatchScanDisable();
+  sync_client_handler();
+  auto disable_command_2 = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, disable_command_2.GetOpCode());
+  auto disable_view_2 = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(disable_command_2)));
+  ASSERT_TRUE(disable_view_2.IsValid());
+  ASSERT_EQ(disable_view_2.GetTruncatedModeEnabled(), 0x00);
+  ASSERT_EQ(disable_view_2.GetFullModeEnabled(), 0x00);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::UNREGISTERED);
+}
+
+// Test for registration leak prevention when batch scan is explicitly disabled during pause.
+// Verifies that if batch scan is disabled while LeAddressManager is in OnPause state,
+// OnResume() unregisters the client from LeAddressManager to prevent registration leak.
+TEST_F(LeScanningManagerTest, batch_scan_disable_during_pause_test) {
+  set_com_android_bluetooth_flags_sync_batch_scan_with_address_manager(true);
+  test_controller_->AddSupported(OpCode::LE_BATCH_SCAN);
+  start_le_scanning_manager();
+
+  // 1. Enable batch scan and verify registration with LeAddressManager.
+  le_scanning_manager->BatchScanConfigStorage(100, 0, 95, 0x01);
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetStorageParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  le_scanning_manager->BatchScanEnable(BatchScanMode::FULL, 2400, 2400,
+                                       BatchScanDiscardRule::OLDEST);
+  sync_client_handler();
+  auto batch_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, batch_enable_cmd.GetOpCode());
+  auto batch_enable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(batch_enable_cmd)));
+  ASSERT_TRUE(batch_enable_view.IsValid());
+  ASSERT_EQ(batch_enable_view.GetFullModeEnabled(), 0x01);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
+
+  // 2. Trigger OnPause from LeAddressManager.
+  test_le_address_manager_->client_->OnPause();
+  sync_client_handler();
+  auto disable_command = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, disable_command.GetOpCode());
+  auto disable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(disable_command)));
+  ASSERT_TRUE(disable_view.IsValid());
+  ASSERT_EQ(disable_view.GetTruncatedModeEnabled(), 0x00);
+  ASSERT_EQ(disable_view.GetFullModeEnabled(), 0x00);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+
+  // 3. Explicitly disable batch scan during the pause state.
+  le_scanning_manager->BatchScanDisable();
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::UNREGISTERED);
+}
+
+// Test that stopping standard LE scan unregisters from LeAddressManager when flag is enabled.
+TEST_F(LeScanningManagerTest, standard_scan_stop_unregisters_address_manager_test) {
+  set_com_android_bluetooth_flags_sync_batch_scan_with_address_manager(true);
+  test_controller_->AddSupported(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS);
+  test_controller_->AddSupported(OpCode::LE_ADV_FILTER);
+  test_controller_->AddSupported(OpCode::LE_SET_EXTENDED_SCAN_ENABLE);
+  test_controller_->SetBleExtendedAdvertisingSupport(true);
+
+  start_le_scanning_manager();
+
+  ASSERT_EQ(OpCode::LE_ADV_FILTER, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(LeAdvFilterReadExtendedFeaturesCompleteBuilder::Create(
+          1, ErrorCode::SUCCESS, 0x01, 0x01));
+
+  // 1. Start standard LE scanning.
+  le_scanning_manager->Scan(true);
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_PARAMETERS, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  auto scan_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, scan_enable_cmd.GetOpCode());
+  auto scan_enable_view =
+          LeSetExtendedScanEnableView::Create(LeScanningCommandView::Create(scan_enable_cmd));
+  ASSERT_TRUE(scan_enable_view.IsValid());
+  ASSERT_EQ(scan_enable_view.GetEnable(), Enable::ENABLED);
+
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
+
+  // 2. Stop standard LE scanning.
+  // Verify that stop_scan() disables scan and check_and_unregister_address_manager()
+  // properly unregisters the client from LeAddressManager when is_scanning_ is false.
+  le_scanning_manager->Scan(false);
+  auto scan_disable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_SET_EXTENDED_SCAN_ENABLE, scan_disable_cmd.GetOpCode());
+  auto scan_disable_view =
+          LeSetExtendedScanEnableView::Create(LeScanningCommandView::Create(scan_disable_cmd));
+  ASSERT_TRUE(scan_disable_view.IsValid());
+  ASSERT_EQ(scan_disable_view.GetEnable(), Enable::DISABLED);
+
+  test_hci_layer_->IncomingEvent(
+          LeSetExtendedScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::UNREGISTERED);
+}
+
+// Test race condition: BatchScanEnable() invoked immediately after BatchScanDisable()
+// while the asynchronous disable command complete event is still in-flight.
+TEST_F(LeScanningManagerTest, batch_scan_enable_immediately_after_disable_race_test) {
+  set_com_android_bluetooth_flags_sync_batch_scan_with_address_manager(true);
+  test_controller_->AddSupported(OpCode::LE_BATCH_SCAN);
+  start_le_scanning_manager();
+
+  // 1. Enable batch scan initially.
+  le_scanning_manager->BatchScanConfigStorage(100, 0, 95, 0x01);
+  sync_client_handler();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanEnableCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, test_hci_layer_->GetCommand().GetOpCode());
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetStorageParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+
+  le_scanning_manager->BatchScanEnable(BatchScanMode::FULL, 2400, 2400,
+                                       BatchScanDiscardRule::OLDEST);
+  sync_client_handler();
+  auto batch_enable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, batch_enable_cmd.GetOpCode());
+  auto batch_enable_view = LeBatchScanSetScanParametersView::Create(
+          LeBatchScanView::Create(LeScanningCommandView::Create(batch_enable_cmd)));
+  ASSERT_TRUE(batch_enable_view.IsValid());
+  ASSERT_EQ(batch_enable_view.GetFullModeEnabled(), 0x01);
+
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
+
+  // 2. Invoke BatchScanDisable(). Command is enqueued in HCI layer.
+  le_scanning_manager->BatchScanDisable();
+  sync_client_handler();
+  auto disable_cmd = test_hci_layer_->GetCommand();
+  ASSERT_EQ(OpCode::LE_BATCH_SCAN, disable_cmd.GetOpCode());
+
+  // 3. BEFORE injecting the disable complete event, invoke BatchScanEnable().
+  le_scanning_manager->BatchScanEnable(BatchScanMode::FULL, 2400, 2400,
+                                       BatchScanDiscardRule::OLDEST);
+  sync_client_handler();
+
+  // 4. Now inject the in-flight disable complete event.
+  // Verify that it does NOT overwrite state to DISABLED_STATE and does NOT unregister from
+  // LeAddressManager.
+  test_hci_layer_->IncomingEvent(
+          LeBatchScanSetScanParametersCompleteBuilder::Create(uint8_t{1}, ErrorCode::SUCCESS));
+  sync_client_handler();
+  ASSERT_EQ(test_le_address_manager_->test_client_state_,
+            TestLeAddressManager::TestClientState::RESUMED);
 }
 
 }  // namespace

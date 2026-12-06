@@ -51,13 +51,17 @@ static std::atomic_bool initialized = false;
 
 class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
                                       public VolumeControllerCallbacks {
+public:
   ~VolumeControllerInterfaceImpl() override = default;
 
   void Init(VolumeControllerCallbacks* callbacks) override {
     this->callbacks_ = callbacks;
     do_in_main_thread(BindOnce(
-            &VolumeController::Initialize, this,
-            jni_thread_wrapper(base::BindOnce(&btif_storage_load_bonded_volume_control_devices))));
+            [](VolumeControllerCallbacks* thiz) {
+              VolumeController::Initialize(thiz);
+              do_in_jni_thread(base::BindOnce(&btif_storage_load_bonded_volume_control_devices));
+            },
+            this));
 
     /* It might be not yet initialized, but setting this flag here is safe,
      * because other calls will check this and the native instance
@@ -159,8 +163,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void Connect(const RawAddress& address) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -171,8 +174,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void Disconnect(const RawAddress& address) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
     do_in_main_thread(
@@ -183,44 +185,40 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void SetVolume(std::variant<RawAddress, int> addr_or_group_id, uint8_t volume) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
     do_in_main_thread(BindOnce(&VolumeController::SetVolume, Unretained(VolumeController::Get()),
-                               std::move(addr_or_group_id), volume));
+                               addr_or_group_id, volume));
   }
 
   void Mute(std::variant<RawAddress, int> addr_or_group_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
     do_in_main_thread(BindOnce(&VolumeController::Mute, Unretained(VolumeController::Get()),
-                               std::move(addr_or_group_id)));
+                               addr_or_group_id));
   }
 
   void Unmute(std::variant<RawAddress, int> addr_or_group_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
     do_in_main_thread(BindOnce(&VolumeController::UnMute, Unretained(VolumeController::Get()),
-                               std::move(addr_or_group_id)));
+                               addr_or_group_id));
   }
 
   void RemoveDevice(const RawAddress& address) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -235,8 +233,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioOutVolumeOffset(const RawAddress& address, uint8_t ext_output_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -248,8 +245,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
                                   int16_t offset_val) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -262,8 +258,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioOutLocation(const RawAddress& address, uint8_t ext_output_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -275,8 +270,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
                               uint32_t location) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -288,8 +282,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioOutDescription(const RawAddress& address, uint8_t ext_output_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -301,8 +294,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
                                  std::string descr) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -313,8 +305,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioInState(const RawAddress& address, uint8_t ext_input_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -325,8 +316,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioInStatus(const RawAddress& address, uint8_t ext_input_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -337,8 +327,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioInType(const RawAddress& address, uint8_t ext_input_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -349,8 +338,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioInGainProps(const RawAddress& address, uint8_t ext_input_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -361,8 +349,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void GetExtAudioInDescription(const RawAddress& address, uint8_t ext_input_id) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -374,8 +361,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
                                 std::string descr) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return false;
     }
 
@@ -427,8 +413,7 @@ class VolumeControllerInterfaceImpl : public VolumeControllerInterface,
   void Cleanup(void) override {
     if (!initialized || !VolumeController::IsRunning()) {
       bluetooth::log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 

@@ -35,6 +35,7 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetRemoteDevice;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -57,17 +58,15 @@ import android.bluetooth.IBluetoothCsipSetCoordinatorLockCallback;
 import android.content.Intent;
 import android.os.ParcelUuid;
 import android.os.RemoteException;
-import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.btservice.AdapterService;
-import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.le_audio.LeAudioService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.hamcrest.Matcher;
@@ -82,12 +81,11 @@ import org.mockito.Mock;
 import org.mockito.hamcrest.MockitoHamcrest;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 /** Test cases for {@link CsipSetCoordinatorService}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class CsipSetCoordinatorServiceTest {
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
@@ -121,8 +119,7 @@ public class CsipSetCoordinatorServiceTest {
         doReturn(new ParcelUuid[] {BluetoothUuid.COORDINATED_SET})
                 .when(mAdapterService)
                 .getRemoteUuids(any());
-
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
+        mockProfiles(mAdapterService, mLeAudioService);
 
         mInOrder = inOrder(mAdapterService);
         mLooper = new TestLooper();
@@ -195,8 +192,9 @@ public class CsipSetCoordinatorServiceTest {
         UUID uuid = new UUID(uuidMsb, uuidLsb);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x02, uuidMsb, uuidLsb);
-        mService.bondStateChanged(mDevice1, BluetoothDevice.BOND_BONDED);
+                getByteAddress(mDevice1), group_id, group_size, 0x02, uuid);
+        mService.bondStateChanged(
+                mDevice1, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         // First intent - ACTION_CSIS_DEVICE_AVAILABLE with device1
         verifyOrderedIntentSent(
                 hasAction(ACTION_CSIS_DEVICE_AVAILABLE),
@@ -206,7 +204,8 @@ public class CsipSetCoordinatorServiceTest {
                 hasExtra(BluetoothCsipSetCoordinator.EXTRA_CSIS_GROUP_TYPE_UUID, uuid));
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice1), STATE_CONNECTED);
         mService.connectionStateChanged(mDevice1, STATE_CONNECTING, STATE_CONNECTED);
-        mService.bondStateChanged(mDevice2, BluetoothDevice.BOND_BONDING);
+        mService.bondStateChanged(
+                mDevice2, BluetoothDevice.BOND_BONDING, BluetoothDevice.TRANSPORT_LE);
 
         mNativeCallback.onSetMemberAvailable(getByteAddress(mDevice2), group_id);
         // Second intent - ACTION_CSIS_SET_MEMBER_AVAILABLE with device2
@@ -216,15 +215,18 @@ public class CsipSetCoordinatorServiceTest {
                 hasExtra(BluetoothCsipSetCoordinator.EXTRA_CSIS_GROUP_ID, group_id));
 
         // Remove bond for first device and the set member
-        mService.bondStateChanged(mDevice1, BluetoothDevice.BOND_NONE);
-        mService.bondStateChanged(mDevice2, BluetoothDevice.BOND_NONE);
+        mService.bondStateChanged(
+                mDevice1, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_LE);
+        mService.bondStateChanged(
+                mDevice2, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice1), STATE_DISCONNECTED);
         mService.connectionStateChanged(mDevice1, STATE_CONNECTED, STATE_DISCONNECTED);
 
         // Bonded with another device
-        mService.bondStateChanged(mDevice3, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice3, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice3), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice3), group_id, group_size, 0x02, uuid);
         // Third intent - ACTION_CSIS_DEVICE_AVAILABLE with device3
         verifyOrderedIntentSent(
                 hasAction(ACTION_CSIS_DEVICE_AVAILABLE),
@@ -248,7 +250,7 @@ public class CsipSetCoordinatorServiceTest {
         long uuidMsb = 0x01;
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 1, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 1, new UUID(uuidMsb, uuidLsb));
         assertThat(mService.isGroupLocked(group_id)).isFalse();
 
         UUID lock_uuid = mService.lockGroup(group_id, mCsipSetCoordinatorLockCallback);
@@ -282,7 +284,7 @@ public class CsipSetCoordinatorServiceTest {
         long uuidMsb = 0x01;
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 1, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 1, new UUID(uuidMsb, uuidLsb));
         assertThat(mService.isGroupLocked(group_id)).isFalse();
 
         UUID lock_uuid = mService.lockGroup(group_id, mCsipSetCoordinatorLockCallback);
@@ -339,7 +341,7 @@ public class CsipSetCoordinatorServiceTest {
         UUID uuid = new UUID(uuidMsb, uuidLsb);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 0x02, uuid);
 
         verifyOrderedIntentSent(
                 hasAction(ACTION_CSIS_DEVICE_AVAILABLE),
@@ -350,7 +352,7 @@ public class CsipSetCoordinatorServiceTest {
 
         // Another device with the highest rank
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice2), group_id, group_size, 0x01, uuidMsb, uuidLsb);
+                getByteAddress(mDevice2), group_id, group_size, 0x01, uuid);
         verifyOrderedIntentSent(
                 hasAction(ACTION_CSIS_DEVICE_AVAILABLE),
                 hasExtra(BluetoothDevice.EXTRA_DEVICE, mDevice2),
@@ -360,7 +362,7 @@ public class CsipSetCoordinatorServiceTest {
 
         // Yet another device with the lowest rank
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice3), group_id, group_size, 0x03, uuidMsb, uuidLsb);
+                getByteAddress(mDevice3), group_id, group_size, 0x03, uuid);
         verifyOrderedIntentSent(
                 hasAction(ACTION_CSIS_DEVICE_AVAILABLE),
                 hasExtra(BluetoothDevice.EXTRA_DEVICE, mDevice3),
@@ -382,7 +384,7 @@ public class CsipSetCoordinatorServiceTest {
         long uuidMsb = BluetoothUuid.CAP.getUuid().getMostSignificantBits();
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 0x02, new UUID(uuidMsb, uuidLsb));
 
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice1), STATE_CONNECTED);
 
@@ -406,7 +408,7 @@ public class CsipSetCoordinatorServiceTest {
         long uuidMsb = BluetoothUuid.CAP.getUuid().getMostSignificantBits();
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 0x02, new UUID(uuidMsb, uuidLsb));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice1), STATE_CONNECTED);
@@ -426,7 +428,6 @@ public class CsipSetCoordinatorServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FIX_REPORTING_CSIS_MEMBERS)
     public void testTrackingAvailableSetMembersForDevicesUsingMultipleRpaAdvertisingInstances() {
         int group_id = 0x01;
         int group_size = 0x02;
@@ -444,14 +445,15 @@ public class CsipSetCoordinatorServiceTest {
         doReturn(CONNECTION_POLICY_ALLOWED).when(mLeAudioService).getConnectionPolicy(any());
 
         // Bond and connect Device 1.
-        mService.bondStateChanged(mDevice1, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice1, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         mService.connect(mDevice1);
         mLooper.dispatchAll();
 
         verifyConnectionStateIntent(mDevice1, STATE_CONNECTING, STATE_DISCONNECTED);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x01, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 0x01, new UUID(uuidMsb, uuidLsb));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice1), STATE_CONNECTED);
@@ -474,14 +476,15 @@ public class CsipSetCoordinatorServiceTest {
                 hasExtra(BluetoothCsipSetCoordinator.EXTRA_CSIS_GROUP_ID, group_id));
 
         // Bond and connect Device 2.
-        mService.bondStateChanged(mDevice2, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice2, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         mService.connect(mDevice2);
         mLooper.dispatchAll();
 
         verifyConnectionStateIntent(mDevice2, STATE_CONNECTING, STATE_DISCONNECTED);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice2), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice2), group_id, group_size, 0x02, new UUID(uuidMsb, uuidLsb));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice2), STATE_CONNECTED);
         mService.connectionStateChanged(mDevice2, STATE_CONNECTING, STATE_CONNECTED);
@@ -494,7 +497,6 @@ public class CsipSetCoordinatorServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FIX_REPORTING_CSIS_MEMBERS)
     public void testTrackingAvailableSetMembersForDevicesUsingMultipleCsisGoups() {
         // Common size
         int group_size = 0x02;
@@ -520,7 +522,8 @@ public class CsipSetCoordinatorServiceTest {
         doReturn(CONNECTION_POLICY_ALLOWED).when(mLeAudioService).getConnectionPolicy(any());
 
         // Bond and connect Device 1
-        mService.bondStateChanged(mDevice1, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice1, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
 
         mService.connect(mDevice1);
         mLooper.dispatchAll();
@@ -529,7 +532,11 @@ public class CsipSetCoordinatorServiceTest {
 
         // Device 1 supports UUID 1
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x01, uuidMsb_1, uuidLsb_1);
+                getByteAddress(mDevice1),
+                group_id,
+                group_size,
+                0x01,
+                new UUID(uuidMsb_1, uuidLsb_1));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
         /* Remote device has 2 advertising instances for the second set member */
@@ -549,7 +556,8 @@ public class CsipSetCoordinatorServiceTest {
                 hasExtra(BluetoothCsipSetCoordinator.EXTRA_CSIS_GROUP_ID, group_id));
 
         // Bond and connect Device 2
-        mService.bondStateChanged(mDevice2, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice2, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         mService.connect(mDevice2);
         mLooper.dispatchAll();
 
@@ -557,12 +565,20 @@ public class CsipSetCoordinatorServiceTest {
 
         // Device 2 is part of two groups.
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice2), group_id, group_size, 0x02, uuidMsb_1, uuidLsb_1);
+                getByteAddress(mDevice2),
+                group_id,
+                group_size,
+                0x02,
+                new UUID(uuidMsb_1, uuidLsb_1));
         mLooper.dispatchAll();
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice2), group_id_2, group_size, 0x01, uuidMsb_2, uuidLsb_2);
+                getByteAddress(mDevice2),
+                group_id_2,
+                group_size,
+                0x01,
+                new UUID(uuidMsb_2, uuidLsb_2));
         mLooper.dispatchAll();
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
@@ -581,14 +597,19 @@ public class CsipSetCoordinatorServiceTest {
                 hasExtra(BluetoothCsipSetCoordinator.EXTRA_CSIS_GROUP_ID, group_id_2));
 
         // Bond and connect Device 3
-        mService.bondStateChanged(mDevice3, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice3, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         mService.connect(mDevice3);
         mLooper.dispatchAll();
 
         verifyConnectionStateIntent(mDevice3, STATE_CONNECTING, STATE_DISCONNECTED);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice3), group_id_2, group_size, 0x02, uuidMsb_2, uuidLsb_2);
+                getByteAddress(mDevice3),
+                group_id_2,
+                group_size,
+                0x02,
+                new UUID(uuidMsb_2, uuidLsb_2));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice3), STATE_CONNECTED);
@@ -605,7 +626,6 @@ public class CsipSetCoordinatorServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FIX_REPORTING_CSIS_MEMBERS)
     public void testTrackingAvailableSetMembersAfterBondRemoval() {
         int group_id = 0x01;
         int group_size = 0x02;
@@ -624,7 +644,8 @@ public class CsipSetCoordinatorServiceTest {
         doReturn(CONNECTION_POLICY_ALLOWED).when(mLeAudioService).getConnectionPolicy(any());
 
         // Bond and Connect device 1
-        mService.bondStateChanged(mDevice1, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice1, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
 
         mService.connect(mDevice1);
         mLooper.dispatchAll();
@@ -632,7 +653,7 @@ public class CsipSetCoordinatorServiceTest {
         verifyConnectionStateIntent(mDevice1, STATE_CONNECTING, STATE_DISCONNECTED);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x01, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 0x01, new UUID(uuidMsb, uuidLsb));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
 
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice1), STATE_CONNECTED);
@@ -642,14 +663,15 @@ public class CsipSetCoordinatorServiceTest {
         verifyConnectionStateIntent(mDevice1, STATE_CONNECTED, STATE_CONNECTING);
 
         // Bond and Connect device 2
-        mService.bondStateChanged(mDevice2, BluetoothDevice.BOND_BONDED);
+        mService.bondStateChanged(
+                mDevice2, BluetoothDevice.BOND_BONDED, BluetoothDevice.TRANSPORT_LE);
         mService.connect(mDevice2);
         mLooper.dispatchAll();
 
         verifyConnectionStateIntent(mDevice2, STATE_CONNECTING, STATE_DISCONNECTED);
 
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice2), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice2), group_id, group_size, 0x02, new UUID(uuidMsb, uuidLsb));
         verifyOrderedIntentSent(hasAction(ACTION_CSIS_DEVICE_AVAILABLE));
         mNativeCallback.onConnectionStateChanged(getByteAddress(mDevice2), STATE_CONNECTED);
         mService.connectionStateChanged(mDevice2, STATE_CONNECTING, STATE_CONNECTED);
@@ -664,7 +686,8 @@ public class CsipSetCoordinatorServiceTest {
 
         mLooper.dispatchAll();
         verifyConnectionStateIntent(mDevice1, STATE_DISCONNECTED, STATE_CONNECTED);
-        mService.bondStateChanged(mDevice1, BluetoothDevice.BOND_NONE);
+        mService.bondStateChanged(
+                mDevice1, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_LE);
 
         // Inject incorrect SET MEMBER AVAILABLE event for device 1
         mNativeCallback.onSetMemberAvailable(getByteAddress(mDevice1), group_id);
@@ -679,7 +702,8 @@ public class CsipSetCoordinatorServiceTest {
 
         mLooper.dispatchAll();
         verifyConnectionStateIntent(mDevice2, STATE_DISCONNECTED, STATE_CONNECTED);
-        mService.bondStateChanged(mDevice2, BluetoothDevice.BOND_NONE);
+        mService.bondStateChanged(
+                mDevice2, BluetoothDevice.BOND_NONE, BluetoothDevice.TRANSPORT_LE);
 
         mInOrder.verify(mAdapterService, never()).sendOrderedBroadcast(any(), any());
         assertThat(mService.mFoundSetMemberToGroupId.isEmpty()).isTrue();
@@ -700,12 +724,12 @@ public class CsipSetCoordinatorServiceTest {
 
         // Make first set device available and connected
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice1), group_id, group_size, 0x02, uuidMsb, uuidLsb);
+                getByteAddress(mDevice1), group_id, group_size, 0x02, new UUID(uuidMsb, uuidLsb));
         mService.connectionStateChanged(mDevice1, STATE_CONNECTING, STATE_CONNECTED);
 
         // Another device with the highest rank
         mNativeCallback.onDeviceAvailable(
-                getByteAddress(mDevice2), group_id, group_size, 0x01, uuidMsb, uuidLsb);
+                getByteAddress(mDevice2), group_id, group_size, 0x01, new UUID(uuidMsb, uuidLsb));
 
         // When LEA is FORBIDDEN, verify we don't disable CSIP until all set devices are available
         verify(mAdapterService, never())

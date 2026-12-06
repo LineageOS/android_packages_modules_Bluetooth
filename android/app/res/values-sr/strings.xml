@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"Датотека није послата на <xliff:g id="RECIPIENT">%1$s</xliff:g>."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"Датотека: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"Затвори"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"Bluetooth OBEX дељење"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"Услуга за праћење батерије и управљање њом"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"Услуга BassClient"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"Важи"</string>
     <string name="unknown_file" msgid="3719981572107052685">"Непозната датотека"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"Нема апликација за обраду овог типа датотеке. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE Audio"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"Повежите LE Audio уређај да бисте почели да слушате"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"Слушајте аудио стрим <xliff:g id="STREAM_NAME">%1$s</xliff:g> на уређају <xliff:g id="DEVICE_NAME">%2$s</xliff:g>"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"Доступни су отворени аудио стримови"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"Изаберите аудио стрим који ћете слушати на уређају <xliff:g id="DEVICE_NAME">%1$s</xliff:g>"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"Повежи"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"Повезивање са аудио стримом <xliff:g id="STREAM_NAME">%1$s</xliff:g> на уређају <xliff:g id="DEVICE_NAME">%2$s</xliff:g> није успело."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"Аудио стрим је прекинут због мале јачине сигнала"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"Аудио стрим је можда нестабилан због мале јачине сигнала"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"У близини"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"Непознат стрим"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"уређаји"</string>
 </resources>

@@ -48,7 +48,7 @@ import android.util.Log;
 import android.util.Pair;
 
 import com.android.bluetooth.BluetoothEventLogger;
-import com.android.bluetooth.Utils;
+import com.android.bluetooth.Util;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.le_audio.LeAudioService;
 import com.android.bluetooth.util.Text;
@@ -64,6 +64,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * This implements Media Control Service object which is given back to the app who registers a new
@@ -142,7 +143,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                     | Request.SupportedOpcodes.PREVIOUS_TRACK;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
-    private final Map<String, Map<UUID, Short>> mCccDescriptorValues = new HashMap<>();
+    private final Map<String, Map<UUID, Short>> mCccDescriptorValues = new ConcurrentHashMap<>();
     private final Map<Integer, BluetoothGattCharacteristic> mCharacteristics = new HashMap<>();
     private final Map<BluetoothDevice, List<GattOpContext>> mPendingGattOperations =
             new HashMap<>();
@@ -218,7 +219,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "TRACK_POSITION write request");
+                        Log.v(TAG, "TRACK_POSITION write request");
                         int status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
                         if (value.length == 4) {
                             status = BluetoothGatt.GATT_SUCCESS;
@@ -238,7 +239,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "PLAYBACK_SPEED write request");
+                        Log.v(TAG, "PLAYBACK_SPEED write request");
                         int status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
                         if (value.length == 1) {
                             status = BluetoothGatt.GATT_SUCCESS;
@@ -266,7 +267,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "CURRENT_TRACK_OBJ_ID write request");
+                        Log.v(TAG, "CURRENT_TRACK_OBJ_ID write request");
                         int status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
                         if (value.length == 6) {
                             status = BluetoothGatt.GATT_SUCCESS;
@@ -286,7 +287,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "NEXT_TRACK_OBJ_ID write request");
+                        Log.v(TAG, "NEXT_TRACK_OBJ_ID write request");
                         int status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
                         if (value.length == 6) {
                             status = BluetoothGatt.GATT_SUCCESS;
@@ -306,7 +307,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "CURRENT_GROUP_OBJ_ID write request");
+                        Log.v(TAG, "CURRENT_GROUP_OBJ_ID write request");
                         int status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
                         if (value.length == 6) {
                             status = BluetoothGatt.GATT_SUCCESS;
@@ -326,7 +327,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "PLAYING_ORDER write request");
+                        Log.v(TAG, "PLAYING_ORDER write request");
                         int status = BluetoothGatt.GATT_INVALID_ATTRIBUTE_LENGTH;
                         Integer currentPlayingOrder = null;
 
@@ -378,7 +379,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                             responseNeeded,
                             offset,
                             value) -> {
-                        Log.d(TAG, "SEARCH_CONTROL_POINT write request");
+                        Log.v(TAG, "SEARCH_CONTROL_POINT write request");
                         // TODO: There is no Object Transfer Service implementation.
                         if (responseNeeded) {
                             mBluetoothGattServer.sendResponse(device, requestId, 0, offset, value);
@@ -797,7 +798,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     }
 
     private void ClearUnauthorizedGattOperations(BluetoothDevice device) {
-        Log.d(TAG, "ClearUnauthorizedGattOperations: device= " + device);
+        Log.v(TAG, "ClearUnauthorizedGattOperations: device= " + device);
 
         synchronized (mPendingGattOperations) {
             mPendingGattOperations.remove(device);
@@ -805,7 +806,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     }
 
     private void ProcessPendingGattOperations(BluetoothDevice device) {
-        Log.d(TAG, "ProcessPendingGattOperations: device= " + device);
+        Log.v(TAG, "ProcessPendingGattOperations: device= " + device);
 
         synchronized (mPendingGattOperations) {
             if (mPendingGattOperations.containsKey(device)) {
@@ -850,7 +851,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     private final AdapterService.BluetoothStateCallback mBluetoothStateChangeCallback =
             (prevState, newState) -> {
-                Log.d(
+                Log.v(
                         TAG,
                         "onBluetoothStateChange: state=" + BluetoothAdapter.nameForState(newState));
                 if (newState == State.ON) {
@@ -1300,15 +1301,20 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
         // TODO: Activate/deactivate devices with ActiveDeviceManager
         if (!isBroadcastActive() && req.opcode() == Request.Opcodes.PLAY) {
             if (mAdapterService.getActiveDevices(BluetoothProfile.A2DP).size() > 0) {
-                mAdapterService.getA2dpService().ifPresent(a2dp -> a2dp.removeActiveDevice(false));
+                mAdapterService
+                        .getProfileManager()
+                        .getA2dp()
+                        .ifPresent(a2dp -> a2dp.removeActiveDevice(false));
             }
             if (mAdapterService.getActiveDevices(BluetoothProfile.HEARING_AID).size() > 0) {
                 mAdapterService
-                        .getHearingAidService()
+                        .getProfileManager()
+                        .getHearingAid()
                         .ifPresent(hearingAid -> hearingAid.removeActiveDevice(false));
             }
             mAdapterService
-                    .getLeAudioService()
+                    .getProfileManager()
+                    .getLeAudio()
                     .ifPresent(leAudio -> leAudio.setActiveDevice(device));
         }
         mCallbacks.onMediaControlRequest(req);
@@ -1347,7 +1353,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
         for (Pair<UUID, CharacteristicData> entry : getUuidCharacteristicList()) {
             CharacteristicData desc = entry.second;
             UUID uuid = entry.first;
-            Log.d(TAG, "Checking uuid: " + uuid);
+            Log.v(TAG, "Checking uuid: " + uuid);
             if ((mFeatures & desc.featureFlag) != 0) {
                 int notifyProp = (((mFeatures & desc.ntfFeatureFlag) != 0) ? PROPERTY_NOTIFY : 0);
 
@@ -1362,16 +1368,16 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                                     UUID_CCCD,
                                     BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED
                                             | BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED);
-                    Log.d(TAG, "Adding descriptor: " + cccDesc);
+                    Log.v(TAG, "Adding descriptor: " + cccDesc);
                     myChar.addDescriptor(cccDesc);
                 }
 
-                Log.d(TAG, "Adding char: " + myChar);
+                Log.v(TAG, "Adding char: " + myChar);
                 mCharacteristics.put(desc.id, myChar);
                 mGattService.addCharacteristic(myChar);
             }
         }
-        Log.d(TAG, "Adding service: " + mGattService);
+        Log.v(TAG, "Adding service: " + mGattService);
         return mBluetoothGattServer.addService(mGattService);
     }
 
@@ -1379,7 +1385,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     void setCcc(BluetoothDevice device, UUID charUuid, int offset, byte[] value, boolean store) {
         Map<UUID, Short> characteristicCcc = mCccDescriptorValues.get(device.getAddress());
         if (characteristicCcc == null) {
-            characteristicCcc = new HashMap<>();
+            characteristicCcc = new ConcurrentHashMap<>();
             mCccDescriptorValues.put(device.getAddress(), characteristicCcc);
         }
 
@@ -1439,7 +1445,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updateMediaStateChar(int state) {
-        Log.d(TAG, "updateMediaStateChar: state= " + MediaState.toString(state));
+        Log.v(TAG, "updateMediaStateChar: state= " + MediaState.toString(state));
 
         if (!isFeatureSupported(ServiceFeature.MEDIA_STATE)) return;
 
@@ -1451,7 +1457,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     }
 
     private void updateObjectID(int objectIdField, long objectIdValue, boolean notify) {
-        Log.d(TAG, "updateObjectID");
+        Log.v(TAG, "updateObjectID");
         int feature = ObjectIds.GetMatchingServiceFeature(objectIdField);
 
         if (!isFeatureSupported(feature)) return;
@@ -1668,6 +1674,23 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     }
 
     @Override
+    public void onDeviceAuthorizationRemoved(BluetoothDevice device) {
+        if (device == null) {
+            return;
+        }
+        mEventLogger.logi(TAG, "onDeviceAuthorizationRemoved: device= " + device);
+
+        // Remove device from CCC descriptor values
+        mCccDescriptorValues.remove(device.getAddress());
+
+        // Clear metadata notification subscriptions for this device unconditionally
+        mAdapterService.setMetadata(device, BluetoothDevice.METADATA_GMCS_CCCD, new byte[0]);
+
+        // Clear any pending operations for this device
+        ClearUnauthorizedGattOperations(device);
+    }
+
+    @Override
     public void onDeviceAuthorizationSet(BluetoothDevice device) {
         int auth = getDeviceAuthorization(device);
         mEventLogger.logd(
@@ -1710,7 +1733,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updatePlayingOrderChar(PlayingOrder order, boolean notify) {
-        Log.d(TAG, "updatePlayingOrderChar: order= " + order);
+        Log.v(TAG, "updatePlayingOrderChar: order= " + order);
         if (!isFeatureSupported(ServiceFeature.PLAYING_ORDER)) return;
 
         BluetoothGattCharacteristic orderChar = mCharacteristics.get(CharId.PLAYING_ORDER);
@@ -1738,7 +1761,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
         if (charCccMap == null) return;
 
         byte[] ccc = getCccBytes(device, characteristic.getUuid());
-        Log.d(
+        Log.v(
                 TAG,
                 "notifyCharacteristic: char= "
                         + characteristic.getUuid().toString()
@@ -1746,7 +1769,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                         + ByteBuffer.wrap(ccc).order(ByteOrder.LITTLE_ENDIAN).getShort());
         if (!Arrays.equals(ccc, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)) return;
 
-        Log.d(TAG, "notifyCharacteristic: sending notification");
+        Log.v(TAG, "notifyCharacteristic: sending notification");
         mBluetoothGattServer.notifyCharacteristicChanged(device, characteristic, false);
     }
 
@@ -1801,7 +1824,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updateSeekingSpeedChar(float speed, boolean notify) {
-        Log.d(TAG, "updateSeekingSpeedChar: speed= " + speed);
+        Log.v(TAG, "updateSeekingSpeedChar: speed= " + speed);
         if (isFeatureSupported(ServiceFeature.SEEKING_SPEED)) {
             if ((getSeekingSpeedChar() == null) || (getSeekingSpeedChar() != speed)) {
                 BluetoothGattCharacteristic characteristic =
@@ -1835,7 +1858,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updatePlaybackSpeedChar(float speed, boolean notify) {
-        Log.d(TAG, "updatePlaybackSpeedChar: " + speed);
+        Log.v(TAG, "updatePlaybackSpeedChar: " + speed);
 
         if (!isFeatureSupported(ServiceFeature.PLAYBACK_SPEED)) return;
 
@@ -1855,7 +1878,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updateTrackPositionChar(long positionMs, boolean forceNotify) {
-        Log.d(TAG, "updateTrackPositionChar: " + positionMs);
+        Log.v(TAG, "updateTrackPositionChar: " + positionMs);
         if (!isFeatureSupported(ServiceFeature.TRACK_POSITION)) return;
 
         final int position =
@@ -1895,7 +1918,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updateTrackDurationChar(long durationMs, boolean notify) {
-        Log.d(TAG, "updateTrackDurationChar: " + durationMs);
+        Log.v(TAG, "updateTrackDurationChar: " + durationMs);
         if (isFeatureSupported(ServiceFeature.TRACK_DURATION)) {
             final int duration =
                     (durationMs != TRACK_DURATION_UNAVAILABLE)
@@ -1931,12 +1954,12 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updateTrackTitleChar(String title, boolean notify) {
-        Log.d(TAG, "updateTrackTitleChar: " + title);
+        Log.v(TAG, "updateTrackTitleChar: " + title);
         if (!isFeatureSupported(ServiceFeature.TRACK_TITLE)) return;
 
         if (title.getBytes().length > bluetooth.constants.Core.GATT_MAX_ATTR_LEN) {
             title = Text.truncateUtf8String(title, bluetooth.constants.Core.GATT_MAX_ATTR_LEN);
-            Log.w(TAG, "updateTrackTitleChar, value to long, cutting it to " + title);
+            Log.w(TAG, "updateTrackTitleChar, value too long, cutting it to " + title);
         }
         BluetoothGattCharacteristic characteristic = mCharacteristics.get(CharId.TRACK_TITLE);
         characteristic.setValue(title);
@@ -1948,7 +1971,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updateSupportedOpcodesChar(int opcodes, boolean notify) {
-        Log.d(
+        Log.v(
                 TAG,
                 "updateSupportedOpcodesChar: opcodes= "
                         + Request.SupportedOpcodes.toString(opcodes));
@@ -1977,7 +2000,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updatePlayingOrderSupportedChar(int supportedOrder) {
-        Log.d(TAG, "updatePlayingOrderSupportedChar: " + supportedOrder);
+        Log.v(TAG, "updatePlayingOrderSupportedChar: " + supportedOrder);
         if (isFeatureSupported(ServiceFeature.PLAYING_ORDER_SUPPORTED)) {
             mCharacteristics
                     .get(CharId.PLAYING_ORDER_SUPPORTED)
@@ -2035,12 +2058,12 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     }
 
     private void updatePlayerIconUrlChar(String url) {
-        Log.d(TAG, "updatePlayerIconUrlChar: " + url);
+        Log.v(TAG, "updatePlayerIconUrlChar: " + url);
         if (!isFeatureSupported(ServiceFeature.PLAYER_ICON_URL)) return;
 
         if (url.getBytes().length > bluetooth.constants.Core.GATT_MAX_ATTR_LEN) {
             url = Text.truncateUtf8String(url, bluetooth.constants.Core.GATT_MAX_ATTR_LEN);
-            Log.w(TAG, "updatePlayerIconUrlChar, value to long, cutting it to " + url);
+            Log.w(TAG, "updatePlayerIconUrlChar, value too long, cutting it to " + url);
         }
         mCharacteristics.get(CharId.PLAYER_ICON_URL).setValue(url);
         mEventLogger.logd(TAG, "updatePlayerIconUrlChar: " + url);
@@ -2061,13 +2084,13 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
 
     @VisibleForTesting
     void updatePlayerNameChar(String name, boolean notify) {
-        Log.d(TAG, "updatePlayerNameChar: " + name);
+        Log.v(TAG, "updatePlayerNameChar: " + name);
 
         if (!isFeatureSupported(ServiceFeature.PLAYER_NAME)) return;
 
         if (name.getBytes().length > bluetooth.constants.Core.GATT_MAX_ATTR_LEN) {
             name = Text.truncateUtf8String(name, bluetooth.constants.Core.GATT_MAX_ATTR_LEN);
-            Log.w(TAG, "updatePlayerNameChar, value to long, cutting it to " + name);
+            Log.w(TAG, "updatePlayerNameChar, value too long, cutting it to " + name);
         }
 
         BluetoothGattCharacteristic characteristic = mCharacteristics.get(CharId.PLAYER_NAME);
@@ -2079,7 +2102,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
     }
 
     private boolean isFeatureSupported(long featureBit) {
-        Log.w(
+        Log.i(
                 TAG,
                 "Feature "
                         + ServiceFeature.toString(featureBit)
@@ -2095,7 +2118,8 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
      */
     private boolean isBroadcastActive() {
         return mAdapterService
-                .getLeAudioService()
+                .getProfileManager()
+                .getLeAudio()
                 .map(LeAudioService::isBroadcastActive)
                 .orElse(false);
     }
@@ -2429,7 +2453,7 @@ public class MediaControlGattService implements MediaControlGattServiceInterface
                 sb.append("\n      Characteristic: ")
                         .append(mcsUuidToString(entry.getKey()))
                         .append(", value: ")
-                        .append(Utils.cccIntToStr(entry.getValue()));
+                        .append(Util.cccIntToStr(entry.getValue()));
             }
         }
 

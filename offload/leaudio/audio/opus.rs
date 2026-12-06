@@ -173,11 +173,22 @@ impl Drop for OpusEncoder {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OpusCConfig {
     frame_bytes: c_int,
     vbr: bool,
     complexity: c_int,
+}
+
+impl OpusCConfig {
+    pub(crate) fn frame_bytes(&self) -> c_int {
+        self.frame_bytes
+    }
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn for_test() -> Self {
+        Self { frame_bytes: 160, vbr: true, complexity: 10 }
+    }
 }
 
 impl<'a> From<&'a AudioConfig> for &'a OpusCConfig {
@@ -193,7 +204,7 @@ impl<'a> From<&'a AudioConfig> for &'a OpusCConfig {
 const OPUS_APPLICATION_AUDIO: c_int = 2049;
 
 #[rustfmt::skip]
-extern "C" {
+unsafe extern "C" {
     fn opus_encoder_create(
         fs: i32,
         channels: c_int,

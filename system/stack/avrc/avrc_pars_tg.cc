@@ -79,19 +79,22 @@ static tAVRC_STS avrc_ctrl_pars_vendor_cmd(tAVRC_MSG_VENDOR* p_msg, tAVRC_COMMAN
       }
       break;
     }
-    case AVRC_PDU_REGISTER_NOTIFICATION: /* 0x31 */
+    case AVRC_PDU_REGISTER_NOTIFICATION: { /* 0x31 */
       if (len < 5) {
         return AVRC_STS_INTERNAL_ERR;
       }
 
-      BE_STREAM_TO_UINT8(p_result->reg_notif.event_id, p);
+      uint8_t raw_evt;
+      BE_STREAM_TO_UINT8(raw_evt, p);
       BE_STREAM_TO_UINT32(p_result->reg_notif.param, p);
 
-      if (p_result->reg_notif.event_id == 0 ||
-          p_result->reg_notif.event_id > AVRC_NUM_NOTIF_EVENTS) {
+      tAVRC_EVT evt_id = static_cast<tAVRC_EVT>(raw_evt);
+      if (!avrc_is_valid_evt(evt_id)) {
         status = AVRC_STS_BAD_PARAM;
       }
+      p_result->reg_notif.event_id = evt_id;
       break;
+    }
     default:
       status = AVRC_STS_BAD_CMD;
       break;
@@ -127,7 +130,7 @@ static tAVRC_STS avrc_pars_vendor_cmd(tAVRC_MSG_VENDOR* p_msg, tAVRC_COMMAND* p_
   if (p_msg->vendor_len == 0) {
     return AVRC_STS_NO_ERROR;
   }
-  if (p_msg->p_vendor_data == NULL) {
+  if (p_msg->p_vendor_data == nullptr) {
     return AVRC_STS_INTERNAL_ERR;
   }
 
@@ -335,11 +338,14 @@ static tAVRC_STS avrc_pars_vendor_cmd(tAVRC_MSG_VENDOR* p_msg, tAVRC_COMMAND* p_
       if (len != 5) {
         return AVRC_STS_INTERNAL_ERR;
       } else {
-        BE_STREAM_TO_UINT8(p_result->reg_notif.event_id, p);
-        if (!AVRC_IS_VALID_EVENT_ID(p_result->reg_notif.event_id)) {
-          log::error("Invalid event id: {}", p_result->reg_notif.event_id);
+        uint8_t raw_evt;
+        BE_STREAM_TO_UINT8(raw_evt, p);
+        tAVRC_EVT evt_id = static_cast<tAVRC_EVT>(raw_evt);
+        if (!avrc_is_valid_evt(evt_id)) {
+          log::error("Invalid event id: {}", evt_id);
           return AVRC_STS_BAD_PARAM;
         }
+        p_result->reg_notif.event_id = evt_id;
 
         BE_STREAM_TO_UINT32(p_result->reg_notif.param, p);
       }
@@ -414,12 +420,12 @@ tAVRC_STS AVRC_Ctrl_ParsCommand(tAVRC_MSG* p_msg, tAVRC_COMMAND* p_result) {
 
   if (p_msg && p_result) {
     switch (p_msg->hdr.opcode) {
-      case AVRC_OP_VENDOR: /*  0x00    Vendor-dependent commands */
+      case tAVRC_OP::VENDOR: /*  0x00    Vendor-dependent commands */
         status = avrc_ctrl_pars_vendor_cmd(&p_msg->vendor, p_result);
         break;
 
       default:
-        log::error("unknown opcode:0x{:x}", p_msg->hdr.opcode);
+        log::error("unknown opcode:{}", p_msg->hdr.opcode);
         break;
     }
     p_result->cmd.opcode = p_msg->hdr.opcode;
@@ -450,11 +456,12 @@ tAVRC_STS AVRC_Ctrl_ParsCommand(tAVRC_MSG* p_msg, tAVRC_COMMAND* p_result) {
 static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* p_result,
                                         uint8_t* p_buf, uint16_t buf_len) {
   tAVRC_STS status = AVRC_STS_NO_ERROR;
+  RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->p_browse_data != nullptr), "NULL p_browse_data");
   uint8_t* p = p_msg->p_browse_data;
   int count;
 
   uint32_t min_len = 3;
-  RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+  RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
   p_result->pdu = *p++;
   log::verbose("avrc_pars_browsing_cmd() pdu:0x{:x}", p_result->pdu);
@@ -464,7 +471,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
   switch (p_result->pdu) {
     case AVRC_PDU_SET_BROWSED_PLAYER: /* 0x70 */
       min_len += 2;
-      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
       // For current implementation all players are browsable.
       BE_STREAM_TO_UINT16(p_result->br_player.player_id, p);
@@ -473,7 +480,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
     case AVRC_PDU_GET_FOLDER_ITEMS: /* 0x71 */
 
       min_len += 10;
-      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
       STREAM_TO_UINT8(p_result->get_items.scope, p);
       // To be modified later here (Scope) when all browsing commands are
@@ -487,7 +494,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
         status = AVRC_STS_BAD_RANGE;
       }
       STREAM_TO_UINT8(p_result->get_items.attr_count, p);
-      p_result->get_items.p_attr_list = NULL;
+      p_result->get_items.p_attr_list = nullptr;
       if (p_result->get_items.attr_count && p_buf &&
           (p_result->get_items.attr_count != AVRC_FOLDER_ITEM_COUNT_NONE)) {
         p_result->get_items.p_attr_list = (uint32_t*)p_buf;
@@ -497,7 +504,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
         }
         for (int idx = 0; idx < count; idx++) {
           min_len += 4;
-          RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+          RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
           BE_STREAM_TO_UINT32(p_result->get_items.p_attr_list[idx], p);
         }
@@ -506,7 +513,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
 
     case AVRC_PDU_CHANGE_PATH: /* 0x72 */
       min_len += 11;
-      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
       BE_STREAM_TO_UINT16(p_result->chg_path.uid_counter, p);
       BE_STREAM_TO_UINT8(p_result->chg_path.direction, p);
@@ -519,7 +526,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
 
     case AVRC_PDU_GET_ITEM_ATTRIBUTES: /* 0x73 */
       min_len += 12;
-      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
       BE_STREAM_TO_UINT8(p_result->get_attrs.scope, p);
 
@@ -530,7 +537,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
       BE_STREAM_TO_ARRAY(p, p_result->get_attrs.uid, AVRC_UID_SIZE);
       BE_STREAM_TO_UINT16(p_result->get_attrs.uid_counter, p);
       BE_STREAM_TO_UINT8(p_result->get_attrs.attr_count, p);
-      p_result->get_attrs.p_attr_list = NULL;
+      p_result->get_attrs.p_attr_list = nullptr;
       if (p_result->get_attrs.attr_count && p_buf) {
         p_result->get_attrs.p_attr_list = (uint32_t*)p_buf;
         count = p_result->get_attrs.attr_count;
@@ -539,7 +546,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
         }
         for (int idx = 0, count = 0; idx < p_result->get_attrs.attr_count; idx++) {
           min_len += 4;
-          RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+          RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
           BE_STREAM_TO_UINT32(p_result->get_attrs.p_attr_list[count], p);
           if (AVRC_IS_VALID_MEDIA_ATTRIBUTE(p_result->get_attrs.p_attr_list[count])) {
@@ -557,7 +564,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
 
     case AVRC_PDU_GET_TOTAL_NUM_OF_ITEMS: /* 0x75 */
       ++min_len;
-      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
       BE_STREAM_TO_UINT8(p_result->get_num_of_items.scope, p);
       if (p_result->get_num_of_items.scope > AVRC_SCOPE_NOW_PLAYING) {
@@ -567,7 +574,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
 
     case AVRC_PDU_SEARCH: /* 0x80 */
       min_len += 4;
-      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+      RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
       BE_STREAM_TO_UINT16(p_result->search.string.charset_id, p);
       BE_STREAM_TO_UINT16(p_result->search.string.str_len, p);
@@ -577,7 +584,7 @@ static tAVRC_STS avrc_pars_browsing_cmd(tAVRC_MSG_BROWSE* p_msg, tAVRC_COMMAND* 
           p_result->search.string.str_len = buf_len;
         }
         min_len += p_result->search.string.str_len;
-        RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, (p_msg->browse_len >= min_len), "msg too short");
+        RETURN_STATUS_IF_FALSE(AVRC_STS_BAD_CMD, p_msg->browse_len >= min_len, "msg too short");
 
         BE_STREAM_TO_ARRAY(p, p_buf, p_result->search.string.str_len);
       } else {
@@ -611,23 +618,23 @@ tAVRC_STS AVRC_ParsCommand(tAVRC_MSG* p_msg, tAVRC_COMMAND* p_result, uint8_t* p
 
   if (p_msg && p_result) {
     switch (p_msg->hdr.opcode) {
-      case AVRC_OP_VENDOR: /*  0x00    Vendor-dependent commands */
+      case tAVRC_OP::VENDOR: /*  0x00    Vendor-dependent commands */
         status = avrc_pars_vendor_cmd(&p_msg->vendor, p_result, p_buf, buf_len);
         break;
 
-      case AVRC_OP_PASS_THRU: /*  0x7C    panel subunit opcode */
-        status = avrc_pars_pass_thru(&p_msg->pass, &id);
+      case tAVRC_OP::PASS_THRU: /*  0x7C    panel subunit opcode */
+        status = avrc_pars_pass_thru(&p_msg->pass_thru, &id);
         if (status == AVRC_STS_NO_ERROR) {
           p_result->pdu = (uint8_t)id;
         }
         break;
 
-      case AVRC_OP_BROWSE:
+      case tAVRC_OP::BROWSE:
         status = avrc_pars_browsing_cmd(&p_msg->browse, p_result, p_buf, buf_len);
         break;
 
       default:
-        log::error("unknown opcode:0x{:x}", p_msg->hdr.opcode);
+        log::error("unknown opcode:{}", p_msg->hdr.opcode);
         break;
     }
     p_result->cmd.opcode = p_msg->hdr.opcode;

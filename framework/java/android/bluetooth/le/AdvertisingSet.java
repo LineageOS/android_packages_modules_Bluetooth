@@ -45,17 +45,13 @@ public final class AdvertisingSet {
     private static final String TAG = AdvertisingSet.class.getSimpleName();
 
     private final IBluetoothAdvertise mAdvertise;
-    private final AttributionSource mAttributionSource;
-    private int mAdvertiserId;
+    private final int mAdvertiserId;
+    private final AttributionSource mSource;
 
     AdvertisingSet(IBluetoothAdvertise advertise, int advertiserId, AttributionSource source) {
         mAdvertise = requireNonNull(advertise);
-        mAttributionSource = source;
         mAdvertiserId = advertiserId;
-    }
-
-    /* package */ void setAdvertiserId(int advertiserId) {
-        mAdvertiserId = advertiserId;
+        mSource = source;
     }
 
     /**
@@ -75,11 +71,7 @@ public final class AdvertisingSet {
     public void enableAdvertising(boolean enable, int duration, int maxExtendedAdvertisingEvents) {
         try {
             mAdvertise.enableAdvertisingSet(
-                    mAdvertiserId,
-                    enable,
-                    duration,
-                    maxExtendedAdvertisingEvents,
-                    mAttributionSource);
+                    mAdvertiserId, enable, duration, maxExtendedAdvertisingEvents, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -102,7 +94,7 @@ public final class AdvertisingSet {
     @RequiresPermission(BLUETOOTH_ADVERTISE)
     public void setAdvertisingData(AdvertiseData advertiseData) {
         try {
-            mAdvertise.setAdvertisingData(mAdvertiserId, advertiseData, mAttributionSource);
+            mAdvertise.setAdvertisingData(mAdvertiserId, advertiseData, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -122,7 +114,7 @@ public final class AdvertisingSet {
     @RequiresPermission(BLUETOOTH_ADVERTISE)
     public void setScanResponseData(AdvertiseData scanResponse) {
         try {
-            mAdvertise.setScanResponseData(mAdvertiserId, scanResponse, mAttributionSource);
+            mAdvertise.setScanResponseData(mAdvertiserId, scanResponse, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -146,7 +138,7 @@ public final class AdvertisingSet {
             conditional = true)
     public void setAdvertisingParameters(AdvertisingSetParameters parameters) {
         try {
-            mAdvertise.setAdvertisingParameters(mAdvertiserId, parameters, mAttributionSource);
+            mAdvertise.setAdvertisingParameters(mAdvertiserId, parameters, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -162,8 +154,7 @@ public final class AdvertisingSet {
     @RequiresPermission(BLUETOOTH_ADVERTISE)
     public void setPeriodicAdvertisingParameters(PeriodicAdvertisingParameters parameters) {
         try {
-            mAdvertise.setPeriodicAdvertisingParameters(
-                    mAdvertiserId, parameters, mAttributionSource);
+            mAdvertise.setPeriodicAdvertisingParameters(mAdvertiserId, parameters, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -184,7 +175,7 @@ public final class AdvertisingSet {
     @RequiresPermission(BLUETOOTH_ADVERTISE)
     public void setPeriodicAdvertisingData(AdvertiseData periodicData) {
         try {
-            mAdvertise.setPeriodicAdvertisingData(mAdvertiserId, periodicData, mAttributionSource);
+            mAdvertise.setPeriodicAdvertisingData(mAdvertiserId, periodicData, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -201,7 +192,7 @@ public final class AdvertisingSet {
     @RequiresPermission(BLUETOOTH_ADVERTISE)
     public void setPeriodicAdvertisingEnabled(boolean enable) {
         try {
-            mAdvertise.setPeriodicAdvertisingEnable(mAdvertiserId, enable, mAttributionSource);
+            mAdvertise.setPeriodicAdvertisingEnable(mAdvertiserId, enable, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }
@@ -220,7 +211,7 @@ public final class AdvertisingSet {
             })
     public void getOwnAddress() {
         try {
-            mAdvertise.getOwnAddress(mAdvertiserId, mAttributionSource);
+            mAdvertise.getOwnAddress(mAdvertiserId, mSource);
         } catch (RemoteException e) {
             Log.e(TAG, "remote exception - ", e);
         }

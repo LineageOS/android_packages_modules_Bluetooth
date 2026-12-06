@@ -33,14 +33,14 @@ namespace android {
 static jmethodID method_onConnectStateChanged;
 static jmethodID method_onControlStateChanged;
 
-static const btpan_interface_t* sPanIf = NULL;
-static jobject mCallbacksObj = NULL;
+static const btpan_interface_t* sPanIf = nullptr;
+static jobject mCallbacksObj = nullptr;
 static jfieldID sCallbacksField;
 
 static void control_state_callback(btpan_control_state_t state, int local_role, BtStatus error,
                                    const char* ifname) {
   log::debug("state:{}, local_role:{}, ifname:{}", state, local_role, ifname);
-  if (mCallbacksObj == NULL) {
+  if (mCallbacksObj == nullptr) {
     log::error("Callbacks Obj is NULL");
     return;
   }
@@ -54,9 +54,11 @@ static void control_state_callback(btpan_control_state_t state, int local_role, 
 }
 
 static void connection_state_callback(btpan_connection_state_t state, BtStatus error,
-                                      const RawAddress bd_addr, int local_role, int remote_role) {
-  log::debug("state:{}, local_role:{}, remote_role:{}", state, local_role, remote_role);
-  if (mCallbacksObj == NULL) {
+                                      RawAddress bd_addr, int local_role, int remote_role,
+                                      const char* ifname) {
+  log::debug("state:{}, local_role:{}, remote_role:{}, ifname:{}", state, local_role, remote_role,
+             ifname ? ifname : "NULL");
+  if (mCallbacksObj == nullptr) {
     log::error("Callbacks Obj is NULL");
     return;
   }
@@ -67,8 +69,11 @@ static void connection_state_callback(btpan_connection_state_t state, BtStatus e
   }
 
   ScopedLocalRef<jbyteArray> jaddr = addressToJByteArray(sCallbackEnv, bd_addr);
+  ScopedLocalRef<jstring> js_ifname(sCallbackEnv.get(),
+                                    sCallbackEnv->NewStringUTF(ifname ? ifname : ""));
   sCallbackEnv->CallVoidMethod(mCallbacksObj, method_onConnectStateChanged, jaddr.get(),
-                               (jint)state, (jint)error, (jint)local_role, (jint)remote_role);
+                               (jint)state, (jint)error, (jint)local_role, (jint)remote_role,
+                               js_ifname.get());
 }
 
 static btpan_callbacks_t sBluetoothPanCallbacks = {
@@ -84,25 +89,25 @@ static void initializeNative(JNIEnv* env, jobject object) {
   }
 
   btIf = getBluetoothInterface();
-  if (btIf == NULL) {
+  if (btIf == nullptr) {
     log::error("Bluetooth module is not loaded");
     return;
   }
 
-  if (sPanIf != NULL) {
+  if (sPanIf != nullptr) {
     log::warn("Cleaning up Bluetooth PAN Interface before initializing...");
     sPanIf->cleanup();
-    sPanIf = NULL;
+    sPanIf = nullptr;
   }
 
-  if (mCallbacksObj != NULL) {
+  if (mCallbacksObj != nullptr) {
     log::warn("Cleaning up Bluetooth PAN callback object");
     env->DeleteGlobalRef(mCallbacksObj);
-    mCallbacksObj = NULL;
+    mCallbacksObj = nullptr;
   }
 
   sPanIf = (btpan_interface_t*)btIf->get_profile_interface(BT_PROFILE_PAN_ID);
-  if (sPanIf == NULL) {
+  if (sPanIf == nullptr) {
     log::error("Failed to get Bluetooth PAN Interface");
     return;
   }
@@ -115,11 +120,11 @@ static void initializeNative(JNIEnv* env, jobject object) {
   BtStatus status = sPanIf->init(&sBluetoothPanCallbacks);
   if (!status) {
     log::error("Failed to initialize Bluetooth PAN, status: {}", status);
-    sPanIf = NULL;
-    if (mCallbacksObj != NULL) {
+    sPanIf = nullptr;
+    if (mCallbacksObj != nullptr) {
       log::warn("initialization failed: Cleaning up Bluetooth PAN callback object");
       env->DeleteGlobalRef(mCallbacksObj);
-      mCallbacksObj = NULL;
+      mCallbacksObj = nullptr;
     }
     return;
   }
@@ -131,18 +136,18 @@ static void cleanupNative(JNIEnv* env, jobject /* object */) {
     return;
   }
 
-  if (sPanIf != NULL) {
+  if (sPanIf != nullptr) {
     log::warn("Cleaning up Bluetooth PAN Interface...");
     sPanIf->cleanup();
-    sPanIf = NULL;
+    sPanIf = nullptr;
   }
 
-  if (mCallbacksObj != NULL) {
+  if (mCallbacksObj != nullptr) {
     log::warn("Cleaning up Bluetooth PAN callback object");
     env->DeleteGlobalRef(mCallbacksObj);
-    mCallbacksObj = NULL;
+    mCallbacksObj = nullptr;
   }
-  btIf = NULL;
+  btIf = nullptr;
 }
 
 static jboolean connectPanNative(JNIEnv* env, jobject /* object */, jbyteArray address,
@@ -200,7 +205,7 @@ int register_com_android_bluetooth_pan(JNIEnv* env) {
 
   // Client callback functions defined in PanNativeCallback
   const JNIJavaMethod javaMethods[]{
-          {"onConnectStateChanged", "([BIIII)V", &method_onConnectStateChanged},
+          {"onConnectStateChanged", "([BIIIILjava/lang/String;)V", &method_onConnectStateChanged},
           {"onControlStateChanged", "(IIILjava/lang/String;)V", &method_onControlStateChanged},
   };
   GET_JAVA_METHODS(env, "com/android/bluetooth/pan/PanNativeCallback", javaMethods);

@@ -18,7 +18,11 @@ package com.android.bluetooth.btservice
 
 import android.bluetooth.OobData
 import android.bluetooth.UidTraffic
+import android.util.Log
+import com.android.bluetooth.Util
 import com.android.bluetooth.profile.NativeCallback
+
+private const val TAG = "${Util.BT_PREFIX}AdapterNativeCallback"
 
 class AdapterNativeCallback(
     adapterService: AdapterService,
@@ -135,8 +139,8 @@ class AdapterNativeCallback(
         )
     }
 
-    fun keyMissingCallback(address: ByteArray, reason: Int) {
-        remoteDevices?.keyMissingCallback(address, reason)
+    fun bondLossCallback(address: ByteArray, reason: Int) {
+        remoteDevices?.bondLossCallback(address, reason)
     }
 
     fun encryptionChangeCallback(
@@ -157,10 +161,14 @@ class AdapterNativeCallback(
         )
     }
 
-    fun stateChangeCallback(status: Int) = adapterService.stateChangeCallback(status)
-
-    fun discoveryStateChangeCallback(state: Int) =
-        adapterProperties.discoveryStateChangeCallback(state)
+    fun discoveryStateChangeCallback(state: Int) {
+        val deviceDiscovery = adapterService.deviceDiscovery
+        if (deviceDiscovery == null) {
+            Log.w(TAG, "Discovery SM is not initialized, skipping discovery state change.")
+            return
+        }
+        deviceDiscovery.discoveryStateChangeCallback(state)
+    }
 
     fun adapterPropertyChangedCallback(types: IntArray, value: Array<ByteArray>) =
         adapterProperties.adapterPropertyChangedCallback(types, value)
@@ -187,12 +195,6 @@ class AdapterNativeCallback(
             negativeAcknowledgementCount,
         )
 
-    fun switchBufferSizeCallback(isLowLatencyBufferSize: Boolean) =
-        adapterService.switchBufferSizeCallback(isLowLatencyBufferSize)
-
-    fun switchCodecCallback(isLowLatencyBufferSize: Boolean) =
-        adapterService.switchCodecCallback(isLowLatencyBufferSize)
-
     fun acquireWakeLock(lockName: String) = adapterService.acquireWakeLock(lockName)
 
     fun releaseWakeLock(lockName: String) = adapterService.releaseWakeLock(lockName)
@@ -215,4 +217,8 @@ class AdapterNativeCallback(
             energyUsed,
             data,
         )
+
+    fun takSessionStatusChangeCallback(address: ByteArray, state: Int, reason: Int) {
+        remoteDevices?.takSessionStatusChangeCallback(address, state, reason)
+    }
 }

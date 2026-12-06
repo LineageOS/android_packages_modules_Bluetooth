@@ -28,9 +28,9 @@ import android.bluetooth.IBluetoothLeBroadcastCallback
 import android.content.AttributionSource
 import android.os.ParcelUuid
 import android.platform.test.flag.junit.SetFlagsRule
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import java.util.UUID
 import org.junit.Before
@@ -38,12 +38,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mock
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 
 /** Test cases for [LeAudioServiceBinder]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class LeAudioServiceBinderTest {
     @get:Rule val setFlagsRule = SetFlagsRule()
     @get:Rule val mockitoRule = MockitoRule()
@@ -55,6 +57,7 @@ class LeAudioServiceBinderTest {
 
     @Before
     fun setUp() {
+        doReturn(LeAudioServiceBinderTest::class.java.packageName).whenever(source).packageName
         binder = LeAudioServiceBinder(service)
     }
 

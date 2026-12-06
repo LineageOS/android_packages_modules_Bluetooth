@@ -120,6 +120,13 @@ void IsoManager::SendIsoData(uint16_t conn_handle, const uint8_t* data, uint16_t
   pimpl_->SendIsoData(conn_handle, data, data_len);
 }
 
+uint16_t IsoManager::GetTxNextSeqNb(uint16_t conn_handle) {
+  if (!pimpl_) {
+    return 0;
+  }
+  return pimpl_->GetTxNextSeqNb(conn_handle);
+}
+
 void IsoManager::CreateBig(iso_manager::IsoClientHandle client_handle, uint8_t big_handle,
                            struct iso_manager::big_create_params big_params) {
   if (!pimpl_) {
@@ -148,6 +155,36 @@ void IsoManager::BigTerminateSync(uint8_t big_handle) {
     return;
   }
   pimpl_->BigTerminateSync(big_handle);
+}
+
+void IsoManager::SetDefaultCisUpdateOffset(uint16_t update_offset) {
+  if (!pimpl_) {
+    return;
+  }
+  pimpl_->SetDefaultCisUpdateOffset(update_offset);
+}
+
+void IsoManager::AddCigConfig(
+        uint8_t cig_id, struct bluetooth::hci::iso_manager::cig_config_params cig_cfg_params) {
+  if (!pimpl_) {
+    return;
+  }
+  pimpl_->AddCigConfig(cig_id, std::move(cig_cfg_params));
+}
+
+void IsoManager::UpdateCigFromCentral(uint8_t cig_id, uint8_t config_id, uint16_t update_offset) {
+  if (!pimpl_) {
+    return;
+  }
+  pimpl_->UpdateCigFromCentral(cig_id, config_id, update_offset);
+}
+
+void IsoManager::UpdateCigRequestReply(uint8_t cig_id, uint8_t config_id, uint16_t conn_handle,
+                                       uint8_t update_status, uint16_t update_offset) {
+  if (!pimpl_) {
+    return;
+  }
+  pimpl_->UpdateCigRequestReply(cig_id, config_id, conn_handle, update_status, update_offset);
 }
 
 void IsoManager::HandleIsoData(void* p_msg) {

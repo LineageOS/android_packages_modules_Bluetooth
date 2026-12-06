@@ -27,27 +27,33 @@
 #include "hci/hci_layer.h"
 #include "os/fuzz/dev_null_queue.h"
 #include "os/fuzz/fuzz_inject_queue.h"
+#include "packet/bit_inserter.h"
 
 namespace bluetooth {
 namespace hci {
 namespace fuzz {
 
+class FuzzHciLayer;
+
 template <typename T>
 class FuzzCommandInterface : public CommandInterface<T> {
 public:
-  void EnqueueCommand(
-          std::unique_ptr<T> /* command */,
-          common::ContextualOnceCallback<void(hci::CommandCompleteView)> /* on_complete */)
-          override {}
+  explicit FuzzCommandInterface(FuzzHciLayer* hci) : hci_(hci) {}
+
+  void EnqueueCommand(std::unique_ptr<T> command,
+                      common::ContextualOnceCallback<void(const hci::CommandCompleteView&)>
+                              on_complete) override;
 
   void EnqueueCommand(
-          std::unique_ptr<T> /* command */,
-          common::ContextualOnceCallback<void(hci::CommandStatusView)> /* on_status */) override {}
+          std::unique_ptr<T> command,
+          common::ContextualOnceCallback<void(const hci::CommandStatusView&)> on_status) override;
 
-  void EnqueueCommand(
-          std::unique_ptr<T> /* command */,
-          common::ContextualOnceCallback<
-                  void(hci::CommandStatusOrCompleteView)> /* on_status_or_complete */) override {}
+  void EnqueueCommand(std::unique_ptr<T> command,
+                      common::ContextualOnceCallback<void(const hci::CommandStatusOrCompleteView&)>
+                              on_status_or_complete) override;
+
+private:
+  FuzzHciLayer* hci_;
 };
 
 class FuzzHciLayer : public HciLayer {
@@ -59,21 +65,57 @@ public:
 
   void TurnOffAutoReply() { auto_reply_fdp = nullptr; }
 
-  void EnqueueCommand(
-          std::unique_ptr<hci::CommandBuilder> /* command */,
-          common::ContextualOnceCallback<void(hci::CommandCompleteView)> on_complete) override {
+  void EnqueueCommand(std::unique_ptr<hci::CommandBuilder> command,
+                      common::ContextualOnceCallback<void(const hci::CommandCompleteView&)>
+                              on_complete) override {
     on_command_complete_ = std::move(on_complete);
     if (auto_reply_fdp != nullptr) {
-      injectCommandComplete(bluetooth::fuzz::GetArbitraryBytes(auto_reply_fdp));
+      std::shared_ptr<std::vector<uint8_t>> bytes = std::make_shared<std::vector<uint8_t>>();
+      packet::BitInserter bi(*bytes);
+      command->Serialize(bi);
+      auto cmd_view = CommandView::Create(packet::PacketView<packet::kLittleEndian>(bytes));
+      uint16_t opcode = static_cast<uint16_t>(cmd_view.GetOpCode());
+
+      std::vector<uint8_t> auto_reply_data(65, 0);
+      auto_reply_data[3] = static_cast<uint8_t>(opcode & 0xff);
+      auto_reply_data[4] = static_cast<uint8_t>((opcode >> 8) & 0xff);
+      injectCommandComplete(auto_reply_data);
     }
   }
 
   void EnqueueCommand(
-          std::unique_ptr<CommandBuilder> /* command */,
-          common::ContextualOnceCallback<void(hci::CommandStatusView)> on_status) override {
+          std::unique_ptr<CommandBuilder> command,
+          common::ContextualOnceCallback<void(const hci::CommandStatusView&)> on_status) override {
     on_command_status_ = std::move(on_status);
     if (auto_reply_fdp != nullptr) {
-      injectCommandStatus(bluetooth::fuzz::GetArbitraryBytes(auto_reply_fdp));
+      std::shared_ptr<std::vector<uint8_t>> bytes = std::make_shared<std::vector<uint8_t>>();
+      packet::BitInserter bi(*bytes);
+      command->Serialize(bi);
+      auto cmd_view = CommandView::Create(packet::PacketView<packet::kLittleEndian>(bytes));
+      uint16_t opcode = static_cast<uint16_t>(cmd_view.GetOpCode());
+
+      std::vector<uint8_t> auto_reply_data(65, 0);
+      auto_reply_data[4] = static_cast<uint8_t>(opcode & 0xff);
+      auto_reply_data[5] = static_cast<uint8_t>((opcode >> 8) & 0xff);
+      injectCommandStatus(auto_reply_data);
+    }
+  }
+
+  void EnqueueCommand(std::unique_ptr<CommandBuilder> command,
+                      common::ContextualOnceCallback<void(const hci::CommandStatusOrCompleteView&)>
+                              on_status_or_complete) override {
+    on_command_status_or_complete_ = std::move(on_status_or_complete);
+    if (auto_reply_fdp != nullptr) {
+      std::shared_ptr<std::vector<uint8_t>> bytes = std::make_shared<std::vector<uint8_t>>();
+      packet::BitInserter bi(*bytes);
+      command->Serialize(bi);
+      auto cmd_view = CommandView::Create(packet::PacketView<packet::kLittleEndian>(bytes));
+      uint16_t opcode = static_cast<uint16_t>(cmd_view.GetOpCode());
+
+      std::vector<uint8_t> auto_reply_data(65, 0);
+      auto_reply_data[3] = static_cast<uint8_t>(opcode & 0xff);
+      auto_reply_data[4] = static_cast<uint8_t>((opcode >> 8) & 0xff);
+      injectCommandComplete(auto_reply_data);
     }
   }
 
@@ -89,9 +131,10 @@ public:
     return sco_queue_.GetUpEnd();
   }
 
-  void RegisterEventHandler(hci::EventCode event,
-                            common::ContextualCallback<void(hci::EventView)> handler) override {
-    event_handlers_[event] = handler;
+  void RegisterEventHandler(
+          hci::EventCode event,
+          common::ContextualCallback<void(const hci::EventView&)> handler) override {
+    event_handlers_[event] = std::move(handler);
   }
 
   void UnregisterEventHandler(hci::EventCode event) override {
@@ -103,8 +146,8 @@ public:
 
   void RegisterLeEventHandler(
           hci::SubeventCode event,
-          common::ContextualCallback<void(hci::LeMetaEventView)> handler) override {
-    le_event_handlers_[event] = handler;
+          common::ContextualCallback<void(const hci::LeMetaEventView&)> handler) override {
+    le_event_handlers_[event] = std::move(handler);
   }
 
   void UnregisterLeEventHandler(hci::SubeventCode event) override {
@@ -123,22 +166,22 @@ public:
   void UnregisterVendorSpecificAclHandler() override {}
 
   hci::SecurityInterface* GetSecurityInterface(
-          common::ContextualCallback<void(hci::EventView)> event_handler) override;
+          common::ContextualCallback<void(const hci::EventView&)> event_handler) override;
 
   hci::LeSecurityInterface* GetLeSecurityInterface(
-          common::ContextualCallback<void(hci::LeMetaEventView)> event_handler) override;
+          common::ContextualCallback<void(const hci::LeMetaEventView&)> event_handler) override;
 
   hci::AclConnectionInterface* GetAclConnectionInterface(
-          common::ContextualCallback<void(hci::EventView)> event_handler,
+          common::ContextualCallback<void(const hci::EventView&)> event_handler,
           common::ContextualCallback<void(uint16_t, hci::ErrorCode)> on_disconnect,
-          common::ContextualCallback<void(Address, ClassOfDevice)> on_connection_request,
+          common::ContextualCallback<void(Address, const ClassOfDevice&)> on_connection_request,
           common::ContextualCallback<void(hci::ErrorCode hci_status, uint16_t, uint8_t, uint16_t,
                                           uint16_t)>
                   on_read_remote_version) override;
   void PutAclConnectionInterface() override {}
 
   hci::LeAclConnectionInterface* GetLeAclConnectionInterface(
-          common::ContextualCallback<void(hci::LeMetaEventView)> event_handler,
+          common::ContextualCallback<void(const hci::LeMetaEventView&)> event_handler,
           common::ContextualCallback<void(uint16_t, hci::ErrorCode)> on_disconnect,
           common::ContextualCallback<void(hci::ErrorCode hci_status, uint16_t, uint8_t, uint16_t,
                                           uint16_t)>
@@ -146,20 +189,20 @@ public:
   void PutLeAclConnectionInterface() override {}
 
   hci::LeAdvertisingInterface* GetLeAdvertisingInterface(
-          common::ContextualCallback<void(hci::LeMetaEventView)> event_handler) override;
+          common::ContextualCallback<void(const hci::LeMetaEventView&)> event_handler) override;
 
   void ReleaseLeAdvertisingInterface() override {}
 
   hci::LeScanningInterface* GetLeScanningInterface(
-          common::ContextualCallback<void(hci::LeMetaEventView)> event_handler) override;
+          common::ContextualCallback<void(const hci::LeMetaEventView&)> event_handler) override;
 
   void ReleaseLeScanningInterface() override {}
 
   hci::LeIsoInterface* GetLeIsoInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler) override;
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
   hci::DistanceMeasurementInterface* GetDistanceMeasurementInterface(
-          common::ContextualCallback<void(hci::LeMetaEventView)> event_handler) override;
+          common::ContextualCallback<void(const hci::LeMetaEventView&)> event_handler) override;
 
   void ReleaseDistanceMeasurementInterface() override {}
 
@@ -168,7 +211,6 @@ public:
   void SetLeAclDataConsumer(LeAclDataConsumer*) override {}
   void SetClassicAclDataConsumer(ClassicAclDataConsumer*) override {}
 
-protected:
 private:
   void injectAclData(std::vector<uint8_t> data);
 
@@ -199,32 +241,56 @@ private:
   os::fuzz::DevNullQueue<AclBuilder>* acl_dev_null_;
   os::fuzz::FuzzInjectQueue<AclView>* acl_inject_;
 
-  FuzzCommandInterface<AclCommandBuilder> acl_connection_interface_{};
-  FuzzCommandInterface<AclCommandBuilder> le_acl_connection_interface_{};
-  FuzzCommandInterface<SecurityCommandBuilder> security_interface_{};
-  FuzzCommandInterface<LeSecurityCommandBuilder> le_security_interface_{};
-  FuzzCommandInterface<LeAdvertisingCommandBuilder> le_advertising_interface_{};
-  FuzzCommandInterface<LeScanningCommandBuilder> le_scanning_interface_{};
-  FuzzCommandInterface<LeIsoCommandBuilder> le_iso_interface_{};
-  FuzzCommandInterface<DistanceMeasurementCommandBuilder> distance_measurement_interface_{};
+  FuzzCommandInterface<AclCommandBuilder> acl_connection_interface_{this};
+  FuzzCommandInterface<AclCommandBuilder> le_acl_connection_interface_{this};
+  FuzzCommandInterface<SecurityCommandBuilder> security_interface_{this};
+  FuzzCommandInterface<LeSecurityCommandBuilder> le_security_interface_{this};
+  FuzzCommandInterface<LeAdvertisingCommandBuilder> le_advertising_interface_{this};
+  FuzzCommandInterface<LeScanningCommandBuilder> le_scanning_interface_{this};
+  FuzzCommandInterface<LeIsoCommandBuilder> le_iso_interface_{this};
+  FuzzCommandInterface<DistanceMeasurementCommandBuilder> distance_measurement_interface_{this};
 
-  common::ContextualOnceCallback<void(hci::CommandCompleteView)> on_command_complete_;
-  common::ContextualOnceCallback<void(hci::CommandStatusView)> on_command_status_;
+  common::ContextualOnceCallback<void(const hci::CommandCompleteView&)> on_command_complete_;
+  common::ContextualOnceCallback<void(const hci::CommandStatusView&)> on_command_status_;
+  common::ContextualOnceCallback<void(const hci::CommandStatusOrCompleteView&)>
+          on_command_status_or_complete_;
 
-  std::map<hci::EventCode, common::ContextualCallback<void(hci::EventView)>> event_handlers_;
-  std::map<hci::SubeventCode, common::ContextualCallback<void(hci::LeMetaEventView)>>
+  std::map<hci::EventCode, common::ContextualCallback<void(const hci::EventView&)>> event_handlers_;
+  std::map<hci::SubeventCode, common::ContextualCallback<void(const hci::LeMetaEventView&)>>
           le_event_handlers_;
 
-  common::ContextualCallback<void(hci::EventView)> security_event_handler_;
-  common::ContextualCallback<void(hci::LeMetaEventView)> le_security_event_handler_;
-  common::ContextualCallback<void(hci::EventView)> acl_event_handler_;
+  common::ContextualCallback<void(const hci::EventView&)> security_event_handler_;
+  common::ContextualCallback<void(const hci::LeMetaEventView&)> le_security_event_handler_;
+  common::ContextualCallback<void(const hci::EventView&)> acl_event_handler_;
   common::ContextualCallback<void(uint16_t, hci::ErrorCode)> acl_on_disconnect_;
-  common::ContextualCallback<void(hci::LeMetaEventView)> le_acl_event_handler_;
+  common::ContextualCallback<void(const hci::LeMetaEventView&)> le_acl_event_handler_;
   common::ContextualCallback<void(uint16_t, hci::ErrorCode)> le_acl_on_disconnect_;
-  common::ContextualCallback<void(hci::LeMetaEventView)> le_advertising_event_handler_;
-  common::ContextualCallback<void(hci::LeMetaEventView)> le_scanning_event_handler_;
-  common::ContextualCallback<void(hci::LeMetaEventView)> le_iso_event_handler_;
+  common::ContextualCallback<void(const hci::LeMetaEventView&)> le_advertising_event_handler_;
+  common::ContextualCallback<void(const hci::LeMetaEventView&)> le_scanning_event_handler_;
+  common::ContextualCallback<void(const hci::LeMetaEventView&)> le_iso_event_handler_;
 };
+
+template <typename T>
+inline void FuzzCommandInterface<T>::EnqueueCommand(
+        std::unique_ptr<T> command,
+        common::ContextualOnceCallback<void(const hci::CommandCompleteView&)> on_complete) {
+  hci_->EnqueueCommand(std::move(command), std::move(on_complete));
+}
+
+template <typename T>
+inline void FuzzCommandInterface<T>::EnqueueCommand(
+        std::unique_ptr<T> command,
+        common::ContextualOnceCallback<void(const hci::CommandStatusView&)> on_status) {
+  hci_->EnqueueCommand(std::move(command), std::move(on_status));
+}
+
+template <typename T>
+inline void FuzzCommandInterface<T>::EnqueueCommand(
+        std::unique_ptr<T> command,
+        common::ContextualOnceCallback<void(const hci::CommandStatusOrCompleteView&)>
+                on_status_or_complete) {
+  hci_->EnqueueCommand(std::move(command), std::move(on_status_or_complete));
+}
 
 }  // namespace fuzz
 }  // namespace hci

@@ -22,10 +22,14 @@
 
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_constants.h"
+#include "stack/include/a2dp_vendor.h"
 #include "stack/include/a2dp_vendor_lhdcv5_constants.h"
 #include "stack/include/avdt_api.h"
 
 class A2dpCodecConfigLhdcV5Base : public A2dpCodecConfig {
+public:
+  int getTrackBitRate() const override;
+
 protected:
   A2dpCodecConfigLhdcV5Base(btav_a2dp_codec_index_t codec_index, const std::string& name,
                             btav_a2dp_codec_priority_t codec_priority, bool is_source)
@@ -34,7 +38,6 @@ protected:
   tA2DP_STATUS setCodecConfig(const uint8_t* p_peer_codec_info, bool is_capability,
                               uint8_t* p_result_codec_config) override;
   bool setPeerCodecCapabilities(const uint8_t* p_peer_codec_capabilities) override;
-  int getTrackBitRate() const override;
 
 private:
   bool is_source_;  // True if local is Source
@@ -42,13 +45,15 @@ private:
 
 class A2dpCodecConfigLhdcV5Source : public A2dpCodecConfigLhdcV5Base {
 public:
-  A2dpCodecConfigLhdcV5Source(btav_a2dp_codec_priority_t codec_priority);
-  virtual ~A2dpCodecConfigLhdcV5Source();
+  A2dpCodecConfigLhdcV5Source(btav_a2dp_codec_priority_t codec_priority,
+                              btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates =
+                                      BTAV_A2DP_CODEC_SAMPLE_RATE_NONE);
+  ~A2dpCodecConfigLhdcV5Source() override;
 
-  bool init() override;
-
-private:
   bool useRtpHeaderMarkerBit() const override;
+
+protected:
+  bool init() override;
   void debug_codec_dump(int fd) override;
 };
 
@@ -133,6 +138,9 @@ std::string A2DP_VendorCodecInfoStringLhdcV5(const uint8_t* p_codec_info);
 bool A2DP_VendorGetMaxBitRateLhdcV5(uint32_t* retval, const uint8_t* p_codec_info);
 bool A2DP_VendorGetMinBitRateLhdcV5(uint32_t* retval, const uint8_t* p_codec_info);
 
+// Gets the bitrate range for A2DP LHDCv5 codec from quality mode in codec_specific_1.
+A2dpBitrateRange A2DP_VendorGetBitRateRangeLhdcV5(int64_t codec_specific_1, int sample_rate_hz);
+
 bool A2DP_VendorGetVersionLhdcV5(uint32_t* retval, const uint8_t* p_codec_info);
 bool A2DP_VendorGetBitPerSampleLhdcV5(uint8_t* retval, const uint8_t* p_codec_info);
 
@@ -145,15 +153,10 @@ bool A2DP_VendorHasLLFlagLhdcV5(uint8_t* retval, const uint8_t* p_codec_info);
 // supported, otherwise NULL.
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceLhdcV5(const uint8_t* p_codec_info);
 
-// Adjusts the A2DP LHDC codec, based on local support and Bluetooth
-// specification.
-// |p_codec_info| contains the codec information to adjust.
-// Returns true if |p_codec_info| is valid and supported, otherwise false.
-bool A2DP_VendorAdjustCodecLhdcV5(uint8_t* p_codec_info);
-
 // Initializes A2DP LHDC Source codec information into |tAVDT_CFG|
 // configuration entry pointed by |p_cfg|.
-bool A2DP_VendorInitCodecConfigLhdcV5(AvdtpSepConfig* p_cfg);
+bool A2DP_VendorInitCodecConfigLhdcV5(btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates,
+                                      AvdtpSepConfig* p_cfg);
 
 bool A2DP_VendorGetSrcCapVectorLhdcV5(uint8_t* capVector);
 

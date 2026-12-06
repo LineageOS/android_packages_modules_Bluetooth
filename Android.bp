@@ -80,9 +80,9 @@ cc_defaults {
         "-Werror=reorder-init-list",
         "-Werror=unused-variable",
         "-Wthread-safety",
+        // Bulk-suppressed; see b/477268523 for details
+        "-Wno-nontrivial-memcall",
     ],
-    c_std: "c99",
-    cpp_std: "c++20",
 }
 
 // Base configuration for Bluetooth fuzz targets.
@@ -115,7 +115,36 @@ cc_defaults {
 // appear as noise especially in the modernize-* range.
 bluetooth_tidy_checks = [
     "-*",
+    "android-*",
     "misc-*",
+
+    // Memory Safety & Bug Prevention
+    "bugprone-argument-comment",
+    "bugprone-dangling-handle",
+    "bugprone-unchecked-optional-access",
+    "bugprone-unused-raii",
+    "bugprone-use-after-move",
+    "clang-analyzer-core.*",
+    "clang-analyzer-cplusplus.NewDeleteLeaks",
+
+    // TODO: remove the bypass and properly fix occurrences.
+    "-clang-analyzer-core.DivideZero",
+    // TODO: remove the bypass and properly fix occurrences.
+    "-clang-analyzer-core.NonNullParamChecker",
+
+    // Performance
+    "performance-for-range-copy",
+    "performance-move-const-arg",
+    "performance-no-automatic-move",
+    "performance-noexcept-move-constructor",
+    "performance-prefer-single-char-overloads", // alias of performance-faster-string-find
+    "performance-unnecessary-copy-initialization",
+    "performance-unnecessary-value-param",
+
+    // Modernize
+    "modernize-avoid-bind",
+    "modernize-use-nullptr",
+    "modernize-use-override",
 
     // Checks for unused and missing includes.
     // Should be enabled as an alternative to IWYU, but currently generates
@@ -157,8 +186,10 @@ java_defaults {
             "-Xep:AttemptedNegativeZero:ERROR",
             "-Xep:BadImport:ERROR",
             "-Xep:BadInstanceof:ERROR",
+            "-Xep:BuilderReturnThis:ERROR",
             "-Xep:CatchAndPrintStackTrace:ERROR",
             "-Xep:CatchFail:ERROR",
+            "-Xep:CatchingUnchecked:ERROR",
             "-Xep:CheckReturnValue:ERROR",
             "-Xep:ClassCanBeStatic:ERROR",
             "-Xep:DateFormatConstant:ERROR",
@@ -173,7 +204,7 @@ java_defaults {
             "-Xep:EqualsHashCode:ERROR",
             "-Xep:EqualsIncompatibleType:ERROR",
             "-Xep:FallThrough:ERROR",
-            // "-Xep:FieldCanBeFinal:ERROR", // TODO: b/410743019 - enable this check
+            // "-Xep:FieldCanBeFinal:ERROR", // b/410928769 Disabled due to incremental build delays
             "-Xep:FieldCanBeLocal:ERROR",
             "-Xep:FieldCanBeStatic:ERROR",
             "-Xep:Finalize:ERROR",
@@ -321,8 +352,9 @@ java_defaults {
             "GuardedLogInvocation",
             "HandlerLeak",
             "InflateParams",
-            // "InlinedApi", // TODO we must enforce this
+            "InlinedApi",
             // "InvalidPermission", // TODO: b/289445022 - enable this check
+            "KotlinNullnessAnnotation",
             "LabelFor",
             "MissingClass",
             // "MissingVersion", // TODO: b/289445022 - enable this check
@@ -339,6 +371,7 @@ java_defaults {
             "StaticFieldLeak",
             "StringFormatCount",
             "StringFormatInvalid",
+            "TextConcatSpace",
             "TextFields",
             "TypographyEllipsis",
             "UseSparseArrays",
@@ -351,4 +384,20 @@ java_defaults {
         ],
         extra_check_modules: ["BluetoothLintChecker"],
     },
+}
+
+// TODO: remove this library when internal libraries
+// are updated with qualified export include paths.
+cc_library_headers {
+    name: "libbluetooth_system_headers",
+    visibility: [
+        "//packages/modules/Bluetooth/system/rust:__subpackages__",
+    ],
+    export_include_dirs: ["system"],
+    host_supported: true,
+    apex_available: [
+        "//apex_available:platform",
+        "com.android.bt",
+    ],
+    min_sdk_version: "36",
 }

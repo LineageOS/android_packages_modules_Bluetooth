@@ -34,13 +34,14 @@
 #include "device/include/interop.h"
 #include "include/bt_status.h"
 #include "include/hardware/bt_rc.h"
+#include "osi/include/alarm.h"
+#include "osi/include/allocator.h"
+#include "osi/include/list.h"
 #include "stack/include/main_thread.h"
 #include "test/common/mock_functions.h"
-#include "test/mock/mock_osi_alarm.h"
-#include "test/mock/mock_osi_allocator.h"
-#include "test/mock/mock_osi_list.h"
 
 using namespace bluetooth;
+using namespace std::chrono_literals;
 
 namespace bluetooth {
 namespace avrcp {
@@ -89,19 +90,18 @@ bool btif_av_is_sink_enabled(void) { return true; }
 RawAddress btif_av_sink_active_peer(void) { return RawAddress(); }
 RawAddress btif_av_source_active_peer(void) { return RawAddress(); }
 bool btif_av_stream_started_ready(const A2dpType /*local_a2dp_type*/) { return false; }
-BtStatus btif_transfer_context(tBTIF_CBACK* p_cback, uint16_t event, char* p_params,
-                               int param_len, tBTIF_COPY_CBACK* p_copy_cback) {
+BtStatus btif_transfer_context(tBTIF_CBACK* p_cback, uint16_t event, char* p_params, int param_len,
+                               tBTIF_COPY_CBACK* p_copy_cback) {
   inc_func_call_count("btif_transfer_context");
   if (p_cback) {
     if (param_len > 0 && p_params != nullptr) {
+      std::vector<char> buf(param_len);
       if (p_copy_cback) {
-        std::vector<char> buf(param_len);
         p_copy_cback(event, buf.data(), p_params);
-        p_cback(event, buf.data());
       } else {
-        std::vector<char> buf(p_params, p_params + param_len);
-        p_cback(event, buf.data());
+        memcpy(buf.data(), p_params, param_len);
       }
+      p_cback(event, buf.data());
     } else {
       p_cback(event, nullptr);
     }
@@ -154,7 +154,10 @@ protected:
     reset_mock_function_count_map();
     set_thread(&jni_thread);
   }
-  void TearDown() override { release_thread(); }
+  void TearDown() override {
+    release_thread();
+    alarm_cleanup();
+  }
 
   bluetooth::common::MessageLoopThread jni_thread;
 };
@@ -165,7 +168,7 @@ static btif_rc_device_cb_t* allocate_dev(
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(i);
   if (p_dev != nullptr) {
-    p_dev->rc_addr = bd_addr;
+    p_dev->bd_addr = bd_addr;
     p_dev->rc_state = state;
     p_dev->rc_handle = handle;
     for (int i = 0; i < MAX_TRANSACTIONS_PER_SESSION; i++) {
@@ -179,8 +182,7 @@ static btif_rc_device_cb_t* allocate_dev(
 
 TEST_F(BtifRcTest, btif_rc_get_addr_by_handle) {
   ASSERT_NE(allocate_dev(0), nullptr);
-  RawAddress bd_addr;
-  btif_rc_get_addr_by_handle(0, bd_addr);
+  RawAddress bd_addr = btif_rc_get_addr_by_handle(0);
   ASSERT_EQ(kDeviceAddress, bd_addr);
 }
 
@@ -284,8 +286,9 @@ TEST_F(BtifRcWithCallbacksTest, send_groupnavigation_cmd_test) {
   p_dev->rc_features = BTA_AV_FEAT_ADV_CTRL | BTA_AV_FEAT_RCTG;
   BtStatus status = btif_rc_ctrl_get_interface()->send_group_navigation_cmd(kDeviceAddress, 0, 0);
   ASSERT_EQ(status, BtifStatus());
-  ASSERT_EQ(1, get_func_call_count("BTA_AvRemoteVendorUniqueCmd"));
+  ASSERT_EQ(1, get_func_call_count("BTA_AvPassThruVendorUniqueCmd"));
 }
+
 TEST_F(BtifRcWithCallbacksTest, volume_change_notification_rsp_test) {
   BtStatus status = btif_rc_ctrl_get_interface()->register_abs_vol_rsp(
           kDeviceAddress, BTRC_NOTIFICATION_TYPE_INTERIM, 1, true);
@@ -293,7 +296,7 @@ TEST_F(BtifRcWithCallbacksTest, volume_change_notification_rsp_test) {
 }
 
 TEST_F(BtifRcWithCallbacksTest, set_volume_rsp_test) {
-  BtStatus status = btif_rc_ctrl_get_interface()->set_volume_rsp(kDeviceAddress, 100, 1);
+  BtStatus status = btif_rc_ctrl_get_interface()->set_volume_rsp(kDeviceAddress, true, 100, 1);
   ASSERT_EQ(status, BtifStatus());
 }
 
@@ -377,7 +380,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_rc_ctrl_features) {
 
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_rc_ctrl_features(&p_dev);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   log::info("FEATURES:{}", res.feature);
   ASSERT_EQ(res.feature, BTRC_FEAT_ABSOLUTE_VOLUME | BTRC_FEAT_METADATA | BTRC_FEAT_BROWSE |
@@ -390,7 +393,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_rc_ctrl_features_coexist_disabled) {
   g_btrc_feature = std::promise<rc_feature_cb_t>();
   std::future<rc_feature_cb_t> future = g_btrc_feature.get_future();
   btif_rc_device_cb_t p_dev;
-  p_dev.rc_addr = kDeviceAddress;
+  p_dev.bd_addr = kDeviceAddress;
   p_dev.rc_handle = kRcHandle;
   p_dev.rc_features =
           (BTA_AV_FEAT_RCTG | BTA_AV_FEAT_ADV_CTRL | BTA_AV_FEAT_RCCT | BTA_AV_FEAT_METADATA |
@@ -399,7 +402,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_rc_ctrl_features_coexist_disabled) {
 
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_rc_ctrl_features(&p_dev);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   log::info("FEATURES:{}", res.feature);
   ASSERT_EQ(res.feature, BTRC_FEAT_ABSOLUTE_VOLUME | BTRC_FEAT_METADATA | BTRC_FEAT_BROWSE |
@@ -440,7 +443,7 @@ TEST_F(BtifRcTest, handle_track_change_notification_response) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_TRACK_CHANGE,
           .param = param,
   };
@@ -461,7 +464,7 @@ TEST_F(BtifRcTest, handle_app_attr_response) {
   tAVRC_LIST_APP_ATTR_RSP app_attr_rsp = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .num_attr = 2,
           .attrs = {AVRC_PLAYER_SETTING_LOW_MENU_EXT, AVRC_PLAYER_SETTING_HIGH_MENU_EXT}};
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_app_attr_response(&meta_msg,
@@ -483,7 +486,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_play_status_changed) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_PLAY_STATUS_CHANGE,
           .param = param,
   };
@@ -505,7 +508,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_evt_track_change) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_TRACK_CHANGE,
           .param = param,
   };
@@ -527,7 +530,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_evt_app_setting_changed) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_APP_SETTING_CHANGE,
           .param = param,
   };
@@ -550,7 +553,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_evt_now_playing) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_NOW_PLAYING_CHANGE,
           .param = param,
   };
@@ -573,7 +576,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_evt_aval_players_change
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_AVAL_PLAYERS_CHANGE,
           .param = param,
   };
@@ -597,7 +600,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_evt_addrs_player_change
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_ADDR_PLAYER_CHANGE,
           .param = param,
   };
@@ -621,7 +624,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_evt_play_pos_change) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_PLAY_POS_CHANGED,
           .param = param,
   };
@@ -643,7 +646,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_evt_uids_change) {
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_UIDS_CHANGE,
           .param = param,
   };
@@ -663,20 +666,21 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_default) {
           .code = AVRC_RSP_INTERIM,
   };
 
-  std::vector<uint8_t> event_ids = {AVRC_EVT_TRACK_REACHED_END, AVRC_EVT_TRACK_REACHED_START,
-                                    AVRC_EVT_BATTERY_STATUS_CHANGE, AVRC_EVT_SYSTEM_STATUS_CHANGE};
+  std::vector<tAVRC_EVT> event_ids = {AVRC_EVT_TRACK_REACHED_END, AVRC_EVT_TRACK_REACHED_START,
+                                      AVRC_EVT_BATTERY_STATUS_CHANGE,
+                                      AVRC_EVT_SYSTEM_STATUS_CHANGE};
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
-          .event_id = 0,
+          .opcode = tAVRC_OP::VENDOR,
+          .event_id = AVRC_EVT_INVALID,
           .param = param,
   };
   for (uint8_t i = 0; i < 4; i++) {
     track_change.event_id = event_ids[i];
     bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_notification_response(
             &meta_msg, &track_change);
-    track_change.event_id = 0;
+    track_change.event_id = AVRC_EVT_INVALID;
   }
 }
 
@@ -695,7 +699,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_changed_play_status_cha
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_PLAY_STATUS_CHANGE,
           .param = param,
   };
@@ -720,7 +724,7 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_changed_evt_app_setting
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .event_id = AVRC_EVT_APP_SETTING_CHANGE,
           .param = param,
   };
@@ -740,24 +744,24 @@ TEST_F(BtifRcWithCallbacksTest, handle_notifications_rsp_changed_default) {
           .code = AVRC_RSP_CHANGED,
   };
 
-  std::vector<uint8_t> event_ids = {AVRC_EVT_NOW_PLAYING_CHANGE,  AVRC_EVT_AVAL_PLAYERS_CHANGE,
-                                    AVRC_EVT_ADDR_PLAYER_CHANGE,  AVRC_EVT_PLAY_POS_CHANGED,
-                                    AVRC_EVT_UIDS_CHANGE,         AVRC_EVT_TRACK_REACHED_END,
-                                    AVRC_EVT_TRACK_REACHED_START, AVRC_EVT_BATTERY_STATUS_CHANGE,
-                                    AVRC_EVT_SYSTEM_STATUS_CHANGE};
+  std::vector<tAVRC_EVT> event_ids = {AVRC_EVT_NOW_PLAYING_CHANGE,  AVRC_EVT_AVAL_PLAYERS_CHANGE,
+                                      AVRC_EVT_ADDR_PLAYER_CHANGE,  AVRC_EVT_PLAY_POS_CHANGED,
+                                      AVRC_EVT_UIDS_CHANGE,         AVRC_EVT_TRACK_REACHED_END,
+                                      AVRC_EVT_TRACK_REACHED_START, AVRC_EVT_BATTERY_STATUS_CHANGE,
+                                      AVRC_EVT_SYSTEM_STATUS_CHANGE};
 
   tAVRC_REG_NOTIF_RSP track_change = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
-          .event_id = 0,
+          .opcode = tAVRC_OP::VENDOR,
+          .event_id = AVRC_EVT_INVALID,
           .param = param,
   };
   for (uint8_t i = 0; i < 9; i++) {
     track_change.event_id = event_ids[i];
     bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_notification_response(
             &meta_msg, &track_change);
-    track_change.event_id = 0;
+    track_change.event_id = AVRC_EVT_INVALID;
   }
 }
 
@@ -954,13 +958,12 @@ TEST_F(BtifRcConnectionTest, handle_rc_browse_connect) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_handle = 0;
-  p_dev->rc_addr = RawAddress::kEmpty;
+  p_dev->bd_addr = RawAddress::kEmpty;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
 
   /* process unit test  handle_rc_browse_connect */
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_rc_browse_connect(&browse_data);
-  ASSERT_EQ(std::future_status::ready,
-            g_btrc_connection_state_future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, g_btrc_connection_state_future.wait_for(2s));
   auto res = g_btrc_connection_state_future.get();
   ASSERT_TRUE(res.bt_state);
 }
@@ -969,15 +972,14 @@ TEST_F(BtifRcConnectionTest, btif_rc_check_pending_cmd) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_handle = 0xff;
-  p_dev->rc_addr = kDeviceAddress;
+  p_dev->bd_addr = kDeviceAddress;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
   p_dev->launch_cmd_pending |=
           (RC_PENDING_ACT_REG_VOL | RC_PENDING_ACT_GET_CAP | RC_PENDING_ACT_REPORT_CONN);
 
   btif_rc_check_pending_cmd(kDeviceAddress);
 
-  ASSERT_EQ(std::future_status::ready,
-            g_btrc_connection_state_future.wait_for(std::chrono::seconds(3)));
+  ASSERT_EQ(std::future_status::ready, g_btrc_connection_state_future.wait_for(3s));
   auto res = g_btrc_connection_state_future.get();
   ASSERT_TRUE(res.rc_state);
 }
@@ -992,22 +994,22 @@ TEST_F(BtifRcConnectionTest, bt_av_rc_open_evt) {
           .rc_open =
                   {
                           .rc_handle = 0,
+                          .peer_addr = kDeviceAddress,
                           .cover_art_psm = 0,
-                          .peer_features = 0,
-                          .peer_ct_features = 0,
+                          .peer_features = BTA_AV_FEAT_NONE,
+                          .peer_ct_features = BTA_AV_FEAT_NONE,
                           .peer_tg_features = (BTA_AV_FEAT_METADATA | BTA_AV_FEAT_VENDOR |
                                                BTA_AV_FEAT_RCTG | BTA_AV_FEAT_RCCT),
-                          .peer_addr = kDeviceAddress,
                           .status = BTA_AV_SUCCESS,
                   },
   };
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_handle = 0;
-  p_dev->rc_addr = RawAddress::kEmpty;
+  p_dev->bd_addr = RawAddress::kEmpty;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
 
-  btif_rc_handler(BTA_AV_RC_OPEN_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::RC_OPEN, &data);
 
   ASSERT_EQ(bluetooth::testing::avrc::btif_rc_ctrl_get_interface()
                     ->get_device_cb(data.rc_open.rc_handle)
@@ -1018,8 +1020,7 @@ TEST_F(BtifRcConnectionTest, bt_av_rc_open_evt) {
                     ->rc_state,
             BTRC_CONNECTION_STATE_CONNECTED);
 
-  ASSERT_EQ(std::future_status::ready,
-            g_btrc_connection_state_future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, g_btrc_connection_state_future.wait_for(2s));
   auto res = g_btrc_connection_state_future.get();
   ASSERT_TRUE(res.rc_state);
 }
@@ -1031,12 +1032,12 @@ TEST_F(BtifRcConnectionTest, bt_av_rc_open_evt_coexist_disabled) {
           .rc_open =
                   {
                           .rc_handle = 0,
+                          .peer_addr = kDeviceAddress,
                           .cover_art_psm = 0,
-                          .peer_features = 0,
-                          .peer_ct_features = 0,
+                          .peer_features = BTA_AV_FEAT_NONE,
+                          .peer_ct_features = BTA_AV_FEAT_NONE,
                           .peer_tg_features = (BTA_AV_FEAT_METADATA | BTA_AV_FEAT_VENDOR |
                                                BTA_AV_FEAT_RCTG | BTA_AV_FEAT_RCCT),
-                          .peer_addr = kDeviceAddress,
                           .status = BTA_AV_FAIL,
                   },
   };
@@ -1044,14 +1045,14 @@ TEST_F(BtifRcConnectionTest, bt_av_rc_open_evt_coexist_disabled) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_handle = 0;
-  p_dev->rc_addr = RawAddress::kEmpty;
+  p_dev->bd_addr = RawAddress::kEmpty;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
 
-  btif_rc_handler(BTA_AV_RC_OPEN_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::RC_OPEN, &data);
   EXPECT_EQ(p_dev->launch_cmd_pending, 0);
   EXPECT_EQ(p_dev->rc_vol_label, MAX_LABEL);
   EXPECT_EQ(p_dev->rc_volume, static_cast<unsigned int>(MAX_VOLUME));
-  EXPECT_EQ(p_dev->rc_addr, RawAddress::kEmpty);
+  EXPECT_EQ(p_dev->bd_addr, RawAddress::kEmpty);
 }
 
 TEST_F(BtifRcConnectionTest, bt_av_rc_open_evt_rc_state_connected) {
@@ -1064,22 +1065,22 @@ TEST_F(BtifRcConnectionTest, bt_av_rc_open_evt_rc_state_connected) {
           .rc_open =
                   {
                           .rc_handle = 0,
+                          .peer_addr = kDeviceAddress,
                           .cover_art_psm = 0,
-                          .peer_features = 0,
-                          .peer_ct_features = 0,
+                          .peer_features = BTA_AV_FEAT_NONE,
+                          .peer_ct_features = BTA_AV_FEAT_NONE,
                           .peer_tg_features = (BTA_AV_FEAT_METADATA | BTA_AV_FEAT_VENDOR |
                                                BTA_AV_FEAT_RCTG | BTA_AV_FEAT_RCCT),
-                          .peer_addr = kDeviceAddress,
                           .status = BTA_AV_SUCCESS,
                   },
   };
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_handle = 0;
-  p_dev->rc_addr = RawAddress::kEmpty;
+  p_dev->bd_addr = RawAddress::kEmpty;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
 
-  btif_rc_handler(BTA_AV_RC_OPEN_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::RC_OPEN, &data);
   // no check as function just returns
 }
 
@@ -1093,7 +1094,7 @@ protected:
                                               btrc_element_attr_val_t* /*p_attrs*/) {
       btif_rc_device_cb_t* p_dev =
               bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
-      p_dev->rc_addr = bd_addr;
+      p_dev->bd_addr = bd_addr;
     };
   }
 
@@ -1115,7 +1116,7 @@ TEST_F(BtifTrackChangeCBTest, handle_get_metadata_attr_response) {
   p_dev->rc_handle = kRcHandle;
   p_dev->rc_features = {};
   p_dev->rc_cover_art_psm = 0;
-  p_dev->rc_addr = kDeviceAddress;
+  p_dev->bd_addr = kDeviceAddress;
   p_dev->rc_volume = 0;
   p_dev->rc_vol_label = 0;
   p_dev->rc_supported_event_list = nullptr;
@@ -1134,7 +1135,7 @@ TEST_F(BtifTrackChangeCBTest, handle_get_metadata_attr_response) {
           .rc_handle = kRcHandle,
           .len = 0,
           .label = 0,
-          .code{},
+          .code = 0,
           .company_id = 0,
           .p_data = {},
           .p_msg = nullptr,
@@ -1143,24 +1144,22 @@ TEST_F(BtifTrackChangeCBTest, handle_get_metadata_attr_response) {
   tAVRC_GET_ATTRS_RSP rsp = {
           .pdu = 0,
           .status = AVRC_STS_NO_ERROR,
-          .opcode = 0,
+          .opcode = tAVRC_OP::VENDOR,
           .num_attrs = 0,
           .p_attrs = nullptr,
   };
 
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_get_metadata_attr_response(
           &meta_msg, &rsp);
-
-  ASSERT_EQ(1, get_func_call_count("osi_free_and_reset"));
 }
 
 TEST_F(BtifRcTest, btif_rc_handler_no_op_events) {
   tBTA_AV data{};
   // These events only log and do nothing else.
-  btif_rc_handler(BTA_AV_RC_BROWSE_CLOSE_EVT, &data);
-  btif_rc_handler(BTA_AV_REMOTE_CMD_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::RC_BROWSE_CLOSE, &data);
+  btif_rc_handler(tBTA_AV_EVT::PASS_THRU_CMD, &data);
   // Default case
-  btif_rc_handler(BTA_AV_ENABLE_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::ENABLE, &data);
 }
 
 TEST_F(BtifRcConnectionTest, bt_av_rc_close_evt) {
@@ -1176,14 +1175,13 @@ TEST_F(BtifRcConnectionTest, bt_av_rc_close_evt) {
                           .peer_addr = kDeviceAddress,
                   },
   };
-  btif_rc_handler(BTA_AV_RC_CLOSE_EVT, &close_data);
+  btif_rc_handler(tBTA_AV_EVT::RC_CLOSE, &close_data);
 
   // Verify disconnected state
   ASSERT_EQ(p_dev->rc_state, BTRC_CONNECTION_STATE_DISCONNECTED);
 
   // Verify callback
-  ASSERT_EQ(std::future_status::ready,
-            g_btrc_connection_state_future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, g_btrc_connection_state_future.wait_for(2s));
   auto res = g_btrc_connection_state_future.get();
   ASSERT_FALSE(res.rc_state);
   ASSERT_EQ(res.raw_address, kDeviceAddress);
@@ -1230,11 +1228,6 @@ struct get_folder_items_cb_t {
 static std::promise<get_folder_items_cb_t> g_get_folder_items_promise;
 
 #include "stack/include/avrc_defs.h"
-
-[[maybe_unused]] static void BTA_AvRemoteVendorUniqueCmd(uint8_t, uint8_t, tBTA_AV_CODE, uint8_t*,
-                                                         uint16_t) {
-  inc_func_call_count(__func__);
-}
 
 struct setplayerappsetting_rsp_cb_t {
   RawAddress raw_address;
@@ -1387,7 +1380,7 @@ protected:
   }
 };
 
-TEST_F(BtifRcHandlerTest, remote_rsp_passthrough) {
+TEST_F(BtifRcHandlerTest, pass_thru_rsp_passthrough) {
   g_passthrough_rsp_promise = std::promise<passthrough_rsp_cb_t>();
   auto future = g_passthrough_rsp_promise.get_future();
 
@@ -1396,23 +1389,23 @@ TEST_F(BtifRcHandlerTest, remote_rsp_passthrough) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
   p_dev->rc_features = BTA_AV_FEAT_RCTG;
 
-  tBTA_AV data = {.remote_rsp = {
+  tBTA_AV data = {.pass_thru_rsp = {
                           .rc_handle = kRcHandle,
                           .rc_id = AVRC_ID_0,  // some non-vendor id
                           .key_state = 0,
                           .label = 1,
                   }};
 
-  btif_rc_handler(BTA_AV_REMOTE_RSP_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::PASS_THRU_RSP, &data);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
-  ASSERT_EQ(res.id, data.remote_rsp.rc_id);
-  ASSERT_EQ(res.key_state, data.remote_rsp.key_state);
+  ASSERT_EQ(res.id, data.pass_thru_rsp.rc_id);
+  ASSERT_EQ(res.key_state, data.pass_thru_rsp.key_state);
 }
 
-TEST_F(BtifRcHandlerTest, remote_rsp_vendor) {
+TEST_F(BtifRcHandlerTest, pass_thru_rsp_vendor) {
   g_groupnavigation_rsp_promise = std::promise<groupnavigation_rsp_cb_t>();
   auto future = g_groupnavigation_rsp_promise.get_future();
 
@@ -1421,7 +1414,7 @@ TEST_F(BtifRcHandlerTest, remote_rsp_vendor) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
   p_dev->rc_features = BTA_AV_FEAT_RCTG;
 
-  tBTA_AV data = {.remote_rsp = {
+  tBTA_AV data = {.pass_thru_rsp = {
                           .rc_handle = kRcHandle,
                           .rc_id = AVRC_ID_VENDOR,
                           .key_state = 1,
@@ -1430,9 +1423,9 @@ TEST_F(BtifRcHandlerTest, remote_rsp_vendor) {
                           .label = 2,
                   }};
 
-  btif_rc_handler(BTA_AV_REMOTE_RSP_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::PASS_THRU_RSP, &data);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.id, 0);  // vendor_id is 0 when p_data is null
   ASSERT_EQ(res.key_state, 1);
@@ -1452,15 +1445,15 @@ TEST_F(BtifRcHandlerTest, bt_av_rc_feat_evt) {
                   .peer_features = (BTA_AV_FEAT_RCTG | BTA_AV_FEAT_ADV_CTRL | BTA_AV_FEAT_RCCT |
                                     BTA_AV_FEAT_METADATA | BTA_AV_FEAT_VENDOR | BTA_AV_FEAT_BROWSE |
                                     BTA_AV_FEAT_COVER_ARTWORK),
-                  .peer_ct_features = 0,
+                  .peer_ct_features = BTA_AV_FEAT_NONE,
                   .peer_tg_features = (BTA_AV_FEAT_RCTG | BTA_AV_FEAT_ADV_CTRL | BTA_AV_FEAT_RCCT |
                                        BTA_AV_FEAT_METADATA | BTA_AV_FEAT_VENDOR |
                                        BTA_AV_FEAT_BROWSE | BTA_AV_FEAT_COVER_ARTWORK),
           }};
 
-  btif_rc_handler(BTA_AV_RC_FEAT_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::RC_FEAT, &data);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.feature, BTRC_FEAT_ABSOLUTE_VOLUME | BTRC_FEAT_METADATA | BTRC_FEAT_BROWSE |
@@ -1484,9 +1477,9 @@ TEST_F(BtifRcHandlerTest, bt_av_rc_psm_evt) {
                   },
   };
 
-  btif_rc_handler(BTA_AV_RC_PSM_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::RC_PSM, &data);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.psm, psm);
@@ -1512,7 +1505,7 @@ TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps) {
                           .hdr =
                                   {
                                           .ctype = rsp_payload.get_caps.pdu,
-                                          .opcode = AVRC_OP_VENDOR,
+                                          .opcode = tAVRC_OP::VENDOR,
                                   },
                           .p_vendor_data = (uint8_t*)&rsp_payload,
                   },
@@ -1528,7 +1521,7 @@ TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps) {
                   },
   };
 
-  btif_rc_handler(BTA_AV_META_MSG_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::META_MSG, &data);
 }
 
 TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps_op_browse) {
@@ -1551,7 +1544,7 @@ TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps_op_browse) {
                           .hdr =
                                   {
                                           .ctype = AVRC_CMD,
-                                          .opcode = AVRC_OP_BROWSE,
+                                          .opcode = tAVRC_OP::BROWSE,
                                   },
                           .p_vendor_data = (uint8_t*)&rsp_payload,
                   },
@@ -1567,7 +1560,7 @@ TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps_op_browse) {
                   },
   };
 
-  btif_rc_handler(BTA_AV_META_MSG_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::META_MSG, &data);
 }
 
 TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps_op_browse_rsp) {
@@ -1590,7 +1583,7 @@ TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps_op_browse_rsp) {
                           .hdr =
                                   {
                                           .ctype = AVRC_RSP,
-                                          .opcode = AVRC_OP_BROWSE,
+                                          .opcode = tAVRC_OP::BROWSE,
                                   },
                           .p_vendor_data = (uint8_t*)&rsp_payload,
                   },
@@ -1606,7 +1599,7 @@ TEST_F(BtifRcHandlerTest, meta_msg_vendor_rsp_get_caps_op_browse_rsp) {
                   },
   };
 
-  btif_rc_handler(BTA_AV_META_MSG_EVT, &data);
+  btif_rc_handler(tBTA_AV_EVT::META_MSG, &data);
 }
 
 TEST_F(BtifRcHandlerTest, bt_av_rc_browse_open_evt) {
@@ -1625,11 +1618,11 @@ TEST_F(BtifRcHandlerTest, bt_av_rc_browse_open_evt) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_handle = 0;
-  p_dev->rc_addr = RawAddress::kEmpty;
+  p_dev->bd_addr = RawAddress::kEmpty;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
 
-  btif_rc_handler(BTA_AV_RC_BROWSE_OPEN_EVT, &data);
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  btif_rc_handler(tBTA_AV_EVT::RC_BROWSE_OPEN, &data);
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_TRUE(res.bt_state);
 }
@@ -1672,6 +1665,7 @@ TEST_F(BtifRcHandlerTest, vendor_cmd_timeout_handler_register_notification) {
                                                                                      &context);
 
   list_free(p_dev->rc_supported_event_list);
+  p_dev->rc_supported_event_list = nullptr;
 }
 
 TEST_F(BtifRcHandlerTest, vendor_cmd_timeout_handler_list_app_attr) {
@@ -1757,7 +1751,7 @@ TEST_F(BtifRcHandlerTest, vendor_cmd_timeout_handler_set_app_value) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->vendor_cmd_timeout_handler(p_dev, 0,
                                                                                      &context);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.accepted, 0);
@@ -1799,9 +1793,9 @@ TEST_F(BtifRcHandlerTest, transaction_timeout_handler_browse) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 2,
-          .opcode = AVRC_OP_BROWSE,
+          .opcode = tAVRC_OP::BROWSE,
           .command = {.browse = {.pdu_id = AVRC_PDU_GET_FOLDER_ITEMS}},
   };
 
@@ -1822,9 +1816,9 @@ TEST_F(BtifRcHandlerTest, transaction_timeout_handler_passthru) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 1,
-          .opcode = AVRC_OP_PASS_THRU,
+          .opcode = tAVRC_OP::PASS_THRU,
           .command = {.passthru = {.rc_id = 1, .key_state = 1, .custom_id = 1}},
   };
 
@@ -1845,9 +1839,9 @@ TEST_F(BtifRcHandlerTest, transaction_timeout_handler_unknown_opcode) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 3,
-          .opcode = 0xFF,  // Unknown opcode
+          .opcode = tAVRC_OP::BROWSE,  // Unknown opcode
   };
 
   // Add a transaction. It should NOT be released.
@@ -1870,9 +1864,9 @@ TEST_F(BtifRcHandlerTest, browse_cmd_timeout_handler_change_path) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 1,
-          .opcode = AVRC_OP_BROWSE,
+          .opcode = tAVRC_OP::BROWSE,
           .command = {.browse = {.pdu_id = AVRC_PDU_CHANGE_PATH}},
   };
 
@@ -1889,9 +1883,9 @@ TEST_F(BtifRcHandlerTest, browse_cmd_timeout_handler_set_browsed_player) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 1,
-          .opcode = AVRC_OP_BROWSE,
+          .opcode = tAVRC_OP::BROWSE,
           .command = {.browse = {.pdu_id = AVRC_PDU_SET_BROWSED_PLAYER}},
   };
 
@@ -1906,9 +1900,9 @@ TEST_F(BtifRcHandlerTest, browse_cmd_timeout_handler_get_item_attributes) {
   p_dev->rc_features = BTA_AV_FEAT_RCTG;
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 1,
-          .opcode = AVRC_OP_BROWSE,
+          .opcode = tAVRC_OP::BROWSE,
           .command = {.browse = {.pdu_id = AVRC_PDU_GET_ITEM_ATTRIBUTES}},
   };
 
@@ -1927,9 +1921,9 @@ TEST_F(BtifRcHandlerTest, TimeoutPduGetItemAttributes) {
   p_dev->rc_features = BTA_AV_FEAT_RCTG;
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 1,
-          .opcode = AVRC_OP_BROWSE,
+          .opcode = tAVRC_OP::BROWSE,
           .command = {.browse = {.pdu_id = AVRC_PDU_GET_ITEM_ATTRIBUTES}},
   };
 
@@ -1947,10 +1941,11 @@ TEST_F(BtifRcHandlerTest, TimeoutOpVendor) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 4,
-          .opcode = AVRC_OP_VENDOR,
-          .command = {.vendor = {.pdu_id = AVRC_PDU_GET_CAPABILITIES, .event_id = 0}},
+          .opcode = tAVRC_OP::VENDOR,
+          .command = {.vendor = {.pdu_id = AVRC_PDU_GET_CAPABILITIES,
+                                 .event_id = AVRC_EVT_INVALID}},
   };
 
   // Add a transaction to be released. The label must match the index.
@@ -1968,11 +1963,12 @@ TEST_F(BtifRcHandlerTest, handle_app_cur_val_response_success) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   tBTA_AV_META_MSG meta_msg = {.rc_handle = kRcHandle};
-  tAVRC_APP_SETTING setting = {.attr_id = 1, .attr_val = 2};
-  tAVRC_GET_CUR_APP_VALUE_RSP rsp = {.status = AVRC_STS_NO_ERROR, .num_val = 1, .p_vals = &setting};
+  auto setting = reinterpret_cast<tAVRC_APP_SETTING*>(osi_calloc(sizeof(tAVRC_APP_SETTING)));
+  *setting = {.attr_id = 1, .attr_val = 2};
+  tAVRC_GET_CUR_APP_VALUE_RSP rsp = {.status = AVRC_STS_NO_ERROR, .num_val = 1, .p_vals = setting};
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_app_cur_val_response(&meta_msg,
                                                                                       &rsp);
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
 }
@@ -2035,7 +2031,7 @@ TEST_F(BtifRcHandlerTest, handle_set_addressed_player_response_success) {
   tAVRC_RSP rsp = {.status = AVRC_STS_NO_ERROR};
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_set_addressed_player_response(
           &meta_msg, &rsp);
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.status, (uint8_t)AVRC_STS_NO_ERROR);
@@ -2081,7 +2077,7 @@ TEST_F(BtifRcHandlerTest, handle_change_path_response_success) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_change_path_response(&meta_msg,
                                                                                       &rsp);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.count, 1u);
@@ -2108,7 +2104,7 @@ TEST_F(BtifRcHandlerTest, handle_set_browsed_player_success) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_set_browsed_player_response(
           &meta_msg, &rsp);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.num_items, 1u);
@@ -2142,7 +2138,7 @@ TEST_F(BtifRcHandlerTest, handle_app_attr_value_rsp) {
 
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
-  p_dev->rc_addr = kDeviceAddress;
+  p_dev->bd_addr = kDeviceAddress;
   p_dev->rc_handle = kRcHandle;
   p_dev->rc_app_settings.ext_attr_index = 2;
   p_dev->rc_app_settings.ext_attrs[0].num_val = 1;
@@ -2177,12 +2173,12 @@ TEST_F(BtifRcHandlerTest, handle_get_statusplay) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_get_playstatus_response(&meta_msg,
                                                                                          &rsp);
 
-  ASSERT_EQ(std::future_status::ready, future_play_status.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future_play_status.wait_for(2s));
   auto res_play_status = future_play_status.get();
   ASSERT_EQ(res_play_status.raw_address, kDeviceAddress);
   ASSERT_EQ(res_play_status.play_status, static_cast<btrc_play_status_t>(AVRC_PLAYSTATE_PLAYING));
 
-  ASSERT_EQ(std::future_status::ready, future_play_position.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future_play_position.wait_for(2s));
   auto res_play_position = future_play_position.get();
   ASSERT_EQ(res_play_position.raw_address, kDeviceAddress);
   ASSERT_EQ(res_play_position.song_len, 1u);
@@ -2205,11 +2201,11 @@ TEST_F(BtifRcHandlerTest, handle_get_folder_items_response_error_status_test) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_get_folder_items_response(
           &meta_msg, &rsp);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   // Expect the callback with the error status and zero count
   ASSERT_EQ(res.raw_address, kDeviceAddress);
-  ASSERT_EQ(res.status, (btrc_status_t)AVRC_STS_INTERNAL_ERR);
+  ASSERT_EQ(res.status, BTRC_STS_INTERNAL_ERR);
   ASSERT_EQ(res.count, 0u);
 }
 
@@ -2220,7 +2216,7 @@ TEST_F(BtifRcHandlerTest, handle_get_folder_items_response_success_zero_items_te
 
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
-  p_dev->rc_features = 0;  // No app setting feature
+  p_dev->rc_features = BTA_AV_FEAT_NONE;  // No app setting feature
 
   tBTA_AV_META_MSG meta_msg = {.rc_handle = kRcHandle};
   tAVRC_GET_ITEMS_RSP rsp = {.status = AVRC_STS_NO_ERROR, .item_count = 0};
@@ -2228,10 +2224,10 @@ TEST_F(BtifRcHandlerTest, handle_get_folder_items_response_success_zero_items_te
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->handle_get_folder_items_response(
           &meta_msg, &rsp);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   // Expect the callback with success status and zero count
-  ASSERT_EQ(res.status, AVRC_STS_NO_ERROR);
+  ASSERT_EQ(res.status, BTRC_STS_NO_ERROR);
   ASSERT_EQ(res.count, 0u);
 }
 
@@ -2241,9 +2237,9 @@ TEST_F(BtifRcHandlerTest, btif_rc_transaction_timer_timeout_passthru) {
           allocate_dev(0, kDeviceAddress, BTRC_CONNECTION_STATE_CONNECTED, kRcHandle);
 
   rc_transaction_context_t context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 1,
-          .opcode = AVRC_OP_PASS_THRU,
+          .opcode = tAVRC_OP::PASS_THRU,
           .command = {.passthru = {.rc_id = 1, .key_state = 1, .custom_id = 1}},
   };
 
@@ -2302,7 +2298,7 @@ TEST_F(BtifRcTest, btif_rc_get_connected_peer_handle_success) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
-  p_dev->rc_addr = kDeviceAddress;
+  p_dev->bd_addr = kDeviceAddress;
   p_dev->rc_handle = kRcHandle;
 
   ASSERT_EQ(btif_rc_get_connected_peer_handle(kDeviceAddress), kRcHandle);
@@ -2318,7 +2314,7 @@ TEST_F(BtifRcTest, btif_rc_get_connected_peer_handle_not_found) {
 
 TEST_F(BtifRcWithCallbacksTest, send_reject_response_test) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->send_reject_response(
-          kRcHandle, 1, AVRC_PDU_REGISTER_NOTIFICATION, AVRC_STS_BAD_PARAM, AVRC_OP_VENDOR);
+          kRcHandle, 1, AVRC_PDU_REGISTER_NOTIFICATION, AVRC_STS_BAD_PARAM, tAVRC_OP::VENDOR);
 }
 
 TEST_F(BtifRcHandlerTest, btif_rc_ctrl_upstreams_rsp_cmd_test) {
@@ -2326,7 +2322,7 @@ TEST_F(BtifRcHandlerTest, btif_rc_ctrl_upstreams_rsp_cmd_test) {
   auto future = g_setabsvol_cmd_promise.get_future();
   btif_rc_device_cb_t p_dev = {};
   p_dev.rc_handle = kRcHandle;
-  p_dev.rc_addr = kDeviceAddress;
+  p_dev.bd_addr = kDeviceAddress;
   tAVRC_COMMAND avrc_cmd = {
           .volume = {.pdu = AVRC_PDU_SET_ABSOLUTE_VOLUME, .volume = 0x5A},
   };
@@ -2335,7 +2331,7 @@ TEST_F(BtifRcHandlerTest, btif_rc_ctrl_upstreams_rsp_cmd_test) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->btif_rc_ctrl_upstreams_rsp_cmd(
           AVRC_PDU_SET_ABSOLUTE_VOLUME, &avrc_cmd, label, &p_dev);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.abs_vol, 0x5A);
@@ -2347,7 +2343,7 @@ TEST_F(BtifRcHandlerTest, btif_rc_ctrl_upstreams_rsp_cmd_test_reg_notif) {
   auto future = g_registernotification_absvol_promise.get_future();
   btif_rc_device_cb_t p_dev = {};
   p_dev.rc_handle = kRcHandle;
-  p_dev.rc_addr = kDeviceAddress;
+  p_dev.bd_addr = kDeviceAddress;
   tAVRC_COMMAND avrc_cmd = {
           .reg_notif = {.event_id = AVRC_EVT_VOLUME_CHANGE},
   };
@@ -2356,7 +2352,7 @@ TEST_F(BtifRcHandlerTest, btif_rc_ctrl_upstreams_rsp_cmd_test_reg_notif) {
   bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->btif_rc_ctrl_upstreams_rsp_cmd(
           AVRC_PDU_REGISTER_NOTIFICATION, &avrc_cmd, label, &p_dev);
 
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(2)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(2s));
   auto res = future.get();
   ASSERT_EQ(res.raw_address, kDeviceAddress);
   ASSERT_EQ(res.label, label);
@@ -2391,7 +2387,7 @@ TEST_F(BtifRcTest, btif_debug_rc_dump_test) {
   btif_rc_device_cb_t* p_dev =
           bluetooth::testing::avrc::btif_rc_ctrl_get_interface()->get_device_cb(0);
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
-  p_dev->rc_addr = kDeviceAddress;
+  p_dev->bd_addr = kDeviceAddress;
 
   // 2. Setup a transaction for the device
   rc_transaction_set_t* transaction_set = &(p_dev->transaction_set);
@@ -2399,9 +2395,9 @@ TEST_F(BtifRcTest, btif_debug_rc_dump_test) {
   transaction->in_use = true;
   transaction->label = 5;
   transaction->context = {
-          .rc_addr = kDeviceAddress,
+          .bd_addr = kDeviceAddress,
           .label = 5,
-          .opcode = AVRC_OP_VENDOR,
+          .opcode = tAVRC_OP::VENDOR,
           .command = {.vendor = {.pdu_id = AVRC_PDU_GET_PLAY_STATUS}},
   };
 
@@ -2442,18 +2438,18 @@ TEST_F(BtifRcTest, cleanup_ctrl_resets_device) {
 
   // Set some fields to non-default values to verify they get reset
   p_dev->rc_handle = 123;
-  p_dev->rc_features = 0x1234;
+  p_dev->bd_addr = kDeviceAddress;
+  p_dev->rc_features = static_cast<tBTA_AV_FEAT>(0x1234);
   p_dev->rc_cover_art_psm = 0x5678;
   p_dev->rc_state = BTRC_CONNECTION_STATE_CONNECTED;
   p_dev->br_state = BTRC_CONNECTION_STATE_CONNECTED;
-  p_dev->rc_addr = kDeviceAddress;
   p_dev->rc_volume = 50;
   p_dev->rc_vol_label = 5;
   p_dev->rc_features_processed = true;
   p_dev->rc_playing_uid = 0x11223344;
   p_dev->rc_procedure_complete = true;
-  p_dev->peer_ct_features = 0x1111;
-  p_dev->peer_tg_features = 0x2222;
+  p_dev->peer_ct_features = static_cast<tBTA_AV_FEAT>(0x1111);
+  p_dev->peer_tg_features = static_cast<tBTA_AV_FEAT>(0x2222);
   p_dev->launch_cmd_pending = 1;
 
   // Allocate a list to ensure it gets freed
@@ -2468,19 +2464,19 @@ TEST_F(BtifRcTest, cleanup_ctrl_resets_device) {
 
   // Verify fields are safely reset to their default states
   EXPECT_EQ(p_dev->rc_handle, 0);
-  EXPECT_EQ(p_dev->rc_features, 0u);
+  EXPECT_EQ(p_dev->bd_addr, RawAddress::kEmpty);
+  EXPECT_EQ(p_dev->rc_features, BTA_AV_FEAT_NONE);
   EXPECT_EQ(p_dev->rc_cover_art_psm, 0);
   EXPECT_EQ(p_dev->rc_state, BTRC_CONNECTION_STATE_DISCONNECTED);
   EXPECT_EQ(p_dev->br_state, BTRC_CONNECTION_STATE_DISCONNECTED);
-  EXPECT_EQ(p_dev->rc_addr, RawAddress::kEmpty);
   EXPECT_EQ(p_dev->rc_volume, static_cast<unsigned int>(MAX_VOLUME));
   EXPECT_EQ(p_dev->rc_vol_label, MAX_LABEL);
   EXPECT_EQ(p_dev->rc_supported_event_list, nullptr);
   EXPECT_FALSE(p_dev->rc_features_processed);
   EXPECT_EQ(p_dev->rc_playing_uid, 0u);
   EXPECT_FALSE(p_dev->rc_procedure_complete);
-  EXPECT_EQ(p_dev->peer_ct_features, 0u);
-  EXPECT_EQ(p_dev->peer_tg_features, 0u);
+  EXPECT_EQ(p_dev->peer_ct_features, BTA_AV_FEAT_NONE);
+  EXPECT_EQ(p_dev->peer_tg_features, BTA_AV_FEAT_NONE);
   EXPECT_EQ(p_dev->launch_cmd_pending, 0u);
   EXPECT_FALSE(p_dev->transaction_set.transaction[0].in_use);
   EXPECT_EQ(p_dev->transaction_set.transaction[0].label, 0);

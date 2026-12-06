@@ -42,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -64,9 +65,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.SystemProperties;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony.Sms;
+import android.sysprop.bluetooth.Core;
 import android.telephony.SmsManager;
 import android.telephony.TelephonyManager;
 import android.test.mock.MockContentProvider;
@@ -81,9 +84,11 @@ import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.obex.ObexAppParameters;
+import com.android.dx.mockito.inline.extended.ExtendedMockito;
 import com.android.obex.HeaderSet;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
-import com.android.tests.bluetooth.MockitoRule;
+import com.android.tests.bluetooth.StaticMockitoRule;
 import com.android.vcard.VCardConstants;
 import com.android.vcard.VCardEntry;
 import com.android.vcard.VCardProperty;
@@ -103,7 +108,6 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
 import java.time.Instant;
@@ -116,12 +120,16 @@ import java.util.concurrent.TimeUnit;
 
 /** Test cases for {@link MapClientStateMachine}. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class MapClientStateMachineTest {
     private static final String TAG = MapClientStateMachineTest.class.getSimpleName();
 
     @Rule public final SetFlagsRule mSetFlagsRule;
-    @Rule public final MockitoRule mMockitoRule = new MockitoRule();
+
+    @Rule
+    public final StaticMockitoRule mMockitoRule =
+            new StaticMockitoRule(SystemProperties.class, Core.class);
+
     @Rule public final ServiceTestRule mServiceRule = new ServiceTestRule();
 
     @Mock private AdapterService mAdapterService;
@@ -138,10 +146,8 @@ public class MapClientStateMachineTest {
     private static final long PENDING_INTENT_TIMEOUT_MS = 3_000;
     private static final boolean MESSAGE_SEEN = true;
     private static final boolean MESSAGE_NOT_SEEN = false;
-
     private static final String SMS_HANDLE = "0001";
     private static final String MMS_HANDLE = "0002";
-
     private static final String TEST_MESSAGE_HANDLE = "0123456789000032";
     private static final String TEST_MESSAGE = "Hello World!";
     private static final String SENT_PATH = "telecom/msg/sent";
@@ -209,6 +215,25 @@ public class MapClientStateMachineTest {
 
     @Before
     public void setUp() throws Exception {
+        ExtendedMockito.doAnswer(
+                        inv -> {
+                            Object[] args = inv.getArguments();
+                            return args[1];
+                        })
+                .when(() -> SystemProperties.getInt(anyString(), anyInt()));
+        ExtendedMockito.doAnswer(
+                        inv -> {
+                            Object[] args = inv.getArguments();
+                            return args[1];
+                        })
+                .when(() -> SystemProperties.getBoolean(anyString(), anyBoolean()));
+        ExtendedMockito.doAnswer(
+                        inv -> {
+                            Object[] args = inv.getArguments();
+                            return args[1];
+                        })
+                .when(() -> SystemProperties.get(anyString(), anyString()));
+
         mLooper = new TestLooper();
 
         mInOrder = inOrder(mService);
@@ -373,6 +398,75 @@ public class MapClientStateMachineTest {
         mStateMachine.sendMapMessage(contacts, testMessage, null, null);
         mLooper.dispatchAll();
         verify(mMasClient).makeRequest(any(RequestPushMessage.class));
+    }
+
+    /** Test sending a message with an unresolvable thread URI aborts without sending. */
+    @Test
+    public void testSendMapMessage_unresolvableThreadUri_abortsSend() {
+        masConnected_whenConnecting_isConnected(); // transition to connected state
+
+        String testMessage = "Hello World!";
+        doReturn(false).when(mDatabase).addThreadContactsToEntries(any(), any());
+        Uri[] contacts = new Uri[] {Uri.parse("tel:/content://mms-sms/conversations/100")};
+
+        verify(mMasClient, never()).makeRequest(any(RequestPushMessage.class));
+        boolean result = mStateMachine.sendMapMessage(contacts, testMessage, null, null);
+        mLooper.dispatchAll();
+
+        assertThat(result).isFalse();
+        verify(mMasClient, never()).makeRequest(any(RequestPushMessage.class));
+    }
+
+    /** Test sending a message with a resolvable thread URI succeeds. */
+    @Test
+    public void testSendMapMessage_resolvableThreadUri_succeeds() {
+        masConnected_whenConnecting_isConnected(); // transition to connected state
+
+        // Stub mDatabase to populate a recipient for thread 100
+        doAnswer(
+                        invocation -> {
+                            Bmessage bmsg = invocation.getArgument(0);
+                            VCardEntry destEntry = new VCardEntry();
+                            VCardProperty destEntryPhone = new VCardProperty();
+                            destEntryPhone.setName(VCardConstants.PROPERTY_TEL);
+                            destEntryPhone.addValues("5551212");
+                            destEntry.addProperty(destEntryPhone);
+                            bmsg.addRecipient(destEntry);
+                            return true;
+                        })
+                .when(mDatabase)
+                .addThreadContactsToEntries(any(), any());
+
+        String testMessage = "Hello World!";
+        Uri[] contacts = new Uri[] {Uri.parse("tel:/content://mms-sms/conversations/100")};
+
+        verify(mMasClient, never()).makeRequest(any(RequestPushMessage.class));
+        boolean result = mStateMachine.sendMapMessage(contacts, testMessage, null, null);
+        mLooper.dispatchAll();
+
+        assertThat(result).isTrue();
+        verify(mMasClient).makeRequest(any(RequestPushMessage.class));
+    }
+
+    /** Test sending a message with a mix of an unresolvable thread and a valid tel URI aborts. */
+    @Test
+    public void testSendMapMessage_mixedContactsUri_oneUnresolvableOneDirectTel_abortsSend() {
+        masConnected_whenConnecting_isConnected(); // transition to connected state
+
+        String testMessage = "Hello World!";
+        Uri[] contacts =
+                new Uri[] {
+                    Uri.parse("tel:/content://mms-sms/conversations/100"), // Unresolvable
+                    Uri.parse("tel://5551212") // Valid direct number
+                };
+
+        doReturn(false).when(mDatabase).addThreadContactsToEntries(any(), any());
+        verify(mMasClient, never()).makeRequest(any(RequestPushMessage.class));
+        boolean result = mStateMachine.sendMapMessage(contacts, testMessage, null, null);
+        mLooper.dispatchAll();
+
+        assertThat(result).isFalse();
+        verify(mMasClient, never()).makeRequest(any(RequestPushMessage.class));
     }
 
     /** Test message sent successfully */
@@ -776,6 +870,65 @@ public class MapClientStateMachineTest {
         assertCurrentStateAfterScheduledTask(STATE_DISCONNECTING);
     }
 
+    @Test
+    public void testPtsMode_selectsMatchingMasInstanceId() {
+        assertCurrentStateAfterScheduledTask(STATE_CONNECTING);
+
+        ExtendedMockito.doReturn(true).when(() -> Core.IsPtsModeEnabled());
+        ExtendedMockito.doReturn(1)
+                .when(
+                        () ->
+                                SystemProperties.getInt(
+                                        eq("persist.bluetooth.pts.mapclient.mas_instance_id"),
+                                        anyInt()));
+
+        SdpMasRecord recordInstance0 =
+                new SdpMasRecord(0, 1, 1, 1, 1, SdpMasRecord.MessageType.SMS_GSM, "Instance0");
+        SdpMasRecord recordInstance1 =
+                new SdpMasRecord(1, 1, 1, 1, 1, SdpMasRecord.MessageType.SMS_CDMA, "Instance1");
+
+        // First record has instance ID 0, should be skipped in PTS mode
+        mStateMachine.sendSdpResult(MceStateMachine.SDP_SUCCESS, recordInstance0);
+        mLooper.dispatchAll();
+        assertThat(mStateMachine.getState()).isEqualTo(STATE_CONNECTING);
+
+        // Second record has instance ID 1, matches targeted instance ID
+        mStateMachine.sendSdpResult(MceStateMachine.SDP_SUCCESS, recordInstance1);
+        mLooper.dispatchAll();
+        assertThat(mStateMachine.getState()).isEqualTo(STATE_CONNECTING);
+        assertThat(mStateMachine.getDefaultMessageType()).isEqualTo(Bmessage.Type.SMS_CDMA);
+    }
+
+    @Test
+    public void testPtsMode_masInstanceIdUnspecified_selectsFirstRecord() {
+        assertCurrentStateAfterScheduledTask(STATE_CONNECTING);
+
+        ExtendedMockito.doReturn(true).when(() -> Core.IsPtsModeEnabled());
+        ExtendedMockito.doReturn(-1)
+                .when(
+                        () ->
+                                SystemProperties.getInt(
+                                        eq("persist.bluetooth.pts.mapclient.mas_instance_id"),
+                                        anyInt()));
+
+        SdpMasRecord recordInstance0 =
+                new SdpMasRecord(0, 1, 1, 1, 1, SdpMasRecord.MessageType.SMS_GSM, "Instance0");
+        SdpMasRecord recordInstance1 =
+                new SdpMasRecord(1, 1, 1, 1, 1, SdpMasRecord.MessageType.SMS_CDMA, "Instance1");
+
+        // When mas_instance_id is unspecified (-1), it selects the first record
+        mStateMachine.sendSdpResult(MceStateMachine.SDP_SUCCESS, recordInstance0);
+        mLooper.dispatchAll();
+        assertThat(mStateMachine.getState()).isEqualTo(STATE_CONNECTING);
+        assertThat(mStateMachine.getDefaultMessageType()).isEqualTo(Bmessage.Type.SMS_GSM);
+
+        // Second record arrives, ignored as mMasClient is already connected
+        mStateMachine.sendSdpResult(MceStateMachine.SDP_SUCCESS, recordInstance1);
+        mLooper.dispatchAll();
+        assertThat(mStateMachine.getState()).isEqualTo(STATE_CONNECTING);
+        assertThat(mStateMachine.getDefaultMessageType()).isEqualTo(Bmessage.Type.SMS_GSM);
+    }
+
     /**
      * Preconditions: - In {@code STATE_CONNECTED}.
      *
@@ -990,11 +1143,7 @@ public class MapClientStateMachineTest {
         Log.d(TAG, "getFolderName, Request type=" + request);
         String folderName = null;
         if (request instanceof RequestGetMessagesListing) {
-            try {
-                folderName = (String) request.mHeaderSet.getHeader(HeaderSet.NAME);
-            } catch (Exception e) {
-                Log.e(TAG, "in getFolderNameFromRequestGetMessagesListing", e);
-            }
+            folderName = (String) request.mHeaderSet.getHeader(HeaderSet.NAME);
         }
         Log.d(TAG, "getFolderName, name=" + folderName);
         return folderName;

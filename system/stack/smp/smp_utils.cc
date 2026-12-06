@@ -172,7 +172,7 @@ static BT_HDR* smp_build_pair_dhkey_check_cmd(uint8_t cmd_code, tSMP_CB* p_cb);
 static BT_HDR* smp_build_pairing_keypress_notification_cmd(uint8_t cmd_code, tSMP_CB* p_cb);
 
 static const tSMP_CMD_ACT smp_cmd_build_act[] = {
-        NULL,
+        nullptr,
         smp_build_pairing_cmd,                       /* 0x01: pairing request */
         smp_build_pairing_cmd,                       /* 0x02: pairing response */
         smp_build_confirm_cmd,                       /* 0x03: pairing confirm */
@@ -379,13 +379,13 @@ bool smp_send_cmd(uint8_t cmd_code, tSMP_CB* p_cb) {
              smp_opcode_text(static_cast<tSMP_OPCODE>(cmd_code)), cmd_code, p_cb->pairing_bda);
 
   if (cmd_code <= (SMP_OPCODE_MAX + 1 /* for SMP_OPCODE_PAIR_COMMITM */) &&
-      smp_cmd_build_act[cmd_code] != NULL) {
+      smp_cmd_build_act[cmd_code] != nullptr) {
     p_buf = (*smp_cmd_build_act[cmd_code])(cmd_code, p_cb);
 
-    if (p_buf != NULL && smp_send_msg_to_L2CAP(p_cb->pairing_bda, p_buf)) {
+    if (p_buf != nullptr && smp_send_msg_to_L2CAP(p_cb->pairing_bda, p_buf)) {
       sent = true;
       alarm_set_on_mloop(p_cb->smp_rsp_timer_ent, SMP_WAIT_FOR_RSP_TIMEOUT_MS, smp_rsp_timeout,
-                         NULL);
+                         nullptr);
     }
   }
 
@@ -421,30 +421,6 @@ void smp_rsp_timeout(void* /* data */) {
     smp_br_state_machine_event(p_cb, SMP_BR_AUTH_CMPL_EVT, &smp_int_data);
   } else {
     smp_sm_event(p_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
-  }
-}
-
-/*******************************************************************************
- *
- * Function         smp_delayed_auth_complete_timeout
- *
- * Description      Called when no pairing failed command received within
- *                  timeout period.
- *
- * Returns          void
- *
- ******************************************************************************/
-/* TODO(b/436319185): Remove when the flag conclude_le_pairing_immediately is shipped */
-void smp_delayed_auth_complete_timeout(void* /* data */) {
-  /*
-   * Waited for potential pair failure. Send SMP_AUTH_CMPL_EVT if
-   * the state is still in bond pending.
-   */
-  if (smp_get_state() == SMP_STATE_BOND_PENDING) {
-    log::verbose("sending delayed auth complete.");
-    tSMP_INT_DATA smp_int_data;
-    smp_int_data.status = SMP_SUCCESS;
-    smp_sm_event(&smp_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
   }
 }
 
@@ -675,19 +651,27 @@ static BT_HDR* smp_build_pairing_fail(uint8_t /* cmd_code */, tSMP_CB* p_cb) {
  *
  ******************************************************************************/
 static BT_HDR* smp_build_security_request(uint8_t /* cmd_code */, tSMP_CB* p_cb) {
-  uint8_t* p;
   BT_HDR* p_buf = (BT_HDR*)osi_malloc(sizeof(BT_HDR) + 2 + L2CAP_MIN_OFFSET);
+  uint8_t* p = (uint8_t*)(p_buf + 1) + L2CAP_MIN_OFFSET;
+  tSMP_AUTH_REQ auth_req = p_cb->loc_auth_req;
 
-  log::verbose("addr:{}", p_cb->pairing_bda);
+  if (com_android_bluetooth_flags_separate_smp_encryption_request() &&
+      (p_cb->flags & SMP_PAIR_FLAGS_ENCRYPTION_REQUEST)) {
+    // SMP Security Request for encrypting the link should not request MITM protection as that may
+    // be interpreted as a re-pairing request if the peer device was bonded with unauthenticated
+    // pairing
+    log::debug("Clearing MITM bit from auth_req:0x{:x} from BTM, addr:{}", auth_req,
+               p_cb->pairing_bda);
+    auth_req &= ~SMP_AUTH_YN_BIT;
+  }
 
-  p = (uint8_t*)(p_buf + 1) + L2CAP_MIN_OFFSET;
   UINT8_TO_STREAM(p, SMP_OPCODE_SEC_REQ);
-  UINT8_TO_STREAM(p, p_cb->loc_auth_req);
+  UINT8_TO_STREAM(p, auth_req);
 
   p_buf->offset = L2CAP_MIN_OFFSET;
   p_buf->len = SMP_SECURITY_REQUEST_SIZE;
 
-  log::verbose("opcode={} auth_req=0x{:x}", SMP_OPCODE_SEC_REQ, p_cb->loc_auth_req);
+  log::verbose("addr:{} auth_req=0x{:x}", p_cb->pairing_bda, auth_req);
 
   return p_buf;
 }
@@ -795,14 +779,14 @@ static BT_HDR* smp_build_pairing_keypress_notification_cmd(uint8_t /* cmd_code *
  * into SMP TK. */
 void smp_convert_string_to_tk(Octet16* tk, uint32_t passkey) {
   uint8_t* p = tk->data();
-  tSMP_KEY key;
+  tSMP_KEY key = {};
   log::verbose("smp_convert_string_to_tk");
   UINT32_TO_STREAM(p, passkey);
 
   key.key_type = SMP_KEY_TYPE_TK;
   key.p_data = tk->data();
 
-  tSMP_INT_DATA smp_int_data;
+  tSMP_INT_DATA smp_int_data = {};
   smp_int_data.key = key;
   smp_sm_event(&smp_cb, SMP_KEY_READY_EVT, &smp_int_data);
 }
@@ -837,7 +821,6 @@ void tSMP_CB::init(uint8_t security_mode) {
 
   init_security_mode = security_mode;
   smp_cb.smp_rsp_timer_ent = alarm_new("smp.smp_rsp_timer_ent");
-  smp_cb.delayed_auth_timer_ent = alarm_new("smp.delayed_auth_timer_ent");
 
   log::verbose("init_security_mode:{}", init_security_mode);
 
@@ -866,12 +849,10 @@ void tSMP_CB::reset() {
   tSMP_CALLBACK* p_callback = this->p_callback;
   uint8_t init_security_mode = this->init_security_mode;
   alarm_t* smp_rsp_timer_ent = this->smp_rsp_timer_ent;
-  alarm_t* delayed_auth_timer_ent = this->delayed_auth_timer_ent;
 
   log::verbose("resetting SMP_CB");
 
   alarm_cancel(this->smp_rsp_timer_ent);
-  alarm_cancel(this->delayed_auth_timer_ent);
 
   *this = {};
   this->init_security_mode = init_security_mode;
@@ -879,7 +860,6 @@ void tSMP_CB::reset() {
   this->p_callback = p_callback;
   this->init_security_mode = init_security_mode;
   this->smp_rsp_timer_ent = smp_rsp_timer_ent;
-  this->delayed_auth_timer_ent = delayed_auth_timer_ent;
 
   /* Initialize failure case for certification */
   smp_cb.cert_failure =
@@ -958,31 +938,30 @@ void smp_reset_control_value(tSMP_CB* p_cb) {
 void smp_proc_pairing_cmpl(tSMP_CB* p_cb) {
   tSMP_CALLBACK* p_callback = p_cb->p_callback;
   const RawAddress pairing_bda = p_cb->pairing_bda;
+  bool is_encryption_request = com_android_bluetooth_flags_separate_smp_encryption_request() &&
+                               (p_cb->flags & SMP_PAIR_FLAGS_ENCRYPTION_REQUEST);
+  tSMP_EVT_DATA evt_data = {};
+  tSMP_SEC_LEVEL sec_level = (p_cb->status == SMP_SUCCESS) ? p_cb->sec_level : SMP_SEC_NONE;
 
-  tSMP_EVT_DATA evt_data = {
-          .cmplt =
-                  {
-                          .reason = p_cb->status,
-                          .sec_level =
-                                  (p_cb->status == SMP_SUCCESS) ? p_cb->sec_level : SMP_SEC_NONE,
-                          .is_pair_cancel = p_cb->is_pair_cancel,
-                          .smp_over_br = p_cb->smp_over_br,
-                  },
-  };
+  if (is_encryption_request) {
+    evt_data.encrypt_req_cmplt.reason = p_cb->status;
+    evt_data.encrypt_req_cmplt.sec_level = sec_level;
+  } else {
+    evt_data.cmplt.reason = p_cb->status;
+    evt_data.cmplt.sec_level = sec_level;
+    evt_data.cmplt.is_pair_cancel = p_cb->is_pair_cancel;
+    evt_data.cmplt.smp_over_br = p_cb->smp_over_br;
+  }
 
   if (p_cb->status == SMP_SUCCESS) {
-    log::debug(
-            "Pairing process has completed successfully remote:{} "
-            "sec_level:0x{:0x}",
-            p_cb->pairing_bda, evt_data.cmplt.sec_level);
+    log::debug("Pairing process has completed successfully remote:{} sec_level:0x{:0x}",
+               p_cb->pairing_bda, static_cast<uint8_t>(sec_level));
     BTM_LogHistory(kBtmLogTag, pairing_bda, "Pairing success");
   } else {
-    log::warn(
-            "Pairing process has failed to remote:{} smp_reason:{} "
-            "sec_level:0x{:0x}",
-            p_cb->pairing_bda, smp_status_text(evt_data.cmplt.reason), evt_data.cmplt.sec_level);
+    log::warn("Pairing process has failed to remote:{} smp_reason:{} sec_level:0x{:0x}",
+              p_cb->pairing_bda, smp_status_text(p_cb->status), static_cast<uint8_t>(sec_level));
     BTM_LogHistory(kBtmLogTag, pairing_bda, "Pairing failed",
-                   std::format("reason:{}", smp_status_text(evt_data.cmplt.reason)));
+                   std::format("reason:{}", smp_status_text(p_cb->status)));
   }
 
   // Log pairing complete event
@@ -1000,14 +979,16 @@ void smp_proc_pairing_cmpl(tSMP_CB* p_cb) {
                                                  metric_status);
   }
 
-  if (p_cb->status == SMP_SUCCESS && p_cb->smp_over_br) {
+  if (!com_android_bluetooth_flags_btm_device_consolidation() && p_cb->status == SMP_SUCCESS &&
+      p_cb->smp_over_br) {
     btm_dev_consolidate_existing_connections(pairing_bda);
   }
 
   smp_reset_control_value(p_cb);
 
   if (p_callback) {
-    (*p_callback)(SMP_COMPLT_EVT, pairing_bda, &evt_data);
+    tSMP_EVT event = is_encryption_request ? SMP_ENCRYPT_REQ_CMPLT_EVT : SMP_COMPLT_EVT;
+    (*p_callback)(event, pairing_bda, &evt_data);
   }
 }
 
@@ -1121,26 +1102,20 @@ bool smp_pairing_request_response_parameters_are_valid(tSMP_CB* p_cb) {
   log::verbose("cmd code 0x{:02x}", p_cb->rcvd_cmd_code);
 
   if (p_cb->peer_io_caps > kBtIoCapLeMax) {
-    log::warn(
-            "Rcvd from the peer cmd 0x{:02x} with IO Capability value (0x{:02x}) "
-            "out of range).",
-            p_cb->rcvd_cmd_code, static_cast<uint8_t>(p_cb->peer_io_caps));
+    log::warn("Rcvd from the peer cmd 0x{:02x} with IO Capability value (0x{:02x}) out of range).",
+              p_cb->rcvd_cmd_code, static_cast<uint8_t>(p_cb->peer_io_caps));
     return false;
   }
 
   if (oob_flag != SMP_OOB_NONE && oob_flag != SMP_OOB_PRESENT) {
-    log::warn(
-            "Rcvd from the peer cmd 0x{:02x} with OOB data flag value (0x{:02x}) "
-            "out of range).",
-            p_cb->rcvd_cmd_code, oob_flag);
+    log::warn("Rcvd from the peer cmd 0x{:02x} with OOB data flag value (0x{:02x}) out of range).",
+              p_cb->rcvd_cmd_code, oob_flag);
     return false;
   }
 
   if (bond_flag != SMP_AUTH_NO_BOND && bond_flag != SMP_AUTH_BOND) {
-    log::warn(
-            "Rcvd from the peer cmd 0x{:02x} with Bonding_Flags value (0x{:02x}) "
-            "out of range).",
-            p_cb->rcvd_cmd_code, bond_flag);
+    log::warn("Rcvd from the peer cmd 0x{:02x} with Bonding_Flags value (0x{:02x}) out of range).",
+              p_cb->rcvd_cmd_code, bond_flag);
     return false;
   }
 
@@ -1491,7 +1466,7 @@ void smp_save_secure_connections_long_term_key(tSMP_CB* p_cb) {
           .pairing_algorithm = PairingAlgorithm::SC,
   };
   get_security_client_interface().BTM_SecSaveLeKey(p_cb->pairing_bda, BTM_LE_KEY_LENC, lle_key,
-                                                       true);
+                                                   true);
 
   tBTM_LE_KEY_VALUE ple_key = {
           .penc_key =
@@ -1505,7 +1480,7 @@ void smp_save_secure_connections_long_term_key(tSMP_CB* p_cb) {
   };
   ple_key.penc_key.rand = ZERO_OCTET8;
   get_security_client_interface().BTM_SecSaveLeKey(p_cb->pairing_bda, BTM_LE_KEY_PENC, ple_key,
-                                                       true);
+                                                   true);
 }
 
 /** The function calculates MacKey and LTK and saves them in CB. To calculate

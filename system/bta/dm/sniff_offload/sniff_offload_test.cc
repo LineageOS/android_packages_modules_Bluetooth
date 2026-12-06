@@ -26,6 +26,7 @@
 #include <memory>
 #include <utility>
 
+#include "bluetooth/types/address.h"
 #include "internal_include/stack_config.h"
 #include "log/include/bluetooth/log.h"
 #include "sniff_offload_config_reader.h"
@@ -33,12 +34,15 @@
 #include "sniff_offload_vsc_sender.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/main_thread.h"
-#include "bluetooth/types/address.h"
+
+using namespace std::chrono_literals;
 
 namespace bluetooth {
 namespace sniff_offload {
 namespace {
 
+using std::chrono::milliseconds;
+using std::this_thread::sleep_for;
 using ::testing::_;
 using ::testing::Eq;
 using ::testing::Invoke;
@@ -46,7 +50,7 @@ using ::testing::InvokeArgument;
 using ::testing::Return;
 
 static constexpr uint8_t kWaitJitterMs = 10;
-static constexpr uint8_t kDebounceDelay20Ms = 20;
+static constexpr uint8_t kDebounceDelay100Ms = 100;
 
 // Choose an arbitrary not too high wait time
 // for start to complete
@@ -106,25 +110,25 @@ std::unordered_map<ProfileId, SniffOffloadConfig> CreateMultiProfileTestData() {
 // =================================================
 
 class MockSniffOffloadVscSender : public SniffOffloadVscSender {
- public:
-   MOCK_METHOD(void, WriteSniffOffloadEnable,
-               (uint16_t, uint16_t, uint16_t, bool, bool, WriteSniffOffloadEnableCompleteCallback),
-               (override));
-   MOCK_METHOD(void, WriteSniffOffloadParameters,
-               (uint16_t, SniffOffloadParameters, WriteSniffOffloadParametersCompleteCallback),
-               (override));
+public:
+  MOCK_METHOD(void, WriteSniffOffloadEnable,
+              (uint16_t, uint16_t, uint16_t, bool, bool, WriteSniffOffloadEnableCompleteCallback),
+              (override));
+  MOCK_METHOD(void, WriteSniffOffloadParameters,
+              (uint16_t, SniffOffloadParameters, WriteSniffOffloadParametersCompleteCallback),
+              (override));
 };
 
 class MockSniffConfigReader : public SniffConfigReader {
- public:
-   MOCK_METHOD(SniffOffloadConfig, ReadSniffConfig, (ProfileId, uint8_t, ProfileState), (override));
+public:
+  MOCK_METHOD(SniffOffloadConfig, ReadSniffConfig, (ProfileId, uint8_t, ProfileState), (override));
 };
 
 class MockSniffOffloadCallbacks : public SniffOffloadCallbacks {
- public:
-   MOCK_METHOD(void, OnSniffOffloadStarted, (tHCI_STATUS), (override));
-   MOCK_METHOD(void, OnLinkParamsUpdated, (uint16_t, SniffOffloadParameters, tHCI_STATUS),
-               (override));
+public:
+  MOCK_METHOD(void, OnSniffOffloadStarted, (tHCI_STATUS), (override));
+  MOCK_METHOD(void, OnLinkParamsUpdated, (uint16_t, SniffOffloadParameters, tHCI_STATUS),
+              (override));
 };
 
 // =================================================================
@@ -132,58 +136,58 @@ class MockSniffOffloadCallbacks : public SniffOffloadCallbacks {
 // =================================================================
 
 class SniffOffloadTest : public ::testing::Test {
- protected:
-   static void SetUpTestSuite() {
-     main_thread_start_up();
-     post_on_bt_main([]() { log::info("Main thread started up for test suite."); });
-   }
+protected:
+  static void SetUpTestSuite() {
+    main_thread_start_up();
+    post_on_bt_main([]() { log::info("Main thread started up for test suite."); });
+  }
 
-   static void TearDownTestSuite() {
-     post_on_bt_main([]() { log::info("Main thread shutting down for test suite."); });
-     main_thread_shut_down();
-   }
+  static void TearDownTestSuite() {
+    post_on_bt_main([]() { log::info("Main thread shutting down for test suite."); });
+    main_thread_shut_down();
+  }
 
-   void SetUp() override {
-     vsc_sender_ = std::make_unique<MockSniffOffloadVscSender>();
-     config_reader_ = std::make_unique<MockSniffConfigReader>();
-     mock_vsc_interface_ = vsc_sender_.get();
-     mock_config_reader_ = config_reader_.get();
-     mock_callbacks_ = std::make_shared<MockSniffOffloadCallbacks>();
+  void SetUp() override {
+    vsc_sender_ = std::make_unique<MockSniffOffloadVscSender>();
+    config_reader_ = std::make_unique<MockSniffConfigReader>();
+    mock_vsc_interface_ = vsc_sender_.get();
+    mock_config_reader_ = config_reader_.get();
+    mock_callbacks_ = std::make_shared<MockSniffOffloadCallbacks>();
 
-     sniff_offload_ =
-             GetSniffOffloadInstance(config_reader_.get(), vsc_sender_.get(), update_delay_);
-   }
+    sniff_offload_ =
+            GetSniffOffloadInstance(config_reader_.get(), vsc_sender_.get(), update_delay_);
+  }
 
-   void TearDown() override {}
+  void TearDown() override {}
 
-   /**
-    * @brief Helper function to start the sniff offload module successfully.
-    * This encapsulates the boilerplate for setting expectations and waiting for the
-    * asynchronous start operation to complete.
-    */
-   void StartOffloadSuccessfully(bool suppress_mode_change_event = true,
-                                 bool suppress_subrating_event = false) {
-     std::promise<void> start_promise;
-     auto start_future = start_promise.get_future();
-     uint16_t subrate_max_latency = kDefaultSubrateMaxLatency;
-     uint16_t subrate_min_remote_timeout = kDefaultSubrateMinRemoteTimeout;
-     uint16_t subrate_min_local_timeout = kDefaultSubrateMinLocalTimeout;
+  /**
+   * @brief Helper function to start the sniff offload module successfully.
+   * This encapsulates the boilerplate for setting expectations and waiting for the
+   * asynchronous start operation to complete.
+   */
+  void StartOffloadSuccessfully(bool suppress_mode_change_event = true,
+                                bool suppress_subrating_event = false) {
+    std::promise<void> start_promise;
+    auto start_future = start_promise.get_future();
+    uint16_t subrate_max_latency = kDefaultSubrateMaxLatency;
+    uint16_t subrate_min_remote_timeout = kDefaultSubrateMinRemoteTimeout;
+    uint16_t subrate_min_local_timeout = kDefaultSubrateMinLocalTimeout;
 
-     EXPECT_CALL(*mock_vsc_interface_,
-                 WriteSniffOffloadEnable(Eq(subrate_max_latency), Eq(subrate_min_remote_timeout),
-                                         Eq(subrate_min_local_timeout), suppress_mode_change_event,
-                                         suppress_subrating_event, _))
-             .WillOnce(InvokeArgument<5>(HCI_SUCCESS));
+    EXPECT_CALL(*mock_vsc_interface_,
+                WriteSniffOffloadEnable(Eq(subrate_max_latency), Eq(subrate_min_remote_timeout),
+                                        Eq(subrate_min_local_timeout), suppress_mode_change_event,
+                                        suppress_subrating_event, _))
+            .WillOnce(InvokeArgument<5>(HCI_SUCCESS));
 
-     EXPECT_CALL(*mock_callbacks_, OnSniffOffloadStarted(Eq(HCI_SUCCESS)))
-             .WillOnce(Invoke([&start_promise]() { start_promise.set_value(); }));
+    EXPECT_CALL(*mock_callbacks_, OnSniffOffloadStarted(Eq(HCI_SUCCESS)))
+            .WillOnce(Invoke([&start_promise]() { start_promise.set_value(); }));
 
-     sniff_offload_->Start(subrate_max_latency, subrate_min_remote_timeout,
-                           subrate_min_local_timeout, suppress_mode_change_event,
-                           suppress_subrating_event, mock_callbacks_);
-     log::info("Going to wait now for the start to complete!!");
-     start_future.wait_for(std::chrono::milliseconds(50));
-   }
+    sniff_offload_->Start(subrate_max_latency, subrate_min_remote_timeout,
+                          subrate_min_local_timeout, suppress_mode_change_event,
+                          suppress_subrating_event, mock_callbacks_);
+    log::info("Going to wait now for the start to complete!!");
+    start_future.wait_for(50ms);
+  }
 
   /**
    * @brief Helper to set expectations for a successful parameter update and
@@ -228,7 +232,7 @@ class SniffOffloadTest : public ::testing::Test {
 
   std::shared_ptr<SniffOffload> sniff_offload_;
   std::shared_ptr<MockSniffOffloadCallbacks> mock_callbacks_;
-  std::chrono::milliseconds update_delay_{kDebounceDelay20Ms};
+  std::chrono::milliseconds update_delay_{kDebounceDelay100Ms};
 
   MockSniffOffloadVscSender* mock_vsc_interface_;
   MockSniffConfigReader* mock_config_reader_;
@@ -290,7 +294,7 @@ TEST_F(SniffOffloadTest, single_profile_event) {
                                         ProfileState::BTA_SYS_CONN_OPEN);
 
   // Wait for the parameters to set.
-  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, profile_a_blinks) {
@@ -311,7 +315,7 @@ TEST_F(SniffOffloadTest, profile_a_blinks) {
   // Wait longer than the debounce delay to ensure no call was made
   std::promise<void> timer_promise;
   auto timer_future = timer_promise.get_future();
-  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, profile_a_blinks2) {
@@ -332,7 +336,7 @@ TEST_F(SniffOffloadTest, profile_a_blinks2) {
   // Wait longer than the debounce delay to ensure no call was made
   std::promise<void> timer_promise;
   auto timer_future = timer_promise.get_future();
-  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, multiple_profile_events_priority_variation) {
@@ -358,7 +362,7 @@ TEST_F(SniffOffloadTest, multiple_profile_events_priority_variation) {
   }
 
   // Wait for operation to complete
-  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, multiple_profile_is_highest_idle_timeout_selected) {
@@ -399,7 +403,7 @@ TEST_F(SniffOffloadTest, multiple_profile_is_highest_idle_timeout_selected) {
   }
 
   // Wait for operation to complete
-  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, multiple_profiles_profile_a_blinks) {
@@ -427,7 +431,7 @@ TEST_F(SniffOffloadTest, multiple_profiles_profile_a_blinks) {
                                         ProfileState::BTA_SYS_CONN_CLOSE);
 
   // Wait for operation to complete
-  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  params_set_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, single_profile_slow_state_changes) {
@@ -449,13 +453,13 @@ TEST_F(SniffOffloadTest, single_profile_slow_state_changes) {
   auto future1 = ExpectSuccessfulParamsUpdate(test_handle, test_config.parameters_);
   sniff_offload_->OnProfileStateChanged(test_handle, test_profile_id, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future1.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future1.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 
   // Step 2: Profile closes, should revert to default start_params
   auto future2 = ExpectSuccessfulParamsUpdate(test_handle, start_params);
   sniff_offload_->OnProfileStateChanged(test_handle, test_profile_id, 0xFF,
                                         ProfileState::BTA_SYS_CONN_CLOSE);
-  future2.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future2.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, dual_profile_new_higher_priority_profile_opened_closed) {
@@ -476,7 +480,7 @@ TEST_F(SniffOffloadTest, dual_profile_new_higher_priority_profile_opened_closed)
   auto future1 = ExpectSuccessfulParamsUpdate(test_handle, ag_config.parameters_);
   sniff_offload_->OnProfileStateChanged(test_handle, ProfileId::BTA_ID_AG, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future1.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future1.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 
   // Setup: Setup a new, higher priority profile (OPC, priority 6)
   SniffOffloadConfig opc_config = {
@@ -491,13 +495,13 @@ TEST_F(SniffOffloadTest, dual_profile_new_higher_priority_profile_opened_closed)
   auto future2 = ExpectSuccessfulParamsUpdate(test_handle, opc_config.parameters_);
   sniff_offload_->OnProfileStateChanged(test_handle, ProfileId::BTA_ID_OPC, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future2.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future2.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 
   // Step 3: OPC profile closes, params should revert to AG's
   auto future3 = ExpectSuccessfulParamsUpdate(test_handle, ag_config.parameters_);
   sniff_offload_->OnProfileStateChanged(test_handle, ProfileId::BTA_ID_OPC, 0xFF,
                                         ProfileState::BTA_SYS_CONN_CLOSE);
-  future3.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future3.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, state_is_managed_per_connection_handle) {
@@ -530,14 +534,14 @@ TEST_F(SniffOffloadTest, state_is_managed_per_connection_handle) {
   auto future_a = ExpectSuccessfulParamsUpdate(handle_a, config_a.parameters_);
   sniff_offload_->OnProfileStateChanged(handle_a, ProfileId::BTA_ID_AG, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future_a.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future_a.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 
   // Step 2: Open profile connection on connection 'b'
   // This should trigger a new update for handle 'b', leaving A unaffected.
   auto future_b = ExpectSuccessfulParamsUpdate(handle_b, config_b.parameters_);
   sniff_offload_->OnProfileStateChanged(handle_b, ProfileId::BTA_ID_OPC, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future_b.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future_b.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, is_parameter_update_failure_reported) {
@@ -557,7 +561,7 @@ TEST_F(SniffOffloadTest, is_parameter_update_failure_reported) {
                                          HCI_ERR_COMMAND_DISALLOWED);
   sniff_offload_->OnProfileStateChanged(test_handle, ProfileId::BTA_ID_AG, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, redundant_update_is_skipped) {
@@ -586,7 +590,7 @@ TEST_F(SniffOffloadTest, redundant_update_is_skipped) {
   auto future1 = ExpectSuccessfulParamsUpdate(test_handle, high_prio_config.parameters_);
   sniff_offload_->OnProfileStateChanged(test_handle, ProfileId::BTA_ID_AG, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future1.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future1.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 
   // Step 2: Lower priority profile also becomes active
   // Since the high priority profile is still present, the final parameters
@@ -597,7 +601,7 @@ TEST_F(SniffOffloadTest, redundant_update_is_skipped) {
 
   // Wait for debouncing + extra delay.
   std::promise<void>().get_future().wait_for(
-          std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+          std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, subrating_params_from_min_latency_profile) {
@@ -650,7 +654,7 @@ TEST_F(SniffOffloadTest, subrating_params_from_min_latency_profile) {
                                         ProfileState::BTA_SYS_CONN_OPEN);
 
   // Wait for operations to complete
-  future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, subrating_params_preserved_when_new_high_prio_profile_disallows) {
@@ -679,7 +683,7 @@ TEST_F(SniffOffloadTest, subrating_params_preserved_when_new_high_prio_profile_d
   // Step 2: Issue Profile B's state change.
   sniff_offload_->OnProfileStateChanged(test_handle, ProfileId::BTA_ID_OPC, 0xFF,
                                         ProfileState::BTA_SYS_CONN_OPEN);
-  future1.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future1.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 
   // Step 3: A new, higher priority profile arrives and disallows updates.
   SniffOffloadConfig config_a = {
@@ -706,7 +710,7 @@ TEST_F(SniffOffloadTest, subrating_params_preserved_when_new_high_prio_profile_d
                                         ProfileState::BTA_SYS_CONN_OPEN);
 
   // Wait for this update to complete:
-  future2.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  future2.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, profile_with_no_priority_triggers_no_update) {
@@ -744,7 +748,7 @@ TEST_F(SniffOffloadTest, profile_with_no_priority_triggers_no_update) {
   // that no calls were made.
   std::promise<void> timer_promise;
   auto timer_future = timer_promise.get_future();
-  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, high_priority_profile_params_persist_in_idle_state) {
@@ -789,7 +793,7 @@ TEST_F(SniffOffloadTest, high_priority_profile_params_persist_in_idle_state) {
                                         ProfileState::BTA_SYS_CONN_OPEN);
 
   // Wait for the first update to complete to establish the baseline.
-  ASSERT_EQ(future1.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs)),
+  ASSERT_EQ(future1.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs)),
             std::future_status::ready)
           << "Timeout on initial update for Profile A";
 
@@ -818,7 +822,7 @@ TEST_F(SniffOffloadTest, high_priority_profile_params_persist_in_idle_state) {
   // that no calls were made.
   std::promise<void> timer_promise;
   auto timer_future = timer_promise.get_future();
-  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs));
+  timer_future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 TEST_F(SniffOffloadTest, rapid_state_changes_after_open__use_open_config) {
@@ -873,9 +877,71 @@ TEST_F(SniffOffloadTest, rapid_state_changes_after_open__use_open_config) {
                                         ProfileState::BTA_SYS_CONN_IDLE);
 
   // Wait for the single, debounced update to complete and verify it used the correct params.
-  ASSERT_EQ(future.wait_for(std::chrono::milliseconds(kDebounceDelay20Ms + kWaitJitterMs)),
+  ASSERT_EQ(future.wait_for(std::chrono::milliseconds(kDebounceDelay100Ms + kWaitJitterMs)),
             std::future_status::ready)
           << "Timeout waiting for the debounced parameter update";
+}
+
+TEST_F(SniffOffloadTest, pending_update_on_cleaned_up_link_should_trigger_no_parameter_write) {
+  StartOffloadSuccessfully();
+  uint16_t handle = 0x1234;
+
+  // 1. Give the Mock a valid config so it forces a parameter update
+  SniffOffloadConfig active_config = {
+          .parameters_ = {.sniff_max_interval = 20},
+          .priority_ = Priority::kPriority5,
+          .allow_subrating_update_ = true,
+  };
+  EXPECT_CALL(*mock_config_reader_, ReadSniffConfig(_, _, _)).WillRepeatedly(Return(active_config));
+
+  // 2. Capture the callback instead of executing it immediately
+  WriteSniffOffloadParametersCompleteCallback captured_callback;
+  EXPECT_CALL(*mock_vsc_interface_, WriteSniffOffloadParameters(handle, _, _))
+          .WillOnce(Invoke([&](uint16_t, SniffOffloadParameters,
+                               WriteSniffOffloadParametersCompleteCallback cb) {
+            captured_callback = std::move(cb);
+          }));
+
+  // 3. Open profile. This schedules a debounced parameter update.
+  sniff_offload_->OnProfileStateChanged(handle, ProfileId::BTA_ID_AG, 0,
+                                        ProfileState::BTA_SYS_CONN_OPEN);
+
+  // Wait for the debounce delay so the update processes and the Write command is actually fired.
+  sleep_for(milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
+
+  // Verify the command was sent and we caught the callback
+  ASSERT_TRUE(captured_callback)
+          << "Failed to capture callback. WriteSniffOffloadParameters was not called.";
+
+  // 4. Profile closes. This schedules a delayed task
+  sniff_offload_->OnProfileStateChanged(handle, ProfileId::BTA_ID_AG, 0,
+                                        ProfileState::BTA_SYS_CONN_CLOSE);
+
+  // To ensure that the callback is called is strictly after the
+  // OnProfileStateChanged() is fully processed by the SniffOffloadImpl.
+  // a dummy task is posted to the main thread, this dummy task will set
+  // the promise when it processed by main thread and help
+  // us synchronously wait.
+  auto sync_promise = std::make_shared<std::promise<void>>();
+  auto sync_future = sync_promise->get_future();
+  post_on_bt_main([sync_promise]() { sync_promise->set_value(); });
+
+  // Wait for the main thread to process the close event and then sync task.
+  ASSERT_EQ(sync_future.wait_for(std::chrono::milliseconds(kWaitJitterMs)),
+            std::future_status::ready)
+          << "Timeout waiting for main thread to process ProfileStateChange";
+
+  // 5. Ensure no calls are made is strctly enforced, resulting from the
+  // further steps.
+  EXPECT_CALL(*mock_vsc_interface_, WriteSniffOffloadParameters(_, _, _)).Times(0);
+
+  // 6. Execute the async callback from step 2.
+  // Because the profile is strictly guaranteed to be closed now,
+  // ParametersUpdatedCallback will call CleanupLink() and delete the
+  // LinkStateManager object from memory.
+  captured_callback(handle, HCI_SUCCESS);
+
+  sleep_for(milliseconds(kDebounceDelay100Ms + kWaitJitterMs));
 }
 
 }  // namespace

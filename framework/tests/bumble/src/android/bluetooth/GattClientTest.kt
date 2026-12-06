@@ -27,14 +27,16 @@ import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.ByteString
 import com.google.testing.junit.testparameterinjector.TestParameter
 import com.google.testing.junit.testparameterinjector.TestParameterInjector
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assume
 import org.junit.Assume.assumeTrue
@@ -43,9 +45,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.AdditionalMatchers
-import org.mockito.ArgumentCaptor
 import org.mockito.InOrder
+import org.mockito.kotlin.after
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -58,6 +61,8 @@ import pandora.GattProto
 import pandora.HostProto
 import pandora.HostProto.AdvertiseRequest
 import pandora.HostProto.AdvertiseResponse
+
+private const val TAG = "GattClientTest"
 
 @RunWith(TestParameterInjector::class)
 @ExperimentalCoroutinesApi
@@ -108,7 +113,8 @@ class GattClientTest {
 
         val gattCallback = mock<BluetoothGattCallback>()
         val gatt = device.connectGatt(context, false, gattCallback)
-        gatt.close()
+        assertThat(gatt).isNotNull()
+        gatt!!.close()
 
         // Save the number of call in the callback to be checked later
         val invocations = mockingDetails(gattCallback).invocations
@@ -116,9 +122,10 @@ class GattClientTest {
 
         val gattCallback2 = mock<BluetoothGattCallback>()
         val gatt2 = device.connectGatt(context, false, gattCallback2)
+        assertThat(gatt2).isNotNull()
         verify(gattCallback2, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
-        disconnectAndWaitDisconnection(gatt2, gattCallback2)
+        disconnectAndWaitDisconnection(gatt2!!, gattCallback2)
 
         // After reconnecting, verify the first callback was not invoked.
         val invocationsAfterSomeTimes = mockingDetails(gattCallback).invocations
@@ -137,7 +144,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_conn_settings")
     fun fullGattClientLifecycleWithGattSettings(
         @TestParameter autoConnect: Boolean,
         @TestParameter autoMtu: Boolean,
@@ -155,8 +161,7 @@ class GattClientTest {
                 .setOpportunisticEnabled(false)
                 .build()
 
-        val gatt =
-            connectGattAndWaitConnectionWithGattSettings(gattCallback, autoConnect, gattSettings)
+        val gatt = connectGattAndWaitConnectionWithGattSettings(gattCallback, gattSettings)
 
         verify(gattCallback, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
@@ -170,7 +175,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_conn_settings")
     fun fullGattClientLifecycleWithGattSettingsWithMultipleClients(
         @TestParameter autoConnect: Boolean
     ) {
@@ -178,7 +182,7 @@ class GattClientTest {
             createLeBondAndWaitBonding(remoteLeDevice)
         }
 
-        val gattCallback_1 = mock<BluetoothGattCallback>()
+        val gattCallback1 = mock<BluetoothGattCallback>()
         // first gatt connection settings with autoMtu as false
         val gattSettingsWithAutoMtuOff =
             BluetoothGattConnectionSettings.Builder()
@@ -189,7 +193,7 @@ class GattClientTest {
                 .build()
 
         // Second gatt connection settings with autoMtu as true
-        val gattCallback_2 = mock<BluetoothGattCallback>()
+        val gattCallback2 = mock<BluetoothGattCallback>()
         // second settings with autoMtu as True
         val gattSettingsWithAutoMtuOn =
             BluetoothGattConnectionSettings.Builder()
@@ -200,105 +204,92 @@ class GattClientTest {
                 .build()
 
         // Trigger gatt connection with gatt connection setting with autoMtu as FALSE
-        val gatt_1 =
-            connectGattAndWaitConnectionWithGattSettings(
-                gattCallback_1,
-                autoConnect,
-                gattSettingsWithAutoMtuOff,
-            )
+        val gatt1 =
+            connectGattAndWaitConnectionWithGattSettings(gattCallback1, gattSettingsWithAutoMtuOff)
 
         // First Gatt connection should only generate connection state without any
         // MTU update
-        verify(gattCallback_1, timeout(1000))
+        verify(gattCallback1, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
         // No MTU update callback
-        verify(gattCallback_1, never()).onMtuChanged(eq(gatt_1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback1, never()).onMtuChanged(eq(gatt1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
-        clearInvocations(gattCallback_1)
-        clearInvocations(gattCallback_2)
+        clearInvocations(gattCallback1)
+        clearInvocations(gattCallback2)
         // Trigger gatt connection with gatt connection with setting of autoMtu as TRUE
-        val gatt_2: BluetoothGatt
-        gatt_2 =
-            connectGattAndWaitConnectionWithGattSettings(
-                gattCallback_2,
-                autoConnect,
-                gattSettingsWithAutoMtuOn,
-            )
+        val gatt2 =
+            connectGattAndWaitConnectionWithGattSettings(gattCallback2, gattSettingsWithAutoMtuOn)
 
         // Second Gatt connection should only generate connection state for second GATT client
         // and MTU update only for GATT client 2
-        verify(gattCallback_2, timeout(1000))
+        verify(gattCallback2, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
         // Ensure both clients gets the MTU update
-        verify(gattCallback_1, timeout(5000).atLeast(1))
-            .onMtuChanged(eq(gatt_1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
-        verify(gattCallback_2, timeout(5000).atLeast(1))
-            .onMtuChanged(eq(gatt_2), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback1, timeout(5000).atLeast(1))
+            .onMtuChanged(eq(gatt1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback2, timeout(5000).atLeast(1))
+            .onMtuChanged(eq(gatt2), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
         // Now create GATT client 3 with autoMtu as FALSE
-        val gattCallback_3 = mock<BluetoothGattCallback>()
-        val gatt_3 =
-            connectGattAndWaitConnectionWithGattSettings(
-                gattCallback_3,
-                autoConnect,
-                gattSettingsWithAutoMtuOff,
-            )
+        val gattCallback3 = mock<BluetoothGattCallback>()
+        val gatt3 =
+            connectGattAndWaitConnectionWithGattSettings(gattCallback3, gattSettingsWithAutoMtuOff)
 
-        clearInvocations(gattCallback_1)
-        clearInvocations(gattCallback_2)
+        clearInvocations(gattCallback1)
+        clearInvocations(gattCallback2)
 
         // Third Gatt connection should only generate connection state for third GATT client
         // and MTU update only for 3rd client
-        verify(gattCallback_3, timeout(1000))
+        verify(gattCallback3, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
         // Ensure first 2 client won't receive any MTU update callbacks
-        verify(gattCallback_1, never()).onMtuChanged(eq(gatt_1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback1, never()).onMtuChanged(eq(gatt1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
-        verify(gattCallback_2, never()).onMtuChanged(eq(gatt_2), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback2, never()).onMtuChanged(eq(gatt2), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
         // Only 3rd client supposed to be notified of MTU update
-        verify(gattCallback_3, timeout(5000).atLeast(1))
-            .onMtuChanged(eq(gatt_3), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback3, timeout(5000).atLeast(1))
+            .onMtuChanged(eq(gatt3), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
         // disconnect and connect back the gatt client 2 with MTU on
         // connecting back should generate the MTU callback on gatt client 2 only
-        clearInvocations(gattCallback_1)
-        clearInvocations(gattCallback_2)
-        clearInvocations(gattCallback_3)
+        clearInvocations(gattCallback1)
+        clearInvocations(gattCallback2)
+        clearInvocations(gattCallback3)
 
         Log.i(TAG, "calling gat client 2 disconnect")
         // Trigger gatt connection with gatt connection with setting of autoMtu as TRUE
-        gatt_2.disconnect()
-        verify(gattCallback_2, timeout(1000))
-            .onConnectionStateChange(eq(gatt_2), any<Int>(), eq(STATE_DISCONNECTED))
+        gatt2.disconnect()
+        verify(gattCallback2, timeout(1000))
+            .onConnectionStateChange(eq(gatt2), any<Int>(), eq(STATE_DISCONNECTED))
         // reuse the same obj to trigger connect
-        gatt_2.connect()
+        gatt2.connect()
 
         // Second Gatt connection should only generate connection state for second GATT client
         // and MTU update for both the GATT clients
-        verify(gattCallback_2, timeout(1000))
+        verify(gattCallback2, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
         // Ensure first  client_1 & client_3 won't receive any MTU update callbacks
-        verify(gattCallback_1, never()).onMtuChanged(eq(gatt_1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
-        verify(gattCallback_3, never()).onMtuChanged(eq(gatt_3), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback1, never()).onMtuChanged(eq(gatt1), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback3, never()).onMtuChanged(eq(gatt3), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
         // Ensure only client_2 receive MTU update with default ANDROID_MTU value
-        verify(gattCallback_2, timeout(5000).atLeast(1))
-            .onMtuChanged(eq(gatt_2), eq(ANDROID_MTU), eq(GATT_SUCCESS))
+        verify(gattCallback2, timeout(5000).atLeast(1))
+            .onMtuChanged(eq(gatt2), eq(ANDROID_MTU), eq(GATT_SUCCESS))
 
         // clear all invocations so that disconnect util expect
         // right number callbacks on disconnects
-        clearInvocations(gattCallback_1)
-        clearInvocations(gattCallback_2)
-        clearInvocations(gattCallback_3)
+        clearInvocations(gattCallback1)
+        clearInvocations(gattCallback2)
+        clearInvocations(gattCallback3)
 
         // disconnect both GATT clients
-        disconnectAndWaitDisconnection(gatt_1, gattCallback_1)
-        disconnectAndWaitDisconnection(gatt_2, gattCallback_2)
-        disconnectAndWaitDisconnection(gatt_3, gattCallback_3)
+        disconnectAndWaitDisconnection(gatt1, gattCallback1)
+        disconnectAndWaitDisconnection(gatt2, gattCallback2)
+        disconnectAndWaitDisconnection(gatt3, gattCallback3)
     }
 
     @Test
@@ -309,11 +300,12 @@ class GattClientTest {
         val inOrder = inOrder(gattCallback)
 
         val gatt = remoteLeDevice.connectGatt(context, false, gattCallback)
+        assertThat(gatt).isNotNull()
         inOrder
             .verify(gattCallback, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
-        gatt.disconnect()
+        gatt!!.disconnect()
         inOrder
             .verify(gattCallback, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_DISCONNECTED))
@@ -528,92 +520,20 @@ class GattClientTest {
                 BluetoothDevice.ADDRESS_TYPE_RANDOM,
             )
         val gatt = device.connectGatt(context, false, gattCallback)
+        assertThat(gatt).isNotNull()
         val gatt2 = device.connectGatt(context, false, gattCallback2)
+        assertThat(gatt2).isNotNull()
 
         try {
             verify(gattCallback2, timeout(1000))
                 .onConnectionStateChange(eq(gatt2), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
 
-            gatt.disconnect()
+            gatt!!.disconnect()
             gatt.close()
         } finally {
-            gatt2.disconnect()
+            gatt2!!.disconnect()
             gatt2.close()
         }
-    }
-
-    private fun registerGattService() {
-        val characteristicParams =
-            GattProto.GattCharacteristicParams.newBuilder()
-                .setProperties(
-                    BluetoothGattCharacteristic.PROPERTY_READ or
-                        BluetoothGattCharacteristic.PROPERTY_WRITE
-                )
-                .setUuid(TEST_CHARACTERISTIC_UUID.toString())
-                .build()
-
-        val characteristicParams2 =
-            GattProto.GattCharacteristicParams.newBuilder()
-                .setProperties(
-                    BluetoothGattCharacteristic.PROPERTY_READ or
-                        BluetoothGattCharacteristic.PROPERTY_WRITE
-                )
-                .setUuid(TEST_CHARACTERISTIC_UUID2.toString())
-                .build()
-
-        val serviceParams =
-            GattProto.GattServiceParams.newBuilder()
-                .addCharacteristics(characteristicParams)
-                .addCharacteristics(characteristicParams2)
-                .setUuid(TEST_SERVICE_UUID.toString())
-                .build()
-
-        val request =
-            GattProto.RegisterServiceRequest.newBuilder().setService(serviceParams).build()
-
-        bumble.gattBlocking().registerService(request)
-    }
-
-    private fun registerNotificationIndicationGattService(isIndicate: Boolean) {
-        val characteristicParams =
-            GattProto.GattCharacteristicParams.newBuilder()
-                .setProperties(
-                    if (isIndicate) BluetoothGattCharacteristic.PROPERTY_INDICATE
-                    else BluetoothGattCharacteristic.PROPERTY_NOTIFY
-                )
-                .setUuid(TEST_CHARACTERISTIC_UUID.toString())
-                .build()
-
-        val serviceParams =
-            GattProto.GattServiceParams.newBuilder()
-                .addCharacteristics(characteristicParams)
-                .setUuid(TEST_SERVICE_UUID.toString())
-                .build()
-
-        val request =
-            GattProto.RegisterServiceRequest.newBuilder().setService(serviceParams).build()
-
-        bumble.gattBlocking().registerService(request)
-    }
-
-    private fun triggerCharacteristicNotification(instanceId: Int) {
-        val req =
-            GattProto.NotifyOnCharacteristicRequest.newBuilder()
-                .setHandle(instanceId)
-                .setValue(ByteString.copyFromUtf8(NOTIFICATION_VALUE))
-                .build()
-        val resp = bumble.gattBlocking().notifyOnCharacteristic(req)
-        assertThat(resp.status).isEqualTo(GattProto.AttStatusCode.SUCCESS)
-    }
-
-    private fun triggerCharacteristicIndication(instanceId: Int) {
-        val req =
-            GattProto.IndicateOnCharacteristicRequest.newBuilder()
-                .setHandle(instanceId)
-                .setValue(ByteString.copyFromUtf8(NOTIFICATION_VALUE))
-                .build()
-        val resp = bumble.gattBlocking().indicateOnCharacteristic(req)
-        assertThat(resp.status).isEqualTo(GattProto.AttStatusCode.SUCCESS)
     }
 
     @Test
@@ -631,16 +551,18 @@ class GattClientTest {
         val inOrder: InOrder = inOrder(gattCallbackA, gattCallbackB)
 
         val gattA = device.connectGatt(context, false, gattCallbackA)
+        assertThat(gattA).isNotNull()
         inOrder
             .verify(gattCallbackA, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
         val gattB = device.connectGatt(context, false, gattCallbackB)
+        assertThat(gattB).isNotNull()
         inOrder
             .verify(gattCallbackB, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
-        gattA.disconnect()
+        gattA!!.disconnect()
         inOrder
             .verify(gattCallbackA, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_DISCONNECTED))
@@ -650,7 +572,7 @@ class GattClientTest {
             .verify(gattCallbackA, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
-        gattB.disconnect()
+        gattB!!.disconnect()
         inOrder
             .verify(gattCallbackB, timeout(1000))
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_DISCONNECTED))
@@ -668,76 +590,6 @@ class GattClientTest {
             .onConnectionStateChange(any(), any<Int>(), eq(STATE_CONNECTED))
 
         gattA.close()
-    }
-
-    private fun advertiseWithBumble() {
-        val request =
-            AdvertiseRequest.newBuilder()
-                .setLegacy(true)
-                .setConnectable(true)
-                .setOwnAddressType(HostProto.OwnAddressType.RANDOM)
-                .build()
-
-        val responseObserver = StreamObserverSpliterator<AdvertiseRequest, AdvertiseResponse>()
-
-        bumble.host().advertise(request, responseObserver)
-    }
-
-    private fun connectGattAndWaitConnection(callback: BluetoothGattCallback): BluetoothGatt {
-        return connectGattAndWaitConnection(callback, autoConnect = false)
-    }
-
-    private fun connectGattAndWaitConnection(
-        callback: BluetoothGattCallback,
-        autoConnect: Boolean,
-    ): BluetoothGatt {
-        val status = GATT_SUCCESS
-        val state = STATE_CONNECTED
-
-        advertiseWithBumble()
-
-        val gatt = remoteLeDevice.connectGatt(context, autoConnect, callback)
-        verify(callback, timeout(1000)).onConnectionStateChange(eq(gatt), eq(status), eq(state))
-
-        return gatt
-    }
-
-    private fun connectGattAndWaitConnectionWithGattSettings(
-        callback: BluetoothGattCallback,
-        autoConnect: Boolean,
-        gattConnectionSettings: BluetoothGattConnectionSettings,
-    ): BluetoothGatt {
-        val status = GATT_SUCCESS
-        val state = STATE_CONNECTED
-
-        advertiseWithBumble()
-
-        val gatt: BluetoothGatt? =
-            remoteLeDevice.connectGatt(gattConnectionSettings, context.mainExecutor, callback)
-        verify(callback, timeout(1000)).onConnectionStateChange(eq(gatt), eq(status), eq(state))
-
-        return gatt!!
-    }
-
-    /** Tries to connect GATT, it could fail and return null. */
-    private fun tryConnectGatt(
-        callback: BluetoothGattCallback,
-        autoConnect: Boolean,
-    ): BluetoothGatt? {
-        advertiseWithBumble()
-
-        val gatt = remoteLeDevice.connectGatt(context, autoConnect, callback)
-
-        val statusCaptor = ArgumentCaptor.forClass(Int::class.java)
-        val stateCaptor = ArgumentCaptor.forClass(Int::class.java)
-        verify(callback, timeout(1000))
-            .onConnectionStateChange(eq(gatt), statusCaptor.capture(), stateCaptor.capture())
-
-        if (statusCaptor.value == GATT_SUCCESS && stateCaptor.value == STATE_CONNECTED) {
-            return gatt
-        }
-        gatt.close()
-        return null
     }
 
     @Test
@@ -825,10 +677,32 @@ class GattClientTest {
         var failed = false
         val repeatTimes = 100
 
+        /** Tries to connect GATT, it could fail and return null. */
+        fun tryConnectGatt(callback: BluetoothGattCallback): BluetoothGatt? {
+            advertiseWithBumble()
+
+            val gatt = remoteLeDevice.connectGatt(context, /* autoConnect= */ false, callback)
+            assertThat(gatt).isNotNull()
+
+            val statusCaptor = argumentCaptor<Int>()
+            val stateCaptor = argumentCaptor<Int>()
+            verify(callback, timeout(1000))
+                .onConnectionStateChange(eq(gatt!!), statusCaptor.capture(), stateCaptor.capture())
+
+            if (
+                statusCaptor.firstValue == GATT_SUCCESS && stateCaptor.firstValue == STATE_CONNECTED
+            ) {
+                return gatt
+            }
+
+            gatt.close()
+            return null
+        }
+
         try {
             repeat(repeatTimes) {
                 var gattCallback = mock<BluetoothGattCallback>()
-                var gatt = tryConnectGatt(gattCallback, false)
+                var gatt = tryConnectGatt(gattCallback)
                 // If it fails, close an existing gatt instance and try again.
                 if (gatt == null) {
                     failed = true
@@ -854,6 +728,7 @@ class GattClientTest {
                 it.close()
             }
         }
+
         // We should fail because we reached the limit.
         assertThat(failed).isTrue()
     }
@@ -863,7 +738,6 @@ class GattClientTest {
         registerGattService()
 
         val gattCallback = mock<BluetoothGattCallback>()
-
         val gatt = connectGattAndWaitConnection(gattCallback)
 
         try {
@@ -896,12 +770,13 @@ class GattClientTest {
         val gatts = mutableListOf<BluetoothGatt>()
         val gattCallbackTimeout = 10000L
         try {
-            repeat(100) {
+            repeat(100) { i ->
                 val gattCallback = mock<BluetoothGattCallback>()
                 val inOrder = inOrder(gattCallback)
 
                 val gatt = remoteLeDevice.connectGatt(context, false, gattCallback)
-                gatts.add(gatt)
+                assertThat(gatt).isNotNull()
+                gatts.add(gatt!!)
                 inOrder
                     .verify(gattCallback, timeout(gattCallbackTimeout))
                     .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
@@ -911,7 +786,9 @@ class GattClientTest {
                     .verify(gattCallback, timeout(gattCallbackTimeout))
                     .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_DISCONNECTED))
 
-                assertThat(gatt.connect()).isTrue()
+                assertWithMessage("Failed to reconnect on iteration=$i")
+                    .that(gatt.connect())
+                    .isTrue()
                 inOrder
                     .verify(gattCallback, timeout(gattCallbackTimeout))
                     .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
@@ -927,7 +804,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientOffloadCharacteristics() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -950,16 +826,16 @@ class GattClientTest {
                 )
             assertThat(status).isEqualTo(GattOffloadSession.STATUS_SUCCESS)
 
-            val sessionCaptor = ArgumentCaptor.forClass(GattOffloadSession::class.java)
+            val sessionCaptor = argumentCaptor<GattOffloadSession>()
             verify(gattCallback, timeout(10000))
                 .onCharacteristicsOffloaded(
                     any(),
                     sessionCaptor.capture(),
                     eq(GattOffloadSession.STATUS_SUCCESS),
                 )
-            val session = sessionCaptor.getValue()
+            val session = sessionCaptor.firstValue
             assertThat(session).isNotNull()
-            Log.i(TAG, "Offload session: ${session}")
+            Log.i(TAG, "Offload session: $session")
             assertThat(session.sessionId)
                 .isNotEqualTo(GattOffloadSession.OFFLOAD_SESSION_ID_UNKNOWN)
             assertThat(session.gattService).isEqualTo(firstService)
@@ -972,7 +848,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientsConcurrentOffloadDifferentCharacteristics() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1019,7 +894,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientOffloadSameCharacteristicsFails() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1060,7 +934,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientOffloadSameCharacteristicsDifferentEndpointFails() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1101,7 +974,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun differentClientsOffloadSameCharacteristicsFails() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1148,7 +1020,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientUnoffloadCharacteristics() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1169,17 +1040,17 @@ class GattClientTest {
                 )
             assertThat(status).isEqualTo(GattOffloadSession.STATUS_SUCCESS)
 
-            val sessionCaptor = ArgumentCaptor.forClass(GattOffloadSession::class.java)
+            val sessionCaptor = argumentCaptor<GattOffloadSession>()
             verify(gattCallback, timeout(10000))
                 .onCharacteristicsOffloaded(
                     any(),
                     sessionCaptor.capture(),
                     eq(GattOffloadSession.STATUS_SUCCESS),
                 )
-            val session = sessionCaptor.getValue()
+            val session = sessionCaptor.firstValue
             val sessionId = session.sessionId
             assertThat(session).isNotNull()
-            Log.i(TAG, "Offload session: ${session}")
+            Log.i(TAG, "Offload session: $session")
             assertThat(sessionId).isNotEqualTo(GattOffloadSession.OFFLOAD_SESSION_ID_UNKNOWN)
 
             session.close()
@@ -1195,7 +1066,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientUnoffloadCharacteristics_autoClose() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1218,19 +1088,19 @@ class GattClientTest {
                 )
             assertThat(status).isEqualTo(GattOffloadSession.STATUS_SUCCESS)
 
-            val sessionCaptor = ArgumentCaptor.forClass(GattOffloadSession::class.java)
+            val sessionCaptor = argumentCaptor<GattOffloadSession>()
             verify(gattCallback, timeout(10000))
                 .onCharacteristicsOffloaded(
                     any(),
                     sessionCaptor.capture(),
                     eq(GattOffloadSession.STATUS_SUCCESS),
                 )
-            val session = sessionCaptor.getValue()
+            val session = sessionCaptor.firstValue
             assertThat(session).isNotNull()
             sessionId = session.sessionId
 
             session.use { currentSession ->
-                Log.i(TAG, "Current offload session: ${currentSession}")
+                Log.i(TAG, "Current offload session: $currentSession")
                 assertThat(currentSession.sessionId)
                     .isNotEqualTo(GattOffloadSession.OFFLOAD_SESSION_ID_UNKNOWN)
             } // session.close() is automatically called here
@@ -1246,7 +1116,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientOffloadNotificationCharacteristicsFails_thenSuccess() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1293,7 +1162,6 @@ class GattClientTest {
     }
 
     @Test
-    @RequiresFlagsEnabled("com.android.bluetooth.flags.gatt_offload_api")
     fun clientOffloadNotificationCharacteristics_thenUnoffloaded() {
         assumeTrue(adapter.supportedGattOffloadCapabilities?.isClientOffloadSupported ?: false)
 
@@ -1318,17 +1186,17 @@ class GattClientTest {
                 )
             assertThat(status).isEqualTo(GattOffloadSession.STATUS_SUCCESS)
 
-            val sessionCaptor = ArgumentCaptor.forClass(GattOffloadSession::class.java)
+            val sessionCaptor = argumentCaptor<GattOffloadSession>()
             verify(gattCallback, timeout(10000))
                 .onCharacteristicsOffloaded(
                     any(),
                     sessionCaptor.capture(),
                     eq(GattOffloadSession.STATUS_SUCCESS),
                 )
-            val session = sessionCaptor.getValue()
+            val session = sessionCaptor.firstValue
             assertThat(session).isNotNull()
             val sessionId = session.sessionId
-            Log.i(TAG, "Offload session: ${session}")
+            Log.i(TAG, "Offload session: $session")
             assertThat(sessionId).isNotEqualTo(GattOffloadSession.OFFLOAD_SESSION_ID_UNKNOWN)
 
             // Register the notification characteristic
@@ -1338,6 +1206,78 @@ class GattClientTest {
         } finally {
             disconnectAndWaitDisconnection(gatt, gattCallback)
         }
+    }
+
+    @Test
+    fun readRemoteRssi(@TestParameter autoConnect: Boolean) {
+        if (autoConnect) {
+            createLeBondAndWaitBonding(remoteLeDevice)
+        }
+        val gattCallback = mock<BluetoothGattCallback>()
+        val rssiCaptor = argumentCaptor<Int>()
+
+        val gatt = connectGattAndWaitConnection(gattCallback, autoConnect)
+
+        try {
+            assertThat(gatt.readRemoteRssi()).isTrue()
+            verify(gattCallback, timeout(1000))
+                .onReadRemoteRssi(eq(gatt), rssiCaptor.capture(), eq(GATT_SUCCESS))
+
+            val rssi = rssiCaptor.firstValue
+            assertThat(rssi).isAtLeast(-127)
+            assertThat(rssi).isAtMost(20)
+        } finally {
+            disconnectAndWaitDisconnection(gatt, gattCallback)
+        }
+    }
+
+    @Test
+    @RequiresFlagsEnabled("com.android.bluetooth.flags.fix_gatt_cmd_dequeue")
+    fun multipleClients_oneClosesWhileOperationPending() {
+        registerGattService()
+        val gattCallbackA = mock<BluetoothGattCallback>()
+        val gattCallbackB = mock<BluetoothGattCallback>()
+
+        val gattA = connectGattAndWaitConnection(gattCallbackA)
+        val gattB = connectGattAndWaitConnection(gattCallbackB)
+
+        try {
+            gattA.discoverServices()
+            gattB.discoverServices()
+            verify(gattCallbackA, timeout(10000)).onServicesDiscovered(any(), eq(GATT_SUCCESS))
+            verify(gattCallbackB, timeout(10000)).onServicesDiscovered(any(), eq(GATT_SUCCESS))
+
+            val charA =
+                gattA.getService(TEST_SERVICE_UUID).getCharacteristic(TEST_CHARACTERISTIC_UUID)
+            val charB =
+                gattB.getService(TEST_SERVICE_UUID).getCharacteristic(TEST_CHARACTERISTIC_UUID)
+
+            // Client A starts an operation
+            gattA.readCharacteristic(charA)
+            // Client A closes immediately. This triggers gatt_clcb_invalidate.
+            // If the fix is working, any pending command for gattA is removed from the queue.
+            gattA.close()
+
+            // Client B starts an operation. It should not be blocked by gattA's pending command.
+            assertThat(gattB.readCharacteristic(charB)).isTrue()
+            verify(gattCallbackB, timeout(5000))
+                .onCharacteristicRead(any(), any(), any(), any<Int>())
+        } finally {
+            gattB.close()
+        }
+    }
+
+    private fun advertiseWithBumble() {
+        val request =
+            AdvertiseRequest.newBuilder()
+                .setLegacy(true)
+                .setConnectable(true)
+                .setOwnAddressType(HostProto.OwnAddressType.RANDOM)
+                .build()
+
+        val responseObserver = StreamObserverSpliterator<AdvertiseRequest, AdvertiseResponse>()
+
+        bumble.host().advertise(request, responseObserver)
     }
 
     private fun disconnectAndWaitDisconnection(
@@ -1356,8 +1296,511 @@ class GattClientTest {
         host.createBondAndVerify(device)
     }
 
+    private fun connectGattAndWaitConnection(
+        callback: BluetoothGattCallback,
+        autoConnect: Boolean,
+    ): BluetoothGatt {
+        advertiseWithBumble()
+
+        val gatt = remoteLeDevice.connectGatt(context, autoConnect, callback)
+        assertThat(gatt).isNotNull()
+        verify(callback, timeout(1000))
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        return gatt!!
+    }
+
+    private fun connectGattAndWaitConnectionWithGattSettings(
+        callback: BluetoothGattCallback,
+        settings: BluetoothGattConnectionSettings,
+    ): BluetoothGatt {
+        advertiseWithBumble()
+
+        val gatt = remoteLeDevice.connectGatt(settings, context.mainExecutor, callback)
+        verify(callback, timeout(1000))
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        return gatt!!
+    }
+
+    private fun connectGattAndWaitConnection(callback: BluetoothGattCallback): BluetoothGatt {
+        return connectGattAndWaitConnection(callback, autoConnect = false)
+    }
+
+    private fun registerGattService() {
+        val characteristicParams =
+            GattProto.GattCharacteristicParams.newBuilder()
+                .setProperties(
+                    BluetoothGattCharacteristic.PROPERTY_READ or
+                        BluetoothGattCharacteristic.PROPERTY_WRITE
+                )
+                .setUuid(TEST_CHARACTERISTIC_UUID.toString())
+                .build()
+
+        val characteristicParams2 =
+            GattProto.GattCharacteristicParams.newBuilder()
+                .setProperties(
+                    BluetoothGattCharacteristic.PROPERTY_READ or
+                        BluetoothGattCharacteristic.PROPERTY_WRITE
+                )
+                .setUuid(TEST_CHARACTERISTIC_UUID2.toString())
+                .build()
+
+        val serviceParams =
+            GattProto.GattServiceParams.newBuilder()
+                .addCharacteristics(characteristicParams)
+                .addCharacteristics(characteristicParams2)
+                .setUuid(TEST_SERVICE_UUID.toString())
+                .build()
+
+        val request =
+            GattProto.RegisterServiceRequest.newBuilder().setService(serviceParams).build()
+
+        bumble.gattBlocking().registerService(request)
+    }
+
+    private fun registerNotificationIndicationGattService(isIndicate: Boolean) {
+        val characteristicParams =
+            GattProto.GattCharacteristicParams.newBuilder()
+                .setProperties(
+                    if (isIndicate) BluetoothGattCharacteristic.PROPERTY_INDICATE
+                    else BluetoothGattCharacteristic.PROPERTY_NOTIFY
+                )
+                .setUuid(TEST_CHARACTERISTIC_UUID.toString())
+                .build()
+
+        val serviceParams =
+            GattProto.GattServiceParams.newBuilder()
+                .addCharacteristics(characteristicParams)
+                .setUuid(TEST_SERVICE_UUID.toString())
+                .build()
+
+        val request =
+            GattProto.RegisterServiceRequest.newBuilder().setService(serviceParams).build()
+
+        bumble.gattBlocking().registerService(request)
+    }
+
+    private fun triggerCharacteristicIndication(instanceId: Int) {
+        val req =
+            GattProto.IndicateOnCharacteristicRequest.newBuilder()
+                .setHandle(instanceId)
+                .setValue(ByteString.copyFromUtf8(NOTIFICATION_VALUE))
+                .build()
+        val resp = bumble.gattBlocking().indicateOnCharacteristic(req)
+        assertThat(resp.status).isEqualTo(GattProto.AttStatusCode.SUCCESS)
+    }
+
+    private fun triggerCharacteristicNotification(instanceId: Int) {
+        val req =
+            GattProto.NotifyOnCharacteristicRequest.newBuilder()
+                .setHandle(instanceId)
+                .setValue(ByteString.copyFromUtf8(NOTIFICATION_VALUE))
+                .build()
+        val resp = bumble.gattBlocking().notifyOnCharacteristic(req)
+        assertThat(resp.status).isEqualTo(GattProto.AttStatusCode.SUCCESS)
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withPathlossThreshold_filteredWhenThresholdNotMet() {
+        assumeTrue(isProximityThresholdSupported)
+        val gattCallback = mock<BluetoothGattCallback>()
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(0)
+                .build()
+
+        // Advertise with explicit TxPower = 10 dBm in Data Payload
+        val advData = HostProto.DataTypes.newBuilder().setTxPowerLevel(10).build()
+        val advRequest =
+            HostProto.AdvertiseRequest.newBuilder()
+                .setData(advData)
+                .setLegacy(true)
+                .setConnectable(true)
+                .setOwnAddressType(HostProto.OwnAddressType.RANDOM)
+                .build()
+        bumble.hostBlocking().advertise(advRequest)
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        // Pathloss (10 dB) exceeds Pathloss threshold (0 dB) -> Connection filtered out!
+        // Wait 3 seconds to ensure connection is not established asynchronously
+        verify(gattCallback, after(3000).never())
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        gatt?.close()
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withPathlossThreshold_connectedWhenThresholdMet() {
+        assumeTrue(isProximityThresholdSupported)
+        createLeBondAndWaitBonding(remoteLeDevice)
+        val gattCallback = mock<BluetoothGattCallback>()
+        // Set extreme Pathloss threshold (100 dB).
+        // Calculated Pathloss = TxPower(0 dBm) - RSSI(0 dBm) = 0 dB <= 100 dB threshold -> Connect!
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(100)
+                .build()
+
+        val advData = HostProto.DataTypes.newBuilder().setTxPowerLevel(0).build()
+        val advRequest =
+            HostProto.AdvertiseRequest.newBuilder()
+                .setData(advData)
+                .setLegacy(true)
+                .setConnectable(true)
+                .setOwnAddressType(HostProto.OwnAddressType.RANDOM)
+                .build()
+        bumble.hostBlocking().advertise(advRequest)
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        verify(gattCallback, timeout(1000))
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        disconnectAndWaitDisconnection(gatt!!, gattCallback)
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withPathlossThreshold_fallbackToRssiWhenNoTxPower() {
+        assumeTrue(isProximityThresholdSupported)
+        createLeBondAndWaitBonding(remoteLeDevice)
+        val gattCallback = mock<BluetoothGattCallback>()
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(0)
+                .build()
+
+        val gatt = connectGattAndWaitConnectionWithGattSettings(gattCallback, gattSettings)
+        assertThat(gatt).isNotNull()
+
+        disconnectAndWaitDisconnection(gatt, gattCallback)
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withRssiThreshold_filteredWhenThresholdNotMet() {
+        assumeTrue(isProximityThresholdSupported)
+        val gattCallback = mock<BluetoothGattCallback>()
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setRssiThresholdDbm(20)
+                .build()
+
+        advertiseWithBumble()
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        // Connection should be filtered out because RSSI threshold (+20 dBm) is not met.
+        // Wait 3 seconds to ensure connection is not established asynchronously
+        verify(gattCallback, after(3000).never())
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        gatt?.close()
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withRssiThreshold_connectedWhenThresholdMet() {
+        assumeTrue(isProximityThresholdSupported)
+        createLeBondAndWaitBonding(remoteLeDevice)
+        val gattCallback = mock<BluetoothGattCallback>()
+        // Set extreme RSSI threshold (-127 dBm). Received RSSI (0 dBm) >= -127 dBm -> Connect!
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setRssiThresholdDbm(-127)
+                .build()
+
+        val gatt = connectGattAndWaitConnectionWithGattSettings(gattCallback, gattSettings)
+        assertThat(gatt).isNotNull()
+
+        disconnectAndWaitDisconnection(gatt, gattCallback)
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withBothThresholds_connectedWhenPathlossMet() {
+        assumeTrue(isProximityThresholdSupported)
+        createLeBondAndWaitBonding(remoteLeDevice)
+        val gattCallback = mock<BluetoothGattCallback>()
+        // Both thresholds set: Pathloss met (<= 100 dB), but RSSI unmet (< 20 dBm).
+        // Since TxPower is present, Path Loss is evaluated and should trigger connection!
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(100)
+                .setRssiThresholdDbm(20)
+                .build()
+
+        val advData = HostProto.DataTypes.newBuilder().setTxPowerLevel(0).build()
+        val advRequest =
+            HostProto.AdvertiseRequest.newBuilder()
+                .setData(advData)
+                .setLegacy(true)
+                .setConnectable(true)
+                .setOwnAddressType(HostProto.OwnAddressType.RANDOM)
+                .build()
+        bumble.hostBlocking().advertise(advRequest)
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        verify(gattCallback, timeout(1000))
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        disconnectAndWaitDisconnection(gatt!!, gattCallback)
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withBothThresholds_filteredWhenPathlossNotMet() {
+        assumeTrue(isProximityThresholdSupported)
+        val gattCallback = mock<BluetoothGattCallback>()
+        // Both thresholds set: Pathloss unmet (> 0 dB), but RSSI met (>= -127 dBm).
+        // Since TxPower is present, Path Loss is evaluated and connection should be filtered!
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(0)
+                .setRssiThresholdDbm(-127)
+                .build()
+
+        val advData = HostProto.DataTypes.newBuilder().setTxPowerLevel(10).build()
+        val advRequest =
+            HostProto.AdvertiseRequest.newBuilder()
+                .setData(advData)
+                .setLegacy(true)
+                .setConnectable(true)
+                .setOwnAddressType(HostProto.OwnAddressType.RANDOM)
+                .build()
+        bumble.hostBlocking().advertise(advRequest)
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        verify(gattCallback, after(3000).never())
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        gatt?.close()
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withBothThresholds_connectedWhenFallbackToRssiMet() {
+        assumeTrue(isProximityThresholdSupported)
+        createLeBondAndWaitBonding(remoteLeDevice)
+        val gattCallback = mock<BluetoothGattCallback>()
+        // Both thresholds set: Pathloss unmet (0 dB), but RSSI met (>= -127 dBm).
+        // Since TxPower is missing, fallback to RSSI and connection should succeed!
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(0)
+                .setRssiThresholdDbm(-127)
+                .build()
+
+        advertiseWithBumble()
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        verify(gattCallback, timeout(1000))
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        disconnectAndWaitDisconnection(gatt!!, gattCallback)
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn",
+        "com.android.bluetooth.flags.rssi_threshold_for_le_conn_impl",
+    )
+    fun testConnectGatt_withBothThresholds_filteredWhenFallbackToRssiNotMet() {
+        assumeTrue(isProximityThresholdSupported)
+        val gattCallback = mock<BluetoothGattCallback>()
+        // Both thresholds set: Pathloss met (100 dB), but RSSI unmet (< 20 dBm).
+        // Since TxPower is missing, fallback to RSSI and connection should be filtered!
+        val gattSettings =
+            BluetoothGattConnectionSettings.Builder()
+                .setTransport(BluetoothDevice.TRANSPORT_LE)
+                .setAutoConnectEnabled(true)
+                .setPathlossThresholdDb(100)
+                .setRssiThresholdDbm(20)
+                .build()
+
+        advertiseWithBumble()
+
+        val gatt = remoteLeDevice.connectGatt(gattSettings, context.mainExecutor, gattCallback)
+        assertThat(gatt).isNotNull()
+
+        verify(gattCallback, after(3000).never())
+            .onConnectionStateChange(eq(gatt), eq(GATT_SUCCESS), eq(STATE_CONNECTED))
+
+        gatt?.close()
+    }
+
+    @Test
+    @RequiresFlagsEnabled(
+        "com.android.bluetooth.flags.preload_gatt_database",
+        "com.android.bluetooth.flags.fix_preload_bugs",
+    )
+    fun preloadGattDatabase_success() {
+        // Replicate database from spec: V5.2, Vol 3, Part G, APPENDIX B
+        val db =
+            BluetoothGattDatabase.Builder()
+                // 1. Generic Access Service (0x1800), handles 0x0001-0x0005
+                .addPrimaryService(
+                    UUID.fromString("00001800-0000-1000-8000-00805f9b34fb"),
+                    0x0001,
+                    0x0005,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb"),
+                    0x0002,
+                    0x0003,
+                    0x0A,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a01-0000-1000-8000-00805f9b34fb"),
+                    0x0004,
+                    0x0005,
+                    0x02,
+                )
+
+                // 2. Generic Attribute Service (0x1801), handles 0x0006-0x000D
+                .addPrimaryService(
+                    UUID.fromString("00001801-0000-1000-8000-00805f9b34fb"),
+                    0x0006,
+                    0x000D,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a05-0000-1000-8000-00805f9b34fb"),
+                    0x0007,
+                    0x0008,
+                    0x20,
+                )
+                .addDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 0x0009)
+                .addCharacteristic(
+                    UUID.fromString("00002b29-0000-1000-8000-00805f9b34fb"),
+                    0x000A,
+                    0x000B,
+                    0x0A,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002b2a-0000-1000-8000-00805f9b34fb"),
+                    0x000C,
+                    0x000D,
+                    0x02,
+                )
+
+                // 3. Link Loss Service (0x1803) - Note: Using 0x1808 (Glucose) as per spec appendix
+                // example
+                .addPrimaryService(
+                    UUID.fromString("00001808-0000-1000-8000-00805f9b34fb"),
+                    0x000E,
+                    0x0013,
+                )
+                .addIncludedService(
+                    UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"),
+                    0x000F,
+                    0x0014,
+                    0x0016,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a18-0000-1000-8000-00805f9b34fb"),
+                    0x0010,
+                    0x0011,
+                    0xA2,
+                )
+                .addDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 0x0012)
+                .addDescriptor(UUID.fromString("00002900-0000-1000-8000-00805f9b34fb"), 0x0013)
+
+                // 4. Battery Service (0x180F) - secondary service
+                .addSecondaryService(
+                    UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"),
+                    0x0014,
+                    0x0016,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb"),
+                    0x0015,
+                    0x0016,
+                    0x02,
+                )
+                .build()
+
+        val callback = mock<BluetoothGattDatabaseCallback>()
+
+        adapter.preloadGattDatabase(db, context.mainExecutor, callback)
+
+        // Spec Hash (Big Endian): F1CA2D48ECF58BAC8A8830BBB9FBA990
+        val expectedHash =
+            byteArrayOf(
+                0xF1.toByte(),
+                0xCA.toByte(),
+                0x2D.toByte(),
+                0x48.toByte(),
+                0xEC.toByte(),
+                0xF5.toByte(),
+                0x8B.toByte(),
+                0xAC.toByte(),
+                0x8A.toByte(),
+                0x88.toByte(),
+                0x30.toByte(),
+                0xBB.toByte(),
+                0xB9.toByte(),
+                0xFB.toByte(),
+                0xA9.toByte(),
+                0x90.toByte(),
+            )
+
+        verify(callback, timeout(5000)).onGattDatabasePreloaded(eq(expectedHash))
+    }
+
     companion object {
-        private const val TAG = "GattClientTest"
         private const val ANDROID_MTU = 517
         private const val MTU_REQUESTED = 23
         private const val ANOTHER_MTU_REQUESTED = 42
@@ -1373,5 +1816,42 @@ class GattClientTest {
             UUID.fromString("00010001-0000-0000-0000-000000000000")
         private val TEST_CHARACTERISTIC_UUID2 =
             UUID.fromString("00010002-0000-0000-0000-000000000000")
+
+        private val isProximityThresholdSupported: Boolean by lazy {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val countDownLatch = CountDownLatch(1)
+            var isSupported = false
+            val callback =
+                object : BluetoothAdapter.BluetoothHciVendorSpecificCallback {
+                    override fun onCommandComplete(ocf: Int, returnParameters: ByteArray) {
+                        // Index 34 corresponds to connection_proximity_threshold_support
+                        // in v1.06 Vendor Capabilities
+                        if (returnParameters.size >= 35 && returnParameters[34] == 1.toByte()) {
+                            isSupported = true
+                        }
+                        countDownLatch.countDown()
+                    }
+
+                    override fun onCommandStatus(ocf: Int, status: Int) {}
+
+                    override fun onEvent(code: Int, eventData: ByteArray) {}
+                }
+            try {
+                adapter.registerBluetoothHciVendorSpecificCallback(
+                    emptySet(),
+                    context.mainExecutor,
+                    callback,
+                )
+                adapter.sendBluetoothHciVendorSpecificCommand(0x153, byteArrayOf())
+                countDownLatch.await(1000, TimeUnit.MILLISECONDS)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to query vendor capabilities", e)
+            } finally {
+                try {
+                    adapter.unregisterBluetoothHciVendorSpecificCallback(callback)
+                } catch (ignored: Exception) {}
+            }
+            isSupported
+        }
     }
 }

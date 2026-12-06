@@ -20,9 +20,8 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.util.Xml;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
-
 import com.android.bluetooth.map.BluetoothMapUtils.TYPE;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -36,10 +35,13 @@ import org.xmlpull.v1.XmlSerializer;
 
 import java.io.StringReader;
 import java.io.StringWriter;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 /** Test cases for {@link BluetoothMapMessageListingElement}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothMapMessageListingElementTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -71,7 +73,9 @@ public class BluetoothMapMessageListingElementTest {
     private static final boolean TEST_REPORT_READ = true;
     private static final int TEST_CURSOR_INDEX = 1;
 
-    private final SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss");
+    private final DateTimeFormatter format =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                    .withZone(ZoneId.systemDefault());
 
     private BluetoothMapMessageListingElement mMessageListingElement;
 
@@ -110,7 +114,7 @@ public class BluetoothMapMessageListingElementTest {
         assertThat(mMessageListingElement.getSubject()).isEqualTo(TEST_SUBJECT);
         assertThat(mMessageListingElement.getDateTime()).isEqualTo(TEST_DATE_TIME);
         assertThat(mMessageListingElement.getDateTimeString())
-                .isEqualTo(format.format(TEST_DATE_TIME));
+                .isEqualTo(format.format(Instant.ofEpochMilli(TEST_DATE_TIME)));
         assertThat(mMessageListingElement.getSenderName()).isEqualTo(TEST_SENDER_NAME);
         assertThat(mMessageListingElement.getSenderAddressing()).isEqualTo(TEST_SENDER_ADDRESSING);
         assertThat(mMessageListingElement.getReplyToAddressing())

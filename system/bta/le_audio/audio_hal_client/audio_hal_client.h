@@ -19,6 +19,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "audio_hal_interface/le_audio_software.h"
@@ -112,7 +113,7 @@ public:
     virtual void OnAudioSuspend(void) = 0;
     virtual void OnAudioResume(void) = 0;
     virtual void OnAudioMetadataUpdate(
-            const std::vector<struct record_track_metadata_v7> sink_metadata) = 0;
+            const std::vector<struct record_track_metadata_v7>& sink_metadata) = 0;
 
     // Member variables should appear before the WeakPtrFactory, to ensure
     // that any WeakPtrs are invalidated before its members
@@ -120,12 +121,13 @@ public:
     base::WeakPtrFactory<Callbacks> weak_factory_{this};
   };
 
-  virtual ~LeAudioSinkAudioHalClient() = default;
+  ~LeAudioSinkAudioHalClient() override = default;
   virtual bool Start(const LeAudioCodecConfiguration& codecConfiguration, Callbacks* audioReceiver,
                      DsaModes dsa_modes = {DsaMode::DISABLED}) = 0;
   virtual void Stop() = 0;
-  virtual size_t SendData(uint8_t* data, uint16_t size) = 0;
-
+  virtual size_t SendData(std::span<const uint8_t> data) = 0;
+  virtual void NotifyNonSuspendedReconfigInitiated() = 0;
+  virtual void NotifyNonSuspendedReconfigComplete() = 0;
   virtual void ConfirmStreamingRequest() = 0;
   virtual void CancelStreamingRequest() = 0;
 
@@ -160,7 +162,7 @@ public:
     virtual void OnAudioSuspend(void) = 0;
     virtual void OnAudioResume(void) = 0;
     virtual void OnAudioMetadataUpdate(
-            const std::vector<struct playback_track_metadata_v7> source_metadata,
+            const std::vector<struct playback_track_metadata_v7>& source_metadata,
             DsaMode dsa_mode) = 0;
 
     // Member variables should appear before the WeakPtrFactory, to ensure
@@ -169,11 +171,13 @@ public:
     base::WeakPtrFactory<Callbacks> weak_factory_{this};
   };
 
-  virtual ~LeAudioSourceAudioHalClient() = default;
+  ~LeAudioSourceAudioHalClient() override = default;
   virtual bool Start(const LeAudioCodecConfiguration& codecConfiguration, Callbacks* audioReceiver,
                      DsaModes dsa_modes = {DsaMode::DISABLED}) = 0;
   virtual void Stop() = 0;
-  virtual size_t SendData(uint8_t* /*data*/, uint16_t /*size*/) { return 0; }
+  virtual size_t SendData(std::span<const uint8_t> /*data*/) { return 0; }
+  virtual void NotifyNonSuspendedReconfigInitiated() = 0;
+  virtual void NotifyNonSuspendedReconfigComplete() = 0;
   virtual void ConfirmStreamingRequest() = 0;
   virtual void CancelStreamingRequest() = 0;
   virtual void UpdateRemoteDelay(uint16_t remote_delay_ms) = 0;

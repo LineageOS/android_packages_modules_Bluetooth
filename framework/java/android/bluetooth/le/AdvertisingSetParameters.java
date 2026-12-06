@@ -18,7 +18,6 @@ package android.bluetooth.le;
 
 import static java.util.Objects.requireNonNull;
 
-import android.annotation.FlaggedApi;
 import android.annotation.Hide;
 import android.annotation.IntDef;
 import android.annotation.NonNull;
@@ -30,8 +29,6 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothDevice.AddressType;
 import android.os.Parcel;
 import android.os.Parcelable;
-
-import com.android.bluetooth.flags.Flags;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -94,16 +91,10 @@ public final class AdvertisingSetParameters implements Parcelable {
      *
      * @deprecated Use {@link #TX_POWER_MAX_AVAILABLE}
      */
-    @FlaggedApi(Flags.FLAG_MAX_ADVERTISING_POWER)
-    @Deprecated
-    public static final int TX_POWER_MAX = 1;
+    @Deprecated public static final int TX_POWER_MAX = 1;
 
     /** Use the maximum available power for TX. */
-    @FlaggedApi(Flags.FLAG_MAX_ADVERTISING_POWER)
     public static final int TX_POWER_MAX_AVAILABLE = 20;
-
-    // TODO(b/464003245): Remove when flag is cleaned up.
-    private static final int MAX_TX_POWER_VALUE = 20;
 
     @Hide
     @IntDef(
@@ -118,16 +109,16 @@ public final class AdvertisingSetParameters implements Parcelable {
     public @interface AddressTypeStatus {}
 
     /** Advertise own address type that corresponds privacy settings of the device. */
-    @Hide @SystemApi public static final int ADDRESS_TYPE_DEFAULT = -1;
+    @SystemApi public static final int ADDRESS_TYPE_DEFAULT = -1;
 
     /** Advertise own public address type. */
-    @Hide @SystemApi public static final int ADDRESS_TYPE_PUBLIC = 0;
+    @SystemApi public static final int ADDRESS_TYPE_PUBLIC = 0;
 
     /** Generate and advertise own resolvable private address. */
-    @Hide @SystemApi public static final int ADDRESS_TYPE_RANDOM = 1;
+    @SystemApi public static final int ADDRESS_TYPE_RANDOM = 1;
 
     /** Generate and advertise on non-resolvable private address. */
-    @Hide @SystemApi public static final int ADDRESS_TYPE_RANDOM_NON_RESOLVABLE = 2;
+    @SystemApi public static final int ADDRESS_TYPE_RANDOM_NON_RESOLVABLE = 2;
 
     private final boolean mIsLegacy;
     private final boolean mIsAnonymous;
@@ -259,7 +250,6 @@ public final class AdvertisingSetParameters implements Parcelable {
     /**
      * @return the own address type for advertising
      */
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @AddressTypeStatus int getOwnAddressType() {
@@ -271,7 +261,6 @@ public final class AdvertisingSetParameters implements Parcelable {
      */
     // This API is not publicly available as it is mainly intended for accessory devices running
     // Android to broadcast their availability and which can thus leverage system APIs.
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public boolean isDirected() {
@@ -283,7 +272,6 @@ public final class AdvertisingSetParameters implements Parcelable {
      */
     // This API is not publicly available as it is mainly intended for accessory devices running
     // Android to broadcast their availability and which can thus leverage system APIs.
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public boolean isHighDutyCycle() {
@@ -295,7 +283,6 @@ public final class AdvertisingSetParameters implements Parcelable {
      */
     // This API is not publicly available as it is mainly intended for accessory devices running
     // Android to broadcast their availability and which can thus leverage system APIs.
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @Nullable String getPeerAddress() {
@@ -307,7 +294,6 @@ public final class AdvertisingSetParameters implements Parcelable {
      */
     // This API is not publicly available as it is mainly intended for accessory devices running
     // Android to broadcast their availability and which can thus leverage system APIs.
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @AddressType int getPeerAddressType() {
@@ -357,7 +343,7 @@ public final class AdvertisingSetParameters implements Parcelable {
     }
 
     public static final @NonNull Parcelable.Creator<AdvertisingSetParameters> CREATOR =
-            new Creator<AdvertisingSetParameters>() {
+            new Creator<>() {
                 @Override
                 public AdvertisingSetParameters[] newArray(int size) {
                     return new AdvertisingSetParameters[size];
@@ -546,7 +532,7 @@ public final class AdvertisingSetParameters implements Parcelable {
          */
         @RequiresNoPermission
         public Builder setTxPowerLevel(int txPowerLevel) {
-            if (txPowerLevel < TX_POWER_MIN || txPowerLevel > MAX_TX_POWER_VALUE) {
+            if (txPowerLevel < TX_POWER_MIN || txPowerLevel > TX_POWER_MAX_AVAILABLE) {
                 throw new IllegalArgumentException("unknown txPowerLevel " + txPowerLevel);
             }
             mTxPowerLevel = txPowerLevel;
@@ -561,7 +547,6 @@ public final class AdvertisingSetParameters implements Parcelable {
          *
          * @throws IllegalArgumentException If the {@code ownAddressType} is invalid
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setOwnAddressType(@AddressTypeStatus int ownAddressType) {
@@ -581,7 +566,6 @@ public final class AdvertisingSetParameters implements Parcelable {
          */
         // This API is not publicly available as it is mainly intended for accessory devices running
         // Android to broadcast their availability and which can thus leverage system APIs.
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setDirected(boolean isDirected) {
@@ -596,7 +580,6 @@ public final class AdvertisingSetParameters implements Parcelable {
          */
         // This API is not publicly available as it is mainly intended for accessory devices running
         // Android to broadcast their availability and which can thus leverage system APIs.
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setHighDutyCycle(boolean isHighDutyCycle) {
@@ -612,7 +595,6 @@ public final class AdvertisingSetParameters implements Parcelable {
          */
         // This API is not publicly available as it is mainly intended for accessory devices running
         // Android to broadcast their availability and which can thus leverage system APIs.
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setPeerAddress(@NonNull String peerAddress) {
@@ -633,7 +615,6 @@ public final class AdvertisingSetParameters implements Parcelable {
          */
         // This API is not publicly available as it is mainly intended for accessory devices running
         // Android to broadcast their availability and which can thus leverage system APIs.
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setPeerAddressType(@AddressType int peerAddressType) {

@@ -16,7 +16,7 @@
 
 package com.android.bluetooth.gatt
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.google.common.truth.Expect
 import com.google.common.truth.Truth.assertThat
 import java.util.UUID
@@ -24,7 +24,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class HandleMapTest {
     @get:Rule val expect = Expect.create()
 
@@ -211,6 +211,79 @@ class HandleMapTest {
         assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId)).isNotNull()
 
         handleMap.deleteRequestContext(SERVER_IF_2, requestId)
+
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId)).isNotNull()
+    }
+
+    @Test
+    fun testClear() {
+        handleMap.addService(
+            SERVER_IF_1,
+            SERVICE_HANDLE,
+            FAKE_UUID,
+            SERVICE_TYPE,
+            INSTANCE,
+            ADVERTISE_PREFERRED,
+        )
+        val requestId = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_1, TRANS_ID_1, HANDLE_1)
+
+        assertThat(handleMap.entries).isNotEmpty()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId)).isNotNull()
+
+        handleMap.clear()
+
+        assertThat(handleMap.entries).isEmpty()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId)).isNull()
+    }
+
+    @Test
+    fun testDeleteRequestsByConnId_removesOnlyMatchingRequests() {
+        val requestId1 = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_1, TRANS_ID_1, HANDLE_1)
+        val requestId2 = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_1, TRANS_ID_2, HANDLE_2)
+        val requestId3 = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_2, TRANS_ID_1, HANDLE_1)
+
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId1)).isNotNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId2)).isNotNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId3)).isNotNull()
+
+        handleMap.deleteRequestsByConnId(CONN_ID_1)
+
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId1)).isNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId2)).isNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId3)).isNotNull()
+    }
+
+    @Test
+    fun testDeleteRequestsByConnId_withNoMatchingRequests_doesNothing() {
+        val requestId = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_1, TRANS_ID_1, HANDLE_1)
+
+        handleMap.deleteRequestsByConnId(CONN_ID_2)
+
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId)).isNotNull()
+    }
+
+    @Test
+    fun testDeleteRequestContextsByServerIf_removesOnlyMatchingRequests() {
+        val requestId1 = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_1, TRANS_ID_1, HANDLE_1)
+        val requestId2 = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_2, TRANS_ID_2, HANDLE_2)
+        val requestId3 = handleMap.addRequestContext(SERVER_IF_2, CONN_ID_1, TRANS_ID_1, HANDLE_1)
+
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId1)).isNotNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId2)).isNotNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_2, requestId3)).isNotNull()
+
+        handleMap.deleteRequestContextsByServerIf(SERVER_IF_1)
+
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId1)).isNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId2)).isNull()
+        assertThat(handleMap.getRequestContext(SERVER_IF_2, requestId3)).isNotNull()
+    }
+
+    @Test
+    fun testDeleteRequestContextsByServerIf_withNoMatchingServerIf_doesNothing() {
+        val requestId = handleMap.addRequestContext(SERVER_IF_1, CONN_ID_1, TRANS_ID_1, HANDLE_1)
+
+        handleMap.deleteRequestContextsByServerIf(SERVER_IF_2)
 
         assertThat(handleMap.getRequestContext(SERVER_IF_1, requestId)).isNotNull()
     }

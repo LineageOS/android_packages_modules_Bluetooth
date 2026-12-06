@@ -33,16 +33,16 @@
 class A2dpCodecConfigAptxHd : public A2dpCodecConfig {
 public:
   A2dpCodecConfigAptxHd(btav_a2dp_codec_priority_t codec_priority);
-  virtual ~A2dpCodecConfigAptxHd();
+  ~A2dpCodecConfigAptxHd() override;
 
-  bool init() override;
+  int getTrackBitRate() const override;
+  bool useRtpHeaderMarkerBit() const override;
+
+protected:
   tA2DP_STATUS setCodecConfig(const uint8_t* p_peer_codec_info, bool is_capability,
                               uint8_t* p_result_codec_config) override;
   bool setPeerCodecCapabilities(const uint8_t* p_peer_codec_capabilities) override;
-  int getTrackBitRate() const override;
-
-private:
-  bool useRtpHeaderMarkerBit() const override;
+  bool init() override;
   void debug_codec_dump(int fd) override;
 };
 
@@ -123,12 +123,6 @@ std::string A2DP_VendorCodecInfoStringAptxHd(const uint8_t* p_codec_info);
 // Returns the A2DP aptX-HD encoder interface if the |p_codec_info| is valid
 // and supported, otherwise NULL.
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceAptxHd(const uint8_t* p_codec_info);
-
-// Adjusts the A2DP aptX-HD codec, based on local support and Bluetooth
-// specification.
-// |p_codec_info| contains the codec information to adjust.
-// Returns true if |p_codec_info| is valid and supported, otherwise false.
-bool A2DP_VendorAdjustCodecAptxHd(uint8_t* p_codec_info);
 
 // Initializes A2DP aptX-HD Source codec information into |AvdtpSepConfig|
 // configuration entry pointed by |p_cfg|.

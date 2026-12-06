@@ -44,7 +44,6 @@
 #include "bta/le_audio/le_audio_types.h"
 #include "bta/vcp/vcp_controller_devices.h"
 #include "bta_groups.h"
-#include "gatt/database.h"
 #include "gd/common/utils.h"
 #include "osi/include/alarm.h"
 #include "osi/include/osi.h"
@@ -54,10 +53,12 @@
 #include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_status.h"
 #include "stack/include/gatt_api.h"
+#include "stack/include/gatt_database.h"
 #include "vcp/vcp_controller_types.h"
 
 using bluetooth::groups::DeviceGroups;
 using bluetooth::groups::DeviceGroupsCallbacks;
+using bluetooth::stack::APP_ID_INVALID;
 using bluetooth::vcp::ConnectionState;
 using bluetooth::vcp::VolumeInputStatus;
 using bluetooth::vcp::VolumeInputType;
@@ -66,7 +67,6 @@ using bluetooth::vcp::internal::kControlPointOpcodeRelativeVolumeDown;
 using bluetooth::vcp::internal::kControlPointOpcodeRelativeVolumeUp;
 using bluetooth::vcp::internal::kControlPointOpcodeSetAbsoluteVolume;
 using bluetooth::vcp::internal::kControlPointOpcodeUnmute;
-using bluetooth::vcp::internal::kVolumeControlServiceUuid;
 using bluetooth::vcp::internal::kVolumeInputControlPointOpcodeMute;
 using bluetooth::vcp::internal::kVolumeInputControlPointOpcodeSetAutoGainMode;
 using bluetooth::vcp::internal::kVolumeInputControlPointOpcodeSetGain;
@@ -84,6 +84,8 @@ class VolumeControllerImpl;
 VolumeControllerImpl* instance;
 std::mutex instance_mutex;
 DeviceGroupsCallbacks* device_group_callbacks;
+
+extern const tBTA_GATTC_CBACK vcp_callbacks;
 
 /**
  * Overview:
@@ -115,25 +117,14 @@ class VolumeControllerImpl : public VolumeController {
 public:
   ~VolumeControllerImpl() override = default;
 
-  VolumeControllerImpl(bluetooth::vcp::VolumeControllerCallbacks* callbacks,
-                       base::OnceClosure initCb)
-      : gatt_if_(0), callbacks_(callbacks), latest_operation_id_(0) {
-    BTA_GATTC_AppRegister(
-            "volume_control", gattc_callback_static,
-            base::BindOnce(
-                    [](base::OnceClosure initCb, uint8_t client_id, uint8_t status) {
-                      if (status != GATT_SUCCESS) {
-                        bluetooth::log::error(
-                                "Can't start Volume Control profile - no gatt clients "
-                                "left!");
-                        return;
-                      }
-                      instance->gatt_if_ = client_id;
-                      std::move(initCb).Run();
-                    },
-                    std::move(initCb)),
-            true);
+  VolumeControllerImpl(bluetooth::vcp::VolumeControllerCallbacks* callbacks)
+      : app_id_(0), callbacks_(callbacks), latest_operation_id_(0) {
+    app_id_ = BTA_GATTC_AppRegister("volume_control", &vcp_callbacks, true);
 
+    if (app_id_ == APP_ID_INVALID) {
+      bluetooth::log::fatal("Can't start Volume Control profile - no gatt clients left!");
+      return;
+    }
     DeviceGroups::Initialize(device_group_callbacks);
   }
 
@@ -141,12 +132,12 @@ public:
     /* Opportunistic works only for direct connect,
      * but in fact this is background connect
      */
-    bluetooth::log::info(": {}", address);
-    BTA_GATTC_Open(gatt_if_, address, BTM_BLE_OPPORTUNISTIC);
+    bluetooth::log::debug(": {}", address);
+    BTA_GATTC_Open(app_id_, address, BTM_BLE_OPPORTUNISTIC);
   }
 
   void Connect(const RawAddress& address) override {
-    bluetooth::log::info(": {}", address);
+    bluetooth::log::debug(": {}", address);
 
     auto device = volume_control_devices_.FindByAddress(address);
     if (!device) {
@@ -157,7 +148,9 @@ public:
       }
       volume_control_devices_.Add(address, true);
     } else {
-      device->connecting_actively = true;
+      if (!com_android_bluetooth_flags_vcp_handle_redundant_disconnects()) {
+        device->connecting_actively = true;
+      }
 
       if (device->IsConnected()) {
         bluetooth::log::warn("address={}, connection_id={} already connected.", address,
@@ -166,27 +159,30 @@ public:
         if (device->IsReady()) {
           callbacks_->OnConnectionState(ConnectionState::CONNECTED, device->address);
         } else {
-          OnGattConnected(GATT_SUCCESS, device->connection_id, gatt_if_, device->address,
-                          BT_TRANSPORT_LE, GATT_MAX_MTU_SIZE);
+          device->connecting_actively = true;
+          OnGattConnected(GATT_SUCCESS, device->connection_id, app_id_, device->address,
+                          BT_TRANSPORT_LE);
         }
         return;
       }
+
+      device->connecting_actively = true;
     }
 
     StartOpportunisticConnect(address);
   }
 
   void AddFromStorage(const RawAddress& address) {
-    bluetooth::log::info("{}", address);
+    bluetooth::log::debug("{}", address);
     volume_control_devices_.Add(address, false);
     StartOpportunisticConnect(address);
   }
 
-  void OnGattConnected(tGATT_STATUS status, tCONN_ID connection_id, tGATT_IF /*client_if*/,
-                       RawAddress address, tBT_TRANSPORT transport, uint16_t mtu) {
-    bluetooth::log::info("{}, conn_id=0x{:04x}, transport={}, status={}(0x{:02x})", address,
-                         connection_id, bt_transport_text(transport), gatt_status_text(status),
-                         status);
+  void OnGattConnected(tGATT_STATUS status, tCONN_ID connection_id, AppId /*app_id*/,
+                       RawAddress address, tBT_TRANSPORT transport) {
+    bluetooth::log::debug("{}, conn_id=0x{:04x}, transport={}, status={}(0x{:02x})", address,
+                          connection_id, bt_transport_text(transport), gatt_status_text(status),
+                          status);
 
     if (transport != BT_TRANSPORT_LE) {
       bluetooth::log::warn("Only LE connection is allowed (transport {})",
@@ -209,12 +205,11 @@ public:
     }
 
     device->connection_id = connection_id;
-    device->mtu_ = mtu;
 
     /* Make sure to remove device from background connect.
      * It will be added back if needed, when device got disconnected
      */
-    BTA_GATTC_CancelOpen(gatt_if_, address, true);
+    BTA_GATTC_CancelOpen(app_id_, address, true);
 
     if (device->IsEncryptionEnabled()) {
       OnEncryptionComplete(address, tBTM_STATUS::BTM_SUCCESS);
@@ -223,7 +218,7 @@ public:
 
     if (!device->EnableEncryption()) {
       bluetooth::log::error("Link key is not known for {}, disconnect profile", address);
-      device->Disconnect(gatt_if_);
+      device->Disconnect(app_id_);
     }
   }
 
@@ -243,10 +238,10 @@ public:
       return;
     }
 
-    bluetooth::log::info("{} status: {}", address, success);
+    bluetooth::log::debug("{} status: {}", address, success);
 
     if (device->HasHandles()) {
-      device->EnqueueInitialRequests(gatt_if_, chrc_read_callback_static, OnGattWriteCccStatic);
+      device->EnqueueInitialRequests(app_id_, chrc_read_callback_static, OnGattWriteCccStatic);
 
     } else {
       BTA_GATTC_ServiceSearchRequest(device->connection_id);
@@ -260,14 +255,14 @@ public:
       return;
     }
 
-    bluetooth::log::info("address={}", device->address);
+    bluetooth::log::debug("address={}", device->address);
     if (device->known_service_handles_ == false) {
       bluetooth::log::info("Device already is waiting for new services");
       return;
     }
 
     std::vector<RawAddress> devices = {device->address};
-    device->DeregisterNotifications(gatt_if_);
+    device->DeregisterNotifications(app_id_);
 
     RemoveNotStartedPendingOperations(devices, bluetooth::groups::kGroupUnknown, {});
 
@@ -339,7 +334,7 @@ public:
       return;
     }
 
-    device->EnqueueInitialRequests(gatt_if_, chrc_read_callback_static, OnGattWriteCccStatic);
+    device->EnqueueInitialRequests(app_id_, chrc_read_callback_static, OnGattWriteCccStatic);
   }
 
   void OnCharacteristicValueChanged(tCONN_ID conn_id, tGATT_STATUS status, uint16_t handle,
@@ -352,7 +347,7 @@ public:
     }
 
     if (status != GATT_SUCCESS) {
-      bluetooth::log::info("status=0x{:02x}", static_cast<int>(status));
+      bluetooth::log::debug("status=0x{:02x}", static_cast<int>(status));
       if (status == GATT_DATABASE_OUT_OF_SYNC) {
         bluetooth::log::info("Database out of sync for {}", device->address);
         ClearDeviceInformationAndStartSearch(device);
@@ -418,7 +413,7 @@ public:
   }
 
   void OnNotificationEvent(tCONN_ID conn_id, uint16_t handle, uint16_t len, uint8_t* value) {
-    bluetooth::log::info("connection_id={:#x}, handle={:#x}", conn_id, handle);
+    bluetooth::log::debug("connection_id={:#x}, handle={:#x}", conn_id, handle);
     OnCharacteristicValueChanged(conn_id, GATT_SUCCESS, handle, len, value, nullptr, true);
   }
 
@@ -426,8 +421,8 @@ public:
     BtaGattQueue::ReadCharacteristic(conn_id, handle, chrc_read_callback_static, nullptr);
   }
 
-  void HandleAutonomusVolumeChange(VolumeControllerDevice* device, bool is_volume_change,
-                                   bool is_mute_change) {
+  void HandleAutonomousVolumeChange(VolumeControllerDevice* device, bool is_volume_change,
+                                    bool is_mute_change) {
     bluetooth::log::debug("{}, is volume change: {}, is mute change: {}", device->address,
                           is_volume_change, is_mute_change);
 
@@ -523,7 +518,7 @@ public:
                          device->volume, device->mute, device->change_counter);
 
     if (!device->IsReady()) {
-      bluetooth::log::info("Device: {} is not ready yet.", device->address);
+      bluetooth::log::debug("Device: {} is not ready yet.", device->address);
       return;
     }
 
@@ -535,7 +530,8 @@ public:
     }
 
     auto addr = device->address;
-    bool first_operation_handled = false;
+    bool active_operation_handled = false;
+    std::vector<uint8_t> arg({device->volume});
 
     for (auto op = ongoing_operations_.begin(); op != ongoing_operations_.end();) {
       auto dev = std::find(op->devices_.begin(), op->devices_.end(), addr);
@@ -544,10 +540,18 @@ public:
         continue;
       }
 
-      if (!first_operation_handled) {
-        first_operation_handled = true;
+      /* Check if the new state already satisfies the operation's goal */
+      bool state_matches = false;
+      if ((op->opcode_ == kControlPointOpcodeMute && device->mute) ||
+          (op->opcode_ == kControlPointOpcodeUnmute && !device->mute) ||
+          (op->opcode_ == kControlPointOpcodeSetAbsoluteVolume &&
+           std::equal(op->arguments_.begin(), op->arguments_.end(), arg.begin()))) {
+        state_matches = true;
+      }
 
-        /* Received notification from the device we do expect */
+      /* Consider started operation */
+      if (!active_operation_handled && op->IsStarted()) {
+        active_operation_handled = true;
         op->devices_.erase(dev);
         if (!op->devices_.empty()) {
           bluetooth::log::debug("wait for more responses for operation_id: {}", op->operation_id_);
@@ -568,13 +572,9 @@ public:
         continue;
       }
 
-      /* Check if we should skip next ongoing operation (if same value as current) */
-      std::vector<uint8_t> arg({device->volume});
-      if ((op->opcode_ == kControlPointOpcodeMute && device->mute) ||
-          (op->opcode_ == kControlPointOpcodeUnmute && !device->mute) ||
-          (op->opcode_ == kControlPointOpcodeSetAbsoluteVolume &&
-           std::equal(op->arguments_.begin(), op->arguments_.end(), arg.begin()))) {
-        bluetooth::log::debug("Skip operation {} for device {}", op->operation_id_, *dev);
+      /* Queued operation optimization - if state already matches queued op, remove it */
+      if (state_matches && !op->IsStarted()) {
+        bluetooth::log::debug("Skip queued operation {} for device {}", op->operation_id_, *dev);
         op->devices_.erase(dev);
       }
       if (op->devices_.empty()) {
@@ -584,10 +584,11 @@ public:
       }
     }
 
-    if (!first_operation_handled) {
-      bluetooth::log::debug("Could not find operation id for device: {}. Autonomus change",
+    /* Consider autonomous change if op doesn't meet current or queued op */
+    if (!active_operation_handled) {
+      bluetooth::log::debug("Could not find started operation for device: {}. Autonomous change",
                             device->address);
-      HandleAutonomusVolumeChange(device, is_volume_change, is_mute_change);
+      HandleAutonomousVolumeChange(device, is_volume_change, is_mute_change);
       return;
     }
 
@@ -598,7 +599,7 @@ public:
                                    uint8_t* value) {
     device->flags = *value;
 
-    bluetooth::log::info("{}, flags {:#x}", device->address, device->flags);
+    bluetooth::log::debug("{}, flags {:#x}", device->address, device->flags);
   }
 
   void OnExtAudioOutStateChanged(VolumeControllerDevice* device, VolumeOffset* offset, uint16_t len,
@@ -613,11 +614,11 @@ public:
     STREAM_TO_UINT8(offset->change_counter, pp);
 
     bluetooth::log::verbose("{}, len:{}", device->address, base::HexEncode(value, len));
-    bluetooth::log::info("{} id={:#x} offset: {:#x} counter: {:#x}", device->address, offset->id,
-                         offset->offset, offset->change_counter);
+    bluetooth::log::debug("{} id={:#x} offset: {:#x} counter: {:#x}", device->address, offset->id,
+                          offset->offset, offset->change_counter);
 
     if (!device->IsReady()) {
-      bluetooth::log::info("Device: {} is not ready yet.", device->address);
+      bluetooth::log::debug("Device: {} is not ready yet.", device->address);
       return;
     }
 
@@ -635,11 +636,11 @@ public:
     STREAM_TO_UINT32(offset->location, pp);
 
     bluetooth::log::verbose("{}, data :{}", device->address, base::HexEncode(value, len));
-    bluetooth::log::info("{} id={:#x}, location={:#x}", device->address, offset->id,
-                         offset->location);
+    bluetooth::log::debug("{} id={:#x}, location={:#x}", device->address, offset->id,
+                          offset->location);
 
     if (!device->IsReady()) {
-      bluetooth::log::info("Device: {} is not ready yet.", device->address);
+      bluetooth::log::debug("Device: {} is not ready yet.", device->address);
       return;
     }
 
@@ -682,7 +683,7 @@ public:
     STREAM_TO_UINT8(input->change_counter, pp);
 
     bluetooth::log::verbose("{}, data:{}", device->address, base::HexEncode(value, len));
-    bluetooth::log::info(
+    bluetooth::log::debug(
             "{} id={:#x} gain_setting={:#x}, mute={:#x}, mode={:#x}, change_counter={}",
             device->address, input->id, input->gain_setting, input->mute, input->gain_mode,
             input->change_counter);
@@ -709,7 +710,7 @@ public:
 
     input->type = static_cast<VolumeInputType>(*value);
 
-    bluetooth::log::info("{}, id={:#x} type={}", device->address, input->id, input->type);
+    bluetooth::log::debug("{}, id={:#x} type={}", device->address, input->id, input->type);
 
     if (!device->IsReady()) {
       return;
@@ -733,7 +734,7 @@ public:
 
     input->status = static_cast<VolumeInputStatus>(*value);
 
-    bluetooth::log::info("{}, id={:#x} status {}", device->address, input->id, input->status);
+    bluetooth::log::debug("{}, id={:#x} status {}", device->address, input->id, input->status);
 
     if (!device->IsReady()) {
       return;
@@ -752,8 +753,8 @@ public:
       input->description = description;
     }
 
-    bluetooth::log::info("{}, id={:#x}, descriptor: {}", device->address, input->id,
-                         input->description);
+    bluetooth::log::debug("{}, id={:#x}, descriptor: {}", device->address, input->id,
+                          input->description);
 
     if (!device->IsReady()) {
       return;
@@ -772,8 +773,8 @@ public:
       return;
     }
 
-    bluetooth::log::info("{}, Input Control Point write response handle {:#x}, status {:#x}",
-                         device->address, handle, status);
+    bluetooth::log::debug("{}, Input Control Point write response handle {:#x}, status {:#x}",
+                          device->address, handle, status);
     if (status == GATT_SUCCESS) {
       return;
     }
@@ -808,10 +809,9 @@ public:
     STREAM_TO_INT8(input->gain_settings.max, pp);
 
     bluetooth::log::verbose("{}, len:{}", device->address, base::HexEncode(value, len));
-    bluetooth::log::info("{}, id={:#x} gain unit {:#x} gain min {:#x} gain max {:#x}",
-                         device->address, input->id, input->gain_settings.unit,
-                         input->gain_settings.min, input->gain_settings.max);
-
+    bluetooth::log::debug("{}, id={:#x} gain unit {:#x} gain min {:#x} gain max {:#x}",
+                          device->address, input->id, input->gain_settings.unit,
+                          input->gain_settings.min, input->gain_settings.max);
     if (!device->IsReady()) {
       return;
     }
@@ -830,8 +830,8 @@ public:
       return;
     }
 
-    bluetooth::log::info("Offset Control Point write response handle{:#x} status: {:#x}", handle,
-                         static_cast<int>(status));
+    bluetooth::log::debug("Offset Control Point write response handle {:#x} status: {:#x}", handle,
+                          static_cast<int>(status));
 
     /* TODO Design callback API to notify about changes */
   }
@@ -846,10 +846,10 @@ public:
       offset->description = description;
     }
 
-    bluetooth::log::info("{}, {}", device->address, description);
+    bluetooth::log::debug("{}, {}", device->address, description);
 
     if (!device->IsReady()) {
-      bluetooth::log::info("Device: {} is not ready yet.", device->address);
+      bluetooth::log::debug("Device: {} is not ready yet.", device->address);
       return;
     }
 
@@ -878,8 +878,8 @@ public:
       return;
     }
 
-    bluetooth::log::info("Successfully registered on ccc: 0x{:04x}, device: {}", handle,
-                         device->address);
+    bluetooth::log::debug("Successfully registered on ccc: 0x{:04x}, device: {}", handle,
+                          device->address);
 
     verify_device_ready(device, handle);
   }
@@ -896,12 +896,12 @@ public:
   }
 
   void Dump(int fd) {
-    dprintf(fd, "APP ID: %d\n", gatt_if_);
+    dprintf(fd, "APP ID: %d\n", app_id_);
     volume_control_devices_.DebugDump(fd);
   }
 
   void Disconnect(const RawAddress& address) override {
-    bluetooth::log::info("{}", address);
+    bluetooth::log::debug("{}", address);
 
     VolumeControllerDevice* device = volume_control_devices_.FindByAddress(address);
     if (!device) {
@@ -916,33 +916,33 @@ public:
   }
 
   void Remove(const RawAddress& address) override {
-    bluetooth::log::info("{}", address);
+    bluetooth::log::debug("{}", address);
 
     /* Removes all registrations for connection. */
-    BTA_GATTC_CancelOpen(gatt_if_, address, true);
+    BTA_GATTC_CancelOpen(app_id_, address, true);
 
     Disconnect(address);
     volume_control_devices_.Remove(address);
   }
 
-  void OnGattDisconnected(tCONN_ID connection_id, tGATT_IF /*client_if*/, RawAddress remote_bda,
+  void OnGattDisconnected(tCONN_ID connection_id, AppId /*app_id*/, RawAddress remote_bda,
                           tGATT_DISCONN_REASON /*reason*/) {
     VolumeControllerDevice* device = volume_control_devices_.FindByConnId(connection_id);
     if (!device) {
-      bluetooth::log::error("Skipping unknown device disconnect, connection_id={:#x}",
-                            connection_id);
+      bluetooth::log::warn("Skipping unknown device disconnect, connection_id={:#x}, address={}",
+                           connection_id, remote_bda);
       return;
     }
 
-    if (!device->IsConnected()) {
-      bluetooth::log::error(
-              "Skipping disconnect of the already disconnected device, "
-              "connection_id={:#x}",
-              connection_id);
+    if (!com_android_bluetooth_flags_vcp_handle_redundant_disconnects() && !device->IsConnected()) {
+      bluetooth::log::warn(
+              "Skipping disconnect of the already disconnected device, connection_id={:#x}, "
+              "address={}",
+              connection_id, remote_bda);
       return;
     }
 
-    bluetooth::log::info("{}", remote_bda);
+    bluetooth::log::debug("{}", remote_bda);
 
     bool notify = device->IsReady() || device->connecting_actively;
     device_cleanup_helper(device, notify);
@@ -1085,8 +1085,8 @@ public:
       return;
     }
 
-    bluetooth::log::info("Write response handle: {:#x} status: {:#x}", handle,
-                         static_cast<int>(status));
+    bluetooth::log::info("Write response handle: {:#x} status: {:#x} connection id: {:#x}", handle,
+                         static_cast<int>(status), connection_id);
 
     if (status == GATT_SUCCESS) {
       return;
@@ -1127,7 +1127,7 @@ public:
   }
 
   void StartQueueOperation(void) {
-    bluetooth::log::info("");
+    bluetooth::log::debug("");
     if (ongoing_operations_.empty()) {
       return;
     }
@@ -1154,8 +1154,7 @@ public:
                                      bool is_autonomous, uint8_t opcode,
                                      const std::vector<uint8_t>& arguments) {
     bluetooth::log::debug(
-            "num of devices: {}, group_id: {}, is_autonomous: {}  opcode: {}, arg "
-            "size: {}",
+            "num of devices: {}, group_id: {}, is_autonomous: {}  opcode: {}, arg size: {}",
             devices.size(), group_id, is_autonomous, opcode, arguments.size());
 
     if (std::find_if(
@@ -1228,8 +1227,7 @@ public:
 
       if (devices.empty()) {
         bluetooth::log::debug(
-                "No need to update mute for group id: {} . muteNotChanged: {}, "
-                "deviceNotReady: {}",
+                "No need to update mute for group id: {} . muteNotChanged: {}, deviceNotReady: {}",
                 group_id, muteNotChanged, deviceNotReady);
         return;
       }
@@ -1523,11 +1521,11 @@ public:
   }
 
   void CleanUp() {
-    bluetooth::log::info("");
-    volume_control_devices_.Disconnect(gatt_if_);
+    bluetooth::log::debug("");
+    volume_control_devices_.Disconnect(app_id_);
     volume_control_devices_.Clear();
     ongoing_operations_.clear();
-    BTA_GATTC_AppDeregister(gatt_if_);
+    BTA_GATTC_AppDeregister(app_id_);
   }
 
   void OnGroupAddedCb(const RawAddress& address, const bluetooth::Uuid& uuid, int group_id) {
@@ -1547,7 +1545,7 @@ public:
   }
 
 private:
-  tGATT_IF gatt_if_;
+  AppId app_id_;
   bluetooth::vcp::VolumeControllerCallbacks* callbacks_;
   VolumeControllerDevices volume_control_devices_;
 
@@ -1602,6 +1600,10 @@ private:
   void device_ready(VolumeControllerDevice* device) {
     bluetooth::log::info("Outstanding reads completed and group id is known");
 
+    if (com_android_bluetooth_flags_vcp_handle_redundant_disconnects()) {
+      device->connecting_actively = false;
+    }
+
     callbacks_->OnDeviceAvailable(device->address, device->group_id, device->audio_offsets.Size(),
                                   device->audio_inputs.Size());
     callbacks_->OnConnectionState(ConnectionState::CONNECTED, device->address);
@@ -1610,12 +1612,12 @@ private:
     callbacks_->OnVolumeStateChanged(device->address, device->volume, device->mute, device->flags,
                                      true);
 
-    device->EnqueueRemainingRequests(gatt_if_, chrc_read_callback_static,
+    device->EnqueueRemainingRequests(app_id_, chrc_read_callback_static,
                                      chrc_multi_read_callback_static, OnGattWriteCccStatic);
   }
 
   void device_cleanup_helper(VolumeControllerDevice* device, bool notify) {
-    device->Disconnect(gatt_if_);
+    device->Disconnect(app_id_);
 
     RemoveDeviceFromOperationList(device->address);
     device->mtu_ = GATT_DEF_BLE_MTU_SIZE;
@@ -1657,72 +1659,6 @@ private:
             nullptr);
   }
 
-  void gattc_callback(tBTA_GATTC_EVT event, tBTA_GATTC* p_data) {
-    bluetooth::log::info("event = {}", static_cast<int>(event));
-
-    if (p_data == nullptr) {
-      return;
-    }
-
-    switch (event) {
-      case BTA_GATTC_OPEN_EVT: {
-        tBTA_GATTC_OPEN& o = p_data->open;
-        OnGattConnected(o.status, o.conn_id, o.client_if, o.remote_bda, o.transport, o.mtu);
-      } break;
-
-      case BTA_GATTC_CLOSE_EVT: {
-        tBTA_GATTC_CLOSE& c = p_data->close;
-        OnGattDisconnected(c.conn_id, c.client_if, c.remote_bda, c.reason);
-      } break;
-
-      case BTA_GATTC_SEARCH_CMPL_EVT:
-        OnServiceSearchComplete(p_data->search_cmpl.conn_id, p_data->search_cmpl.status);
-        break;
-
-      case BTA_GATTC_NOTIF_EVT: {
-        tBTA_GATTC_NOTIFY& n = p_data->notify;
-        if (!n.is_notify || n.len > GATT_MAX_ATTR_LEN) {
-          bluetooth::log::error("rejected BTA_GATTC_NOTIF_EVT. is_notify={}, len={}", n.is_notify,
-                                static_cast<int>(n.len));
-          break;
-        }
-        OnNotificationEvent(n.conn_id, n.handle, n.len, n.value);
-      } break;
-
-      case BTA_GATTC_ENC_CMPL_CB_EVT: {
-        tBTM_STATUS encryption_status;
-        if (get_security_client_interface().BTM_IsEncrypted(p_data->enc_cmpl.remote_bda,
-                                                                BT_TRANSPORT_LE)) {
-          encryption_status = tBTM_STATUS::BTM_SUCCESS;
-        } else {
-          encryption_status = tBTM_STATUS::BTM_FAILED_ON_SECURITY;
-        }
-        OnEncryptionComplete(p_data->enc_cmpl.remote_bda, encryption_status);
-      } break;
-
-      case BTA_GATTC_SRVC_CHG_EVT:
-        OnServiceChangeEvent(p_data->service_changed.remote_bda);
-        break;
-
-      case BTA_GATTC_CFG_MTU_EVT:
-        OnMtuChanged(p_data->cfg_mtu.conn_id, p_data->cfg_mtu.mtu);
-        break;
-
-      case BTA_GATTC_SRVC_DISC_DONE_EVT:
-        OnServiceDiscDoneEvent(p_data->service_discovery_done.remote_bda);
-        break;
-
-      default:
-        break;
-    }
-  }
-
-  static void gattc_callback_static(tBTA_GATTC_EVT event, tBTA_GATTC* p_data) {
-    if (instance) {
-      instance->gattc_callback(event, p_data);
-    }
-  }
-
   static void chrc_read_callback_static(tCONN_ID conn_id, tGATT_STATUS status, uint16_t handle,
                                         uint16_t len, uint8_t* value, void* data) {
     if (instance) {
@@ -1745,13 +1681,21 @@ private:
 
     size_t position = 0;
     int index = 0;
-    while (position != total_len) {
+    while (position < total_len) {
+      if (index >= handles.num_attr || index >= GATT_MAX_READ_MULTI_HANDLES) {
+        bluetooth::log::error("Received more values than requested attributes");
+        break;
+      }
+      if (position + 2 > total_len) {
+        bluetooth::log::warn("Multi read was too long, length truncated conn_id: {:#x}", conn_id);
+        break;
+      }
       uint8_t* ptr = value + position;
       uint16_t len;
       STREAM_TO_UINT16(len, ptr);
       uint16_t hdl = handles.handles[index];
 
-      if (position + len >= total_len) {
+      if (position + 2 + len > total_len) {
         bluetooth::log::warn(
                 "Multi read was too long, value truncated conn_id: {:#x} handle: {:#x}, position: "
                 "{:#x}, len: {:#x}, total_len: {:#x}, data: {}",
@@ -1798,10 +1742,78 @@ public:
 class DeviceGroupsCallbacksImpl;
 DeviceGroupsCallbacksImpl deviceGroupsCallbacksImpl;
 
+const tBTA_GATTC_CBACK vcp_callbacks = {
+        .p_open_cb =
+                [](tCONN_ID conn_id, tGATT_STATUS status, AppId app_id,
+                   const RawAddress& remote_bda, tBT_TRANSPORT transport) {
+                  if (instance) {
+                    instance->OnGattConnected(status, conn_id, app_id, remote_bda, transport);
+                  }
+                },
+        .p_close_cb =
+                [](tCONN_ID conn_id, tGATT_STATUS /*status*/, AppId app_id,
+                   const RawAddress& remote_bda, tBT_TRANSPORT /*transport*/,
+                   tGATT_DISCONN_REASON reason) {
+                  if (instance) {
+                    instance->OnGattDisconnected(conn_id, app_id, remote_bda, reason);
+                  }
+                },
+        .p_search_cmpl_cb =
+                [](tCONN_ID conn_id, tGATT_STATUS status) {
+                  if (instance) {
+                    instance->OnServiceSearchComplete(conn_id, status);
+                  }
+                },
+        .p_srvc_disc_done_cb =
+                [](const RawAddress& remote_bda) {
+                  if (instance) {
+                    instance->OnServiceDiscDoneEvent(remote_bda);
+                  }
+                },
+        .p_notif_cb =
+                [](tCONN_ID conn_id, const RawAddress& /*remote_bda*/, uint16_t handle,
+                   uint16_t len, const uint8_t* value, bool is_notify, uint16_t /*cid*/,
+                   bool /*maybe_truncated*/) {
+                  if (instance) {
+                    if (!is_notify || len > GATT_MAX_ATTR_LEN) {
+                      bluetooth::log::error("rejected p_notif_cb is_notify={}, len={}", is_notify,
+                                            static_cast<int>(len));
+                      return;
+                    }
+                    instance->OnNotificationEvent(conn_id, handle, len,
+                                                  const_cast<uint8_t*>(value));
+                  }
+                },
+        .p_srvc_chg_cb =
+                [](const RawAddress& remote_bda, tCONN_ID /*conn_id*/) {
+                  if (instance) {
+                    instance->OnServiceChangeEvent(remote_bda);
+                  }
+                },
+        .p_enc_cmpl_cb =
+                [](AppId /*app_id*/, const RawAddress& remote_bda) {
+                  if (instance) {
+                    tBTM_STATUS encryption_status;
+                    if (get_security_client_interface().BTM_IsEncrypted(remote_bda,
+                                                                        BT_TRANSPORT_LE)) {
+                      encryption_status = tBTM_STATUS::BTM_SUCCESS;
+                    } else {
+                      encryption_status = tBTM_STATUS::BTM_FAILED_ON_SECURITY;
+                    }
+                    instance->OnEncryptionComplete(remote_bda, encryption_status);
+                  }
+                },
+        .p_cfg_mtu_cb =
+                [](tCONN_ID conn_id, uint16_t mtu, tGATT_STATUS /*status*/) {
+                  if (instance) {
+                    instance->OnMtuChanged(conn_id, mtu);
+                  }
+                },
+};
+
 }  // namespace
 
-void VolumeController::Initialize(bluetooth::vcp::VolumeControllerCallbacks* callbacks,
-                                  base::OnceClosure initCb) {
+void VolumeController::Initialize(bluetooth::vcp::VolumeControllerCallbacks* callbacks) {
   std::scoped_lock<std::mutex> lock(instance_mutex);
   if (instance) {
     bluetooth::log::error("Already initialized!");
@@ -1809,7 +1821,7 @@ void VolumeController::Initialize(bluetooth::vcp::VolumeControllerCallbacks* cal
   }
 
   device_group_callbacks = &deviceGroupsCallbacksImpl;
-  instance = new VolumeControllerImpl(callbacks, std::move(initCb));
+  instance = new VolumeControllerImpl(callbacks);
 }
 
 bool VolumeController::IsRunning() { return instance; }

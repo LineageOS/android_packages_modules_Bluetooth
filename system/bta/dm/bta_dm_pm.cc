@@ -25,6 +25,7 @@
 
 #include <base/functional/bind.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 
 #include <cstdint>
@@ -36,11 +37,10 @@
 #include "bta/include/bta_dm_api.h"
 #include "bta/sys/bta_sys.h"
 #include "btif/include/core_callbacks.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "hci/controller.h"
 #include "main/shim/dumpsys.h"
 #include "main/shim/entry.h"
-#include "osi/include/properties.h"
 #include "stack/include/acl_api.h"
 #include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_status.h"
@@ -56,13 +56,11 @@ static void bta_dm_pm_timer_cback(void* data);
 static void bta_dm_pm_btm_cback(const RawAddress& bd_addr, tBTM_PM_STATUS status, uint16_t value,
                                 tHCI_STATUS hci_status);
 static void bta_dm_pm_sniff(BtaDmLink* p_link, uint8_t index);
-static void bta_dm_sniff_cback(uint8_t id, uint8_t app_id, const RawAddress& peer_addr);
 static int bta_dm_get_sco_index();
 static void bta_dm_pm_stop_timer_by_index(tBTA_PM_TIMER* p_timer, uint8_t timer_idx);
 
 static void bta_dm_pm_timer(const RawAddress& bd_addr, tBTA_DM_PM_ACTION pm_request);
 
-#include "../hh/bta_hh_int.h"
 /* BTA_DM_PM_SSR1 will be dedicated for HH SSR setting entry, no other profile
  * can use it */
 #define BTA_DM_PM_SSR_HH BTA_DM_PM_SSR1
@@ -71,12 +69,6 @@ static void bta_dm_pm_ssr(const RawAddress& peer_addr, const int ssr);
 tBTA_DM_CONNECTED_SRVCS bta_dm_conn_srvcs;
 static std::recursive_mutex pm_timer_schedule_mutex;
 static std::recursive_mutex pm_timer_state_mutex;
-
-/* Sysprop paths for sniff parameters */
-static const char kPropertySniffMaxIntervals[] = "bluetooth.core.classic.sniff_max_intervals";
-static const char kPropertySniffMinIntervals[] = "bluetooth.core.classic.sniff_min_intervals";
-static const char kPropertySniffAttempts[] = "bluetooth.core.classic.sniff_attempts";
-static const char kPropertySniffTimeouts[] = "bluetooth.core.classic.sniff_timeouts";
 
 /*******************************************************************************
  *
@@ -131,7 +123,7 @@ void bta_dm_disable_pm(void) {
    * Deregister the PM callback from the system handling to prevent
    * re-enabling the PM timers after this call if the callback is invoked.
    */
-  bta_sys_pm_register(NULL);
+  bta_sys_pm_register(nullptr);
 
   /* Need to stop all active timers. */
   for (int i = 0; i < BTA_DM_NUM_PM_TIMER; i++) {
@@ -208,7 +200,7 @@ static void bta_dm_pm_stop_timer(const RawAddress& peer_addr) {
  * Returns          index of the power mode delay timer
  *
  ******************************************************************************/
-static uint8_t bta_pm_action_to_timer_idx(uint8_t pm_action) {
+uint8_t bta_pm_action_to_timer_idx(uint8_t pm_action) {
   if (pm_action == BTA_DM_PM_SUSPEND) {
     return BTA_DM_PM_SUSPEND_TIMER_IDX;
   } else if ((pm_action & BTA_DM_PM_SNIFF) == BTA_DM_PM_SNIFF) {
@@ -286,8 +278,8 @@ static void bta_dm_pm_stop_timer_by_srvc_id(const RawAddress& peer_addr, uint8_t
  * Returns          void
  *
  ******************************************************************************/
-static void bta_dm_pm_start_timer(tBTA_PM_TIMER* p_timer, uint8_t timer_idx, uint64_t timeout_ms,
-                                  uint8_t srvc_id, uint8_t pm_action) {
+void bta_dm_pm_start_timer(tBTA_PM_TIMER* p_timer, uint8_t timer_idx, uint64_t timeout_ms,
+                           uint8_t srvc_id, uint8_t pm_action) {
   std::unique_lock<std::recursive_mutex> schedule_lock(pm_timer_schedule_mutex);
   std::unique_lock<std::recursive_mutex> state_lock(pm_timer_state_mutex);
   p_timer->in_use = true;
@@ -318,7 +310,7 @@ static void bta_dm_pm_start_timer(tBTA_PM_TIMER* p_timer, uint8_t timer_idx, uin
  *
  ******************************************************************************/
 static void bta_dm_pm_stop_timer_by_index(tBTA_PM_TIMER* p_timer, uint8_t timer_idx) {
-  if ((p_timer == NULL) || (timer_idx >= BTA_DM_PM_MODE_TIMER_MAX)) {
+  if ((p_timer == nullptr) || (timer_idx >= BTA_DM_PM_MODE_TIMER_MAX)) {
     return;
   }
 
@@ -354,12 +346,12 @@ static void bta_dm_pm_stop_timer_by_index(tBTA_PM_TIMER* p_timer, uint8_t timer_
  * Returns          void
  *
  ******************************************************************************/
-static void bta_dm_sniff_cback(uint8_t id, uint8_t app_id, const RawAddress& peer_addr) {
+void bta_dm_sniff_cback(uint8_t id, uint8_t app_id, const RawAddress& peer_addr) {
   int i = 0, j = 0;
   uint64_t timeout_ms = 0;
 
   BtaDmLink* p_link = bta_dm_find_link(peer_addr);
-  if (p_link == NULL) {
+  if (p_link == nullptr) {
     log::info("No peer device found: {}", peer_addr);
     return;
   }
@@ -423,7 +415,7 @@ static void bta_dm_pm_cback(tBTA_SYS_CONN_STATUS status, const tBTA_SYS_ID id, u
   log::verbose("Power management callback status:{}[{}] id:{}[{}], app:{}",
                bta_sys_conn_status_text(status), status, BtaIdSysText(id), id, app_id);
 
-  /* find if there is an power mode entry for the service */
+  /* find if there is a power mode entry for the service */
   for (i = 1; i <= p_bta_dm_pm_cfg[0].app_id; i++) {
     if ((p_bta_dm_pm_cfg[i].id == id) &&
         ((p_bta_dm_pm_cfg[i].app_id == BTA_ALL_APP_ID) || (p_bta_dm_pm_cfg[i].app_id == app_id))) {
@@ -522,8 +514,7 @@ static void bta_dm_pm_cback(tBTA_SYS_CONN_STATUS status, const tBTA_SYS_ID id, u
   if (bta_dm_conn_srvcs.count > 0) {
     pm_req = BTA_DM_PM_RESTART;
     log::verbose(
-            "bta_dm_pm_stop_timer for current service, restart other service "
-            "timers: count = {}",
+            "bta_dm_pm_stop_timer for current service, restart other service timers: count = {}",
             bta_dm_conn_srvcs.count);
   }
 
@@ -540,9 +531,9 @@ static void bta_dm_pm_cback(tBTA_SYS_CONN_STATUS status, const tBTA_SYS_ID id, u
       log::debug("Do not perform SSR when AVDTP start");
     }
   } else {
-    uint8_t* p = NULL;
+    uint8_t* p = nullptr;
     if (bluetooth::shim::GetController()->SupportsSniffSubrating() &&
-        ((NULL != (p = get_btm_client_interface().peer.BTM_ReadRemoteFeatures(peer_addr))) &&
+        ((nullptr != (p = get_btm_client_interface().peer.BTM_ReadRemoteFeatures(peer_addr))) &&
          HCI_SNIFF_SUB_RATE_SUPPORTED(p)) &&
         (index == BTA_DM_PM_SSR0)) {
       if (status == BTA_SYS_SCO_OPEN) {
@@ -584,7 +575,7 @@ static void bta_dm_pm_set_mode(const RawAddress& peer_addr, tBTA_DM_PM_ACTION pm
   const tBTA_DM_PM_SPEC* p_pm_spec;
   const tBTA_DM_PM_ACTN* p_act0;
   const tBTA_DM_PM_ACTN* p_act1;
-  tBTA_DM_SRVCS* p_srvcs = NULL;
+  tBTA_DM_SRVCS* p_srvcs = nullptr;
   bool timer_started = false;
   uint8_t timer_idx, available_timer = BTA_DM_PM_MODE_TIMER_MAX;
   uint64_t remaining_ms = 0;
@@ -718,7 +709,7 @@ static void bta_dm_pm_set_mode(const RawAddress& peer_addr, tBTA_DM_PM_ACTION pm
   }
 
   if (pm_action & BTA_DM_PM_SNIFF) {
-    /* dont initiate SNIFF, if link_policy has it disabled */
+    /* don't initiate SNIFF, if link_policy has it disabled */
     if (BTM_is_sniff_allowed_for(peer_addr)) {
       log::verbose("Link policy allows sniff mode so setting mode peer:{}", peer_addr);
       p_link->pm_mode_attempted = BTA_DM_PM_SNIFF;
@@ -753,27 +744,31 @@ tBTM_PM_PWR_MD bta_dm_pm_get_sniff_entry(size_t index) {
     return pwr_mds_cache[index];
   }
 
-  std::vector<uint32_t> invalid_list(BTA_DM_PM_NUM_ENTRIES, 0);
-  std::vector<uint32_t> max = osi_property_get_uintlist(kPropertySniffMaxIntervals, invalid_list);
-  std::vector<uint32_t> min = osi_property_get_uintlist(kPropertySniffMinIntervals, invalid_list);
-  std::vector<uint32_t> attempt = osi_property_get_uintlist(kPropertySniffAttempts, invalid_list);
-  std::vector<uint32_t> timeout = osi_property_get_uintlist(kPropertySniffTimeouts, invalid_list);
+  auto max = android::sysprop::bluetooth::Core::getClassicSniffMaxIntervals();
+  auto min = android::sysprop::bluetooth::Core::getClassicSniffMinIntervals();
+  auto attempt = android::sysprop::bluetooth::Core::getClassicSniffAttempts();
+  auto timeout = android::sysprop::bluetooth::Core::getClassicSniffTimeouts();
 
-  // If any of the sysprops are malformed or don't exist, use default table
-  // value
-  bool use_defaults = (max.size() < BTA_DM_PM_NUM_ENTRIES || max == invalid_list ||
-                       min.size() < BTA_DM_PM_NUM_ENTRIES || min == invalid_list ||
-                       attempt.size() < BTA_DM_PM_NUM_ENTRIES || attempt == invalid_list ||
-                       timeout.size() < BTA_DM_PM_NUM_ENTRIES || timeout == invalid_list);
+  // If any of the sysprops are malformed or don't exist, use default table value
+  bool use_defaults =
+          (max.size() < BTA_DM_PM_NUM_ENTRIES || min.size() < BTA_DM_PM_NUM_ENTRIES ||
+           attempt.size() < BTA_DM_PM_NUM_ENTRIES || timeout.size() < BTA_DM_PM_NUM_ENTRIES);
+
+  for (auto i = 0; i < BTA_DM_PM_NUM_ENTRIES && !use_defaults; i++) {
+    use_defaults |= !max[i].has_value() || max[i].value() > UINT16_MAX;
+    use_defaults |= !min[i].has_value() || min[i].value() > UINT16_MAX;
+    use_defaults |= !attempt[i].has_value() || attempt[i].value() > UINT16_MAX;
+    use_defaults |= !timeout[i].has_value() || timeout[i].value() > UINT16_MAX;
+  }
 
   for (auto i = 0; i < BTA_DM_PM_NUM_ENTRIES; i++) {
     if (use_defaults) {
       pwr_mds_cache.push_back(p_bta_dm_pm_md[i]);
     } else {
-      pwr_mds_cache.push_back(tBTM_PM_PWR_MD{static_cast<uint16_t>(max[i]),
-                                             static_cast<uint16_t>(min[i]),
-                                             static_cast<uint16_t>(attempt[i]),
-                                             static_cast<uint16_t>(timeout[i]), BTM_PM_MD_SNIFF});
+      pwr_mds_cache.push_back(tBTM_PM_PWR_MD{
+              static_cast<uint16_t>(max[i].value()), static_cast<uint16_t>(min[i].value()),
+              static_cast<uint16_t>(attempt[i].value()), static_cast<uint16_t>(timeout[i].value()),
+              BTM_PM_MD_SNIFF});
     }
   }
 
@@ -809,7 +804,7 @@ static void bta_dm_pm_sniff(BtaDmLink* p_link, uint8_t index) {
   if (mode != BTM_PM_MD_SNIFF ||
       (bluetooth::shim::GetController()->SupportsSniffSubrating() && p_rem_feat &&
        HCI_SNIFF_SUB_RATE_SUPPORTED(p_rem_feat) && !(p_link->is_ssr_active()))) {
-    /* Dont initiate Sniff if controller has alreay accepted
+    /* Don't initiate Sniff if controller has already accepted
      * remote sniff params. This avoid sniff loop issue with
      * some agrresive headsets who use sniff latencies more than
      * DUT supported range of Sniff intervals.*/
@@ -889,10 +884,8 @@ static void bta_dm_pm_ssr(const RawAddress& peer_addr, const int ssr) {
     }
     if (p_spec_cur->max_lat < p_spec->max_lat ||
         (ssr_index == BTA_DM_PM_SSR0 && current_ssr_index != BTA_DM_PM_SSR0)) {
-      log::debug(
-              "Changing sniff subrating specification for {} from {}[{}] ==> "
-              "{}[{}]",
-              peer_addr, p_spec->name, ssr_index, p_spec_cur->name, current_ssr_index);
+      log::debug("Changing sniff subrating specification for {} from {}[{}] ==> {}[{}]", peer_addr,
+                 p_spec->name, ssr_index, p_spec_cur->name, current_ssr_index);
       ssr_index = current_ssr_index;
       p_spec = &p_bta_dm_ssr_spec[ssr_index];
     }
@@ -910,8 +903,7 @@ static void bta_dm_pm_ssr(const RawAddress& peer_addr, const int ssr) {
 
     log::debug(
             "Setting sniff subrating for device:{} spec_name:{} "
-            "max_latency(s):{:.2f} min_local_timeout(s):{:.2f} "
-            "min_remote_timeout(s):{:.2f}",
+            "max_latency(s):{:.2f} min_local_timeout(s):{:.2f} min_remote_timeout(s):{:.2f}",
             peer_addr, p_spec->name, ticks_to_seconds(p_spec->max_lat),
             ticks_to_seconds(p_spec->min_loc_to), ticks_to_seconds(p_spec->min_rmt_to));
     /* set the SSR parameters. */
@@ -1014,10 +1006,8 @@ static void bta_dm_pm_timer_cback(void* data) {
 /** Process pm status event from btm */
 static void bta_dm_pm_btm_status(const RawAddress& bd_addr, tBTM_PM_STATUS status,
                                  uint16_t interval, tHCI_STATUS hci_status) {
-  log::verbose(
-          "Power mode notification event status:{} peer:{} interval:{} "
-          "hci_status:{}",
-          power_mode_status_text(status), bd_addr, interval, hci_error_code_text(hci_status));
+  log::verbose("Power mode notification event status:{} peer:{} interval:{} hci_status:{}",
+               power_mode_status_text(status), bd_addr, interval, hci_error_code_text(hci_status));
 
   BtaDmLink* p_link = bta_dm_find_link(bd_addr);
   if (p_link == nullptr) {
@@ -1039,7 +1029,7 @@ static void bta_dm_pm_btm_status(const RawAddress& bd_addr, tBTM_PM_STATUS statu
         }
       } else {
         if (p_link->prev_low) {
-          /* need to send the SSR paramaters to controller again */
+          /* need to send the SSR parameters to controller again */
           bta_dm_pm_ssr(p_link->addr, BTA_DM_PM_SSR0);
         }
         p_link->prev_low = BTM_PM_STS_ACTIVE;

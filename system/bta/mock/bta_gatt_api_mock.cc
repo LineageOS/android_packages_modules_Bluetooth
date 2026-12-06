@@ -32,15 +32,15 @@ void gatt::SetMockBtaGattInterface(MockBtaGattInterface* mock_bta_gatt_interface
   gatt_interface = mock_bta_gatt_interface;
 }
 
-void BTA_GATTC_AppRegister(const std::string& name, tBTA_GATTC_CBACK* p_client_cb,
-                           BtaAppRegisterCallback cb, bool eatt_support) {
+AppId BTA_GATTC_AppRegister(const std::string& name, const tBTA_GATTC_CBACK* p_client_cb,
+                            bool eatt_support) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->AppRegister(name, p_client_cb, std::move(cb), eatt_support);
+  return gatt_interface->AppRegister(name, p_client_cb, eatt_support);
 }
 
-void BTA_GATTC_AppDeregister(tGATT_IF client_if) {
+void BTA_GATTC_AppDeregister(AppId app_id) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->AppDeregister(client_if);
+  gatt_interface->AppDeregister(app_id);
 }
 
 void BTA_GATTC_Disable(void) {
@@ -48,23 +48,24 @@ void BTA_GATTC_Disable(void) {
   gatt_interface->Disable();
 }
 
-void BTA_GATTC_Open(tGATT_IF client_if, const RawAddress& remote_bda,
+void BTA_GATTC_Open(AppId app_id, const RawAddress& remote_bda,
                     tBTM_BLE_CONN_TYPE connection_type) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->Open(client_if, remote_bda, connection_type);
+  gatt_interface->Open(app_id, remote_bda, connection_type);
 }
 
-void BTA_GATTC_Open(tGATT_IF client_if, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
+void BTA_GATTC_Open(AppId app_id, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
                     tBTM_BLE_CONN_TYPE connection_type, tBT_TRANSPORT transport,
-                    uint16_t preferred_mtu, bool prefer_relax_mode, bool auto_mtu_enabled) {
+                    bool prefer_relax_mode, bool auto_mtu_enabled, int8_t path_loss_threshold,
+                    int8_t rssi_threshold) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->Open(client_if, remote_bda, addr_type, connection_type, transport, preferred_mtu,
-                       prefer_relax_mode, auto_mtu_enabled);
+  gatt_interface->Open(app_id, remote_bda, addr_type, connection_type, transport, prefer_relax_mode,
+                       auto_mtu_enabled, path_loss_threshold, rssi_threshold);
 }
 
-void BTA_GATTC_CancelOpen(tGATT_IF client_if, const RawAddress& remote_bda, bool is_direct) {
+void BTA_GATTC_CancelOpen(AppId app_id, const RawAddress& remote_bda, bool is_direct) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->CancelOpen(client_if, remote_bda, is_direct);
+  gatt_interface->CancelOpen(app_id, remote_bda, is_direct);
 }
 
 void BTA_GATTC_Close(uint16_t conn_id) {
@@ -153,16 +154,16 @@ void BTA_GATTC_ReadMultiple(tCONN_ID conn_id, tBTA_GATTC_MULTI& p_read_multi, bo
   gatt_interface->ReadMultiple(conn_id, p_read_multi, variable_len, auth_req, callback, cb_data);
 }
 
-tGATT_STATUS BTA_GATTC_RegisterForNotifications(tGATT_IF client_if, const RawAddress& remote_bda,
+tGATT_STATUS BTA_GATTC_RegisterForNotifications(AppId app_id, const RawAddress& remote_bda,
                                                 uint16_t handle) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  return gatt_interface->RegisterForNotifications(client_if, remote_bda, handle);
+  return gatt_interface->RegisterForNotifications(app_id, remote_bda, handle);
 }
 
-tGATT_STATUS BTA_GATTC_DeregisterForNotifications(tGATT_IF client_if, const RawAddress& remote_bda,
+tGATT_STATUS BTA_GATTC_DeregisterForNotifications(AppId app_id, const RawAddress& remote_bda,
                                                   uint16_t handle) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  return gatt_interface->DeregisterForNotifications(client_if, remote_bda, handle);
+  return gatt_interface->DeregisterForNotifications(app_id, remote_bda, handle);
 }
 
 void BTA_GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu) {
@@ -170,15 +171,9 @@ void BTA_GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu) {
   gatt_interface->ConfigureMTU(conn_id, mtu);
 }
 
-void BTA_GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu, GATT_CONFIGURE_MTU_OP_CB callback,
-                            void* cb_data) {
+void BTA_GATTC_Refresh(AppId app_id, const RawAddress& remote_bda) {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->ConfigureMTU(conn_id, mtu, callback, cb_data);
-}
-
-void BTA_GATTC_Refresh(tGATT_IF client_if, const RawAddress& remote_bda) {
-  log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
-  gatt_interface->Refresh(client_if, remote_bda);
+  gatt_interface->Refresh(app_id, remote_bda);
 }
 
 void BTA_GATTC_GetGattDb(tCONN_ID conn_id, uint16_t start_handle, uint16_t end_handle,
@@ -211,6 +206,11 @@ void BTA_GATTC_UnoffloadCharacteristics(tCONN_ID conn_id, int session_id) {
   gatt_interface->UnoffloadCharacteristics(conn_id, session_id);
 }
 
+tGATT_STATUS BTA_GATTC_PreloadGattDb(const std::vector<btgatt_db_element_t>& db, Octet16* p_hash) {
+  log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
+  return gatt_interface->PreloadGattDb(db, p_hash);
+}
+
 void BTA_GATT_Init_gatt_pm_callbacks() {
   log::assert_that(gatt_interface != nullptr, "Mock GATT interface not set!");
   gatt_interface->InitGattPmCallbacks();
@@ -230,27 +230,32 @@ void BTA_GATTS_Disable(void) {
   log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
   gatt_server_interface->Disable();
 }
-void BTA_GATTS_AppDeregister(tGATT_IF server_if) {
+void BTA_GATTS_AppDeregister(AppId app_id) {
   log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
-  gatt_server_interface->AppDeregister(server_if);
+  gatt_server_interface->AppDeregister(app_id);
 }
-tGATT_IF BTA_GATTS_AppRegister(const bluetooth::Uuid& app_uuid,
-                               const bluetooth::stack::tGATT_CBACK* p_cback, bool eatt_support) {
+AppId BTA_GATTS_AppRegister(const std::string& name, const bluetooth::stack::AppCallbacks* p_cback,
+                            bool eatt_support) {
   log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
-  return gatt_server_interface->AppRegister(app_uuid, p_cback, eatt_support);
+  return gatt_server_interface->AppRegister(name, p_cback, eatt_support);
 }
-tGATT_STATUS BTA_GATTS_AddService(tGATT_IF server_if, std::vector<btgatt_db_element_t>* service) {
+tGATT_STATUS BTA_GATTS_AddService(AppId app_id, std::vector<btgatt_db_element_t>* service) {
   log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
-  return gatt_server_interface->AddService(server_if, service);
+  return gatt_server_interface->AddService(app_id, service);
 }
-bool BTA_GATTS_DeleteService(tGATT_IF server_if, uint16_t service_id) {
+bool BTA_GATTS_DeleteService(AppId app_id, uint16_t service_id, bool is_teardown) {
   log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
-  return gatt_server_interface->DeleteService(server_if, service_id);
+  return gatt_server_interface->DeleteService(app_id, service_id, is_teardown);
 }
 tGATT_STATUS BTA_GATTS_HandleValueIndication(uint16_t conn_id, uint16_t attr_id,
-                                             std::vector<uint8_t> value, bool need_confirm) {
+                                             std::vector<uint8_t> value) {
   log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
-  return gatt_server_interface->HandleValueIndication(conn_id, attr_id, value, need_confirm);
+  return gatt_server_interface->HandleValueIndication(conn_id, attr_id, value);
+}
+tGATT_STATUS BTA_GATTS_HandleValueNotification(uint16_t conn_id, uint16_t attr_id,
+                                               std::vector<uint8_t> value) {
+  log::assert_that(gatt_server_interface != nullptr, "Mock GATT server interface not set!");
+  return gatt_server_interface->HandleValueNotification(conn_id, attr_id, value);
 }
 void BTA_GATTS_SendRsp(uint16_t conn_id, uint32_t trans_id, tGATT_STATUS status,
                        std::unique_ptr<tGATTS_RSP> p_msg) {

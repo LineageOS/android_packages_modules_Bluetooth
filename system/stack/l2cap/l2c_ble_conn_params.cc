@@ -155,16 +155,37 @@ void L2CA_LockBleConnParamsForServiceDiscovery(const RawAddress& rem_bda, bool l
   if (lock == p_lcb->conn_update_blocked_by_service_discovery) {
     log::warn("{} service discovery already locked/unlocked conn params: {}", rem_bda, lock);
 
-    if (!lock && (p_lcb->conn_update_mask & L2C_BLE_AGGRESSIVE_INITIAL_PARAM)) {
-      p_lcb->conn_update_mask &= ~L2C_BLE_NOT_DEFAULT_PARAM;
-      p_lcb->conn_update_mask |= L2C_BLE_NEW_CONN_PARAM;
-      log::info("Service discovery is skipped. Relaxing connection parameters.");
+    bool has_pref_conn_params = false;
+    if (com_android_bluetooth_flags_fix_ppcp_behavior()) {
+      const BtmDevice* p_device = btm_find_dev(rem_bda);
+      if (p_device != nullptr) {
+        if (p_device->has_app_pref_conn_params ||
+            p_device->ppcp.min_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
+          has_pref_conn_params = true;
+        }
+      }
+    }
+
+    if (!lock &&
+        ((p_lcb->conn_update_mask & L2C_BLE_AGGRESSIVE_INITIAL_PARAM) || has_pref_conn_params)) {
+      log::info(
+              "Service discovery is skipped. Checking if we need to change connection parameters.");
+      if (p_lcb->conn_update_mask & L2C_BLE_AGGRESSIVE_INITIAL_PARAM) {
+        p_lcb->conn_update_mask &= ~L2C_BLE_NOT_DEFAULT_PARAM;
+        p_lcb->conn_update_mask |= L2C_BLE_NEW_CONN_PARAM;
+      }
     } else {
       return;
     }
   }
 
   p_lcb->conn_update_blocked_by_service_discovery = lock;
+
+  if (com_android_bluetooth_flags_fix_ppcp_behavior() && !lock) {
+    log::info("Service discovery completed/skipped. Loading preferred connection parameters for {}",
+              rem_bda);
+    l2cble_use_preferred_conn_params(rem_bda);
+  }
 
   if (p_lcb->conn_update_blocked_by_profile_connection) {
     log::info("{} conn params stay locked because of audio setup", rem_bda);
@@ -177,6 +198,7 @@ void L2CA_LockBleConnParamsForServiceDiscovery(const RawAddress& rem_bda, bool l
   }
 
   log::info("{} Locking/unlocking conn params for service discovery: {}", rem_bda, lock);
+
   l2c_enable_update_ble_conn_params(p_lcb, !lock);
 }
 
@@ -265,8 +287,8 @@ void L2CA_LockBleConnParamsForLeAudioSubrate(const RawAddress& rem_bda, bool loc
 }
 
 static bool l2c_enable_update_ble_conn_params(tL2C_LCB* p_lcb, bool enable) {
-  log::debug("{} enable {} current upd state 0x{:02x}", p_lcb->remote_bd_addr, enable,
-             p_lcb->conn_update_mask);
+  log::verbose("{} enable {} current upd state 0x{:02x}", p_lcb->remote_bd_addr, enable,
+               p_lcb->conn_update_mask);
 
   if (enable) {
     p_lcb->conn_update_mask &= ~L2C_BLE_CONN_UPDATE_DISABLE;
@@ -367,29 +389,27 @@ void l2cble_start_conn_update(tL2C_LCB* p_lcb) {
     if (p_lcb->conn_update_mask & L2C_BLE_NEW_CONN_PARAM) {
       // If we find timeout for connection update config smaller than lower bound because of current
       // subrate factor, reset the subrate first
-      if (com_android_bluetooth_flags_le_subrate_manager()) {
-        if (p_lcb->SubrateFactor() > 1) {
-          uint16_t timeout_bond = calculate_subrate_timeout_bond(
-                  p_lcb->latency, p_lcb->SubrateFactor(), p_lcb->max_interval);
-          log::info("timeout: {}, timeout_bond: {}", p_lcb->timeout, timeout_bond);
-          if (p_lcb->timeout < timeout_bond) {
-            if (p_lcb->ConnInterval() >= p_lcb->min_interval &&
-                p_lcb->ConnInterval() <= p_lcb->max_interval) {
-              log::verbose("Sending HCI cmd for subrate req to reset first");
-              bluetooth::shim::ACL_LeSubrateRequest(
-                  p_lcb->Handle(), 1, 1, p_lcb->PeriphLatency(), 0, p_lcb->timeout);
-              p_lcb->subrate_req_mask |= L2C_BLE_SUBRATE_REQ_PENDING;
-              p_lcb->conn_update_mask |= L2C_BLE_NOT_DEFAULT_PARAM;
-              return;
-            } else {
-              log::verbose("Sending HCI cmd for conn req to reset subrate first");
-              acl_ble_connection_parameters_request(p_lcb->Handle(), p_lcb->min_interval,
-                                                    p_lcb->max_interval, 0, p_lcb->timeout,
-                                                    p_lcb->min_ce_len, p_lcb->max_ce_len);
-              p_lcb->conn_update_mask |= L2C_BLE_UPDATE_FOR_SUBRATE_RESET_PENDING;
-              p_lcb->conn_update_mask |= L2C_BLE_NOT_DEFAULT_PARAM;
-              return;
-            }
+      if (p_lcb->SubrateFactor() > 1) {
+        uint16_t timeout_bond = calculate_subrate_timeout_bond(
+                p_lcb->latency, p_lcb->SubrateFactor(), p_lcb->max_interval);
+        log::info("timeout: {}, timeout_bond: {}", p_lcb->timeout, timeout_bond);
+        if (p_lcb->timeout < timeout_bond) {
+          if (p_lcb->ConnInterval() >= p_lcb->min_interval &&
+              p_lcb->ConnInterval() <= p_lcb->max_interval) {
+            log::verbose("Sending HCI cmd for subrate req to reset first");
+            bluetooth::shim::ACL_LeSubrateRequest(p_lcb->Handle(), 1, 1, p_lcb->PeriphLatency(), 0,
+                                                  p_lcb->timeout);
+            p_lcb->subrate_req_mask |= L2C_BLE_SUBRATE_REQ_PENDING;
+            p_lcb->conn_update_mask |= L2C_BLE_NOT_DEFAULT_PARAM;
+            return;
+          } else {
+            log::verbose("Sending HCI cmd for conn req to reset subrate first");
+            acl_ble_connection_parameters_request(p_lcb->Handle(), p_lcb->min_interval,
+                                                  p_lcb->max_interval, 0, p_lcb->timeout,
+                                                  p_lcb->min_ce_len, p_lcb->max_ce_len);
+            p_lcb->conn_update_mask |= L2C_BLE_UPDATE_FOR_SUBRATE_RESET_PENDING;
+            p_lcb->conn_update_mask |= L2C_BLE_NOT_DEFAULT_PARAM;
+            return;
           }
         }
       }
@@ -452,9 +472,13 @@ void l2cble_process_conn_update_evt(uint16_t handle, uint8_t status, uint16_t in
     log::warn("Invalid handle: {}", handle);
     return;
   }
-  p_lcb->SetConnInterval(interval);
-  p_lcb->SetPeriphLatency(latency);
-  p_lcb->SetSupervisionTimeout(timeout);
+  if (status == HCI_SUCCESS) {
+    p_lcb->SetConnInterval(interval);
+    p_lcb->SetPeriphLatency(latency);
+    p_lcb->SetSupervisionTimeout(timeout);
+    p_lcb->SetSubrateFactor(1);
+    p_lcb->SetContNumber(0);
+  }
   p_lcb->conn_update_mask &= ~L2C_BLE_UPDATE_PENDING;
 
   if ((p_lcb->conn_update_mask & L2C_BLE_UPDATE_FOR_SUBRATE_RESET_PENDING) &&
@@ -465,9 +489,6 @@ void l2cble_process_conn_update_evt(uint16_t handle, uint8_t status, uint16_t in
 
   if (status != HCI_SUCCESS) {
     log::warn("Error status: {}", status);
-  } else {
-    p_lcb->SetSubrateFactor(1);
-    p_lcb->SetContNumber(0);
   }
 
   l2cble_start_conn_update(p_lcb);
@@ -524,33 +545,48 @@ void l2cble_use_preferred_conn_params(const RawAddress& bda) {
   tL2C_LCB* p_lcb = l2cu_find_lcb_by_bd_addr(bda, BT_TRANSPORT_LE);
   BtmDevice* p_device = btm_find_or_alloc_dev(bda);
 
-  /* If there are any preferred connection parameters, set them now */
-  if ((p_lcb != NULL) && (p_device != NULL) &&
-      (p_device->conn_params.min_conn_int >= BTM_BLE_CONN_INT_MIN) &&
-      (p_device->conn_params.min_conn_int <= BTM_BLE_CONN_INT_MAX) &&
-      (p_device->conn_params.max_conn_int >= BTM_BLE_CONN_INT_MIN) &&
-      (p_device->conn_params.max_conn_int <= BTM_BLE_CONN_INT_MAX) &&
-      (p_device->conn_params.peripheral_latency <= BTM_BLE_CONN_LATENCY_MAX) &&
-      (p_device->conn_params.supervision_tout >= BTM_BLE_CONN_SUP_TOUT_MIN) &&
-      (p_device->conn_params.supervision_tout <= BTM_BLE_CONN_SUP_TOUT_MAX) &&
-      ((p_lcb->min_interval < p_device->conn_params.min_conn_int &&
-        p_device->conn_params.min_conn_int != BTM_BLE_CONN_PARAM_UNDEF) ||
-       (p_lcb->min_interval > p_device->conn_params.max_conn_int) ||
-       (p_lcb->latency > p_device->conn_params.peripheral_latency) ||
-       (p_lcb->timeout > p_device->conn_params.supervision_tout))) {
-    log::verbose(
-            "HANDLE={} min_conn_int={} max_conn_int={} peripheral_latency={} "
-            "supervision_tout={}",
-            p_lcb->Handle(), p_device->conn_params.min_conn_int, p_device->conn_params.max_conn_int,
-            p_device->conn_params.peripheral_latency, p_device->conn_params.supervision_tout);
+  if (p_lcb == nullptr || p_device == nullptr) {
+    return;
+  }
 
-    p_lcb->min_interval = p_device->conn_params.min_conn_int;
-    p_lcb->max_interval = p_device->conn_params.max_conn_int;
-    p_lcb->timeout = p_device->conn_params.supervision_tout;
-    p_lcb->latency = p_device->conn_params.peripheral_latency;
+  tBTM_LE_CONN_PRAMS* p_conn_params = nullptr;
+
+  if (com_android_bluetooth_flags_fix_ppcp_behavior() && p_device->has_app_pref_conn_params) {
+    p_conn_params = &p_device->app_pref_conn_params;
+  } else {
+    p_conn_params = &p_device->ppcp;
+  }
+
+  /* If there are any preferred connection parameters, set them now */
+  if ((p_conn_params->min_conn_int >= BTM_BLE_CONN_INT_MIN) &&
+      (p_conn_params->min_conn_int <= BTM_BLE_CONN_INT_MAX) &&
+      (p_conn_params->max_conn_int >= BTM_BLE_CONN_INT_MIN) &&
+      (p_conn_params->max_conn_int <= BTM_BLE_CONN_INT_MAX) &&
+      (p_conn_params->peripheral_latency <= BTM_BLE_CONN_LATENCY_MAX) &&
+      (p_conn_params->supervision_tout >= BTM_BLE_CONN_SUP_TOUT_MIN) &&
+      (p_conn_params->supervision_tout <= BTM_BLE_CONN_SUP_TOUT_MAX) &&
+      ((p_lcb->min_interval < p_conn_params->min_conn_int &&
+        p_conn_params->min_conn_int != BTM_BLE_CONN_PARAM_UNDEF) ||
+       (p_lcb->min_interval > p_conn_params->max_conn_int) ||
+       (p_lcb->latency > p_conn_params->peripheral_latency) ||
+       (p_lcb->timeout > p_conn_params->supervision_tout))) {
+    log::verbose(
+            "HANDLE={} min_conn_int={} max_conn_int={} peripheral_latency={} supervision_tout={}",
+            p_lcb->Handle(), p_conn_params->min_conn_int, p_conn_params->max_conn_int,
+            p_conn_params->peripheral_latency, p_conn_params->supervision_tout);
+
+    p_lcb->min_interval = p_conn_params->min_conn_int;
+    p_lcb->max_interval = p_conn_params->max_conn_int;
+    p_lcb->timeout = p_conn_params->supervision_tout;
+    p_lcb->latency = p_conn_params->peripheral_latency;
     p_lcb->conn_update_mask &= ~L2C_BLE_AGGRESSIVE_INITIAL_PARAM;
     p_lcb->conn_update_mask |= L2C_BLE_NEW_CONN_PARAM;
-    l2cble_start_conn_update(p_lcb);
+
+    if (com_android_bluetooth_flags_fix_ppcp_behavior()) {
+      log::info("Preferred connection parameters are loaded. addr={}", bda);
+    } else {
+      l2cble_start_conn_update(p_lcb);
+    }
   }
 }
 
@@ -654,8 +690,7 @@ bool L2CA_SubrateRequest(const RawAddress& rem_bda, uint16_t subrate_min, uint16
   }
 
   log::verbose(
-          "BD_ADDR={}, subrate_min={}, subrate_max={}, max_latency={}, "
-          "cont_num={}, timeout={}",
+          "BD_ADDR={}, subrate_min={}, subrate_max={}, max_latency={}, cont_num={}, timeout={}",
           rem_bda, subrate_min, subrate_max, max_latency, cont_num, timeout);
 
   p_lcb->subrate_min = subrate_min;
@@ -688,8 +723,7 @@ bool L2CA_SubrateRequest(const RawAddress& rem_bda, uint16_t subrate_min, uint16
  * Returns          void
  *
  ******************************************************************************/
-void l2cble_process_subrate_change_evt(uint16_t handle, uint8_t status,
-                                       uint16_t subrate_factor,
+void l2cble_process_subrate_change_evt(uint16_t handle, uint8_t status, uint16_t subrate_factor,
                                        uint16_t /* peripheral_latency */, uint16_t cont_num,
                                        uint16_t /* timeout */) {
   log::verbose("");

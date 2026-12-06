@@ -20,10 +20,9 @@
 #include <bluetooth/types/address.h>
 
 #include <memory>
-#include <utility>  // for std::pair
+#include <optional>
 #include <vector>
 
-#include "audio_hal_client/audio_hal_client.h"
 #include "bta_groups.h"
 #include "gmap_client.h"
 #include "le_audio_types.h"
@@ -65,11 +64,11 @@ enum class DeviceConnectState : uint8_t {
 enum class SubrateState : uint8_t {
   /* Initial state*/
   DISABLED,
-  /* Pending on the LE Audio aggresive connection parameter update */
+  /* Pending on the LE Audio aggressive connection parameter update */
   PENDING_ENABLING_CONN_UPDATE,
-  /* Pending on the LE Audio aggresive connection parameter update complete */
+  /* Pending on the LE Audio aggressive connection parameter update complete */
   PENDING_ENABLING_CONN_UPDATE_COMPLETE,
-  /* Pending on the subrate update proceduce complete */
+  /* Pending on the subrate update procedure complete */
   PENDING_ENABLING_SUBRATE_UPDATE,
   /* When the host receive the subrate change event with success */
   ENABLED,
@@ -99,11 +98,12 @@ public:
   RawAddress address_;
 
   DeviceConnectState connection_state_;
-  bool known_service_handles_;
+  bool known_service_handles_and_capa_;
   bool notify_connected_after_read_;
   bool closing_stream_for_disconnection_;
   bool autoconnect_flag_;
-  tGATT_IF client_if_;
+  bool service_changed_proc_;
+  AppId client_if_;
   tCONN_ID conn_id_;
   uint16_t mtu_;
   bool encrypted_;
@@ -117,16 +117,16 @@ public:
 
   types::PublishedAudioCapabilities snk_pacs_;
   types::PublishedAudioCapabilities src_pacs_;
-
+  struct types::hdl_pair ascs_feature_hdls_;
+  uint8_t ascs_feature_flags_;
   struct types::hdl_pair audio_avail_hdls_;
   struct types::hdl_pair audio_supp_cont_hdls_;
+
   std::vector<struct types::ase> ases_;
   struct types::hdl_pair ctp_hdls_;
   uint16_t tmap_role_hdl_;
-  std::string model_name_;
   bool allowlist_flag_;
   bool acl_asymmetric_;
-  bool acl_phy_update_done_;
   std::unique_ptr<GmapClient> gmap_client_;
   SubrateState subrate_state_;
 
@@ -140,10 +140,11 @@ public:
                 int group_id = bluetooth::groups::kGroupUnknown)
       : address_(address),
         connection_state_(state),
-        known_service_handles_(false),
+        known_service_handles_and_capa_(false),
         notify_connected_after_read_(false),
         closing_stream_for_disconnection_(false),
         autoconnect_flag_(false),
+        service_changed_proc_(false),
         client_if_(0),
         conn_id_(GATT_INVALID_CONN_ID),
         mtu_(0),
@@ -151,10 +152,10 @@ public:
         group_id_(group_id),
         cis_failed_to_be_established_retry_cnt_(0),
         audio_directions_(0),
-        model_name_(""),
+        ascs_feature_hdls_({0, 0}),
+        ascs_feature_flags_(0),
         allowlist_flag_(false),
         acl_asymmetric_(false),
-        acl_phy_update_done_(false),
         subrate_state_(SubrateState::DISABLED),
         link_quality_timer(nullptr),
         last_ase_ctp_command_sent(0x00),
@@ -176,6 +177,7 @@ public:
   void ClearPACs(void);
   void RegisterPACs(std::vector<struct types::acs_ac_record>* apr_db,
                     std::vector<struct types::acs_ac_record>* apr);
+  struct types::ase* GetAseById(uint8_t ase_id);
   struct types::ase* GetAseByValHandle(uint16_t val_hdl);
   int GetAseCount(uint8_t direction);
   struct types::ase* GetFirstActiveAse(void);
@@ -196,10 +198,10 @@ public:
   bool HaveActiveAse(void);
   bool HasAllRequiredStreamingAses(void);
   bool HaveAllActiveAsesSameState(types::AseState state);
+  bool IsAttachingTheStream(void);
   bool HaveAllActiveAsesSameDataPathState(types::DataPathState state) const;
   bool HaveAnyUnconfiguredAses(void);
   bool HaveAnyStreamingAses(void);
-  bool HaveAnyReleasingAse(void);
   bool IsReadyToCreateStream(void);
   bool IsReadyToStream(void) const {
     return HaveAllActiveAsesCisEst() &&
@@ -211,13 +213,15 @@ public:
   uint8_t GetSupportedAudioChannelCounts(uint8_t direction) const;
   uint8_t GetPhyBitmask(void) const;
   uint8_t GetPreferredPhyBitmask(uint8_t preferred_phy) const;
+  uint8_t GetPreferredSinglePhy(uint8_t preferred_phy) const;
   bool IsAudioSetConfigurationSupported(const types::AudioSetConfiguration* audio_set_conf) const;
   bool ConfigureAses(const types::AudioSetConfiguration* audio_set_conf, uint8_t group_size,
                      uint8_t direction, types::LeAudioContextType context_type,
                      uint8_t* number_of_already_active_group_ase,
                      types::AudioLocations& group_audio_locations_out,
                      const types::AudioContexts& metadata_context_types,
-                     const std::vector<uint8_t>& ccid_lists, bool reuse_cis_id);
+                     const std::vector<uint8_t>& ccid_lists, bool reuse_cis_id,
+                     std::optional<types::BidirectionalPair<uint16_t>> active_sdu = std::nullopt);
 
   inline types::AudioContexts GetSupportedContexts(
           int direction = types::kLeAudioDirectionBoth) const {
@@ -229,7 +233,7 @@ public:
       return types::get_bidirectional(supp_contexts_);
     }
   }
-  inline void SetSupportedContexts(types::BidirectionalPair<types::AudioContexts> contexts) {
+  inline void SetSupportedContexts(const types::BidirectionalPair<types::AudioContexts>& contexts) {
     supp_contexts_ = contexts;
   }
 
@@ -243,13 +247,14 @@ public:
       return types::get_bidirectional(avail_contexts_);
     }
   }
-  void SetAvailableContexts(types::BidirectionalPair<types::AudioContexts> cont_val);
+  void SetAvailableContexts(const types::BidirectionalPair<types::AudioContexts>& cont_val);
 
   void DeactivateAllAses(void);
   bool ActivateConfiguredAses(
           types::LeAudioContextType context_type,
           const types::BidirectionalPair<types::AudioContexts>& metadata_context_types,
-          types::BidirectionalPair<std::vector<uint8_t>> ccid_lists);
+          types::BidirectionalPair<std::vector<uint8_t>> ccid_lists,
+          types::BidirectionalPair<bool> directions_allowed_to_activate);
   void SetMetadataToAse(struct types::ase* ase, const types::LeAudioLtvMap& base_metadata,
                         const types::AudioContexts& metadata_context_types,
                         const std::vector<uint8_t>& ccid_lists);
@@ -259,15 +264,11 @@ public:
   void Dump(std::stringstream& stream);
 
   void DisconnectAcl(void);
-  types::LeAudioLtvMap GetMetadata(types::AudioContexts context_type,
+  types::LeAudioLtvMap GetMetadata(const types::AudioContexts& context_type,
                                    const std::vector<uint8_t>& ccid_list);
   bool IsMetadataChanged(const types::BidirectionalPair<types::AudioContexts>& context_types,
                          const types::BidirectionalPair<std::vector<uint8_t>>& ccid_lists);
 
-  // TODO: will remove when Flags.leaudioAllowlistRefactor() publish
-  void GetDeviceModelName(void);
-  // TODO: will remove when Flags.leaudioAllowlistRefactor() publish
-  void UpdateDeviceAllowlistFlag(void);
   DsaModes GetDsaModes(void);
   bool DsaReducedSduSizeSupported();
   types::DataPathState GetDsaDataPathState(void);
@@ -288,6 +289,7 @@ public:
 
   void StartLinkQualityReports(uint16_t cis_handle);
   void FreeLinkQualityReports(void);
+  bool IsIsoParameterUpdateSupported() const;
 
 private:
   types::BidirectionalPair<types::AudioContexts> avail_contexts_;
@@ -300,10 +302,13 @@ private:
   } dsa_;
 
   static constexpr int linkQualityCheckInterval = 4000;
-  static constexpr char kLeAudioDeviceAllowListProp[] = "persist.bluetooth.leaudio.allow_list";
 
   void DumpPacsDebugState(std::stringstream& stream, types::PublishedAudioCapabilities pacs);
   void ParseHeadtrackingCodec(const struct types::acs_ac_record& pac);
+
+  mutable std::optional<bool> local_ipu_supported_;
+  mutable std::optional<bool> peer_supports_cis_parameter_update_;
+  mutable std::optional<bool> peer_supports_cis_transport_latency_change_;
 };
 
 /* LeAudioDevices class represents a wraper helper over all devices in le audio
@@ -319,11 +324,10 @@ public:
   std::shared_ptr<LeAudioDevice> GetByAddress(const RawAddress& address) const;
   LeAudioDevice* FindByConnId(tCONN_ID conn_id) const;
   LeAudioDevice* FindByCisConnHdl(uint8_t cig_id, uint16_t conn_hdl) const;
-  void SetInitialGroupAutoconnectState(int group_id, int gatt_if,
-                                       bool current_dev_autoconnect_flag);
+  void SetInitialGroupAutoconnectState(int group_id, int app_id, bool current_dev_autoconnect_flag);
   size_t Size(void) const;
   void Dump(std::stringstream& stream, int group_id) const;
-  void Cleanup(tGATT_IF client_if);
+  void Cleanup(AppId app_id);
 
 private:
   std::vector<std::shared_ptr<LeAudioDevice>> leAudioDevices_;

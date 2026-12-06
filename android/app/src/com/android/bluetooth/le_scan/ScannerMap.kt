@@ -20,22 +20,17 @@ import android.app.PendingIntent
 import android.bluetooth.le.IScannerCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
-import android.content.AttributionSource
 import android.os.BatteryStatsManager
 import android.os.UserHandle
 import android.os.WorkSource
-import android.util.Log
 import com.android.bluetooth.Util.appNameOrUnknown
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.util.Column
 import com.android.bluetooth.util.TimeProvider
 import com.android.bluetooth.util.WorkSourceUtil
-import com.android.bluetooth.util.getLastAttributionTag
 import com.android.bluetooth.util.indent
 import com.android.bluetooth.util.toTable
 import java.util.UUID
-
-private const val TAG = ScanUtil.TAG_PREFIX + "ScannerMap"
 
 /** List of our registered scanners. */
 class ScannerMap(
@@ -45,153 +40,184 @@ class ScannerMap(
 
     /** Internal map to keep track of logging information by app uid */
     private val appScanStatsMap = mutableMapOf<Int, AppScanStats>()
-    private val apps = ArrayDeque<ScannerApp>()
 
-    fun addWithCallback(
-        source: AttributionSource,
+    private val pendingApps = mutableListOf<ScannerApp.Pending>()
+    private val registeredApps = mutableMapOf<ScannerId, ScannerApp.Registered>()
+
+    fun add(
+        typeCallback: ScannerApp.Type.Callback,
+        uid: Int,
+        pid: Int,
         workSource: WorkSource?,
-        callback: IScannerCallback,
+        attributionTag: String?,
         settings: ScanSettings,
         filters: List<ScanFilter>,
-        isInternal: Boolean = false,
-    ) =
-        add(
-            userHandle = null,
-            source = source,
-            workSource = workSource,
-            callback = callback,
-            settings = settings,
-            filters = filters,
-            pendingIntent = null,
-            isInternal = isInternal,
-        )
-
-    fun addWithPendingIntent(
-        source: AttributionSource,
-        pendingIntent: PendingIntent,
-        settings: ScanSettings,
-        filters: List<ScanFilter>,
-    ) =
-        add(
-            userHandle = UserHandle.getUserHandleForUid(source.uid),
-            source = source,
-            workSource = null,
-            callback = null,
-            settings = settings,
-            filters = filters,
-            pendingIntent = pendingIntent,
-            isInternal = false,
-        )
-
-    private fun add(
-        userHandle: UserHandle?,
-        source: AttributionSource,
-        workSource: WorkSource?,
-        callback: IScannerCallback?,
-        settings: ScanSettings,
-        filters: List<ScanFilter>,
-        pendingIntent: PendingIntent?,
-        isInternal: Boolean,
-    ): ScannerApp {
-        val appScanStats =
-            appScanStatsMap.getOrPut(source.uid) {
-                val appName = adapterService.appNameOrUnknown(source.uid)
-                // Bill the caller uid if the work source isn't passed through
-                val workSource = workSource ?: WorkSource(source.uid, appName)
-                val workSourceUtil = WorkSourceUtil(workSource)
-                AppScanStats(
-                    source.uid,
-                    source.pid,
-                    appName,
-                    workSourceUtil,
-                    adapterService,
-                    ScanMetricsReporter(workSource, workSourceUtil, batteryStatsManager),
-                    TimeProvider.systemClock,
-                )
-            }
+        userHandle: UserHandle,
+        hasLocationPermission: Boolean = false,
+        hasNetworkSettingsPermission: Boolean = false,
+        hasNetworkSetupWizardPermission: Boolean = false,
+        hasScanWithoutLocationPermission: Boolean = false,
+        hasDisavowedLocation: Boolean = false,
+        eligibleForSanitizedExposureNotification: Boolean = false,
+        associatedDevices: List<String> = emptyList(),
+    ): ScannerApp.Pending {
+        val appScanStats = getOrCreateAppScanStats(uid, pid, workSource)
         val app =
-            ScannerApp(
+            ScannerApp.Pending(
+                typeCallback,
                 appScanStats,
                 UUID.randomUUID(),
                 userHandle,
-                source.getLastAttributionTag(),
-                callback,
+                attributionTag,
                 settings,
                 filters,
-                source,
-                pendingIntent,
-                isInternal,
+                hasLocationPermission,
+                hasNetworkSettingsPermission,
+                hasNetworkSetupWizardPermission,
+                hasScanWithoutLocationPermission,
+                hasDisavowedLocation,
+                eligibleForSanitizedExposureNotification,
+                associatedDevices,
             )
-        apps.add(app)
+        pendingApps.add(app)
         appScanStats.isRegistered = true
         return app
     }
 
-    fun remove(id: Int) = removeBy("id=$id") { it.scannerId == id }
-
-    fun remove(uuid: UUID) = removeBy("UUID=$uuid") { it.uuid == uuid }
-
-    private fun removeBy(removalContext: String, predicate: (ScannerApp) -> Boolean) {
-        Log.d(TAG, "remove(): By $removalContext")
-        val iterator = apps.iterator()
-        while (iterator.hasNext()) {
-            val app = iterator.next()
-            if (predicate(app)) {
-                app.cleanup()
-                iterator.remove()
-                break
-            }
-        }
-    }
-
-    fun clear() {
-        apps.forEach(ScannerApp::cleanup)
-        apps.clear()
-    }
-
-    fun getAppScanStatsByUid(uid: Int): AppScanStats? = appScanStatsMap[uid]
-
-    fun getAppScanStatsById(id: Int): AppScanStats? = getById(id)?.appScanStats
-
-    fun getById(id: Int) = findBy("ID=$id") { it.scannerId == id }
-
-    fun getByUuid(uuid: UUID) = findBy("UUID=$uuid") { it.uuid == uuid }
-
-    fun getByPendingIntent(pendingIntent: PendingIntent) =
-        findBy("pendingIntent=$pendingIntent") { it.pendingIntent == pendingIntent }
-
-    private fun findBy(criteria: String, predicate: (ScannerApp) -> Boolean): ScannerApp? {
-        val app = apps.find(predicate)
-        if (app == null) {
-            Log.e(TAG, "Context not found for $criteria")
-        }
+    fun add(
+        typePendingIntent: ScannerApp.Type.PendingIntent,
+        uid: Int,
+        pid: Int,
+        attributionTag: String?,
+        settings: ScanSettings,
+        filters: List<ScanFilter>,
+        hasLocationPermission: Boolean = false,
+        hasNetworkSettingsPermission: Boolean = false,
+        hasNetworkSetupWizardPermission: Boolean = false,
+        hasScanWithoutLocationPermission: Boolean = false,
+        hasDisavowedLocation: Boolean = false,
+        eligibleForSanitizedExposureNotification: Boolean = false,
+        associatedDevices: List<String> = emptyList(),
+    ): ScannerApp.Pending {
+        val appScanStats = getOrCreateAppScanStats(uid, pid, workSource = null)
+        val app =
+            ScannerApp.Pending(
+                typePendingIntent,
+                appScanStats,
+                UUID.randomUUID(),
+                UserHandle.getUserHandleForUid(uid),
+                attributionTag,
+                settings,
+                filters,
+                hasLocationPermission,
+                hasNetworkSettingsPermission,
+                hasNetworkSetupWizardPermission,
+                hasScanWithoutLocationPermission,
+                hasDisavowedLocation,
+                eligibleForSanitizedExposureNotification,
+                associatedDevices,
+            )
+        pendingApps.add(app)
+        appScanStats.isRegistered = true
         return app
     }
 
+    fun clear() {
+        pendingApps.forEach(ScannerApp::cleanup)
+        pendingApps.clear()
+        registeredApps.values.forEach(ScannerApp::cleanup)
+        registeredApps.clear()
+    }
+
+    fun findAppScanStats(uid: Int) = appScanStatsMap[uid]
+
+    fun findPendingApp(uuid: UUID) = pendingApps.find { it.uuid == uuid }
+
+    fun findPendingApp(callback: IScannerCallback) = pendingApps.firstOrNull {
+        it.type is ScannerApp.Type.Callback && it.type.callback.asBinder() == callback.asBinder()
+    }
+
+    fun findPendingApp(pendingIntent: PendingIntent) = pendingApps.firstOrNull {
+        it.type is ScannerApp.Type.PendingIntent && it.type.intent == pendingIntent
+    }
+
+    fun removePendingApp(uuid: UUID) {
+        findPendingApp(uuid)?.let { app ->
+            app.cleanup()
+            pendingApps.remove(app)
+        }
+    }
+
+    fun register(pending: ScannerApp.Pending, scannerId: ScannerId): ScannerApp.Registered {
+        pendingApps.remove(pending)
+        val registered = ScannerApp.Registered(scannerId, pending)
+        registeredApps[scannerId] = registered
+        return registered
+    }
+
+    fun findRegisteredApp(scannerId: ScannerId) = registeredApps[scannerId]
+
+    fun findRegisteredApp(callback: IScannerCallback): ScannerApp.Registered? =
+        registeredApps.values.firstOrNull {
+            it.type is ScannerApp.Type.Callback &&
+                it.type.callback.asBinder() == callback.asBinder()
+        }
+
+    fun findRegisteredApp(pendingIntent: PendingIntent): ScannerApp.Registered? =
+        registeredApps.values.firstOrNull {
+            it.type is ScannerApp.Type.PendingIntent && it.type.intent == pendingIntent
+        }
+
+    fun removeRegisteredApp(scannerId: ScannerId) = registeredApps.remove(scannerId)?.cleanup()
+
     fun dump(sb: StringBuilder) {
         sb.appendLine("LE Scanner:")
-        if (apps.isNotEmpty()) {
+        val allApps: List<ScannerApp> = pendingApps + registeredApps.values
+        if (allApps.isNotEmpty()) {
             val columns =
                 mutableListOf<Column<ScannerApp>>(
                     Column("UID", width = 5) { it.uid },
                     Column("PID", width = 5) { it.pid },
-                    Column("ID", width = 2) { it.scannerId },
+                    Column("SCANNER_ID", width = 10) {
+                        when (it) {
+                            is ScannerApp.Registered -> it.scannerId.value
+                            is ScannerApp.Pending -> ScannerId.UNSET.value
+                        }
+                    },
                     Column("PACKAGE") { it.name },
                 )
 
-            if (apps.any { !it.attributionTag.isNullOrEmpty() }) {
+            if (allApps.any { !it.attributionTag.isNullOrEmpty() }) {
                 columns.add(Column("TAG") { it.attributionTag ?: "" })
             }
 
-            sb.appendLine(apps.toTable(columns).indent("  "))
+            sb.appendLine(allApps.toTable(columns).indent("  "))
         }
         sb.appendLine()
 
         sb.appendLine("LE Scanner Map:")
-        sb.appendLine("  Entries: ${appScanStatsMap.size}")
-        for (appScanStats in appScanStatsMap.values) {
-            val scannerApps = apps.filter { it.name == appScanStats.name }
-            sb.appendLine(appScanStats.dump(scannerApps).indent("  "))
+        val entriesSize = appScanStatsMap.size
+        sb.appendLine("  Entries: $entriesSize")
+        appScanStatsMap.values.forEachIndexed { index, appScanStats ->
+            val scannerApps = allApps.filter { it.name == appScanStats.name }
+            sb.appendLine(appScanStats.dump("${index + 1}/$entriesSize", scannerApps).indent("  "))
         }
     }
+
+    private fun getOrCreateAppScanStats(uid: Int, pid: Int, workSource: WorkSource?) =
+        appScanStatsMap.getOrPut(uid) {
+            val appName = adapterService.appNameOrUnknown(uid)
+            // Bill the caller uid if the work source isn't passed through
+            val finalWorkSource = workSource ?: WorkSource(uid, appName)
+            val workSourceUtil = WorkSourceUtil(finalWorkSource)
+            AppScanStats(
+                uid,
+                pid,
+                appName,
+                workSourceUtil,
+                adapterService,
+                ScanMetricsReporter(finalWorkSource, workSourceUtil, batteryStatsManager),
+                TimeProvider.systemClock,
+            )
+        }
 }

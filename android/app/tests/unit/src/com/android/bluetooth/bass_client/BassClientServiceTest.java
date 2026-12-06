@@ -33,12 +33,15 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 import static com.android.bluetooth.TestUtils.getRealDevice;
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
@@ -76,7 +79,11 @@ import android.bluetooth.le.PeriodicAdvertisingReport;
 import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.Message;
@@ -87,12 +94,10 @@ import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
 import androidx.test.core.app.ApplicationProvider;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.auracast.AuracastUtils;
-import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.btservice.RemoteDevices;
 import com.android.bluetooth.csip.CsipSetCoordinatorService;
 import com.android.bluetooth.flags.Flags;
@@ -101,6 +106,8 @@ import com.android.bluetooth.le_audio.LeAudioService;
 import com.android.bluetooth.le_audio.LeAudioStackEvent;
 import com.android.bluetooth.le_scan.ScanController;
 import com.android.bluetooth.mcp.McpService;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import com.google.common.truth.Expect;
@@ -131,16 +138,15 @@ import java.util.stream.Collectors;
 
 /** Test cases for {@link BassClientService}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
-public class BassClientServiceTest {
+@RunWith(BluetoothTestRunner.class)
+public class BassClientServiceTest extends BaseRealStorageManagerTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
     @Rule public Expect expect = Expect.create();
-    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Spy private BassObjectsFactory mObjectsFactory = BassObjectsFactory.getInstance();
     @Mock private BluetoothManager mBluetoothManager;
     @Mock private BluetoothAdapter mAdapter;
-    @Mock private AdapterService mAdapterService;
     @Mock private ScanController mScanController;
     @Mock private CsipSetCoordinatorService mCsipService;
     @Mock private LeAudioService mLeAudioService;
@@ -156,10 +162,8 @@ public class BassClientServiceTest {
     private static final int TEST_PA_SYNC_INTERVAL = 100;
     private static final int TEST_PRESENTATION_DELAY_MS = 345;
     private static final int TEST_RSSI = -40;
-
     private static final int TEST_SYNC_HANDLE = 0;
     private static final int TEST_SYNC_HANDLE_2 = TEST_SYNC_HANDLE + 1;
-
     private static final int TEST_CODEC_ID = 42;
 
     // For BluetoothLeAudioCodecConfigMetadata
@@ -175,10 +179,8 @@ public class BassClientServiceTest {
 
     private final Map<BluetoothDevice, BassClientStateMachine> mStateMachines =
             new LinkedHashMap<>();
-
     private final BluetoothDevice mCurrentDevice = getTestDevice(0);
     private final BluetoothDevice mCurrentDevice1 = getTestDevice(1);
-
     private final BluetoothDevice mSourceDevice =
             getRealDevice("00:11:22:33:44:55", ADDRESS_TYPE_RANDOM);
     private final BluetoothDevice mSourceDevice2 =
@@ -193,7 +195,6 @@ public class BassClientServiceTest {
     private BassClientService mBassClientService;
     private ArgumentCaptor<IScannerCallback> mBassScanCallbackCaptor;
     private TestLooper mLooper;
-
     private InOrder mInOrderAdapterService;
     private InOrder mInOrderScanController;
 
@@ -366,10 +367,8 @@ public class BassClientServiceTest {
                 .verify(mScanController)
                 .registerSync(eq(device), anyInt(), anyInt(), anyInt(), any());
 
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            // Scanner always should be enabled when sync is registered!
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-        }
+        // Scanner always should be enabled when sync is registered!
+        assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
     }
 
     private void verifyRegisterSyncNeverCalled() {
@@ -387,13 +386,10 @@ public class BassClientServiceTest {
     }
 
     private void verifyBackgroundSearchStarted() {
-        if (!Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            return;
-        }
 
         mInOrderScanController
                 .verify(mScanController)
-                .registerAndStartScanInternal(any(), any(), any(), any());
+                .registerAndStartScanInternal(anyInt(), anyInt(), anyString(), any(), any(), any());
     }
 
     @Before
@@ -403,6 +399,8 @@ public class BassClientServiceTest {
 
         BassObjectsFactory.setInstanceForTesting(mObjectsFactory);
 
+        Context applicationContext = ApplicationProvider.getApplicationContext();
+        doReturn(applicationContext).when(mAdapterService).getApplicationContext();
         doReturn(mAdapterService).when(mAdapterService).getBaseContext();
         doReturn(new ParcelUuid[] {BluetoothUuid.BASS})
                 .when(mAdapterService)
@@ -424,7 +422,7 @@ public class BassClientServiceTest {
                             return null;
                         })
                 .when(mScanController)
-                .doOnScanThread(any(Runnable.class));
+                .post(any(Runnable.class));
 
         doAnswer(
                         invocation -> {
@@ -459,29 +457,22 @@ public class BassClientServiceTest {
         mLooper = new TestLooper();
 
         mBassClientService =
-                new BassClientService(mAdapterService, mScanController, mLooper.getLooper());
+                new BassClientService(
+                        mAdapterService, mStorage, mScanController, mLooper.getLooper());
         mBassClientService.setAvailable(true);
 
-        doReturn(Optional.of(mCsipService)).when(mAdapterService).getCsipSetCoordinatorService();
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
-        doReturn(Optional.of(mMcpService)).when(mAdapterService).getMcpService();
+        mockProfiles(mAdapterService, mCsipService, mLeAudioService, mMcpService);
 
         mBassScanCallbackCaptor = ArgumentCaptor.forClass(IScannerCallback.class);
-        doAnswer(
-                        invocation -> {
-                            try {
-                                int scannerId = 1;
-                                mBassScanCallbackCaptor
-                                        .getValue()
-                                        .onScannerRegistered(0, scannerId);
-                            } catch (RemoteException e) {
-                                // the mocked onScannerRegistered doesn't throw RemoteException
-                            }
-                            return null;
-                        })
+        doAnswer(invocation -> null)
                 .when(mScanController)
                 .registerAndStartScanInternal(
-                        mBassScanCallbackCaptor.capture(), any(), any(), any());
+                        anyInt(),
+                        anyInt(),
+                        anyString(),
+                        mBassScanCallbackCaptor.capture(),
+                        any(),
+                        any());
 
         doReturn(mBinder).when(mCallback).asBinder();
         mBassClientService.registerCallback(mCallback);
@@ -550,6 +541,7 @@ public class BassClientServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_LIMIT_QUIET_MODE_TO_AUTOCONNECT)
     public void testConnect_isQuietMode() {
         doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(any());
         doReturn(CONNECTION_POLICY_ALLOWED)
@@ -623,9 +615,13 @@ public class BassClientServiceTest {
 
         assertThat(mBassClientService.isSearchInProgress()).isFalse();
         mBassClientService.startSearchingForSources(scanFilters);
+        ArgumentCaptor<ScanSettings> settingsCaptor = ArgumentCaptor.forClass(ScanSettings.class);
         mInOrderScanController
                 .verify(mScanController)
-                .registerAndStartScanInternal(any(), any(), any(), any());
+                .registerAndStartScanInternal(
+                        anyInt(), anyInt(), anyString(), any(), settingsCaptor.capture(), any());
+        ScanSettings settings = settingsCaptor.getValue();
+        assertThat(settings.getScanType()).isEqualTo(ScanSettings.SCAN_TYPE_PASSIVE);
         assertThat(mBassClientService.isSearchInProgress()).isTrue();
         for (BassClientStateMachine sm : mStateMachines.values()) {
             verify(sm).sendMessage(BassClientStateMachine.START_SCAN_OFFLOAD);
@@ -701,7 +697,8 @@ public class BassClientServiceTest {
         if (!mBassClientService.isAnySearchInProgress()) {
             mInOrderScanController
                     .verify(mScanController)
-                    .registerAndStartScanInternal(any(), any(), any(), any());
+                    .registerAndStartScanInternal(
+                            anyInt(), anyInt(), anyString(), any(), any(), any());
             for (BassClientStateMachine sm : mStateMachines.values()) {
                 verify(sm).sendMessage(BassClientStateMachine.START_SCAN_OFFLOAD);
             }
@@ -723,7 +720,7 @@ public class BassClientServiceTest {
 
         // Stop searching
         mBassClientService.stopSearchingForSources();
-        mInOrderScanController.verify(mScanController).stopScan(anyInt());
+        mInOrderScanController.verify(mScanController).stopScanAndUnregister(any());
 
         for (BassClientStateMachine sm : mStateMachines.values()) {
             verify(sm).sendMessage(BassClientStateMachine.STOP_SCAN_OFFLOAD);
@@ -745,7 +742,7 @@ public class BassClientServiceTest {
 
         // Stop
         mBassClientService.cleanup();
-        mInOrderScanController.verify(mScanController).stopScan(anyInt());
+        mInOrderScanController.verify(mScanController).stopScanAndUnregister(any());
 
         // Check if unsyced
         verifyUnregisterSyncCalled();
@@ -777,7 +774,8 @@ public class BassClientServiceTest {
 
         // Start again
         mBassClientService =
-                new BassClientService(mAdapterService, mScanController, mLooper.getLooper());
+                new BassClientService(
+                        mAdapterService, mStorage, mScanController, mLooper.getLooper());
         mBassClientService.setAvailable(true);
         doReturn(mBinder).when(mCallback).asBinder();
         mBassClientService.registerCallback(mCallback);
@@ -834,7 +832,13 @@ public class BassClientServiceTest {
 
         injectRemoteSourceStateSourceAdded(
                 mBroadcastMetadata1, /* isPaSynced */ true, /* isBisSynced */ true);
-        verifyUnregisterSyncCalled();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            // Broadcasts active on sinks are kept synced for resilience
+            verifyUnregisterSyncNeverCalled();
+        } else {
+            // Broadcasts active on sinks are kept synced for resilience
+            verifyUnregisterSyncCalled();
+        }
     }
 
     @Test
@@ -3195,9 +3199,7 @@ public class BassClientServiceTest {
                 .notifySourceAddFailed(
                         mCurrentDevice, mBroadcastMetadata1, BluetoothStatusCodes.ERROR_UNKNOWN);
         mLooper.dispatchAll();
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            verifyUnregisterSyncCalled();
-        }
+        verifyUnregisterSyncCalled();
 
         // Verify resetting allowed context mask is triggered when switching source failed
         verify(mLeAudioService)
@@ -4671,7 +4673,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_CLEAR_NOTIFIED_FLAGS)
     public void testStartSearchingForSources_ClearNotifiedFlags_WhenAlreadySearching()
             throws RemoteException {
         prepareConnectedDeviceGroup();
@@ -4815,7 +4816,12 @@ public class BassClientServiceTest {
 
         // Stop searching
         mBassClientService.stopSearchingForSources();
-        verifyUnregisterSyncCalled();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            // Broadcasts active on sinks are kept synced for resilience
+            verifyUnregisterSyncNeverCalled();
+        } else {
+            verifyUnregisterSyncCalled();
+        }
     }
 
     private void prepareSynchronizedPairNoPreferenceAndStopSearching() {
@@ -4832,7 +4838,12 @@ public class BassClientServiceTest {
 
         // Stop searching
         mBassClientService.stopSearchingForSources();
-        verifyUnregisterSyncCalled();
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyUnregisterSyncCalled();
+        } else {
+            // Broadcasts active on sinks are kept synced for resilience
+            verifyUnregisterSyncNeverCalled();
+        }
     }
 
     private void bigMonitoringWithoutScanning() {
@@ -4841,8 +4852,13 @@ public class BassClientServiceTest {
         // Bis and PA unsynced, BIG_MONITORING
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyRegisterSyncCalled(mSourceDevice);
-        onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+        // When leaudioAuracastSignalResilience is true, active broadcast sync with sinks are kept
+        // alive instead of being unregistered on stop searching. Thus, no new scan / sync
+        // registration occurs here.
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyRegisterSyncCalled(mSourceDevice);
+            onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
     }
 
@@ -4961,7 +4977,11 @@ public class BassClientServiceTest {
         bigMonitoringWithoutScanning();
 
         checkResumeSynchronizationByBig();
-        resyncAndVerifyWithUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            resyncAndVerifyWithoutUnsync();
+        } else {
+            resyncAndVerifyWithUnsync();
+        }
     }
 
     @Test
@@ -4976,7 +4996,11 @@ public class BassClientServiceTest {
     public void bigMonitoring_resyncByRemote_withoutScanning() {
         bigMonitoringWithoutScanning();
 
-        resyncAndVerifyWithUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            resyncAndVerifyWithoutUnsync();
+        } else {
+            resyncAndVerifyWithUnsync();
+        }
     }
 
     @Test
@@ -5210,9 +5234,7 @@ public class BassClientServiceTest {
         verifyRegisterSyncCalled(mSourceDevice);
 
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-        }
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         checkAndDispatchTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
@@ -5434,9 +5456,7 @@ public class BassClientServiceTest {
 
         // Verify that stop searching remain the pending sync
         mBassClientService.stopSearchingForSources();
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-        }
+        assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
         // Pending remain, another unsynced
         assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
         assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
@@ -5493,9 +5513,7 @@ public class BassClientServiceTest {
 
         // Verify that stop searching remain the pending sync
         mBassClientService.stopSearchingForSources();
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-        }
+        assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
         // Pending remain, another unsynced
         assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
         assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
@@ -5518,7 +5536,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void waitingForMetadataUpdate_remainSync_onStopSearching() {
         prepareConnectedDeviceGroup();
         // This syncs TEST_BROADCAST_ID (handle 0)
@@ -5549,7 +5566,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void pendingSourceOperation_remainSync_onStopSearching() {
         prepareConnectedDeviceGroup();
         // This syncs TEST_BROADCAST_ID (handle 0)
@@ -5635,26 +5651,49 @@ public class BassClientServiceTest {
 
         // Cancel all syncs by stop searching
         mBassClientService.stopSearchingForSources();
-        assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
-        assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
-        assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(1);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNotNull();
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        } else {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        }
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID)).isNotNull();
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID_2)).isNotNull();
 
         // Start searching sources syncs to the broadcasters already synced with sinks
-        startSearchingForSourcesWithAutoSync(mSourceDevice);
-        assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
-        assertThat(mBassClientService.getDeviceForSyncHandle(BassConstants.PENDING_SYNC_HANDLE))
-                .isEqualTo(mSourceDevice);
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
-        assertThat(
-                        mBassClientService.getBroadcastIdForSyncHandle(
-                                BassConstants.PENDING_SYNC_HANDLE))
-                .isEqualTo(TEST_BROADCAST_ID);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            startSearchingForSources();
+        } else {
+            startSearchingForSourcesWithAutoSync(mSourceDevice);
+        }
+
+        if (Flags.leaudioAuracastSignalResilience()) {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(1);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(mSourceDevice);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+        } else {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
+            assertThat(mBassClientService.getDeviceForSyncHandle(BassConstants.PENDING_SYNC_HANDLE))
+                    .isEqualTo(mSourceDevice);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(
+                            mBassClientService.getBroadcastIdForSyncHandle(
+                                    BassConstants.PENDING_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+        }
         assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
                 .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID)).isNotNull();
@@ -5683,13 +5722,23 @@ public class BassClientServiceTest {
 
         // Cancel all syncs by stop searching
         mBassClientService.stopSearchingForSources();
-        assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
-        assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
-        assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(1);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNotNull();
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        } else {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        }
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID)).isNotNull();
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID_2)).isNotNull();
 
@@ -5697,19 +5746,31 @@ public class BassClientServiceTest {
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
         mBassClientService.syncRequestForPast(
                 mCurrentDevice1, TEST_BROADCAST_ID, TEST_SOURCE_ID + 1);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
+        } else {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         // Start searching sources remain pending sync and cache for broadcaster waiting for past
         startSearchingForSources();
-        assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
-        assertThat(mBassClientService.getDeviceForSyncHandle(BassConstants.PENDING_SYNC_HANDLE))
-                .isEqualTo(mSourceDevice);
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
-        assertThat(
-                        mBassClientService.getBroadcastIdForSyncHandle(
-                                BassConstants.PENDING_SYNC_HANDLE))
-                .isEqualTo(TEST_BROADCAST_ID);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(1);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(mSourceDevice);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+        } else {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
+            assertThat(mBassClientService.getDeviceForSyncHandle(BassConstants.PENDING_SYNC_HANDLE))
+                    .isEqualTo(mSourceDevice);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(
+                            mBassClientService.getBroadcastIdForSyncHandle(
+                                    BassConstants.PENDING_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+        }
         assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
                 .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID)).isNotNull();
@@ -5717,7 +5778,9 @@ public class BassClientServiceTest {
 
         // Synced
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
-        verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
+        }
         assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(1);
         assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE))
                 .isEqualTo(mSourceDevice);
@@ -5795,13 +5858,24 @@ public class BassClientServiceTest {
 
         // Cancel all syncs by stop searching
         mBassClientService.stopSearchingForSources();
-        assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
-        assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
-        assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
-        assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(0);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        } else {
+            assertThat(mBassClientService.getActiveSyncedSources().size()).isEqualTo(1);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(mSourceDevice);
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+            assertThat(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE_2)).isNull();
+            assertThat(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE_2))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        }
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID)).isNotNull();
         assertThat(mBassClientService.getCachedBroadcast(TEST_BROADCAST_ID_2)).isNotNull();
 
@@ -5846,7 +5920,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void waitingForMetadataUpdate_syncAndRemainCache_onStartSearching() {
         prepareConnectedDeviceGroup();
         // This syncs TEST_BROADCAST_ID (handle 0)
@@ -5887,7 +5960,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void pendingSourceOperation_syncAndRemainCache_onStartSearching() {
         prepareConnectedDeviceGroup();
         // This syncs TEST_BROADCAST_ID (handle 0)
@@ -6104,22 +6176,29 @@ public class BassClientServiceTest {
         // Bis and PA unsynced, BIG_MONITORING
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
 
-        onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
+        } else {
+            // with resilience, it is already sync to source, so onSyncLost will be called
+            onSyncLost();
         }
-        verifyRegisterSyncCalled(mSourceDevice);
+
+        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            // the periodic sync handle remains alive on the sinks
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-        }
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         checkAndDispatchTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
@@ -6134,22 +6213,27 @@ public class BassClientServiceTest {
         // Bis and PA unsynced, BIG_MONITORING
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
 
-        onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
+        } else {
+            // with resilience, it is already sync to source, so onSyncLost will be called
+            onSyncLost();
         }
-        verifyRegisterSyncCalled(mSourceDevice);
+        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-        }
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
@@ -6164,17 +6248,23 @@ public class BassClientServiceTest {
         // Bis and PA unsynced, BIG_MONITORING
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
 
         // Start OOR monitoring
-        onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
+        } else {
+            // with resilience, it is already sync to source, so onSyncLost will be called
+            onSyncLost();
         }
+
+        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         // Starting a search should not clear the cache for BIG_MONITORING, which allows
@@ -6191,18 +6281,9 @@ public class BassClientServiceTest {
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
 
         mBassClientService.stopSearchingForSources();
-        if (!Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            // After a search is stopped, start syncing in a loop for monitored broadcasts
-            verifyRegisterSyncCalled(mSourceDevice);
-
-            // Still OOR
-            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-        }
+        assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         // Check if cache is not cleared after start searching by using addSource
@@ -6221,17 +6302,22 @@ public class BassClientServiceTest {
         // Bis and PA unsynced, BIG_MONITORING
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
 
         // Start OOR monitoring
-        onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
+        } else {
+            // with resilience, it is already sync to source, so onSyncLost will be called
+            onSyncLost();
         }
+        checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         // Starting a search should not clear the cache for BIG_MONITORING, which allows
@@ -6251,7 +6337,11 @@ public class BassClientServiceTest {
         prepareSynchronizedPairAndStopSearching();
 
         // Verify that start searching cause sync when broadcaster synced to sinks
-        startSearchingForSourcesWithAutoSync(mSourceDevice);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            startSearchingForSources();
+        } else {
+            startSearchingForSourcesWithAutoSync(mSourceDevice);
+        }
     }
 
     /**
@@ -6357,7 +6447,35 @@ public class BassClientServiceTest {
         }
 
         // Verify resume on both devices
-        checkResumeSynchronizationByHost();
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+        mBassClientService.resumeReceiversSourceSynchronization();
+        onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+        onPeriodicAdvertisingReport();
+        onBigInfoAdvertisingReport();
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            if (sm.getDevice().equals(mCurrentDevice)) {
+                ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+                verify(sm, atLeast(1)).sendMessage(messageCaptor.capture());
+                Message msg =
+                        messageCaptor.getAllValues().stream()
+                                .filter(m -> (m.what == BassClientStateMachine.ADD_BCAST_SOURCE))
+                                .findFirst()
+                                .orElse(null);
+                assertThat(msg).isNotNull();
+            }
+            if (sm.getDevice().equals(mCurrentDevice1)) {
+                ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+                verify(sm, atLeast(1)).sendMessage(messageCaptor.capture());
+                Message msg =
+                        messageCaptor.getAllValues().stream()
+                                .filter(m -> (m.what == BassClientStateMachine.UPDATE_BCAST_SOURCE))
+                                .findFirst()
+                                .orElse(null);
+                assertThat(msg).isNotNull();
+            }
+        }
     }
 
     @Test
@@ -6378,7 +6496,35 @@ public class BassClientServiceTest {
         }
 
         // Verify resume on both devices
-        checkResumeSynchronizationByBig();
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+        mBassClientService.resumeReceiversSourceSynchronization();
+        onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+        onPeriodicAdvertisingReport();
+        onBigInfoAdvertisingReport();
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            if (sm.getDevice().equals(mCurrentDevice)) {
+                ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+                verify(sm, atLeast(1)).sendMessage(messageCaptor.capture());
+                Message msg =
+                        messageCaptor.getAllValues().stream()
+                                .filter(m -> (m.what == BassClientStateMachine.ADD_BCAST_SOURCE))
+                                .findFirst()
+                                .orElse(null);
+                assertThat(msg).isNotNull();
+            }
+            if (sm.getDevice().equals(mCurrentDevice1)) {
+                ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+                verify(sm, atLeast(1)).sendMessage(messageCaptor.capture());
+                Message msg =
+                        messageCaptor.getAllValues().stream()
+                                .filter(m -> (m.what == BassClientStateMachine.UPDATE_BCAST_SOURCE))
+                                .findFirst()
+                                .orElse(null);
+                assertThat(msg).isNotNull();
+            }
+        }
     }
 
     /**
@@ -6387,7 +6533,6 @@ public class BassClientServiceTest {
      * group.
      */
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ADD_SOURCE_FROM_PEER_DEVICE)
     public void sinkBassStateReady_addNewSourceFromPeer() throws RemoteException {
         prepareConnectedDeviceGroup();
         doReturn(true).when(mLeAudioService).isPlaying(TEST_BROADCAST_ID);
@@ -6441,7 +6586,6 @@ public class BassClientServiceTest {
      * suspended.
      */
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ADD_SOURCE_FROM_PEER_DEVICE)
     public void sinkBassStateReady_doNotAddNewSourceFromPeerIfSuspended() throws RemoteException {
         prepareConnectedDeviceGroup();
         doReturn(true).when(mLeAudioService).isPlaying(TEST_BROADCAST_ID);
@@ -6706,12 +6850,15 @@ public class BassClientServiceTest {
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
         mBassClientService.syncRequestForPast(
                 mCurrentDevice1, TEST_BROADCAST_ID, TEST_SOURCE_ID + 1);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            // Under resilience, we are already synced so PAST is initiated immediately!
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
 
-        // Sync will INITIATE_PA_SYNC_TRANSFER
-        onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
-        assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+            // Sync will INITIATE_PA_SYNC_TRANSFER
+            onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+            assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+        }
         verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
     }
 
@@ -6776,23 +6923,31 @@ public class BassClientServiceTest {
 
         // Add source to try sync again ended with source add failed, should remove metadata
         mBassClientService.addSource(mCurrentDevice, mBroadcastMetadata1, /* isGroupOp */ true);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
         mLooper.dispatchAll();
-        verify(mCallback)
-                .onSourceAddFailed(
-                        eq(mCurrentDevice),
-                        eq(mBroadcastMetadata1),
-                        eq(BluetoothStatusCodes.ERROR_LOCAL_NOT_ENOUGH_RESOURCES));
-        verify(mCallback)
-                .onSourceAddFailed(
-                        eq(mCurrentDevice1),
-                        eq(mBroadcastMetadata1),
-                        eq(BluetoothStatusCodes.ERROR_LOCAL_NOT_ENOUGH_RESOURCES));
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verify(mCallback)
+                    .onSourceAddFailed(
+                            eq(mCurrentDevice),
+                            eq(mBroadcastMetadata1),
+                            eq(BluetoothStatusCodes.ERROR_LOCAL_NOT_ENOUGH_RESOURCES));
+            verify(mCallback)
+                    .onSourceAddFailed(
+                            eq(mCurrentDevice1),
+                            eq(mBroadcastMetadata1),
+                            eq(BluetoothStatusCodes.ERROR_LOCAL_NOT_ENOUGH_RESOURCES));
+        }
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
 
-        startSearchingForSourcesWithAutoSync(mSourceDevice);
+        if (Flags.leaudioAuracastSignalResilience()) {
+            startSearchingForSources();
+        } else {
+            startSearchingForSourcesWithAutoSync(mSourceDevice);
+        }
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
@@ -6805,7 +6960,9 @@ public class BassClientServiceTest {
         mBassClientService.resumeReceiversSourceSynchronization();
         assertThat(mStateMachines.size()).isEqualTo(2);
         for (BassClientStateMachine sm : mStateMachines.values()) {
-            verify(sm, never()).sendMessage(any());
+            if (!Flags.leaudioAuracastSignalResilience()) {
+                verify(sm, never()).sendMessage(any());
+            }
         }
     }
 
@@ -6889,7 +7046,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void testStopSearchingForSources_stopsScanner_whenSyncedToAllKeptBroadcasts() {
         prepareConnectedDeviceGroup();
         // Sync to a broadcast
@@ -6913,7 +7069,7 @@ public class BassClientServiceTest {
         mBassClientService.stopSearchingForSources();
 
         // Verify scanner stopped because we are already synced
-        mInOrderScanController.verify(mScanController).stopScan(anyInt());
+        mInOrderScanController.verify(mScanController).stopScanAndUnregister(any());
 
         // Verify sync maintained
         assertThat(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE);
@@ -6927,7 +7083,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void testStopSearchingForSources_keepsScanner_whenNotSyncedToKeptBroadcast() {
         prepareConnectedDeviceGroup();
         startSearchingForSources();
@@ -6949,13 +7104,13 @@ public class BassClientServiceTest {
         // Verify scanner is STILL active (background) because we are waiting for
         // TEST_BROADCAST_ID_2
         assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-        mInOrderScanController.verify(mScanController, never()).stopScan(anyInt());
+        mInOrderScanController.verify(mScanController, never()).stopScanAndUnregister(any());
 
         // Establish sync
         onSyncEstablished(mSourceDevice2, TEST_SYNC_HANDLE_2);
 
         // Verify scanner is stopped as we synced to the pending source
-        mInOrderScanController.verify(mScanController).stopScan(anyInt());
+        mInOrderScanController.verify(mScanController).stopScanAndUnregister(any());
 
         // Verify sync is still active (waiting for remote to sync)
         assertThat(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE_2);
@@ -6971,12 +7126,17 @@ public class BassClientServiceTest {
                 0L);
 
         // Verify sync is unregistered
-        verifyUnregisterSyncCalled();
-        assertThat(mBassClientService.getActiveSyncedSources()).doesNotContain(TEST_SYNC_HANDLE_2);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyUnregisterSyncCalled();
+            assertThat(mBassClientService.getActiveSyncedSources())
+                    .doesNotContain(TEST_SYNC_HANDLE_2);
+        } else {
+            verifyUnregisterSyncNeverCalled();
+            assertThat(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE_2);
+        }
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void testOnSearchStoppedCallback_foregroundVsBackground() throws RemoteException {
         prepareConnectedDeviceGroup();
 
@@ -7015,13 +7175,13 @@ public class BassClientServiceTest {
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
 
         // Scanner should stop now
-        mInOrderScanController.verify(mScanController).stopScan(anyInt());
+        mInOrderScanController.verify(mScanController).stopScanAndUnregister(any());
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
 
         // Expect NO additional onSearchStopped callback (background stop shouldn't trigger it)
         // We already verified one call in step 5.
         mLooper.dispatchAll();
-        verify(mCallback, times(1)).onSearchStopped(BluetoothStatusCodes.REASON_LOCAL_APP_REQUEST);
+        verify(mCallback).onSearchStopped(BluetoothStatusCodes.REASON_LOCAL_APP_REQUEST);
     }
 
     @Test
@@ -7036,7 +7196,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER)
     public void testStartSearchingForSources_stateTransitions() throws RemoteException {
         prepareConnectedDeviceGroup();
 
@@ -7138,6 +7297,7 @@ public class BassClientServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_PEER_METADATA_ON_RECONNECT)
     public void multipleSinkMetadata_clearWhenAllDisconnected() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -7186,6 +7346,7 @@ public class BassClientServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_PEER_METADATA_ON_RECONNECT)
     public void multipleSinkMetadata_clearWhenAllDisconnected_duringSuspend() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -7250,6 +7411,7 @@ public class BassClientServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_PEER_METADATA_ON_RECONNECT)
     public void multipleSinkMetadata_clearWhenRemove_oneDisconnectedFirst() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -7286,6 +7448,7 @@ public class BassClientServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_PEER_METADATA_ON_RECONNECT)
     public void multipleSinkMetadata_clearWhenRemove_oneDisconnectedFirst_duringSuspend() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -7409,8 +7572,10 @@ public class BassClientServiceTest {
         prepareSynchronizedPairAndStopSearching();
 
         mBassClientService.addSelectSourceRequest(TEST_BROADCAST_ID, /* hasPriority */ true);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         mBassClientService.addSelectSourceRequest(TEST_BROADCAST_ID, /* hasPriority */ true);
 
@@ -7465,7 +7630,11 @@ public class BassClientServiceTest {
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
         checkResumeSynchronizationByBig();
-        resyncAndVerifyWithUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            resyncAndVerifyWithoutUnsync();
+        } else {
+            resyncAndVerifyWithUnsync();
+        }
     }
 
     @Test
@@ -7490,9 +7659,7 @@ public class BassClientServiceTest {
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-        }
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         // Sync
@@ -7500,7 +7667,11 @@ public class BassClientServiceTest {
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
         checkResumeSynchronizationByBig();
-        resyncAndVerifyWithUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            resyncAndVerifyWithoutUnsync();
+        } else {
+            resyncAndVerifyWithUnsync();
+        }
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
     }
 
@@ -7535,9 +7706,7 @@ public class BassClientServiceTest {
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-        }
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         verifyRegisterSyncCalled(mSourceDevice);
 
         // Sync
@@ -7545,44 +7714,15 @@ public class BassClientServiceTest {
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
         checkResumeSynchronizationByBig();
-        resyncAndVerifyWithUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            resyncAndVerifyWithoutUnsync();
+        } else {
+            resyncAndVerifyWithUnsync();
+        }
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_LEAUDIO_BROADCAST_TREAT_EMPTY_RS_EXPLICITLY)
-    public void broadcastMonitoringOnResume_stopSourceReceivers() {
-        prepareSynchronizedPairAndStopSearching();
-
-        // Handover to unicast
-        mBassClientService.cacheSuspendingSources(TEST_BROADCAST_ID);
-        injectRemoteSourceStateChanged(
-                mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
-        checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
-
-        // injectSourceRemoval
-        injectRemoteSourceStateRemoval(mStateMachines.get(mCurrentDevice), TEST_SOURCE_ID);
-        injectRemoteSourceStateRemoval(mStateMachines.get(mCurrentDevice1), TEST_SOURCE_ID + 1);
-
-        // Resume set BIG_MONITORING
-        mBassClientService.resumeReceiversSourceSynchronization();
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
-
-        // Check if monitoring is stopped when timer fires with broadcast suspended by remove
-        checkAndDispatchTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
-        // Background searching and sync should be stopped
-        assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
-        verifyUnregisterSyncCalled();
-        checkNoResumeSynchronizationByBig();
-    }
-
-    @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_STOP_BIG_MONITORING_BASED_ON_BIS_SYNC,
-        Flags.FLAG_LEAUDIO_BROADCAST_CHECK_SYNC_ADVANCEMENT_ON_REMOTE_RESUME
-    })
     public void broadcastMonitoring_stopOnSuspendedByHost() {
         prepareSynchronizedPairAndStopSearching();
 
@@ -7603,7 +7743,11 @@ public class BassClientServiceTest {
                 mBroadcastMetadata1BisNotSelected, /* isPaSynced */ false, /* isBisSynced */ true);
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1BisNotSelected, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyStopBroadcastMonitoringWithoutUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            verifyStopBroadcastMonitoringWithUnsync();
+        } else {
+            verifyStopBroadcastMonitoringWithoutUnsync();
+        }
         checkNoResumeSynchronizationByHost();
         checkNoResumeSynchronizationByBig();
         checkNoTimeout(TEST_SOURCE_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
@@ -7621,7 +7765,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_STOP_BIG_MONITORING_BASED_ON_BIS_SYNC)
     public void broadcastMonitoring_stopOnSuspendedByHost_handoverToUnicast() {
         prepareSynchronizedPairAndStopSearching();
 
@@ -7637,7 +7780,11 @@ public class BassClientServiceTest {
         // Assure BIG MONITORING is off
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1BisNotSelected, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyStopBroadcastMonitoringWithoutUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            verifyStopBroadcastMonitoringWithUnsync();
+        } else {
+            verifyStopBroadcastMonitoringWithoutUnsync();
+        }
         checkNoResumeSynchronizationByHost();
         checkNoResumeSynchronizationByBig();
         checkNoTimeout(TEST_SOURCE_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
@@ -7666,13 +7813,10 @@ public class BassClientServiceTest {
         // Simulate BIS and PA sync lost, BIG MONITORING is on
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_STOP_BIG_MONITORING_BASED_ON_BIS_SYNC)
     public void broadcastMonitoring_stopOnSuspendedByHost_resumeFromRemote() {
         prepareSynchronizedPairAndStopSearching();
 
@@ -7685,7 +7829,11 @@ public class BassClientServiceTest {
         // Assure BIG MONITORING is off
         injectRemoteSourceStateChanged(
                 mBroadcastMetadataNoPreference, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyStopBroadcastMonitoringWithoutUnsync();
+        if (Flags.leaudioAuracastSignalResilience()) {
+            verifyStopBroadcastMonitoringWithUnsync();
+        } else {
+            verifyStopBroadcastMonitoringWithoutUnsync();
+        }
         checkNoResumeSynchronizationByHost();
         checkNoResumeSynchronizationByBig();
         checkNoTimeout(TEST_SOURCE_ID, BassClientService.MESSAGE_BIG_MONITOR_TIMEOUT);
@@ -7703,7 +7851,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_STOP_BIG_MONITORING_BASED_ON_BIS_SYNC)
     public void broadcastMonitoring_noPreference_resumeOnHandover() {
         prepareSynchronizedPairNoPreferenceAndStopSearching();
 
@@ -7949,11 +8096,6 @@ public class BassClientServiceTest {
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_UPDATE_METADATA_TIMEOUT);
         verifyBackgroundSearchStarted();
 
-        if (!Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            // Check if scanner started
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-        }
-
         // Check if syncRegistered, sync to it
         verifyRegisterSyncCalled(mSourceDevice);
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
@@ -7967,11 +8109,16 @@ public class BassClientServiceTest {
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
 
         // Check if unsyced
-        verifyUnregisterSyncCalled();
-        expect.that(mBassClientService.getActiveSyncedSources()).isEmpty();
-        expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
-        expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyUnregisterSyncCalled();
+            expect.that(mBassClientService.getActiveSyncedSources()).isEmpty();
+            expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
+            expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        } else {
+            verifyUnregisterSyncNeverCalled();
+            expect.that(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE);
+        }
     }
 
     @Test
@@ -8011,11 +8158,20 @@ public class BassClientServiceTest {
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
 
         // Check if unsyced
-        verifyUnregisterSyncCalled();
-        expect.that(mBassClientService.getActiveSyncedSources()).isEmpty();
-        expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
-        expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyUnregisterSyncCalled();
+            expect.that(mBassClientService.getActiveSyncedSources()).isEmpty();
+            expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
+            expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        } else {
+            verifyUnregisterSyncNeverCalled();
+            expect.that(mBassClientService.getActiveSyncedSources()).isNotEmpty();
+            expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(mSourceDevice);
+            expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(TEST_BROADCAST_ID);
+        }
     }
 
     @Test
@@ -8060,11 +8216,16 @@ public class BassClientServiceTest {
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
 
         // Check if unsyced
-        verifyUnregisterSyncCalled();
-        expect.that(mBassClientService.getActiveSyncedSources()).isEmpty();
-        expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
-        expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
-                .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyUnregisterSyncCalled();
+            expect.that(mBassClientService.getActiveSyncedSources()).isEmpty();
+            expect.that(mBassClientService.getDeviceForSyncHandle(TEST_SYNC_HANDLE)).isNull();
+            expect.that(mBassClientService.getBroadcastIdForSyncHandle(TEST_SYNC_HANDLE))
+                    .isEqualTo(LeAudioConstants.INVALID_BROADCAST_ID);
+        } else {
+            verifyUnregisterSyncNeverCalled();
+            expect.that(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE);
+        }
     }
 
     @Test
@@ -8100,8 +8261,12 @@ public class BassClientServiceTest {
                 TEST_BROADCAST_ID, BassClientService.MESSAGE_UPDATE_METADATA_TIMEOUT);
         checkNoTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_UPDATE_METADATA_TIMEOUT);
 
-        // Check if scanner stopped
-        assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            // Check if scanner stopped
+            assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+        } else {
+            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
+        }
 
         // External broadcast synced by user
         prepareSyncToSourceAndVerify();
@@ -8186,13 +8351,19 @@ public class BassClientServiceTest {
                 null,
                 1L,
                 true);
-        verifyBackgroundSearchStarted();
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+        }
 
         // Trigger OOR monitor
         injectRemoteSourceStateSourceAdded(
                 mBroadcastMetadata1, /* isPaSynced */ false, /* isBisSynced */ false);
-        verifyRegisterSyncCalled(mSourceDevice);
-        onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyRegisterSyncCalled(mSourceDevice);
+            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
+        } else {
+            onSyncLost();
+        }
         checkTimeout(TEST_BROADCAST_ID, BassClientService.MESSAGE_OOR_MONITOR_TIMEOUT);
 
         // Scan result from OOR broadcast should cause sync registering
@@ -8201,7 +8372,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_FALLBACK_GROUP_SELECTION)
     public void testUpdateDefaultBroadcastToUnicastFallbackGroupWhenFlagEnabled()
             throws RemoteException {
         // Preparation: A connected device and a mock LeAudioService.
@@ -8642,7 +8812,12 @@ public class BassClientServiceTest {
 
         injectRemoteSourceStateSourceAdded(
                 mBroadcastMetadata1, /* isPaSynced */ true, /* isBisSynced */ false);
-        verifyUnregisterSyncCalled();
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyUnregisterSyncCalled();
+        } else {
+            // Broadcasts active on sinks are kept synced for resilience
+            verifyUnregisterSyncNeverCalled();
+        }
     }
 
     /**
@@ -8723,15 +8898,13 @@ public class BassClientServiceTest {
         prepareSynchronizedPairAndStopSearching();
 
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
 
         // Try again on scan result after sync failed
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyRegisterSyncCalled(mSourceDevice);
         }
-        verifyRegisterSyncCalled(mSourceDevice);
     }
 
     @Test
@@ -8739,19 +8912,21 @@ public class BassClientServiceTest {
         prepareSynchronizedPairAndStopSearching();
 
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         // Stop SYNC monitoring after timeout
         mLooper.moveTimeForward(BassClientService.sPastResponseTimeout.toMillis());
         mLooper.dispatchAll();
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
+        if (!Flags.leaudioAuracastSignalResilience()) {
             // Stop background searching and unregiser pending sync
             assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
             verifyUnregisterSyncCalled();
         } else {
-            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-            verifyRegisterSyncNeverCalled();
+            // Broadcasts active on sinks are kept synced for resilience
+            assertThat(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE);
         }
     }
 
@@ -8760,18 +8935,19 @@ public class BassClientServiceTest {
         prepareSynchronizedPairAndStopSearching();
 
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         // Stop PAST monitoring after disconnection
         injectDeviceDisconnection(mCurrentDevice);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            // Stop background searching and unregiser pending sync
-            assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+        // Stop background searching and unregiser pending sync
+        assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+        if (!Flags.leaudioAuracastSignalResilience()) {
             verifyUnregisterSyncCalled();
         } else {
-            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-            verifyRegisterSyncNeverCalled();
+            verifyUnregisterSyncNeverCalled();
         }
     }
 
@@ -8780,19 +8956,21 @@ public class BassClientServiceTest {
         prepareSynchronizedPairAndStopSearching();
 
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+        }
 
         // Stop PAST monitoring after RS change
         injectRemoteSourceStateChanged(
                 mBroadcastMetadata1, /* isPaSynced */ true, /* isBisSynced */ false);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            // Stop background searching and unregiser pending sync
+        // Stop background searching and unregiser pending sync
+        if (!Flags.leaudioAuracastSignalResilience()) {
             assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
             verifyUnregisterSyncCalled();
         } else {
-            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-            verifyRegisterSyncNeverCalled();
+            // Broadcasts active on sinks are kept synced for resilience
+            assertThat(mBassClientService.getActiveSyncedSources()).contains(TEST_SYNC_HANDLE);
         }
     }
 
@@ -8851,25 +9029,40 @@ public class BassClientServiceTest {
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
         mBassClientService.syncRequestForPast(
                 mCurrentDevice1, TEST_BROADCAST_ID, TEST_SOURCE_ID + 1);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
 
-        // PAST request for another broadcaster
-        mBassClientService.syncRequestForPast(
-                mCurrentDevice, TEST_BROADCAST_ID_2, TEST_SOURCE_ID + 2);
-        mBassClientService.syncRequestForPast(
-                mCurrentDevice1, TEST_BROADCAST_ID_2, TEST_SOURCE_ID + 3);
-        // It will be registered on first sync established (pass or fail)
+        if (Flags.leaudioAuracastSignalResilience()) {
+            // Under resilience, we are already synced to both so PAST is initiated immediately
+            // once onSyncEstablished clears deferred queues!
+            onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+            verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
 
-        onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
-        verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
+            // PAST request for another broadcaster
+            mBassClientService.syncRequestForPast(
+                    mCurrentDevice, TEST_BROADCAST_ID_2, TEST_SOURCE_ID + 2);
+            mBassClientService.syncRequestForPast(
+                    mCurrentDevice1, TEST_BROADCAST_ID_2, TEST_SOURCE_ID + 3);
+
+            onSyncEstablished(mSourceDevice2, TEST_SYNC_HANDLE_2);
+            verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE_2, TEST_SOURCE_ID + 2);
+        } else {
+            verifyBackgroundSearchStarted();
+            verifyRegisterSyncCalled(mSourceDevice);
+
+            // PAST request for another broadcaster
+            mBassClientService.syncRequestForPast(
+                    mCurrentDevice, TEST_BROADCAST_ID_2, TEST_SOURCE_ID + 2);
+            mBassClientService.syncRequestForPast(
+                    mCurrentDevice1, TEST_BROADCAST_ID_2, TEST_SOURCE_ID + 3);
+            // It will be registered on first sync established (pass or fail)
+
+            onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+            verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE, TEST_SOURCE_ID);
             assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
+            verifyRegisterSyncCalled(mSourceDevice2);
+            onSyncEstablished(mSourceDevice2, TEST_SYNC_HANDLE_2);
+            verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE_2, TEST_SOURCE_ID + 2);
+            assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
         }
-        verifyRegisterSyncCalled(mSourceDevice2);
-        onSyncEstablished(mSourceDevice2, TEST_SYNC_HANDLE_2);
-        verifyInitiatePaSyncTransferAndNoOthers(TEST_SYNC_HANDLE_2, TEST_SOURCE_ID + 2);
-        assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
     }
 
     @Test
@@ -8925,8 +9118,6 @@ public class BassClientServiceTest {
 
         // PAST request for first broadcaster
         mBassClientService.syncRequestForPast(mCurrentDevice, TEST_BROADCAST_ID, TEST_SOURCE_ID);
-        verifyBackgroundSearchStarted();
-        verifyRegisterSyncCalled(mSourceDevice);
 
         // Move time forward half of time
         mLooper.moveTimeForward(BassClientService.sPastResponseTimeout.toMillis() / 2);
@@ -8939,47 +9130,35 @@ public class BassClientServiceTest {
 
         // Try again on scan result after sync failed for both broadcasters
         onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        verifyRegisterSyncCalled(mSourceDevice2);
+        onScanResult(mSourceDevice2, TEST_BROADCAST_ID_2);
         onSyncEstablishedFailed(mSourceDevice2, TEST_SYNC_HANDLE_2);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-            onScanResult(mSourceDevice2, TEST_BROADCAST_ID_2);
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        onScanResult(mSourceDevice2, TEST_BROADCAST_ID_2);
+        if (!Flags.leaudioAuracastSignalResilience()) {
+            verifyRegisterSyncCalled(mSourceDevice);
         }
-        verifyRegisterSyncCalled(mSourceDevice);
 
         // Move time forward half of time, timeout for first broadcaster
         // Background searching not stopped as second broadcast is monitored but unregister
         // pending sync of first broadacaster
         mLooper.moveTimeForward(BassClientService.sPastResponseTimeout.toMillis() / 2);
         mLooper.dispatchAll();
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-            verifyUnregisterSyncCalled();
-        } else {
-            onSyncEstablishedFailed(mSourceDevice, TEST_SYNC_HANDLE);
-        }
+        assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
+        verifyUnregisterSyncCalled();
 
         // Not try again on scan result after sync failed for first broadcaster but only for second
         verifyRegisterSyncCalled(mSourceDevice2);
         onSyncEstablishedFailed(mSourceDevice2, TEST_SYNC_HANDLE_2);
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            onScanResult(mSourceDevice, TEST_BROADCAST_ID);
-            onScanResult(mSourceDevice2, TEST_BROADCAST_ID_2);
-        }
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        onScanResult(mSourceDevice2, TEST_BROADCAST_ID_2);
         verifyRegisterSyncCalled(mSourceDevice2);
 
         // Move time forward, timeout for second broadcaster
         mLooper.moveTimeForward(BassClientService.sPastResponseTimeout.toMillis());
         mLooper.dispatchAll();
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            // Stop background searching and unregiser pending sync
-            assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
-            verifyUnregisterSyncCalled();
-        } else {
-            // Not try again on sync failed for second broadcaster
-            onSyncEstablishedFailed(mSourceDevice2, TEST_SYNC_HANDLE_2);
-            verifyRegisterSyncNeverCalled();
-        }
+        // Stop background searching and unregiser pending sync
+        assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
+        verifyUnregisterSyncCalled();
     }
 
     private void verifyConnectionStateIntent(BluetoothDevice device, int newState, int prevState) {
@@ -9001,7 +9180,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION)
     public void testNotifyReceiveStateChanged_addClientForBigChannelMapwhenPaSynced() {
         // Mock that the broadcast is local
         doReturn(mBroadcastMetadata1).when(mLeAudioService).getBroadcastMetadata(anyInt());
@@ -9023,10 +9201,7 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION,
-        Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION_IMPROVEMENT
-    })
+    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION_IMPROVEMENT)
     public void testNotifyReceiveStateChanged_addClientForBigChannelMapwhenBisSynced() {
         // Mock that the broadcast is local
         doReturn(mBroadcastMetadata1).when(mLeAudioService).getBroadcastMetadata(anyInt());
@@ -9048,7 +9223,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION)
     public void testNotifyReceiveStateChanged_deleteClientForBigChannelMap() {
         // Mock that the broadcast is local
         doReturn(mBroadcastMetadata1).when(mLeAudioService).getBroadcastMetadata(anyInt());
@@ -9086,7 +9260,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION)
     public void testNotifyReceiveStateChanged_notLocalBroadcast_doNothing() {
         // Mock that the broadcast is not local
         doReturn(null).when(mLeAudioService).getBroadcastMetadata(anyInt());
@@ -9105,7 +9278,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_SOURCE_CHANNEL_MAP_CLASSIFICATION)
     public void testNotifyReceiveStateChanged_noTargetPaSyncStateChange_doNothing() {
         doReturn(mBroadcastMetadata1).when(mLeAudioService).getBroadcastMetadata(anyInt());
         doReturn(true).when(mAdapterService).isLeBigSetChannelClassificationSupported();
@@ -9120,7 +9292,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_TREAT_EMPTY_RS_EXPLICITLY)
     public void sourcesRemovedAutonomously() {
         prepareSynchronizedPair();
 
@@ -9143,7 +9314,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_TREAT_EMPTY_RS_EXPLICITLY)
     public void sourceRemovedWhilePausedByHost() {
         prepareSynchronizedPair();
 
@@ -9218,7 +9388,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT)
     public void testResumeSynchronization_SpecificBroadcast_BigInfoReport() {
         prepareConnectedDeviceGroup();
 
@@ -9410,10 +9579,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT,
-        Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER
-    })
     public void announcementMonitoring_StartMonitoringOnInstructional_ResumeBroadcast() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -9444,10 +9609,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT,
-        Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER
-    })
     public void announcementMonitoring_NotStartMonitoringWithoutInstructional() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -9478,10 +9639,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT,
-        Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER
-    })
     public void announcementMonitoring_Active_UnicastResumeFlagBehavior() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -9529,10 +9686,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT,
-        Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER
-    })
     public void announcementMonitoring_StopMonitoringOnSourceRemoval() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -9578,10 +9731,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT,
-        Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER
-    })
     public void announcementMonitoring_StopMonitoringOnDeviceDisconnection() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -9627,10 +9776,6 @@ public class BassClientServiceTest {
     }
 
     @Test
-    @EnableFlags({
-        Flags.FLAG_LEAUDIO_BROADCAST_AUTO_SWITCH_ANNOUNCEMENT,
-        Flags.FLAG_LEAUDIO_BROADCAST_ALWAYS_USE_BACKGROUND_SCANNER
-    })
     public void announcementMonitoring_Inactive_SwitchesToAlternativeInstructional() {
         prepareConnectedDeviceGroup();
         prepareSyncToSourceAndVerify();
@@ -9727,10 +9872,10 @@ public class BassClientServiceTest {
     @Test
     @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_CREDENTIAL_EXTENSION)
     public void testAddSourceByUri_emptyName() {
-        mBassClientService.addSourceByUri(
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice, "", LeAudioConstants.INVALID_BROADCAST_ID, null);
         // Since the name is empty, it should return early and not add to the pending list
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isEmpty();
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isEmpty();
     }
 
     @Test
@@ -9741,7 +9886,7 @@ public class BassClientServiceTest {
                 ApplicationProvider.getApplicationContext(), intent);
 
         // Should not crash and pending list should remain empty
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isEmpty();
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isEmpty();
     }
 
     @Test
@@ -9749,14 +9894,13 @@ public class BassClientServiceTest {
     public void testLocalNotifySourceAdded_clearsPendingNfcDevices() {
         // Preparation: A connected device and a mock LeAudioService.
         prepareConnectedDeviceGroup();
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
         doReturn(new ArrayList<>()).when(mLeAudioService).getConnectedDevices();
         doReturn(mBroadcastMetadata1).when(mLeAudioService).getBroadcastMetadata(TEST_BROADCAST_ID);
         doReturn(true).when(mLeAudioService).isPlaying(TEST_BROADCAST_ID);
 
         // Add a device to the pending list to ensure it actually gets cleared
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice);
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isNotEmpty();
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice);
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isNotEmpty();
 
         // Simulate adding a broadcast receiver. This triggers the update logic twice.
         // The first call is from the setup, and the second from this action.
@@ -9764,7 +9908,7 @@ public class BassClientServiceTest {
         injectRemoteSourceStateSourceAdded(mBroadcastMetadata1, true, true);
 
         // Success should clear the pending join list completely
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isEmpty();
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isEmpty();
     }
 
     @Test
@@ -9789,7 +9933,7 @@ public class BassClientServiceTest {
         doReturn("Test Alias").when(mockRemoteDevices).getAlias(device);
         doReturn("Test Name").when(mockRemoteDevices).getName(device);
 
-        mBassClientService.mPendingNfcJoiningDevices.add(device);
+        mBassClientService.mPendingAuracastJoiningDevices.add(device);
 
         BluetoothLeBroadcastMetadata metadata = mock(BluetoothLeBroadcastMetadata.class);
         doReturn(1).when(metadata).getBroadcastId();
@@ -9799,7 +9943,7 @@ public class BassClientServiceTest {
                 .getCallbacks()
                 .notifySourceAddFailed(device, metadata, BluetoothStatusCodes.ERROR_UNKNOWN);
 
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isEmpty();
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isEmpty();
 
         // Capture the notification passed to the NotificationManager
         ArgumentCaptor<Notification> notificationCaptor =
@@ -9823,8 +9967,8 @@ public class BassClientServiceTest {
         byte[] broadcastCode = new byte[] {1, 2, 3, 4};
         String broadcastName = "Test"; // "Test" is hardcoded in getScanRecord()
 
-        // 1. addSourceByUri triggers the initial background scan and queues the source
-        mBassClientService.addSourceByUri(
+        // 1. addSourceByUriInternal triggers the initial background scan and queues the source
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice,
                 broadcastName,
                 LeAudioConstants.INVALID_BROADCAST_ID,
@@ -9850,9 +9994,9 @@ public class BassClientServiceTest {
         String correctBroadcastName = "Test"; // "Test" is hardcoded in getScanRecord()
         String wrongBroadcastName = "WrongName";
 
-        // 1. addSourceByUri triggers the initial background scan and queues the source
+        // 1. addSourceByUriInternal triggers the initial background scan and queues the source
         // We test with TEST_BROADCAST_ID to verify explicit ID matching instead of name matching
-        mBassClientService.addSourceByUri(
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice, wrongBroadcastName, TEST_BROADCAST_ID, broadcastCode);
 
         // 2. Scan result matches the exact broadcast ID and registers sync
@@ -9877,11 +10021,18 @@ public class BassClientServiceTest {
         NotificationManager mockNm = mock(NotificationManager.class);
         mockGetSystemService(mAdapterService, NotificationManager.class, mockNm);
 
+        RemoteDevices mockRemoteDevices = mock(RemoteDevices.class);
+        doReturn(mockRemoteDevices).when(mAdapterService).getRemoteDevices();
+
         // "Test" in base64 is "VGVzdA==" | "123456" in base64 is "MTIzNDU2"
         // TEST_BROADCAST_ID is 42, which is 0x00002A in hex
         String uriStr = "BLUETOOTH:UUID:184F;BN:VGVzdA==;BI:00002A;BC:MTIzNDU2;;";
         Intent intent = new Intent(AuracastUtils.ACTION_CONNECT_STREAM);
         intent.putExtra(AuracastUtils.EXTRA_METADATA, uriStr);
+
+        doReturn(ApplicationProvider.getApplicationContext().getResources())
+                .when(mAdapterService)
+                .getResources();
 
         mBassClientService.mNfcJoinReceiver.onReceive(mAdapterService, intent);
 
@@ -9892,6 +10043,8 @@ public class BassClientServiceTest {
         onPeriodicAdvertisingReport();
         mLooper.dispatchAll();
 
+        verify(mMcpService).pauseRequest();
+        clearInvocations(mMcpService);
         verifyAddBroadcastSourceWithExpectedData(
                 "Test",
                 TEST_BROADCAST_ID,
@@ -9906,14 +10059,23 @@ public class BassClientServiceTest {
         NotificationManager mockNm = mock(NotificationManager.class);
         mockGetSystemService(mAdapterService, NotificationManager.class, mockNm);
 
+        RemoteDevices mockRemoteDevices = mock(RemoteDevices.class);
+        doReturn(mockRemoteDevices).when(mAdapterService).getRemoteDevices();
+
         // URI without BI field
         String uriStr = "BLUETOOTH:UUID:184F;BN:VGVzdA==;BC:MTIzNDU2;;";
         Intent intent = new Intent(AuracastUtils.ACTION_CONNECT_STREAM);
         intent.putExtra(AuracastUtils.EXTRA_METADATA, uriStr);
 
+        doReturn(ApplicationProvider.getApplicationContext().getResources())
+                .when(mAdapterService)
+                .getResources();
+
         mBassClientService.mNfcJoinReceiver.onReceive(mAdapterService, intent);
 
         verify(mockNm).cancel(AuracastUtils.NOTIFICATION_ID);
+        verify(mMcpService).pauseRequest();
+        clearInvocations(mMcpService);
 
         onScanResult(mSourceDevice, TEST_BROADCAST_ID);
         onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
@@ -9990,13 +10152,13 @@ public class BassClientServiceTest {
         byte[] broadcastCode2 = new byte[] {5, 6, 7, 8};
         String broadcastName = "Test"; // "Test" is hardcoded in getScanRecord()
 
-        // 1. Queue addSourceByUri for devices across two different groups
-        mBassClientService.addSourceByUri(
+        // 1. Queue addSourceByUriInternal for devices across two different groups
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice,
                 broadcastName,
                 LeAudioConstants.INVALID_BROADCAST_ID,
                 broadcastCode1);
-        mBassClientService.addSourceByUri(
+        mBassClientService.addSourceByUriInternal(
                 device3, broadcastName, LeAudioConstants.INVALID_BROADCAST_ID, broadcastCode2);
 
         // 2. Scan result matches the broadcast name and updates the broadcast ID in pending list.
@@ -10023,17 +10185,18 @@ public class BassClientServiceTest {
     public void testDeviceDisconnection_clearsPendingNfcData() {
         prepareConnectedDeviceGroup();
 
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice);
-        mBassClientService.addSourceByUri(
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice);
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice, "Test", LeAudioConstants.INVALID_BROADCAST_ID, null);
 
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).contains(mCurrentDevice);
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).contains(mCurrentDevice);
 
         // Disconnect device
         injectDeviceDisconnection(mCurrentDevice);
 
         // Verify device is removed from NFC joining devices
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).doesNotContain(mCurrentDevice);
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices)
+                .doesNotContain(mCurrentDevice);
 
         // Verify device is removed from pending sources by name.
         // Re-connect the device to test that it doesn't process the stale pending source.
@@ -10058,9 +10221,9 @@ public class BassClientServiceTest {
     @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_CREDENTIAL_EXTENSION)
     public void testCleanup_clearsPendingNfcData() {
         prepareConnectedDeviceGroup();
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice);
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice);
         mBassClientService.cleanup();
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isEmpty();
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isEmpty();
     }
 
     @Test
@@ -10081,22 +10244,20 @@ public class BassClientServiceTest {
         doReturn(mockRemoteDevices).when(mAdapterService).getRemoteDevices();
         doReturn("Test Alias").when(mockRemoteDevices).getAlias(mCurrentDevice);
 
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice);
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice1);
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice);
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice1);
 
         String broadcastName = "TestBroadcast";
-        mBassClientService.addSourceByUri(
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice, broadcastName, LeAudioConstants.INVALID_BROADCAST_ID, null);
 
-        if (Flags.leaudioBroadcastAlwaysUseBackgroundScanner()) {
-            assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
-        }
+        assertThat(mBassClientService.isAnySearchInProgress()).isTrue();
 
         // Fast-forward time to trigger the timeout
         mLooper.moveTimeForward(BassClientService.sAddSourceByUriTimeout.toMillis());
         mLooper.dispatchAll();
 
-        assertThat(mBassClientService.mPendingNfcJoiningDevices).isEmpty();
+        assertThat(mBassClientService.mPendingAuracastJoiningDevices).isEmpty();
         assertThat(mBassClientService.isAnySearchInProgress()).isFalse();
         verify(mockNm).notify(eq(AuracastUtils.NOTIFICATION_ID), any(Notification.class));
     }
@@ -10109,11 +10270,11 @@ public class BassClientServiceTest {
         NotificationManager mockNm = mock(NotificationManager.class);
         mockGetSystemService(mAdapterService, NotificationManager.class, mockNm);
 
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice);
-        mBassClientService.mPendingNfcJoiningDevices.add(mCurrentDevice1);
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice);
+        mBassClientService.mPendingAuracastJoiningDevices.add(mCurrentDevice1);
 
         String broadcastName = "Test"; // Matches getScanRecord()
-        mBassClientService.addSourceByUri(
+        mBassClientService.addSourceByUriInternal(
                 mCurrentDevice, broadcastName, LeAudioConstants.INVALID_BROADCAST_ID, null);
 
         // Simulate broadcast found and synced before timeout
@@ -10128,5 +10289,381 @@ public class BassClientServiceTest {
 
         // Notification should NOT be shown because the timeout was canceled
         verify(mockNm, never()).notify(eq(AuracastUtils.NOTIFICATION_ID), any(Notification.class));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_ENTRYPOINTS_FEATURE)
+    public void testAuracastDiscoveryManagerStartedWhenFlagEnabled() {
+        // Re-initialize BassClientService to trigger constructor with the flag enabled
+        mBassClientService =
+                new BassClientService(
+                        mAdapterService, mStorage, mScanController, mLooper.getLooper());
+
+        // Verify that AuracastDiscoveryManager registers its receivers via adapterService
+        verify(mAdapterService, atLeast(1))
+                .registerReceiver(
+                        any(BroadcastReceiver.class),
+                        argThat(
+                                (IntentFilter filter) ->
+                                        filter.hasAction(Intent.ACTION_USER_PRESENT)),
+                        anyInt());
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_LEAUDIO_AURACAST_ENTRYPOINTS_FEATURE)
+    public void testAuracastDiscoveryManagerNotStartedWhenFlagDisabled() {
+        // Clear any previous invocations
+        clearInvocations(mAdapterService);
+
+        // Re-initialize BassClientService to trigger constructor with the flag disabled
+        mBassClientService =
+                new BassClientService(
+                        mAdapterService, mStorage, mScanController, mLooper.getLooper());
+
+        // Verify that AuracastDiscoveryManager does NOT register its receivers
+        verify(mAdapterService, never())
+                .registerReceiver(
+                        any(BroadcastReceiver.class),
+                        argThat(
+                                (IntentFilter filter) ->
+                                        filter.hasAction(Intent.ACTION_USER_PRESENT)),
+                        anyInt());
+    }
+
+    /**
+     * Validates that when a Broadcast source's Periodic Advertising (PA) report exhibits an RSSI
+     * below the poor signal threshold, the BASS service correctly mutes/silences the active audio
+     * stream.
+     */
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE)
+    @DisableFlags(Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE_PHASE_2)
+    public void poorRssi_silenceBroadcast() {
+        prepareConnectedDeviceGroup();
+        prepareSyncToSourceAndVerify();
+
+        mBassClientService.addSource(mCurrentDevice, mBroadcastMetadata1, /* isGroupOp */ true);
+        injectRemoteSourceStateSourceAdded(mBroadcastMetadata1, true, true);
+
+        doReturn(ApplicationProvider.getApplicationContext().getResources())
+                .when(mAdapterService)
+                .getResources();
+        doReturn(ApplicationProvider.getApplicationContext().getApplicationInfo())
+                .when(mBassClientService.getBaseContext())
+                .getApplicationInfo();
+
+        // Clear invocations to track new messages
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+
+        // Inject poor RSSI
+        int poorRssi = BassClientService.RSSI_POOR_THRESHOLD - 5;
+        ScanRecord record = ScanRecord.parseFromBytes(getPAScanRecord());
+        PeriodicAdvertisingReport poorReport =
+                new PeriodicAdvertisingReport(TEST_SYNC_HANDLE, 0, poorRssi, 0, record);
+        onPeriodicAdvertisingReport(poorReport);
+        mLooper.dispatchAll();
+
+        // Verify UPDATE_BCAST_SOURCE sent with 0 channels selected to silence stream
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+            verify(sm, atLeast(1)).sendMessage(messageCaptor.capture());
+            Message updateMessage =
+                    messageCaptor.getAllValues().stream()
+                            .filter(m -> m.what == BassClientStateMachine.UPDATE_BCAST_SOURCE)
+                            .findFirst()
+                            .orElse(null);
+            assertThat(updateMessage).isNotNull();
+            BluetoothLeBroadcastMetadata metadata =
+                    (BluetoothLeBroadcastMetadata) updateMessage.obj;
+            boolean anyChannelSelected =
+                    metadata.getSubgroups().stream()
+                            .flatMap(subgroup -> subgroup.getChannels().stream())
+                            .anyMatch(BluetoothLeBroadcastChannel::isSelected);
+            assertThat(anyChannelSelected).isFalse();
+        }
+    }
+
+    /**
+     * Validates that under Phase 2, when poor RSSI occurs, BASS client shows warning Toast/earcon
+     * without sending UPDATE_BCAST_SOURCE to silence the audio stream.
+     */
+    @Test
+    @EnableFlags({
+        Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE,
+        Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE_PHASE_2
+    })
+    public void poorRssi_phase2_warningToastNoSilence() {
+        prepareConnectedDeviceGroup();
+        prepareSyncToSourceAndVerify();
+
+        mBassClientService.addSource(mCurrentDevice, mBroadcastMetadata1, /* isGroupOp */ true);
+        injectRemoteSourceStateSourceAdded(mBroadcastMetadata1, true, true);
+
+        doReturn(ApplicationProvider.getApplicationContext().getResources())
+                .when(mAdapterService)
+                .getResources();
+        doReturn(ApplicationProvider.getApplicationContext().getApplicationInfo())
+                .when(mBassClientService.getBaseContext())
+                .getApplicationInfo();
+
+        // Clear invocations to track new messages
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+
+        // Inject poor RSSI
+        int poorRssi = BassClientService.RSSI_POOR_THRESHOLD - 5;
+        ScanRecord record = ScanRecord.parseFromBytes(getPAScanRecord());
+        PeriodicAdvertisingReport poorReport =
+                new PeriodicAdvertisingReport(TEST_SYNC_HANDLE, 0, poorRssi, 0, record);
+        onPeriodicAdvertisingReport(poorReport);
+        mLooper.dispatchAll();
+
+        // Under Phase 2, verify UPDATE_BCAST_SOURCE is NEVER sent to silence stream
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+            verify(sm, atLeast(0)).sendMessage(messageCaptor.capture());
+            boolean hasUpdateBcastSource =
+                    messageCaptor.getAllValues().stream()
+                            .anyMatch(m -> m.what == BassClientStateMachine.UPDATE_BCAST_SOURCE);
+            assertThat(hasUpdateBcastSource).isFalse();
+        }
+    }
+
+    /**
+     * Validates that when a previously silenced stream recovers sufficient signal strength
+     * exceeding the minimum hysteresis gap, the BASS client correctly re-selects channels and
+     * resumes audio playback.
+     */
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE)
+    @DisableFlags(Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE_PHASE_2)
+    public void poorRssi_resumeBroadcast() {
+        prepareConnectedDeviceGroup();
+        prepareSyncToSourceAndVerify();
+
+        mBassClientService.addSource(mCurrentDevice, mBroadcastMetadata1, /* isGroupOp */ true);
+        injectRemoteSourceStateSourceAdded(mBroadcastMetadata1, true, true);
+        doReturn(ApplicationProvider.getApplicationContext().getResources())
+                .when(mBassClientService.getBaseContext())
+                .getResources();
+
+        // Clear invocations
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+
+        // First, trigger an active silence session by tracking a poor RSSI
+        ScanRecord record = ScanRecord.parseFromBytes(getPAScanRecord());
+        int poorRssi = BassClientService.RSSI_POOR_THRESHOLD - 5;
+        PeriodicAdvertisingReport poorReport =
+                new PeriodicAdvertisingReport(TEST_SYNC_HANDLE, 0, poorRssi, 0, record);
+        onPeriodicAdvertisingReport(poorReport);
+        mLooper.dispatchAll();
+
+        // Clear invocations from the silence operation
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+
+        // Completely saturate the EMA filter by injecting recovered RSSI reports multiple times
+        for (int i = 0; i < 20; i++) {
+            PeriodicAdvertisingReport goodReport =
+                    new PeriodicAdvertisingReport(TEST_SYNC_HANDLE, 0, -30, 0, record);
+            onPeriodicAdvertisingReport(goodReport);
+        }
+        mLooper.dispatchAll();
+
+        // Verify UPDATE_BCAST_SOURCE was sent with active channels selected to resume stream
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+            verify(sm, atLeast(1)).sendMessage(messageCaptor.capture());
+            Message updateMessage =
+                    messageCaptor.getAllValues().stream()
+                            .filter(m -> m.what == BassClientStateMachine.UPDATE_BCAST_SOURCE)
+                            .findFirst()
+                            .orElse(null);
+            assertThat(updateMessage).isNotNull();
+            BluetoothLeBroadcastMetadata metadata =
+                    (BluetoothLeBroadcastMetadata) updateMessage.obj;
+            boolean anyChannelSelected =
+                    metadata.getSubgroups().stream()
+                            .flatMap(subgroup -> subgroup.getChannels().stream())
+                            .anyMatch(BluetoothLeBroadcastChannel::isSelected);
+            assertThat(anyChannelSelected).isTrue();
+        }
+    }
+
+    /**
+     * Validates that under Phase 2, when signal recovers exceeding the hysteresis gap, no resume
+     * stream command (UPDATE_BCAST_SOURCE) is sent since the stream was never silenced.
+     */
+    @Test
+    @EnableFlags({
+        Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE,
+        Flags.FLAG_LEAUDIO_AURACAST_SIGNAL_RESILIENCE_PHASE_2
+    })
+    public void poorRssi_phase2_goodRssiNoResume() {
+        prepareConnectedDeviceGroup();
+        prepareSyncToSourceAndVerify();
+
+        mBassClientService.addSource(mCurrentDevice, mBroadcastMetadata1, /* isGroupOp */ true);
+        injectRemoteSourceStateSourceAdded(mBroadcastMetadata1, true, true);
+        doReturn(ApplicationProvider.getApplicationContext().getResources())
+                .when(mBassClientService.getBaseContext())
+                .getResources();
+
+        // Clear invocations
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+
+        // First, trigger an active poor RSSI warning state
+        ScanRecord record = ScanRecord.parseFromBytes(getPAScanRecord());
+        int poorRssi = BassClientService.RSSI_POOR_THRESHOLD - 5;
+        PeriodicAdvertisingReport poorReport =
+                new PeriodicAdvertisingReport(TEST_SYNC_HANDLE, 0, poorRssi, 0, record);
+        onPeriodicAdvertisingReport(poorReport);
+        mLooper.dispatchAll();
+
+        // Clear invocations from the poor RSSI warning
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            clearInvocations(sm);
+        }
+
+        // Completely saturate the EMA filter by injecting recovered RSSI reports multiple times
+        for (int i = 0; i < 20; i++) {
+            PeriodicAdvertisingReport goodReport =
+                    new PeriodicAdvertisingReport(TEST_SYNC_HANDLE, 0, -30, 0, record);
+            onPeriodicAdvertisingReport(goodReport);
+        }
+        mLooper.dispatchAll();
+
+        // Under Phase 2, verify UPDATE_BCAST_SOURCE is NEVER sent on signal recovery
+        for (BassClientStateMachine sm : mStateMachines.values()) {
+            ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+            verify(sm, atLeast(0)).sendMessage(messageCaptor.capture());
+            boolean hasUpdateBcastSource =
+                    messageCaptor.getAllValues().stream()
+                            .anyMatch(m -> m.what == BassClientStateMachine.UPDATE_BCAST_SOURCE);
+            assertThat(hasUpdateBcastSource).isFalse();
+        }
+    }
+
+    @Test
+    public void testConcurrentModificationOfPausedBroadcastIds() throws Exception {
+        prepareSynchronizedPair();
+        BluetoothDevice device = mCurrentDevice;
+        int broadcastId = mBroadcastMetadata1.getBroadcastId();
+
+        final int iterations = 100;
+        final java.util.concurrent.atomic.AtomicBoolean failed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Throwable> thrown =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        Thread thread1 = new Thread(() -> {
+            try {
+                for (int i = 0; i < iterations; i++) {
+                    mBassClientService.handleUnicastSourceStreamStatusChange(
+                            LeAudioStackEvent.STATUS_LOCAL_STREAM_REQUESTED);
+                }
+            } catch (Throwable t) {
+                failed.set(true);
+                thrown.set(t);
+            }
+        });
+
+        Thread thread2 = new Thread(() -> {
+            try {
+                BluetoothLeBroadcastReceiveState emptyRs = createEmptyReceiveState(broadcastId);
+                for (int i = 0; i < iterations; i++) {
+                     mBassClientService.getCallbacks().notifyReceiveStateChanged(
+                             device, TEST_SOURCE_ID, emptyRs);
+                }
+            } catch (Throwable t) {
+                failed.set(true);
+                thrown.set(t);
+            }
+        });
+
+        thread1.start();
+        thread2.start();
+
+        thread1.join();
+        thread2.join();
+
+        if (failed.get()) {
+            throw new AssertionError("Test failed with exception", thrown.get());
+        }
+    }
+
+    @Test(timeout = 5000)
+    public void testConcurrentSyncEstablishedAndStopSearching_noDeadlock() throws Exception {
+        prepareConnectedDeviceGroup();
+        startSearchingForSources();
+        onScanResult(mSourceDevice, TEST_BROADCAST_ID);
+        mBassClientService.addSource(mCurrentDevice, mBroadcastMetadata1, /* isGroupOp= */ false);
+
+        final int iterations = 50;
+        final java.util.concurrent.atomic.AtomicBoolean failed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Throwable> thrown =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        Thread thread1 =
+                new Thread(
+                        () -> {
+                            try {
+                                for (int i = 0; i < iterations; i++) {
+                                    onSyncEstablished(mSourceDevice, TEST_SYNC_HANDLE);
+                                }
+                            } catch (Throwable t) {
+                                failed.set(true);
+                                thrown.set(t);
+                            }
+                        });
+
+        Thread thread2 =
+                new Thread(
+                        () -> {
+                            try {
+                                for (int i = 0; i < iterations; i++) {
+                                    mBassClientService.stopSearchingForSources();
+                                }
+                            } catch (Throwable t) {
+                                failed.set(true);
+                                thrown.set(t);
+                            }
+                        });
+
+        thread1.start();
+        thread2.start();
+
+        thread1.join();
+        thread2.join();
+
+        if (failed.get()) {
+            throw new AssertionError("Test failed with exception", thrown.get());
+        }
+    }
+
+    private static BluetoothLeBroadcastReceiveState createEmptyReceiveState(int broadcastId) {
+        BluetoothDevice emptyDevice = getRealDevice("00:00:00:00:00:00", ADDRESS_TYPE_PUBLIC);
+        return new BluetoothLeBroadcastReceiveState(
+                TEST_SOURCE_ID,
+                ADDRESS_TYPE_PUBLIC,
+                emptyDevice,
+                (byte) 0, // advertisingSid
+                broadcastId,
+                BluetoothLeBroadcastReceiveState.PA_SYNC_STATE_IDLE,
+                BluetoothLeBroadcastReceiveState.BIG_ENCRYPTION_STATE_NOT_ENCRYPTED,
+                null, // badCode
+                0, // numSubgroups
+                new ArrayList<>(), // bisSyncState
+                new ArrayList<>() // subgroupsMetadata
+        );
     }
 }

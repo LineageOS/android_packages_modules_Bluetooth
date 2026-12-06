@@ -16,6 +16,7 @@
 
 #include "hci/acl_manager/acl_manager_classic_impl.h"
 
+#include <bluetooth/storage/storage_module.h>
 #include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -121,7 +122,7 @@ protected:
     client_handler_ = new os::Handler(thread_);
     ASSERT_NE(client_handler_, nullptr);
 
-    test_storage_ = std::make_unique<storage::StorageModule>(client_handler_);
+    test_storage_ = storage::StorageModule::Create(client_handler_);
     test_hci_layer_ = std::make_unique<HciLayerFake>(client_handler_);
     test_controller_ = std::make_unique<TestController>();
     test_acl_scheduler_ = std::make_unique<AclScheduler>(client_handler_);
@@ -135,8 +136,8 @@ protected:
 
   void TearDown() override {
     test_storage_.reset();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
     acl_manager_classic_.reset();
     test_round_robin_scheduler_.reset();
     test_rnr_.reset();
@@ -144,9 +145,7 @@ protected:
     test_controller_.reset();
     test_hci_layer_.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     delete client_handler_;
     delete thread_;
   }
@@ -156,7 +155,7 @@ protected:
     auto future = promise.get_future();
     client_handler_->Post(
             common::BindOnce(&std::promise<void>::set_value, common::Unretained(&promise)));
-    auto future_status = future.wait_for(std::chrono::seconds(1));
+    auto future_status = future.wait_for(1s);
     ASSERT_EQ(future_status, std::future_status::ready);
   }
 
@@ -196,9 +195,9 @@ protected:
   }
 
   void TearDown() override {
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
     {
       std::promise<void> promise;
       auto future = promise.get_future();
@@ -256,8 +255,8 @@ protected:
   }
 
   void TearDown() override {
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
 
     AclManagerClassicWithCallbacksTest::TearDown();
   }
@@ -289,13 +288,13 @@ protected:
     MOCK_METHOD1(OnRoleDiscoveryComplete, void(Role current_role));
     MOCK_METHOD1(OnReadLinkPolicySettingsComplete, void(uint16_t link_policy_settings));
     MOCK_METHOD1(OnReadAutomaticFlushTimeoutComplete, void(uint16_t flush_timeout));
-    MOCK_METHOD1(OnReadTransmitPowerLevelComplete, void(uint8_t transmit_power_level));
+    MOCK_METHOD1(OnReadTransmitPowerLevelComplete, void(int8_t transmit_power_level));
     MOCK_METHOD1(OnReadLinkSupervisionTimeoutComplete, void(uint16_t link_supervision_timeout));
     MOCK_METHOD1(OnReadFailedContactCounterComplete, void(uint16_t failed_contact_counter));
     MOCK_METHOD1(OnReadLinkQualityComplete, void(uint8_t link_quality));
     MOCK_METHOD2(OnReadAfhChannelMapComplete,
                  void(AfhMode afh_mode, std::array<uint8_t, 10> afh_channel_map));
-    MOCK_METHOD1(OnReadRssiComplete, void(uint8_t rssi));
+    MOCK_METHOD1(OnReadRssiComplete, void(int8_t rssi));
     MOCK_METHOD2(OnReadClockComplete, void(uint32_t clock, uint16_t accuracy));
     MOCK_METHOD1(OnCentralLinkKeyComplete, void(KeyFlag flag));
     MOCK_METHOD2(OnRoleChange, void(ErrorCode hci_status, Role new_role));
@@ -486,7 +485,7 @@ TEST_F(AclManagerClassicWithCallbacksTest, test_disconnection_after_request_sync
   });
   test_hci_layer_->IncomingEvent(ConnectionRequestBuilder::Create(remote, ClassOfDevice({1, 2, 3}),
                                                                   ConnectionRequestLinkType::ACL));
-  ASSERT_EQ(std::future_status::ready, request_future.wait_for(std::chrono::seconds(1)));
+  ASSERT_EQ(std::future_status::ready, request_future.wait_for(1s));
   test_hci_layer_->IncomingEvent(
           ConnectionCompleteBuilder::Create(ErrorCode::REMOTE_USER_TERMINATED_CONNECTION, 0, remote,
                                             LinkType::ACL, Enable::DISABLED));

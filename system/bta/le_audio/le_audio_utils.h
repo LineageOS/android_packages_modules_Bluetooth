@@ -22,17 +22,29 @@
 #include <hardware/audio.h>
 #endif
 
+#include <bluetooth/log.h>
 #include <bluetooth/types/string_helpers.h>
+#include <com_android_bluetooth_flags.h>
 #include <hardware/bt_le_audio.h>
 
 #include <bitset>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "audio_hal_client/audio_hal_client.h"
 #include "bta_groups.h"
 #include "common/time_util.h"
+#include "hci/controller.h"
 #include "le_audio_types.h"
+#include "main/shim/entry.h"
+
+// This is used ONLY for unit testing purposes, to verify the fast enable path.
+// When set to true, it forces the system to use default QoS parameters during
+// ASE configuration instead of relying on the ones provided by the remote device.
+// This is NOT used in production.
+const std::string kFastEnableUseDefaultQoSProp =
+        "persist.bluetooth.leaudio_enable_use_default_qos_settings";
 
 namespace bluetooth::le_audio {
 namespace utils {
@@ -45,6 +57,8 @@ inline uint8_t GetPreferredPhyFromTargetPhy(uint8_t target_phy) {
       return bluetooth::hci::kIsoCigPhy2M;
     case types::kTargetPhyCoded:
       return bluetooth::hci::kIsoCigPhyC;
+    case types::kTargetPhyHdt:
+      return bluetooth::hci::kIsoCigPhyHdt;
     case types::kTargetPhyUndefined:
       [[fallthrough]];  // bluetooth::hci::kIsoCigPhy2M
     default:
@@ -59,9 +73,28 @@ inline uint8_t GetTargetPhyFromPreferredPhy(uint8_t preferred_phy) {
     return types::kTargetPhy1M;
   } else if (preferred_phy & bluetooth::hci::kIsoCigPhyC) {
     return types::kTargetPhyCoded;
+  } else if (bluetooth::shim::GetController()->IsLeHdtSupported() &&
+             (preferred_phy & bluetooth::hci::kIsoCigPhyHdt)) {
+    return types::kTargetPhyHdt;
   } else {
     return types::kTargetPhyUndefined;
   }
+}
+
+inline uint8_t GetPreferredSinglePhy(uint8_t phy_bitmask) {
+  if (phy_bitmask & bluetooth::hci::kIsoCigPhyHdt) {
+    return bluetooth::hci::kIsoCigPhyHdt;
+  }
+  if (phy_bitmask & bluetooth::hci::kIsoCigPhy2M) {
+    return bluetooth::hci::kIsoCigPhy2M;
+  }
+  if (phy_bitmask & bluetooth::hci::kIsoCigPhy1M) {
+    return bluetooth::hci::kIsoCigPhy1M;
+  }
+  if (phy_bitmask & bluetooth::hci::kIsoCigPhyC) {
+    return bluetooth::hci::kIsoCigPhyC;
+  }
+  return 0;
 }
 
 types::LeAudioContextType AudioContentToLeAudioContext(audio_content_type_t content_type,
@@ -69,6 +102,34 @@ types::LeAudioContextType AudioContentToLeAudioContext(audio_content_type_t cont
 types::AudioContexts GetAudioContextsFromSourceMetadata(
         const std::vector<struct playback_track_metadata_v7>& source_metadata);
 size_t GetConfigurationHash(const bluetooth::le_audio::types::AudioSetConfiguration& conf);
+types::DataPathConfiguration GetDefaultDataPathConfiguration(bool offload_enabled);
+
+template <typename T>
+inline void hash_combine(std::size_t& seed, const T& v) {
+  std::hash<T> hasher;
+  seed ^= hasher(v) + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+}
+
+inline size_t GetTransportLatencyGroupHash(
+        const bluetooth::le_audio::types::AudioSetConfiguration& conf, uint8_t framing) {
+  auto target_latency = conf.getTargetLatency();
+  auto sdu_interval = conf.getSduInterval();
+
+  size_t seed = 0;
+  hash_combine(seed, target_latency.sink);
+  hash_combine(seed, target_latency.source);
+  hash_combine(seed, sdu_interval.sink);
+  hash_combine(seed, sdu_interval.source);
+  hash_combine(seed, conf.packing);
+  hash_combine(seed, framing);
+
+  log::debug(
+          "{}, hash: {:#x}, target_latency.sink: {}, target_latency.source: {}, sdu_interval.sink: "
+          "{}, sdu_interval.source: {}, packing: {}, framing: {}",
+          conf.name, seed, target_latency.sink, target_latency.source, sdu_interval.sink,
+          sdu_interval.source, conf.packing, framing);
+  return seed;
+}
 
 inline uint8_t GetTargetLatencyForAudioContext(types::LeAudioContextType ctx) {
   switch (ctx) {

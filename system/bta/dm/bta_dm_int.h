@@ -28,6 +28,7 @@
 #include <bluetooth/types/ble_address_with_type.h>
 
 #include <format>
+#include <future>
 #include <list>
 #include <string>
 #include <vector>
@@ -37,8 +38,6 @@
 #include "bta/sys/bta_sys.h"
 #include "hci/le_rand_callback.h"
 #include "internal_include/bt_target.h"
-#include "internal_include/bt_trace.h"
-#include "macros.h"
 
 /*****************************************************************************
  *  Constants and data types
@@ -290,11 +289,11 @@ extern tBTA_DM_ACL_CB bta_dm_acl_cb;
 /* DI control block */
 extern tBTA_DM_DI_CB bta_dm_di_cb;
 
-void BTA_dm_on_hw_on(const std::string local_name);
+void BTA_dm_on_hw_on(std::string local_name, std::promise<void> enable_promise);
 void BTA_dm_on_hw_off();
 
-void bta_dm_enable(tBTA_DM_SEC_CBACK*, tBTA_DM_ACL_CBACK*);
-void bta_dm_disable();
+void bta_dm_enable(const tBTA_DM_SEC_CBACK&, tBTA_DM_ACL_CBACK*);
+void bta_dm_disable(std::promise<void> disable_promise);
 void bta_dm_set_dev_name(const std::vector<uint8_t>&);
 
 void bta_dm_ble_set_data_length(const RawAddress& bd_addr);
@@ -303,21 +302,19 @@ void bta_dm_ble_get_energy_info(tBTA_BLE_ENERGY_INFO_CBACK*);
 
 void bta_dm_init_pm(void);
 void bta_dm_disable_pm(void);
+uint8_t bta_pm_action_to_timer_idx(uint8_t pm_action);
+void bta_dm_sniff_cback(uint8_t id, uint8_t app_id, const RawAddress& peer_addr);
+void bta_dm_pm_start_timer(tBTA_PM_TIMER* p_timer, uint8_t timer_idx, uint64_t timeout_ms,
+                           uint8_t srvc_id, uint8_t pm_action);
 
 uint8_t bta_dm_get_av_count(void);
 BtaDmLink* bta_dm_find_link(const RawAddress& peer_addr);
 
 void bta_dm_clear_event_filter(void);
-void bta_dm_clear_event_mask(void);
-void bta_dm_clear_filter_accept_list(void);
 void bta_dm_disconnect_all_acls(void);
 void bta_dm_le_rand(bluetooth::hci::LeRandCallback cb);
-void bta_dm_set_event_filter_connection_setup_all_devices();
-void bta_dm_allow_wake_by_hid(std::vector<RawAddress> classic_hid_devices,
-                              std::vector<std::pair<RawAddress, uint8_t>> le_hid_devices);
-void bta_dm_restore_filter_accept_list(std::vector<std::pair<RawAddress, uint8_t>> le_devices);
-void bta_dm_set_default_event_mask_except(uint64_t mask, uint64_t le_mask);
-void bta_dm_set_event_filter_inquiry_result_all_devices();
+void bta_dm_allow_wake_by_hid(const std::vector<RawAddress>& classic_hid_devices,
+                              const std::vector<std::pair<RawAddress, uint8_t>>& le_hid_devices);
 void bta_dm_set_suspend_state(bool suspend);
 
 void bta_dm_ble_reset_id(void);
@@ -334,5 +331,6 @@ void bta_dm_acl_up(const AclLinkSpec& link_spec, uint16_t acl_handle, bool local
 void bta_dm_acl_down(const AclLinkSpec& link_spec, bool locally_initiated);
 void bta_dm_init_cb();
 void bta_dm_deinit_cb();
+void bta_dm_adjust_roles();
 
 }  // namespace bluetooth::legacy::testing

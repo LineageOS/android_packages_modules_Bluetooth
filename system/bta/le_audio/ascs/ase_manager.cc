@@ -16,7 +16,8 @@
 
 #include "ase_manager.h"
 
-#include <android_bluetooth_sysprop.h>
+#include <bluetooth/sysprop.h>
+#include <com_android_bluetooth_flags.h>
 #include <hardware/bt_le_audio_server.h>
 
 #include <bitset>
@@ -66,7 +67,7 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
   }
 
   manager_impl(std::shared_ptr<Ascs> ascs, AscsAseStateMachineFactory sm_factory,
-               IsoAppProxyFactory iso_app_factory)
+               const IsoAppProxyFactory& iso_app_factory)
       : weak_factory_(this) {
     ascs_ = std::move(ascs);
     sm_factory_ = std::move(sm_factory);
@@ -75,7 +76,7 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
     event_tracker_ = LeAudioEventTracker::GetLeAudioSinkInstance();
   }
 
-  ~manager_impl() {
+  ~manager_impl() override {
     log::debug("");
     iso_app_.reset();
     ascs_.reset();
@@ -283,6 +284,16 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
            ase_ids_.source.end();
   }
 
+  std::optional<ascs::AseStateCodecConfiguration> GetCachedCodecConfiguration(
+          const RawAddress& pseudo_address, uint8_t ase_id) const {
+    auto* sm = GetStateMachineFiltered(AseFilters::AseId(ase_id) |
+                                       AseFilters::PeerDevice(pseudo_address));
+    if (sm) {
+      return sm->codec_configuration;
+    }
+    return std::nullopt;
+  }
+
   void OnDecodingSessionReady(const RawAddress& pseudo_address) {
     log::debug("Address: {}", pseudo_address);
 
@@ -341,7 +352,8 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
       }
     }
 
-    bluetooth::legacy::hci::GetInterface().ConfigureDataPath(direction, dataPathId, dataPathConfig);
+    bluetooth::legacy::hci::GetInterface().ConfigureDataPath(direction, dataPathId,
+                                                             std::move(dataPathConfig));
   }
 
   bluetooth::hci::iso_manager::iso_data_path_params GetIsoDataPathParams(
@@ -362,6 +374,31 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
   void OnSetupIsoDataPath(uint8_t status, uint16_t conn_handle, uint8_t cig_id) override {
     log::debug("CIG: {}, conn_hdl: {}, status: {}", cig_id, conn_handle,
                hci_status_code_text((tHCI_STATUS)(status)));
+
+    if (status == HCI_SUCCESS) {
+      for (auto* sm : GetStateMachinesFiltered(
+                   AseManager::AseFilters::CisConnHandle(conn_handle) |
+                   AseManager::AseFilters::Sink() |
+                   AseManager::AseFilters::StateId(AscsAseStateMachine::StateId::ENABLING))) {
+        if (app_callbacks_->IsDecodingSessionReady()) {
+          if (!sm->ProcessEvent(AscsAseStateMachine::Events::RECEIVER_START_READY, nullptr)) {
+            log::warn("Invalid Sink state machine state transition for {}", sm->GetPeer());
+          }
+        }
+      }
+    } else {
+      log::error(
+              "Data path setup failed with status: {}. Releasing state machines for conn_hdl: {}",
+              hci_status_code_text(static_cast<tHCI_STATUS>(status)), conn_handle);
+      // Invalidate the potential cause of failure (suboptimal configuration)
+      bool use_caching = false;
+      for (auto* sm :
+           GetStateMachinesFiltered(AseManager::AseFilters::CisConnHandle(conn_handle))) {
+        if (!sm->ProcessEvent(AscsAseStateMachine::Events::RELEASE, &use_caching)) {
+          log::warn("Invalid state machine state transition for {}", sm->GetPeer());
+        }
+      }
+    }
   }
 
   void OnRemoveIsoDataPath(uint8_t status, uint16_t conn_handle, uint8_t cig_id) override {
@@ -416,6 +453,35 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
                evt->cis_conn_hdl, evt->cig_id, evt->cis_id, p_device->ble.pseudo_addr);
   }
 
+  void SetupIsoDataPathForStateMachine(AscsAseStateMachine* sm, uint16_t cis_conn_hdl) {
+    log::debug("Prepare ISO data path for SM in state: {}", sm->GetStateId());
+    event_tracker_->OnEvent(EVT_LOG_ISO_TAG, LeAudioEventTracker::EventType::POINT,
+                            "SetupIsoDataPath {}, conn_hdl: {}, peer: {}",
+                            sm->IsSinkAse() ? "Sink" : "Source", cis_conn_hdl, sm->GetPeer());
+
+    auto data_path_params =
+            GetIsoDataPathParams(sm->data_path_configuration.value(), sm->IsSinkAse());
+
+    log::info("configure_data_path for {}", sm->IsSinkAse() ? "Decode" : "Encode");
+    ConfigureDataPath(sm->IsSinkAse() ? hci_data_direction_t::CONTROLLER_TO_HOST
+                                      : hci_data_direction_t::HOST_TO_CONTROLLER,
+                      sm->data_path_configuration->dataPathId,
+                      sm->data_path_configuration->dataPathConfig);
+    iso_app_->SetupIsoDataPath(cis_conn_hdl, data_path_params);
+
+    if (sm->IsSinkAse()) {
+      app_callbacks_->OnDecodingIsoChannelParametersUpdated(
+              sm->GetPeer(), BTM_Sec_GetAddressWithType(sm->GetPeer()), sm->GetAseId(),
+              cis_conn_hdl, sm->codec_configuration, sm->qos_configuration,
+              sm->target_latency.value_or(0), sm->metadata);
+    } else {
+      app_callbacks_->OnEncodingIsoChannelParametersUpdated(
+              cis_conn_hdl, sm->GetPeer(), BTM_Sec_GetAddressWithType(sm->GetPeer()),
+              sm->codec_configuration, sm->qos_configuration, sm->target_latency.value_or(0),
+              sm->metadata);
+    }
+  }
+
   void OnCisEstablishEvent(const hci::iso_manager::cis_establish_cmpl_evt* evt) {
     log::debug("CIS establish event, cis_conn_hdl: {}, status: {}", evt->cis_conn_hdl, evt->status);
 
@@ -434,34 +500,7 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
     }
 
     for (auto* sm : resuming_ase_state_machines) {
-      // Setup iso data path
-      log::debug("Prepare ISO data path for SM in state: {}", sm->GetStateId());
-      event_tracker_->OnEvent(EVT_LOG_ISO_TAG, LeAudioEventTracker::EventType::POINT,
-                              "CIS established: SetupIsoDataPath {}, conn_hdl: {}, peer: {}",
-                              sm->IsSinkAse() ? "Sink" : "Source", evt->cis_conn_hdl,
-                              sm->GetPeer());
-
-      auto const data_path_params =
-              GetIsoDataPathParams(sm->data_path_configuration.value(), sm->IsSinkAse());
-
-      log::info("configure_data_path for {}", sm->IsSinkAse() ? "Decode" : "Encode");
-      ConfigureDataPath(sm->IsSinkAse() ? hci_data_direction_t::CONTROLLER_TO_HOST
-                                        : hci_data_direction_t::HOST_TO_CONTROLLER,
-                        sm->data_path_configuration->dataPathId,
-                        sm->data_path_configuration->dataPathConfig);
-      iso_app_->SetupIsoDataPath(evt->cis_conn_hdl, std::move(data_path_params));
-
-      if (sm->IsSinkAse()) {
-        app_callbacks_->OnDecodingIsoChannelParametersUpdated(
-                sm->GetPeer(), BTM_Sec_GetAddressWithType(sm->GetPeer()), sm->GetAseId(),
-                evt->cis_conn_hdl, sm->codec_configuration, sm->qos_configuration,
-                sm->target_latency.value_or(0), sm->metadata);
-      } else {
-        app_callbacks_->OnEncodingIsoChannelParametersUpdated(
-                evt->cis_conn_hdl, sm->GetPeer(), BTM_Sec_GetAddressWithType(sm->GetPeer()),
-                sm->codec_configuration, sm->qos_configuration, sm->target_latency.value_or(0),
-                sm->metadata);
-      }
+      SetupIsoDataPathForStateMachine(sm, evt->cis_conn_hdl);
     }
 
     // If the specific session is already resumed, proceed these ASEs in ENABLING state to STREAMING
@@ -471,6 +510,7 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
     auto has_incoming_data = (evt->max_pdu_c_to_p != 0);
     for (auto* sm : resuming_ase_state_machines) {
       if (has_incoming_data && sm->IsSinkAse() && app_callbacks_->IsDecodingSessionReady()) {
+        log::debug("Triggering RECEIVER_START_READY for ASE ID: {}", sm->GetAseId());
         if (!sm->ProcessEvent(AscsAseStateMachine::Events::RECEIVER_START_READY, nullptr)) {
           log::warn("Invalid Sink state machine state transition for {}", sm->GetPeer());
         }
@@ -622,23 +662,31 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
                                 sm->qos_configuration->cis_id);
         iso_app_->AddIncomingCisEventsListener(sm->GetPeer(), sm->qos_configuration->cig_id,
                                                sm->qos_configuration->cis_id);
-        break;
-
-      case AscsAseStateMachine::StateId::STREAMING:
-        if (sm->GetPreviousStateId() == AscsAseStateMachine::StateId::STREAMING) {
-          // This is a metadata update
-          bool success = true;
-          auto ltv_map =
-                  types::LeAudioLtvMap::Parse(sm->metadata->data(), sm->metadata->size(), success);
-          if (success && ltv_map.GetAsLeAudioMetadata().streaming_audio_context.has_value()) {
-            uint32_t audio_context_type =
-                    ltv_map.GetAsLeAudioMetadata().streaming_audio_context->value();
-            app_callbacks_->OnAseMetadataUpdated(sm->GetPeer(), sm->GetAseId(), audio_context_type);
-          }
-        } else {
-          app_callbacks_->OnAseStreamStarted(sm->GetPeer(), sm->GetAseId(), 0);
+        if (iso_app_->HasCisConnected(sm->GetCisConnHandle())) {
+          log::info("CIS already established for ASE ID: {}, setting up data path", sm->GetAseId());
+          SetupIsoDataPathForStateMachine(sm, sm->GetCisConnHandle());
         }
         break;
+
+      case AscsAseStateMachine::StateId::STREAMING: {
+        // This is a metadata update
+        uint32_t audio_context_type = static_cast<uint32_t>(types::LeAudioContextType::UNSPECIFIED);
+        types::LeAudioLtvMap ltv_map;
+        if (ltv_map.Parse(sm->metadata->data(), sm->metadata->size()) &&
+            ltv_map.GetAsLeAudioMetadata().streaming_audio_context.has_value()) {
+          audio_context_type = ltv_map.GetAsLeAudioMetadata().streaming_audio_context->value();
+        }
+
+        if (sm->GetPreviousStateId() == AscsAseStateMachine::StateId::STREAMING) {
+          app_callbacks_->OnAseMetadataUpdated(sm->GetPeer(), sm->GetAseId(), audio_context_type);
+        } else {
+          if (!com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+            app_callbacks_->OnAseStreamStarted(sm->GetPeer(), sm->GetAseId(), 0);
+            break;
+          }
+          app_callbacks_->OnAseStreamStarted(sm->GetPeer(), sm->GetAseId(), audio_context_type);
+        }
+      } break;
 
       case AscsAseStateMachine::StateId::DISABLING:
         if (sm->IsSinkAse()) {
@@ -688,6 +736,7 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
     log::debug("");
 
     // Before involving the SM, we should verify the requested codec parameters
+    // and get the matching data path configuration from the audio HAL implementation.
     auto ase_configs = app_callbacks_->OnCodecConfigRequest(address, params);
     for (auto const& cfg : ase_configs) {
       auto [ase_id, ase_config_result] = cfg;
@@ -712,13 +761,15 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
         continue;
       }
 
-      auto& ase_config = std::get<ascs::AseStateCodecConfiguration>(ase_config_result);
+      auto& pair =
+              std::get<std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>>(
+                      ase_config_result);
       auto request = std::find_if(params.begin(), params.end(),
                                   [&ase_id](auto const& param) { return param.ase_id == ase_id; });
       // Cache the target latency for the higher layer
       sm->target_latency = request != params.end() ? request->codec_configuration.target_latency
                                                    : le_audio::types::kTargetLatencyUndefined;
-      if (!sm->ProcessEvent(AscsAseStateMachine::Events::CONFIG_CODEC, (void*)&ase_config)) {
+      if (!sm->ProcessEvent(AscsAseStateMachine::Events::CONFIG_CODEC, (void*)&pair)) {
         log::warn("Invalid state transition for {} configuring ASE: {}", address, ase_id);
         response.entries.emplace_back(
                 ase_id, ascs::AseCtpResponseCode::INVALID_ASE_STATE_MACHINE_TRANSITION,
@@ -767,30 +818,22 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
                               sm->codec_configuration->codec_spec_conf, param.qos_configuration);
     }
 
-    // Before involving the SM, we should verify the requested qos parameters and get the data path
-    // configuration matching the codec and QoS parameters
+    // Before involving the SM, we should verify the requested qos parameters
     auto qos_check_result = app_callbacks_->OnSetQosParameters(address, params_map);
     for (auto [ase_id, qos_result] : qos_check_result) {
       auto* sm =
               GetStateMachineFiltered(AseFilters::AseId(ase_id) | AseFilters::PeerDevice(address));
       log::assert_that(sm, "State machine should exist here for ASE ID: {}", ase_id);
 
-      if (std::holds_alternative<std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>(
-                  qos_result)) {
-        auto& error_variant =
-                std::get<std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>(
-                        qos_result);
+      if (qos_result.first != ascs::AseCtpResponseCode::SUCCESS) {
         log::warn("Rejected peer: {}, configuring ASE: {}, response_code: {}, reason: {}", address,
-                  ase_id, error_variant.first, error_variant.second);
-        response.entries.emplace_back(ase_id, error_variant.first, error_variant.second);
+                  ase_id, qos_result.first, qos_result.second);
+        response.entries.emplace_back(ase_id, qos_result.first, qos_result.second);
         continue;
       }
 
-      auto sm_params = std::make_pair(
-              ascs::AseStateQosConfiguration(std::get<2>(params_map[ase_id])),
-              ascs::DataPathConfiguration(std::get<ascs::DataPathConfiguration>(qos_result)));
-
-      if (!sm->ProcessEvent(AscsAseStateMachine::Events::CONFIG_QOS, (void*)&sm_params)) {
+      if (!sm->ProcessEvent(AscsAseStateMachine::Events::CONFIG_QOS,
+                            (void*)&std::get<2>(params_map[ase_id]))) {
         log::warn("Invalid state transition for {} configuring ASE: {}", address, ase_id);
         response.entries.emplace_back(
                 ase_id, ascs::AseCtpResponseCode::INVALID_ASE_STATE_MACHINE_TRANSITION,
@@ -871,7 +914,7 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
         continue;
       }
 
-      auto metadata = ltv_map.GetAsLeAudioMetadata();
+      const auto& metadata = ltv_map.GetAsLeAudioMetadata();
       if (metadata.streaming_audio_context.has_value()) {
         requests.push_back(bluetooth::le_audio::AseEnableRequest{
                 .ase_id = param.ase_id,
@@ -973,12 +1016,8 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
     log::debug("");
 
     for (auto const& ase_id : ase_ids) {
-      auto is_caching_configured =
-              android::sysprop::bluetooth::LeAudio::is_peripheral_caching_supported().has_value();
-      bool use_caching =
-              android::sysprop::bluetooth::LeAudio::is_peripheral_caching_supported().value_or(
-                      true);
-      log::debug("use_caching_property: {}, use_caching: {}", is_caching_configured, use_caching);
+      bool use_caching = android::sysprop::bluetooth::LeAudio::is_peripheral_caching_supported();
+      log::debug("is_peripheral_caching_supported: {}", use_caching);
       auto* sm =
               GetStateMachineFiltered(AseFilters::AseId(ase_id) | AseFilters::PeerDevice(address));
       if (sm == nullptr) {
@@ -1042,7 +1081,8 @@ struct AseManager::manager_impl : public hci::iso_manager::CigCallbacks,
     }
   }
 
-  void OnAseControlPointRequest(const RawAddress& address, const Ascs::AseCtpRequest& request) {
+  void OnAseControlPointRequest(const RawAddress& address,
+                                const Ascs::AseCtpRequest& request) override {
     log::info("Handling ASE Control Point command: {} from device: {}", request.opcode, address);
 
     Ascs::AseCtpResponse response{.opcode = request.opcode};
@@ -1187,9 +1227,9 @@ private:
 };
 
 AseManager::AseManager(std::shared_ptr<Ascs> ascs, AscsAseStateMachineFactory sm_factory,
-                       IsoAppProxyFactory iso_app_factory) {
-  manager_impl_ = std::make_unique<manager_impl>(std::move(ascs), std::move(sm_factory),
-                                                 std::move(iso_app_factory));
+                       const IsoAppProxyFactory& iso_app_factory) {
+  manager_impl_ =
+          std::make_unique<manager_impl>(std::move(ascs), std::move(sm_factory), iso_app_factory);
 }
 
 AseManager::~AseManager() { manager_impl_.reset(); }
@@ -1220,6 +1260,11 @@ bool AseManager::IsActiveSourceStream(const RawAddress& pseudo_addr) const {
 bool AseManager::IsSourceAse(uint8_t ase_id) const { return manager_impl_->IsSourceAse(ase_id); }
 
 bool AseManager::IsSinkAse(uint8_t ase_id) const { return manager_impl_->IsSinkAse(ase_id); }
+
+std::optional<ascs::AseStateCodecConfiguration> AseManager::GetCachedCodecConfiguration(
+        const RawAddress& pseudo_address, uint8_t ase_id) const {
+  return manager_impl_->GetCachedCodecConfiguration(pseudo_address, ase_id);
+}
 
 void AseManager::OnDecodingSessionReady(const RawAddress& pseudo_address) {
   manager_impl_->OnDecodingSessionReady(pseudo_address);

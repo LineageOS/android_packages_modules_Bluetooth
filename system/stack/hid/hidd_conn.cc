@@ -28,14 +28,12 @@
 #include <bluetooth/metrics/os_metrics.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/bt_transport.h>
-#include <com_android_bluetooth_flags.h>
 #include <frameworks/proto_logging/stats/enums/bluetooth/enums.pb.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
-#include "bta/include/bta_sec_api.h"
 #include "hid_conn.h"
 #include "hidd_api.h"
 #include "hiddefs.h"
@@ -44,6 +42,7 @@
 #include "stack/hid/hidd_int.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_psm_types.h"
+#include "stack/include/btm_sec_api_types.h"
 #include "stack/include/l2cap_interface.h"
 #include "stack/include/l2cap_types.h"
 #include "stack/include/l2cdefs.h"
@@ -59,21 +58,65 @@ static void hidd_l2cif_disconnect_ind(uint16_t cid, bool ack_needed);
 static void hidd_l2cif_disconnect(uint16_t cid);
 static void hidd_l2cif_data_ind(uint16_t cid, BT_HDR* p_msg);
 static void hidd_l2cif_cong_ind(uint16_t cid, bool congested);
-static void hidd_on_l2cap_error(uint16_t lcid, uint16_t result);
+static void hidd_on_l2cap_error(uint16_t lcid, tL2CAP_CONN result);
 static const tL2CAP_APPL_INFO dev_reg_info = {hidd_l2cif_connect_ind,
                                               hidd_l2cif_connect_cfm,
                                               hidd_l2cif_config_ind,
                                               hidd_l2cif_config_cfm,
                                               hidd_l2cif_disconnect_ind,
-                                              NULL,
+                                              nullptr,
                                               hidd_l2cif_data_ind,
                                               hidd_l2cif_cong_ind,
-                                              NULL,
+                                              nullptr,
                                               hidd_on_l2cap_error,
-                                              NULL,
-                                              NULL,
-                                              NULL,
-                                              NULL};
+                                              nullptr,
+                                              nullptr,
+                                              nullptr,
+                                              nullptr};
+
+static const char* state_text(const tHIDD_DEV_STATE& state) {
+  switch (state) {
+    CASE_RETURN_TEXT(HIDD_DEV_NO_CONN);
+    CASE_RETURN_TEXT(HIDD_DEV_CONNECTED);
+    default:
+      return "UNKNOWN";
+  }
+}
+
+/*******************************************************************************
+ *
+ * Function         hidd_update_conn_state
+ *
+ * Description      Update the conn_state and logs it.
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+void hidd_update_conn_state(tHID_CONN_STATE state) {
+  tHID_DEV_DEV_CTB* p_dev = &hd_cb.device;
+  tHID_CONN* p_hcon = &p_dev->conn;
+
+  log::info("HIDD conn_state update: peer:{} from:{} to:{}", p_dev->addr,
+            hid_conn::state_text(p_hcon->conn_state), hid_conn::state_text(state));
+  p_hcon->conn_state = state;
+}
+
+/*******************************************************************************
+ *
+ * Function         hidd_update_conn_state
+ *
+ * Description      Updates the state of device and logs it.
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+static void hidd_update_dev_state(tHIDD_DEV_STATE state) {
+  tHID_DEV_DEV_CTB* p_dev = &hd_cb.device;
+
+  log::info("HIDD dev_state update: peer:{} from:{} to:{}", p_dev->addr, state_text(p_dev->state),
+            state_text(state));
+  p_dev->state = state;
+}
 
 /*******************************************************************************
  *
@@ -88,11 +131,10 @@ static void hidd_check_config_done() {
   tHID_CONN* p_hcon = &hd_cb.device.conn;
 
   if (p_hcon->conn_state == HID_CONN_STATE_CONFIG) {
-    p_hcon->conn_state = HID_CONN_STATE_CONNECTED;
+    hidd_update_conn_state(HID_CONN_STATE_CONNECTED);
+    hidd_update_dev_state(HIDD_DEV_CONNECTED);
 
-    hd_cb.device.state = HIDD_DEV_CONNECTED;
-
-    hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_OPEN, 0, NULL);
+    hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_OPEN, 0, nullptr);
 
     // send outstanding data on intr
     if (hd_cb.pending_data) {
@@ -101,7 +143,7 @@ static void hidd_check_config_done() {
           tL2CAP_DW_RESULT::SUCCESS) {
         log::warn("Unable to write L2CAP data cid:{} len:{}", p_hcon->intr_cid, len);
       }
-      hd_cb.pending_data = NULL;
+      hd_cb.pending_data = nullptr;
     }
   }
 }
@@ -127,7 +169,7 @@ static void hidd_l2cif_connect_ind(const RawAddress& bd_addr, uint16_t cid, uint
   if (!hd_cb.allow_incoming) {
     log::warn("incoming connections not allowed, rejecting");
     if (!stack::l2cap::get_interface().L2CA_DisconnectReq(cid)) {
-      log::warn("Unable to disconnect L2CAP peer:{} cid:{}", p_dev->addr, cid);
+      log::error("Unable to disconnect L2CAP peer:{} cid:{}", p_dev->addr, cid);
     }
 
     return;
@@ -159,13 +201,13 @@ static void hidd_l2cif_connect_ind(const RawAddress& bd_addr, uint16_t cid, uint
 
     default:
       accept = FALSE;
-      log::error("received invalid PSM, rejecting");
+      log::warn("received invalid PSM {}, rejecting", psm);
       break;
   }
 
   if (!accept) {
     if (!stack::l2cap::get_interface().L2CA_DisconnectReq(cid)) {
-      log::warn("Unable to disconnect L2CAP cid:{}", cid);
+      log::error("Unable to disconnect L2CAP cid:{}", cid);
     }
     return;
   }
@@ -176,28 +218,28 @@ static void hidd_l2cif_connect_ind(const RawAddress& bd_addr, uint16_t cid, uint
     // connected to anything and are in the correct state.
     p_dev->in_use = TRUE;
     p_dev->addr = bd_addr;
-    p_dev->state = HIDD_DEV_NO_CONN;
+    hidd_update_dev_state(HIDD_DEV_NO_CONN);
 
     p_hcon->conn_flags = 0;
     p_hcon->ctrl_cid = cid;
     p_hcon->disc_reason = HID_SUCCESS;
-    p_hcon->conn_state = HID_CONN_STATE_CONNECTING_INTR;
+    hidd_update_conn_state(HID_CONN_STATE_CONNECTING_INTR);
     return;
   }
 
   // for INTR we go directly to config state
-  p_hcon->conn_state = HID_CONN_STATE_CONFIG;
+  hidd_update_conn_state(HID_CONN_STATE_CONFIG);
   p_hcon->intr_cid = cid;
 }
 
-static void hidd_on_l2cap_error(uint16_t /* lcid */, uint16_t result) {
+static void hidd_on_l2cap_error(uint16_t /* lcid */, tL2CAP_CONN result) {
   log::warn("connection of config failed, now disconnect");
 
   hidd_conn_disconnect();
 
   // NOTE that the client doesn't care about error code
   hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, HID_L2CAP_CONN_FAIL | (uint32_t)result,
-                 NULL);
+                 nullptr);
 }
 
 /*******************************************************************************
@@ -212,34 +254,49 @@ static void hidd_on_l2cap_error(uint16_t /* lcid */, uint16_t result) {
 static void hidd_l2cif_connect_cfm(uint16_t cid, tL2CAP_CONN result) {
   tHID_CONN* p_hcon = &hd_cb.device.conn;
 
-  log::verbose("cid={:04x} result={}", cid, l2cap_result_code_text(result));
+  log::verbose("cid={:04x} result={}", cid, result);
 
   if (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     return;
   }
 
   if (!(p_hcon->conn_flags & HID_CONN_FLAGS_IS_ORIG) ||
       ((cid == p_hcon->ctrl_cid) && (p_hcon->conn_state != HID_CONN_STATE_CONNECTING_CTRL)) ||
       ((cid == p_hcon->intr_cid) && (p_hcon->conn_state != HID_CONN_STATE_CONNECTING_INTR))) {
-    log::warn("unexpected");
+    log::warn("unexpected state, cid {:04x}", cid);
     return;
   }
 
-  if (result != tL2CAP_CONN::L2CAP_CONN_OK) {
-    log::error("invoked with non OK status");
+  if (result != tL2CAP_CONN::OK) {
+    log::warn("invoked with non OK status, cid {:04x}", cid);
     return;
   }
 
   /* CTRL connect conf */
   if (cid == p_hcon->ctrl_cid) {
     p_hcon->disc_reason = HID_SUCCESS;
-    p_hcon->conn_state = HID_CONN_STATE_CONFIG;
-  } else {
-    p_hcon->conn_state = HID_CONN_STATE_CONFIG;
   }
+  hidd_update_conn_state(HID_CONN_STATE_CONFIG);
 
   return;
+}
+
+/*******************************************************************************
+ *
+ * Function         hidd_set_remote_mtu
+ *
+ * Description      Sets the remote mtu size.
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+static void hidd_set_remote_mtu(tL2CAP_CFG_INFO* p_cfg, tHID_CONN* p_hcon) {
+  if ((!p_cfg->mtu_present) || (p_cfg->mtu > HID_DEV_MTU_SIZE)) {
+    p_hcon->rem_mtu_size = HID_DEV_MTU_SIZE;
+  } else {
+    p_hcon->rem_mtu_size = p_cfg->mtu;
+  }
 }
 
 /*******************************************************************************
@@ -257,15 +314,11 @@ static void hidd_l2cif_config_ind(uint16_t cid, tL2CAP_CFG_INFO* p_cfg) {
   tHID_CONN* p_hcon = &hd_cb.device.conn;
 
   if (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     return;
   }
 
-  if ((!p_cfg->mtu_present) || (p_cfg->mtu > HID_DEV_MTU_SIZE)) {
-    p_hcon->rem_mtu_size = HID_DEV_MTU_SIZE;
-  } else {
-    p_hcon->rem_mtu_size = p_cfg->mtu;
-  }
+  hidd_set_remote_mtu(p_cfg, p_hcon);
 }
 
 /*******************************************************************************
@@ -278,34 +331,34 @@ static void hidd_l2cif_config_ind(uint16_t cid, tL2CAP_CFG_INFO* p_cfg) {
  *
  ******************************************************************************/
 static void hidd_l2cif_config_cfm(uint16_t cid, uint16_t /* initiator */, tL2CAP_CFG_INFO* p_cfg) {
-  hidd_l2cif_config_ind(cid, p_cfg);
-
   log::verbose("cid={:04x}", cid);
 
   tHID_CONN* p_hcon = &hd_cb.device.conn;
 
   if (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     return;
   }
+
+  hidd_set_remote_mtu(p_cfg, p_hcon);
 
   // update flags
   if (cid == p_hcon->ctrl_cid) {
     if (p_hcon->conn_flags & HID_CONN_FLAGS_IS_ORIG) {
       p_hcon->disc_reason = HID_L2CAP_CONN_FAIL;
       if ((p_hcon->intr_cid = stack::l2cap::get_interface().L2CA_ConnectReqWithSecurity(
-                   HID_PSM_INTERRUPT, hd_cb.device.addr, BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT)) ==
+                   HID_PSM_INTERRUPT, hd_cb.device.addr, BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT)) ==
           0) {
         hidd_conn_disconnect();
-        p_hcon->conn_state = HID_CONN_STATE_UNUSED;
+        hidd_update_conn_state(HID_CONN_STATE_UNUSED);
 
-        log::warn("could not start L2CAP connection for INTR");
-        hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, HID_ERR_L2CAP_FAILED, NULL);
+        log::error("could not start L2CAP connection for INTR");
+        hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, HID_ERR_L2CAP_FAILED, nullptr);
         bluetooth::metrics::Counter(
                 bluetooth::metrics::CounterKey::HIDD_ERR_L2CAP_NOT_STARTED_INCOMING);
         return;
       } else {
-        p_hcon->conn_state = HID_CONN_STATE_CONNECTING_INTR;
+        hidd_update_conn_state(HID_CONN_STATE_CONNECTING_INTR);
       }
     }
   }
@@ -329,11 +382,11 @@ static void hidd_l2cif_disconnect_ind(uint16_t cid, bool ack_needed) {
 
   if (p_hcon->conn_state == HID_CONN_STATE_UNUSED ||
       (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid)) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     return;
   }
 
-  p_hcon->conn_state = HID_CONN_STATE_DISCONNECTING;
+  hidd_update_conn_state(HID_CONN_STATE_DISCONNECTING);
 
   if (cid == p_hcon->ctrl_cid) {
     p_hcon->ctrl_cid = 0;
@@ -342,24 +395,24 @@ static void hidd_l2cif_disconnect_ind(uint16_t cid, bool ack_needed) {
   }
 
   if ((p_hcon->ctrl_cid == 0) && (p_hcon->intr_cid == 0)) {
-    log::verbose("INTR and CTRL disconnected");
+    log::debug("INTR and CTRL disconnected");
 
     // clean any outstanding data on intr
     if (hd_cb.pending_data) {
       osi_free(hd_cb.pending_data);
-      hd_cb.pending_data = NULL;
+      hd_cb.pending_data = nullptr;
     }
 
-    hd_cb.device.state = HIDD_DEV_NO_CONN;
-    p_hcon->conn_state = HID_CONN_STATE_UNUSED;
+    hidd_update_dev_state(HIDD_DEV_NO_CONN);
+    hidd_update_conn_state(HID_CONN_STATE_UNUSED);
 
-    hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, p_hcon->disc_reason, NULL);
+    hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, p_hcon->disc_reason, nullptr);
   }
 }
 
 static void hidd_l2cif_disconnect(uint16_t cid) {
   if (!stack::l2cap::get_interface().L2CA_DisconnectReq(cid)) {
-    log::warn("Unable to disconnect L2CAP cid:{}", cid);
+    log::error("Unable to disconnect L2CAP cid:{}", cid);
   }
 
   log::verbose("cid={:04x}", cid);
@@ -368,7 +421,7 @@ static void hidd_l2cif_disconnect(uint16_t cid) {
 
   if (p_hcon->conn_state == HID_CONN_STATE_UNUSED ||
       (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid)) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     return;
   }
 
@@ -379,22 +432,22 @@ static void hidd_l2cif_disconnect(uint16_t cid) {
 
     // now disconnect CTRL
     if (!stack::l2cap::get_interface().L2CA_DisconnectReq(p_hcon->ctrl_cid)) {
-      log::warn("Unable to disconnect L2CAP cid:{}", p_hcon->ctrl_cid);
+      log::error("Unable to disconnect L2CAP cid:{}", p_hcon->ctrl_cid);
     }
     p_hcon->ctrl_cid = 0;
   }
 
   if ((p_hcon->ctrl_cid == 0) && (p_hcon->intr_cid == 0)) {
-    log::verbose("INTR and CTRL disconnected");
+    log::debug("INTR and CTRL disconnected");
 
-    hd_cb.device.state = HIDD_DEV_NO_CONN;
-    p_hcon->conn_state = HID_CONN_STATE_UNUSED;
+    hidd_update_dev_state(HIDD_DEV_NO_CONN);
+    hidd_update_conn_state(HID_CONN_STATE_UNUSED);
 
     if (hd_cb.pending_vc_unplug) {
-      hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_VC_UNPLUG, p_hcon->disc_reason, NULL);
+      hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_VC_UNPLUG, p_hcon->disc_reason, nullptr);
       hd_cb.pending_vc_unplug = FALSE;
     } else {
-      hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, p_hcon->disc_reason, NULL);
+      hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, p_hcon->disc_reason, nullptr);
     }
   }
 }
@@ -415,7 +468,7 @@ static void hidd_l2cif_cong_ind(uint16_t cid, bool congested) {
 
   if (p_hcon->conn_state == HID_CONN_STATE_UNUSED ||
       (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid)) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     return;
   }
 
@@ -443,7 +496,7 @@ static void hidd_l2cif_data_ind(uint16_t cid, BT_HDR* p_msg) {
   log::verbose("cid={:04x}", cid);
 
   if (p_msg->len < 1) {
-    log::error("Invalid data length, ignore");
+    log::warn("Invalid data length, ignore");
     osi_free(p_msg);
     return;
   }
@@ -452,7 +505,7 @@ static void hidd_l2cif_data_ind(uint16_t cid, BT_HDR* p_msg) {
 
   if (p_hcon->conn_state == HID_CONN_STATE_UNUSED ||
       (p_hcon->ctrl_cid != cid && p_hcon->intr_cid != cid)) {
-    log::warn("unknown cid");
+    log::warn("unknown cid {:04x}", cid);
     osi_free(p_msg);
     return;
   }
@@ -484,7 +537,7 @@ static void hidd_l2cif_data_ind(uint16_t cid, BT_HDR* p_msg) {
 
     case HID_TRANS_GET_IDLE:
       hidd_conn_send_data(HID_CHANNEL_CTRL, HID_TRANS_DATA, HID_PAR_REP_TYPE_OTHER,
-                          hd_cb.device.idle_time, 0, NULL);
+                          hd_cb.device.idle_time, 0, nullptr);
       osi_free(p_msg);
       break;
 
@@ -501,36 +554,36 @@ static void hidd_l2cif_data_ind(uint16_t cid, BT_HDR* p_msg) {
         }
       }
       if (!err) {
-        hidd_conn_send_data(0, HID_TRANS_HANDSHAKE, HID_PAR_HANDSHAKE_RSP_SUCCESS, 0, 0, NULL);
+        hidd_conn_send_data(0, HID_TRANS_HANDSHAKE, HID_PAR_HANDSHAKE_RSP_SUCCESS, 0, 0, nullptr);
       } else {
         hidd_conn_send_data(0, HID_TRANS_HANDSHAKE, HID_PAR_HANDSHAKE_RSP_ERR_INVALID_PARAM, 0, 0,
-                            NULL);
+                            nullptr);
       }
       osi_free(p_msg);
       break;
 
     case HID_TRANS_GET_PROTOCOL:
       hidd_conn_send_data(HID_CHANNEL_CTRL, HID_TRANS_DATA, HID_PAR_REP_TYPE_OTHER,
-                          !hd_cb.device.boot_mode, 0, NULL);
+                          !hd_cb.device.boot_mode, 0, nullptr);
       osi_free(p_msg);
       break;
 
     case HID_TRANS_SET_PROTOCOL:
       hd_cb.device.boot_mode = !(param & HID_PAR_PROTOCOL_MASK);
       hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_SET_PROTOCOL, param & HID_PAR_PROTOCOL_MASK,
-                     NULL);
-      hidd_conn_send_data(0, HID_TRANS_HANDSHAKE, HID_PAR_HANDSHAKE_RSP_SUCCESS, 0, 0, NULL);
+                     nullptr);
+      hidd_conn_send_data(0, HID_TRANS_HANDSHAKE, HID_PAR_HANDSHAKE_RSP_SUCCESS, 0, 0, nullptr);
       osi_free(p_msg);
       break;
 
     case HID_TRANS_CONTROL:
       switch (param) {
         case HID_PAR_CONTROL_SUSPEND:
-          hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_SUSPEND, 0, NULL);
+          hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_SUSPEND, 0, nullptr);
           break;
 
         case HID_PAR_CONTROL_EXIT_SUSPEND:
-          hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_EXIT_SUSPEND, 0, NULL);
+          hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_EXIT_SUSPEND, 0, nullptr);
           break;
 
         case HID_PAR_CONTROL_VIRTUAL_CABLE_UNPLUG:
@@ -548,7 +601,7 @@ static void hidd_l2cif_data_ind(uint16_t cid, BT_HDR* p_msg) {
     default:
       log::warn("got unsupported msg ({})", msg_type);
       hidd_conn_send_data(0, HID_TRANS_HANDSHAKE, HID_PAR_HANDSHAKE_RSP_ERR_UNSUPPORTED_REQ, 0, 0,
-                          NULL);
+                          nullptr);
       osi_free(p_msg);
       break;
   }
@@ -576,7 +629,7 @@ tHID_STATUS hidd_conn_reg(void) {
 
   if (!stack::l2cap::get_interface().L2CA_RegisterWithSecurity(
               HID_PSM_CONTROL, dev_reg_info, false /* enable_snoop */, nullptr, HID_DEV_MTU_SIZE, 0,
-              BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT)) {
+              BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT)) {
     log::error("HID Control (device) registration failed");
     bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_L2CAP_FAILED_CONTROL);
     return HID_ERR_L2CAP_FAILED;
@@ -584,7 +637,7 @@ tHID_STATUS hidd_conn_reg(void) {
 
   if (!stack::l2cap::get_interface().L2CA_RegisterWithSecurity(
               HID_PSM_INTERRUPT, dev_reg_info, false /* enable_snoop */, nullptr, HID_DEV_MTU_SIZE,
-              0, BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT)) {
+              0, BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT)) {
     stack::l2cap::get_interface().L2CA_Deregister(HID_PSM_CONTROL);
     log::error("HID Interrupt (device) registration failed");
     bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_L2CAP_FAILED_INTERRUPT);
@@ -645,12 +698,12 @@ tHID_STATUS hidd_conn_initiate(void) {
 
   /* Check if L2CAP started the connection process */
   if ((p_dev->conn.ctrl_cid = stack::l2cap::get_interface().L2CA_ConnectReqWithSecurity(
-               HID_PSM_CONTROL, p_dev->addr, BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT)) == 0) {
-    log::warn("could not start L2CAP connection");
-    hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, HID_ERR_L2CAP_FAILED, NULL);
+               HID_PSM_CONTROL, p_dev->addr, BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT)) == 0) {
+    log::error("could not start L2CAP connection");
+    hd_cb.callback(hd_cb.device.addr, HID_DHOST_EVT_CLOSE, HID_ERR_L2CAP_FAILED, nullptr);
     bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_L2CAP_FAILED_INITIATE);
   } else {
-    p_dev->conn.conn_state = HID_CONN_STATE_CONNECTING_CTRL;
+    hidd_update_conn_state(HID_CONN_STATE_CONNECTING_CTRL);
   }
 
   return HID_SUCCESS;
@@ -671,13 +724,13 @@ tHID_STATUS hidd_conn_disconnect(void) {
   // clean any outstanding data on intr
   if (hd_cb.pending_data) {
     osi_free(hd_cb.pending_data);
-    hd_cb.pending_data = NULL;
+    hd_cb.pending_data = nullptr;
   }
 
   tHID_CONN* p_hcon = &hd_cb.device.conn;
 
   if ((p_hcon->ctrl_cid != 0) || (p_hcon->intr_cid != 0)) {
-    p_hcon->conn_state = HID_CONN_STATE_DISCONNECTING;
+    hidd_update_conn_state(HID_CONN_STATE_DISCONNECTING);
 
     /* Set l2cap idle timeout to 0 (so ACL link is disconnected
      * immediately after last channel is closed) */
@@ -694,7 +747,7 @@ tHID_STATUS hidd_conn_disconnect(void) {
     }
   } else {
     log::warn("already disconnected");
-    p_hcon->conn_state = HID_CONN_STATE_UNUSED;
+    hidd_update_conn_state(HID_CONN_STATE_UNUSED);
   }
 
   return HID_SUCCESS;
@@ -721,6 +774,7 @@ tHID_STATUS hidd_conn_send_data(uint8_t channel, uint8_t msg_type, uint8_t param
   tHID_CONN* p_hcon = &hd_cb.device.conn;
 
   if (p_hcon->conn_flags & HID_CONN_FLAGS_CONGESTED) {
+    log::warn("Congested, cannot send data to {}", hd_cb.device.addr);
     bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_CONGESTED_AT_FLAG_CHECK);
     return HID_ERR_CONGESTED;
   }
@@ -741,12 +795,14 @@ tHID_STATUS hidd_conn_send_data(uint8_t channel, uint8_t msg_type, uint8_t param
       }
       break;
     default:
+      log::error("Unexpected message type: {}", msg_type);
       bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_INVALID_PARAM);
       return HID_ERR_INVALID_PARAM;
   }
 
   p_buf = (BT_HDR*)osi_malloc(buf_size);
-  if (p_buf == NULL) {
+  if (p_buf == nullptr) {
+    log::error("Out of memory!");
     bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_NO_RESOURCES);
     return HID_ERR_NO_RESOURCES;
   }
@@ -767,19 +823,17 @@ tHID_STATUS hidd_conn_send_data(uint8_t channel, uint8_t msg_type, uint8_t param
     p_buf->len++;
   }
 
-  if (len > 0 && p_data != NULL) {
+  if (len > 0 && p_data != nullptr) {
     memcpy(p_out, p_data, len);
     p_buf->len += len;
   }
 
   // send data only when connected
   bool send_data = hd_cb.device.state == HIDD_DEV_CONNECTED;
-  if (com_android_bluetooth_flags_hidd_handle_set_protocol_before_interrupt_connected()) {
-    if (msg_type == HID_TRANS_HANDSHAKE &&
-        hd_cb.device.conn.conn_state == HID_CONN_STATE_CONNECTING_INTR) {
-      // Host might send SET_PROTOCOL before establishing the INTR channel. We reply in this case.
-      send_data = true;
-    }
+  if (msg_type == HID_TRANS_HANDSHAKE &&
+      hd_cb.device.conn.conn_state == HID_CONN_STATE_CONNECTING_INTR) {
+    // Host might send SET_PROTOCOL before establishing the INTR channel. We reply in this case.
+    send_data = true;
   }
 
   if (!send_data) {
@@ -798,6 +852,8 @@ tHID_STATUS hidd_conn_send_data(uint8_t channel, uint8_t msg_type, uint8_t param
 
       return HID_SUCCESS;
     }
+
+    log::error("Not connected to {}, drop message of type {}", hd_cb.device.addr, msg_type);
     bluetooth::metrics::Counter(
             bluetooth::metrics::CounterKey::HIDD_ERR_NO_CONNECTION_AT_SEND_DATA);
     return HID_ERR_NO_CONNECTION;
@@ -806,6 +862,7 @@ tHID_STATUS hidd_conn_send_data(uint8_t channel, uint8_t msg_type, uint8_t param
   log::verbose("report sent");
 
   if (stack::l2cap::get_interface().L2CA_DataWrite(cid, p_buf) == tL2CAP_DW_RESULT::FAILED) {
+    log::warn("Fail to write data type {} to {}", msg_type, hd_cb.device.addr);
     bluetooth::metrics::Counter(bluetooth::metrics::CounterKey::HIDD_ERR_CONGESTED_AT_DATA_WRITE);
     return HID_ERR_CONGESTED;
   }

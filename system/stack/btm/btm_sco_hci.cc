@@ -24,11 +24,12 @@
 
 #include <cfloat>
 
-#include "bta/ag/bta_ag_int.h"
 #include "btif/include/core_callbacks.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "osi/include/allocator.h"
+#include "stack/btm/btm_int_types.h"
 #include "stack/btm/btm_sco.h"
+#include "stack/btm/internal/btm_api.h"
 
 #if TARGET_FLOSS
 #include "udrv/include/uipc.h"
@@ -147,9 +148,19 @@ size_t write(const uint8_t* p_buf, uint32_t len) {
 void open() {}
 void cleanup() {}
 
-size_t read(uint8_t* p_buf, uint32_t len) { return bta_ag_sco_read(p_buf, len); }
+size_t read(uint8_t* p_buf, uint32_t len) {
+  if (btm_cb.ag_callbacks.sco_read) {
+    return btm_cb.ag_callbacks.sco_read(p_buf, len);
+  }
+  return 0;
+}
 
-size_t write(const uint8_t* p_buf, uint32_t len) { return bta_ag_sco_write(p_buf, len); }
+size_t write(const uint8_t* p_buf, uint32_t len) {
+  if (btm_cb.ag_callbacks.sco_write) {
+    return btm_cb.ag_callbacks.sco_write(p_buf, len);
+  }
+  return 0;
+}
 #endif
 
 enum decode_buf_state {
@@ -591,10 +602,8 @@ public:
 
   size_t write(const std::vector<uint8_t>& input) {
     if (input.size() > decode_buf_avail_len()) {
-      log::warn(
-              "Cannot write input with size {} into decode_buf with {} empty "
-              "space.",
-              input.size(), decode_buf_avail_len());
+      log::warn("Cannot write input with size {} into decode_buf with {} empty space.",
+                input.size(), decode_buf_avail_len());
       return 0;
     }
 
@@ -714,7 +723,7 @@ void cleanup() {
 }
 
 bool fill_plc_stats(int* num_decoded_frames, double* packet_loss_ratio) {
-  if (msbc_info == NULL || num_decoded_frames == NULL || packet_loss_ratio == NULL) {
+  if (msbc_info == nullptr || num_decoded_frames == nullptr || packet_loss_ratio == nullptr) {
     return false;
   }
 
@@ -1058,10 +1067,8 @@ public:
 
   size_t write(const std::vector<uint8_t>& input) {
     if (input.size() > decode_buf_avail_len()) {
-      log::warn(
-              "Cannot write input with size {} into decode_buf with {} empty "
-              "space.",
-              input.size(), decode_buf_avail_len());
+      log::warn("Cannot write input with size {} into decode_buf with {} empty space.",
+                input.size(), decode_buf_avail_len());
       return 0;
     }
 
@@ -1169,7 +1176,7 @@ void cleanup() {
 }
 
 bool fill_plc_stats(int* num_decoded_frames, double* packet_loss_ratio) {
-  if (lc3_info == NULL || num_decoded_frames == NULL || packet_loss_ratio == NULL) {
+  if (lc3_info == nullptr || num_decoded_frames == nullptr || packet_loss_ratio == nullptr) {
     return false;
   }
 

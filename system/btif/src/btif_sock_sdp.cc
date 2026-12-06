@@ -183,7 +183,9 @@ static int add_sdp_by_uuid(const char* name, const Uuid& uuid, const uint16_t ch
   // UUID array in the macro and serves no other purpose as the conversion
   // macros are not hygenic.
 
-  { ARRAY_TO_BE_STREAM(tmp, uuid.To128BitBE().data(), UUID_MAX_LENGTH); }
+  {
+    ARRAY_TO_BE_STREAM(tmp, uuid.To128BitBE().data(), UUID_MAX_LENGTH);
+  }
 
   stage = "service_class_sequence";
   if (!get_legacy_stack_sdp_api()->SDP_AddSequence(handle, (uint16_t)ATTR_ID_SERVICE_CLASS_ID_LIST,
@@ -251,10 +253,8 @@ static int add_pbap_sdp(const char* name, const int channel) {
 
   // Notify the system that we've got a new service class UUID.
   bta_sys_add_uuid(UUID_SERVCLASS_PBAP_PSE);
-  log::verbose(
-          "add_pbap_sdp: service registered successfully, service_name: {}, "
-          "handle: 0x{:08x}",
-          name, handle);
+  log::verbose("add_pbap_sdp: service registered successfully, service_name: {}, handle: 0x{:08x}",
+               name, handle);
 
   return handle;
 
@@ -262,10 +262,8 @@ error:
   if (get_legacy_stack_sdp_api()->SDP_DeleteRecord(handle)) {
     log::warn("Unable to delete SDP record handle:{}", handle);
   }
-  log::error(
-          "add_pbap_sdp: failed to register PBAP service, stage: {}, service_name: "
-          "{}",
-          stage, name);
+  log::error("add_pbap_sdp: failed to register PBAP service, stage: {}, service_name: {}", stage,
+             name);
   return 0;
 }
 // Registers a service with the given |name| and |channel| as an OBEX Push
@@ -330,10 +328,8 @@ static int add_ops_sdp(const char* name, const int channel) {
 
   // Notify the system that we've got a new service class UUID.
   bta_sys_add_uuid(UUID_SERVCLASS_OBEX_OBJECT_PUSH);
-  log::verbose(
-          "ad_maps_sdp: service registered successfully, service_name: {}, handle "
-          "0x{:08x})",
-          name, handle);
+  log::verbose("ad_maps_sdp: service registered successfully, service_name: {}, handle 0x{:08x})",
+               name, handle);
 
   return handle;
 
@@ -341,10 +337,8 @@ error:
   if (get_legacy_stack_sdp_api()->SDP_DeleteRecord(handle)) {
     log::warn("Unable to delete SDP record handle:{}", handle);
   }
-  log::error(
-          "add_ops_sdp: failed to register OPS service, stage: {}, service_name: "
-          "{}",
-          stage, name);
+  log::error("add_ops_sdp: failed to register OPS service, stage: {}, service_name: {}", stage,
+             name);
   return 0;
 }
 
@@ -378,10 +372,8 @@ static int add_spp_sdp(const char* name, const int channel) {
     goto error;
   }
 
-  log::verbose(
-          "add_spp_sdp: service registered successfully, service_name: {}, handle "
-          "0x{:08x})",
-          name, handle);
+  log::verbose("add_spp_sdp: service registered successfully, service_name: {}, handle 0x{:08x})",
+               name, handle);
 
   return handle;
 
@@ -389,10 +381,8 @@ error:
   if (get_legacy_stack_sdp_api()->SDP_DeleteRecord(handle)) {
     log::warn("Unable to delete SDP record handle:{}", handle);
   }
-  log::error(
-          "add_spp_sdp: failed to register SPP service, stage: {}, service_name: "
-          "{}",
-          stage, name);
+  log::error("add_spp_sdp: failed to register SPP service, stage: {}, service_name: {}", stage,
+             name);
   return 0;
 }
 

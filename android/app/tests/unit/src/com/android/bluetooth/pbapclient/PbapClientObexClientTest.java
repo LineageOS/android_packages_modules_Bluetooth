@@ -30,23 +30,25 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.util.Log;
-
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.android.bluetooth.FakeObexServer;
 import com.android.bluetooth.TestLooper;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.obex.ObexAppParameters;
 import com.android.obex.ApplicationParameter;
 import com.android.obex.HeaderSet;
 import com.android.obex.ObexTransport;
 import com.android.obex.Operation;
 import com.android.obex.ResponseCodes;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 import com.android.vcard.VCardEntry;
 
@@ -67,15 +69,18 @@ import java.util.List;
 import java.util.Map;
 
 /** Test cases for {@link PbapClientObexClient}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class PbapClientObexClientTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
+
+    @Captor ArgumentCaptor<PbapPhonebookMetadata> mMetadataCaptor;
+    @Captor ArgumentCaptor<PbapPhonebook> mPhonebookCaptor;
+
+    @Mock PbapClientObexClient.Callback mMockCallback;
 
     private static final int TEST_L2CAP_PSM = 4098;
     private static final int TEST_RFCOMM_CHANNEL_ID = 3;
-
-    private final BluetoothAdapter mAdapter = getBluetoothManager().getAdapter();
-    private final BluetoothDevice mDevice = getTestDevice(1);
 
     // Normal supported features for our client
     private static final int SUPPORTED_FEATURES =
@@ -95,13 +100,11 @@ public class PbapClientObexClientTest {
     // Default configuration for VCard format -> prefer 3.0 to 2.1
     private static final byte DEFAULT_VCARD_VERSION = PbapPhonebook.FORMAT_VCARD_30;
 
+    private final BluetoothAdapter mAdapter = getBluetoothManager().getAdapter();
+    private final BluetoothDevice mDevice = getTestDevice(1);
+
     private TestLooper mTestLooper;
     private FakePbapObexServer mServer;
-
-    @Captor ArgumentCaptor<PbapPhonebookMetadata> mMetadataCaptor;
-    @Captor ArgumentCaptor<PbapPhonebook> mPhonebookCaptor;
-
-    @Mock PbapClientObexClient.Callback mMockCallback;
     PbapClientObexClient mObexClient;
 
     @Before
@@ -172,6 +175,26 @@ public class PbapClientObexClientTest {
         assertThat(mObexClient.getTransportType()).isEqualTo(PbapClientObexClient.TRANSPORT_RFCOMM);
         assertThat(mObexClient.getRfcommChannelId()).isEqualTo(TEST_RFCOMM_CHANNEL_ID);
         assertThat(mObexClient.getL2capPsm()).isEqualTo(PbapClientObexClient.L2CAP_INVALID_PSM);
+        assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_CONNECTED);
+        assertThat(mObexClient.isConnected()).isTrue();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PBAP_CLIENT_SDP_SUPPORTED_FEATURES)
+    public void testConnect_withSdpSupportedFeaturesFlagEnabled() throws IOException {
+        mObexClient.connectL2cap(TEST_L2CAP_PSM);
+        mTestLooper.dispatchAll();
+
+        assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_CONNECTED);
+        assertThat(mObexClient.isConnected()).isTrue();
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_PBAP_CLIENT_SDP_SUPPORTED_FEATURES)
+    public void testConnect_withSdpSupportedFeaturesFlagDisabled() throws IOException {
+        mObexClient.connectL2cap(TEST_L2CAP_PSM);
+        mTestLooper.dispatchAll();
+
         assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_CONNECTED);
         assertThat(mObexClient.isConnected()).isTrue();
     }
@@ -307,9 +330,9 @@ public class PbapClientObexClientTest {
         mObexClient.disconnect();
         mTestLooper.dispatchAll();
 
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -323,9 +346,9 @@ public class PbapClientObexClientTest {
         mObexClient.disconnect();
         mTestLooper.dispatchAll();
 
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -365,9 +388,9 @@ public class PbapClientObexClientTest {
         mObexClient.disconnect();
         mTestLooper.dispatchAll();
 
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -399,9 +422,9 @@ public class PbapClientObexClientTest {
         mObexClient.disconnect();
         mTestLooper.dispatchAll();
 
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mObexClient.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -506,23 +529,19 @@ public class PbapClientObexClientTest {
 
         @Override
         public int onConnect(final HeaderSet request, HeaderSet reply) {
-            try {
-                Log.i(TAG, "onConnect(): " + request.dump());
+            Log.i(TAG, "onConnect(): " + request.dump());
 
-                ObexAppParameters oap = ObexAppParameters.fromHeaderSet(request);
+            ObexAppParameters oap = ObexAppParameters.fromHeaderSet(request);
 
-                // PBAP v1.2.3, Sec. 6.4, Table 1, C3: supported features are required if the SDP
-                // record also has them. If not present, the server should use 0x00000003.
-                // PBAP v1.2.3, Sec. 6.2.1, size is 4 Bytes for PBAP Supported Features
-                int supportedFeatures = 0x3;
-                if (oap.exists(PbapApplicationParameters.OAP_PBAP_SUPPORTED_FEATURES)) {
-                    supportedFeatures =
-                            oap.getInt(PbapApplicationParameters.OAP_PBAP_SUPPORTED_FEATURES);
-                }
-                mClientSupportedFeatures = supportedFeatures;
-            } catch (Exception e) {
-                return ResponseCodes.OBEX_HTTP_BAD_REQUEST;
+            // PBAP v1.2.3, Sec. 6.4, Table 1, C3: supported features are required if the SDP
+            // record also has them. If not present, the server should use 0x00000003.
+            // PBAP v1.2.3, Sec. 6.2.1, size is 4 Bytes for PBAP Supported Features
+            int supportedFeatures = 0x3;
+            if (oap.exists(PbapApplicationParameters.OAP_PBAP_SUPPORTED_FEATURES)) {
+                supportedFeatures =
+                        oap.getInt(PbapApplicationParameters.OAP_PBAP_SUPPORTED_FEATURES);
             }
+            mClientSupportedFeatures = supportedFeatures;
 
             return ResponseCodes.OBEX_HTTP_OK;
         }

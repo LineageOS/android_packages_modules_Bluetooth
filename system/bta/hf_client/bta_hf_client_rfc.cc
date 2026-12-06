@@ -57,7 +57,7 @@ using namespace bluetooth;
 static void bta_hf_client_port_cback(uint32_t /* code */, uint8_t port_handle) {
   /* ignore port events for port handles other than connected handle */
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_rfc_handle(port_handle);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("cb not found for handle {}", port_handle);
     return;
   }
@@ -85,7 +85,7 @@ static void bta_hf_client_mgmt_cback(const tPORT_RESULT code, uint8_t port_handl
                bta_hf_client_cb_arr.serv_handle);
 
   /* ignore close event for port handles other than connected handle */
-  if (code != PORT_SUCCESS && client_cb != NULL && port_handle != client_cb->conn_handle) {
+  if (code != PORT_SUCCESS && client_cb != nullptr && port_handle != client_cb->conn_handle) {
     log::verbose("bta_hf_client_mgmt_cback ignoring handle:{}", port_handle);
     return;
   }
@@ -116,7 +116,7 @@ static void bta_hf_client_mgmt_cback(const tPORT_RESULT code, uint8_t port_handl
       client_cb = bta_hf_client_find_cb_by_handle(tmp_handle);
 
       // If allocation fails then we abort.
-      if (client_cb == NULL) {
+      if (client_cb == nullptr) {
         log::error("error allocating a new handle");
         bluetooth::metrics::LogBluetoothEvent(
                 peer_addr, bluetooth::metrics::EventType::RFCOMM_HFP_HF_CONNECTION_FAILURE,
@@ -142,7 +142,7 @@ static void bta_hf_client_mgmt_cback(const tPORT_RESULT code, uint8_t port_handl
       osi_free(p_buf);
       return;
     }
-  } else if (client_cb != NULL && port_handle == client_cb->conn_handle) { /* code != PORT_SUC */
+  } else if (client_cb != nullptr && port_handle == client_cb->conn_handle) { /* code != PORT_SUC */
     log::error("closing port handle {} dev {}", port_handle, client_cb->peer_addr);
     bluetooth::metrics::LogRfcommPortFailureEvent(
             client_cb->peer_addr, bluetooth::metrics::EventType::RFCOMM_HFP_HF_CONNECTION_FAILURE,
@@ -151,13 +151,13 @@ static void bta_hf_client_mgmt_cback(const tPORT_RESULT code, uint8_t port_handl
       log::warn("Unable to remote RFCOMM server connection handle:{}", port_handle);
     }
     p_buf->hdr.event = BTA_HF_CLIENT_RFC_CLOSE_EVT;
-  } else if (client_cb == NULL) {
+  } else if (client_cb == nullptr) {
     // client_cb is already cleaned due to hfp client disabled.
     // Assigned a valid event value to header and send this message anyway.
     p_buf->hdr.event = BTA_HF_CLIENT_RFC_CLOSE_EVT;
   }
 
-  p_buf->hdr.layer_specific = client_cb != NULL ? client_cb->handle : 0;
+  p_buf->hdr.layer_specific = client_cb != nullptr ? client_cb->handle : 0;
   bta_sys_sendmsg(p_buf);
 }
 
@@ -199,7 +199,7 @@ void bta_hf_client_start_server() {
   port_status = RFCOMM_CreateConnectionWithSecurity(
           UUID_SERVCLASS_HF_HANDSFREE, bta_hf_client_cb_arr.scn, true, BTA_HF_CLIENT_MTU,
           RawAddress::kAny, &(bta_hf_client_cb_arr.serv_handle), bta_hf_client_mgmt_cback,
-          BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT, RfcommCfgInfo{});
+          BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT, RfcommCfgInfo{});
 
   log::verbose("started rfcomm server with handle {}", bta_hf_client_cb_arr.serv_handle);
 
@@ -208,7 +208,7 @@ void bta_hf_client_start_server() {
   } else {
     bta_collect_rfc_metrics_after_port_fail(static_cast<tPORT_RESULT>(port_status), false,
                                             tBTA_JV_STATUS::SUCCESS, RawAddress::kAny, 0,
-                                            BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT, true, 0);
+                                            BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT, true, 0);
     log::verbose("RFCOMM_CreateConnection returned error:{}", port_status);
   }
 }
@@ -249,7 +249,7 @@ void bta_hf_client_close_server() {
  ******************************************************************************/
 void bta_hf_client_rfc_do_open(tBTA_HF_CLIENT_DATA* p_data) {
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("cb not found for handle {}", p_data->hdr.layer_specific);
     return;
   }
@@ -258,7 +258,7 @@ void bta_hf_client_rfc_do_open(tBTA_HF_CLIENT_DATA* p_data) {
   int status = RFCOMM_CreateConnectionWithSecurity(
           UUID_SERVCLASS_HF_HANDSFREE, client_cb->peer_scn, false, BTA_HF_CLIENT_MTU,
           client_cb->peer_addr, &(client_cb->conn_handle), bta_hf_client_mgmt_cback,
-          BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT, RfcommCfgInfo{});
+          BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT, RfcommCfgInfo{});
   if (status == PORT_SUCCESS) {
     bta_hf_client_setup_port(client_cb->conn_handle);
     log::verbose("bta_hf_client_rfc_do_open : conn_handle = {}", client_cb->conn_handle);
@@ -267,7 +267,7 @@ void bta_hf_client_rfc_do_open(tBTA_HF_CLIENT_DATA* p_data) {
     bta_collect_rfc_metrics_after_port_fail(
             static_cast<tPORT_RESULT>(status), client_cb->sdp_metrics.sdp_initiated,
             client_cb->sdp_metrics.status, client_cb->peer_addr, 0,
-            BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT, true,
+            BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT, true,
             client_cb->sdp_metrics.sdp_start_ms - client_cb->sdp_metrics.sdp_end_ms);
     bta_hf_client_sm_execute(BTA_HF_CLIENT_RFC_CLOSE_EVT, p_data);
   }
@@ -285,7 +285,7 @@ void bta_hf_client_rfc_do_open(tBTA_HF_CLIENT_DATA* p_data) {
  ******************************************************************************/
 void bta_hf_client_rfc_do_close(tBTA_HF_CLIENT_DATA* p_data) {
   tBTA_HF_CLIENT_CB* client_cb = bta_hf_client_find_cb_by_handle(p_data->hdr.layer_specific);
-  if (client_cb == NULL) {
+  if (client_cb == nullptr) {
     log::error("cb not found for handle {}", p_data->hdr.layer_specific);
     return;
   }

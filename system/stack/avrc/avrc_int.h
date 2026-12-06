@@ -25,9 +25,9 @@
 #ifndef AVRC_INT_H
 #define AVRC_INT_H
 
-#include "internal_include/bt_target.h"
 #include "osi/include/alarm.h"
 #include "osi/include/fixed_queue.h"
+#include "stack/avct/avct_int.h"
 #include "stack/include/avrc_api.h"
 #include "stack/include/bt_hdr.h"
 
@@ -55,8 +55,8 @@
 #define AVRC_SUB_PAGE_MASK 7
 #define AVRC_SUB_PAGE_SHIFT 4
 #define AVRC_SUB_EXT_CODE 7
-#define AVRC_PASS_OP_ID_MASK 0x7F
-#define AVRC_PASS_STATE_MASK 0x80
+#define AVRC_PASS_THRU_OP_ID_MASK 0x7F
+#define AVRC_PASS_THRU_STATE_MASK 0x80
 #define AVRC_CMD_OPRND_PAD 0xFF
 
 #define AVRC_CTYPE_MASK 0x0F
@@ -99,8 +99,10 @@
 
 #define AVRC_MIN_BROWSE_SIZE (AVCT_BROWSE_OFFSET + BT_HDR_SIZE + AVRC_MIN_BROWSE_HDR_SIZE)
 
-#define AVRC_CTRL_PKT_LEN(pf, pk) \
-  { (pf) = (uint8_t*)((pk) + 1) + (pk)->offset + 2; }
+#define AVRC_CTRL_PKT_LEN(pf, pk)                   \
+  {                                                 \
+    (pf) = (uint8_t*)((pk) + 1) + (pk)->offset + 2; \
+  }
 
 #define AVRC_MAX_CTRL_DATA_LEN (AVRC_PACKET_LEN)
 
@@ -130,12 +132,12 @@ typedef struct {
   uint8_t rasm_pdu;     /* the PDU ID for re-assembly */
 } tAVRC_RASM_CB;
 
-/* AVRC internal connection control block */
-typedef struct {
-  fixed_queue_t* cmd_q; /* Command queue for serializing vendor specific commands */
-  uint8_t flags;        /* See AVRC_CB_FLAGS_* definitions */
-  alarm_t* tle;         /* Command timeout timer */
-} tAVRC_CONN_INT_CB;
+// AVRC internal connection control block
+struct tAVRC_CONN_INT_CB {
+  fixed_queue_t* vendor_cmd_q;  // Command queue for serializing vendor specific commands
+  uint8_t flags;                // See AVRC_CB_FLAGS_* definitions
+  alarm_t* tle;                 // Command timeout timer
+};
 
 typedef struct {
   tAVRC_CONN_CB ccb[AVCT_NUM_CONN];         /* Connection control block from AVRC_Open API */
@@ -155,10 +157,8 @@ extern tAVRC_CB avrc_cb;
 bool avrc_is_valid_pdu_id(uint8_t pdu_id);
 bool avrc_is_valid_player_attrib_value(uint8_t attrib, uint8_t value);
 BT_HDR* avrc_alloc_ctrl_pkt(uint8_t pdu);
-tAVRC_STS avrc_pars_pass_thru(tAVRC_MSG_PASS* p_msg, uint16_t* p_vendor_unique_id);
-uint8_t avrc_opcode_from_pdu(uint8_t pdu);
-bool avrc_is_valid_opcode(uint8_t opcode);
-void avrc_flush_cmd_q(uint8_t handle);
+tAVRC_STS avrc_pars_pass_thru(tAVRC_MSG_PASS_THRU* p_msg, uint16_t* p_vendor_unique_id);
+tAVRC_OP avrc_opcode_from_pdu(uint8_t pdu);
 void avrc_send_next_vendor_cmd(uint8_t handle);
 
 #endif /* AVRC_INT_H */

@@ -20,18 +20,16 @@
 #include <fuzzer/FuzzedDataProvider.h>
 
 #include <cstdint>
-#include <vector>
 
 #include "bt_status.h"
+#include "mock_btif_config.h"
+#include "osi/fake/fake_osi.h"
 #include "osi/include/allocator.h"
 #include "stack/include/avct_api.h"
 #include "stack/include/avrc_api.h"
 #include "stack/include/bt_psm_types.h"
-#include "stack/mock/mock_stack_acl.h"
 #include "stack/mock/mock_stack_btm_dev.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
-#include "test/fake/fake_osi.h"
-#include "test/mock/mock_btif_config.h"
 
 using bluetooth::Uuid;
 using namespace bluetooth;
@@ -109,31 +107,10 @@ public:
 
 }  // namespace
 
-#ifdef __ANDROID__
-namespace android {
-namespace sysprop {
-namespace bluetooth {
-namespace Avrcp {
-bool absolute_volume() { return true; }
-bool isAvrcpControllerCoverArtEnabled() { return true; }
-bool isAvrcpControllerBrowsingEnabled() { return true; }
-}  // namespace Avrcp
+static void ctrl_cb(uint8_t handle, tAVRC_EVENT event, AvctResult result,
+                    const RawAddress* peer_addr) {}
 
-namespace Bta {
-std::optional<std::int32_t> disable_delay() { return 200; }
-}  // namespace Bta
-
-namespace Pan {
-std::optional<bool> nap() { return false; }
-}  // namespace Pan
-}  // namespace bluetooth
-}  // namespace sysprop
-}  // namespace android
-#endif
-
-static void ctrl_cb(uint8_t handle, uint8_t event, uint16_t result, const RawAddress* peer_addr) {}
-
-static void msg_cb(uint8_t handle, uint8_t label, uint8_t opcode, tAVRC_MSG* p_msg) {
+static void msg_cb(uint8_t handle, uint8_t label, tAVRC_OP opcode, tAVRC_MSG* p_msg) {
   uint8_t scratch_buf[512];
   tAVRC_STS status;
 
@@ -150,16 +127,6 @@ static void msg_cb(uint8_t handle, uint8_t label, uint8_t opcode, tAVRC_MSG* p_m
     }
   } else if (p_msg->hdr.ctype == AVCT_RSP) {
     tAVRC_RESPONSE rsp = {0};
-    memset(scratch_buf, 0, sizeof(scratch_buf));
-    status = AVRC_ParsResponse(p_msg, &rsp, scratch_buf, sizeof(scratch_buf));
-    if (status == AVRC_STS_NO_ERROR) {
-      BT_HDR* p_pkt = (BT_HDR*)nullptr;
-      status = AVRC_BldResponse(handle, &rsp, &p_pkt);
-      if (status == AVRC_STS_NO_ERROR && p_pkt) {
-        osi_free(p_pkt);
-      }
-    }
-
     uint16_t buf_len = sizeof(scratch_buf);
     memset(scratch_buf, 0, sizeof(scratch_buf));
     status = AVRC_Ctrl_ParsResponse(p_msg, &rsp, scratch_buf, &buf_len);
@@ -186,15 +153,17 @@ static void Fuzz(const uint8_t* data, size_t size) {
 
   tAVRC_CONN_CB ccb = {
           .ctrl_cback = base::Bind(ctrl_cb),
-          .msg_cback = base::Bind(msg_cb),
+          .msg_control_cback = base::Bind(msg_cb),
+          .msg_browse_cback = base::Bind(msg_cb),
           .conn = (is_initiator ? AVCT_ROLE_INITIATOR : AVCT_ROLE_ACCEPTOR),
-          .control = (uint8_t)(is_controller ? AVCT_CONTROL : AVCT_TARGET),
+          .is_controller = is_controller,
+          .is_target = !is_controller,
   };
 
   appl_info->pL2CA_ConnectInd_Cb(kDummyRemoteAddr, kDummyCid, 0, kDummyId);
 
   uint8_t handle;
-  if (AVCT_SUCCESS != AVRC_Open(&handle, &ccb, kDummyRemoteAddr)) {
+  if (AvctResult::kSuccess != AVRC_Open(&handle, &ccb, kDummyRemoteAddr)) {
     return;
   }
 

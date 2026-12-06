@@ -725,42 +725,6 @@ TEST_F(StackA2dpTest, test_a2dp_build_codec_header) {
   EXPECT_FALSE(A2DP_BuildCodecHeader(codec_info_non_a2dp, p_buf, FRAMES_PER_PACKET));
 }
 
-TEST_F(StackA2dpTest, test_a2dp_adjust_codec) {
-  uint8_t codec_info_sbc_test[AVDT_CODEC_SIZE];
-  uint8_t codec_info_aac_test[AVDT_CODEC_SIZE];
-  uint8_t codec_info_non_a2dp_test[AVDT_CODEC_SIZE];
-
-  // Test updating a valid SBC codec that doesn't need adjustment
-  memset(codec_info_sbc_test, 0xAB, sizeof(codec_info_sbc_test));
-  memcpy(codec_info_sbc_test, codec_info_sbc, sizeof(codec_info_sbc));
-  EXPECT_TRUE(A2DP_AdjustCodec(codec_info_sbc_test));
-  EXPECT_EQ(0, memcmp(codec_info_sbc_test, codec_info_sbc, sizeof(codec_info_sbc)));
-
-  // Test updating a valid SBC codec that needs adjustment
-  memset(codec_info_sbc_test, 0xAB, sizeof(codec_info_sbc_test));
-  memcpy(codec_info_sbc_test, codec_info_sbc, sizeof(codec_info_sbc));
-  codec_info_sbc_test[6] = 54;  // A2DP_SBC_MAX_BITPOOL + 1
-  EXPECT_TRUE(A2DP_AdjustCodec(codec_info_sbc_test));
-  EXPECT_EQ(0, memcmp(codec_info_sbc_test, codec_info_sbc, sizeof(codec_info_sbc)));
-
-  // Test updating an invalid SBC codec
-  memset(codec_info_sbc_test, 0xAB, sizeof(codec_info_sbc_test));
-  memcpy(codec_info_sbc_test, codec_info_sbc, sizeof(codec_info_sbc));
-  codec_info_sbc_test[6] = 255;  // Invalid MAX_BITPOOL
-  EXPECT_FALSE(A2DP_AdjustCodec(codec_info_sbc_test));
-
-  // Test updating a valid AAC codec that doesn't need adjustment
-  memset(codec_info_aac_test, 0xAB, sizeof(codec_info_aac_test));
-  memcpy(codec_info_aac_test, codec_info_aac, sizeof(codec_info_aac));
-  EXPECT_TRUE(A2DP_AdjustCodec(codec_info_aac_test));
-  EXPECT_EQ(0, memcmp(codec_info_aac_test, codec_info_aac, sizeof(codec_info_aac)));
-
-  // Test updating a non-A2DP codec that is not recognized
-  memset(codec_info_non_a2dp_test, 0xAB, sizeof(codec_info_non_a2dp_test));
-  memcpy(codec_info_non_a2dp_test, codec_info_non_a2dp, sizeof(codec_info_non_a2dp));
-  EXPECT_FALSE(A2DP_AdjustCodec(codec_info_non_a2dp_test));
-}
-
 TEST_F(StackA2dpTest, test_a2dp_source_codec_index) {
   // Explicit tests for known Source codecs
   EXPECT_EQ(A2DP_SourceCodecIndex(codec_info_sbc), BTAV_A2DP_CODEC_INDEX_SOURCE_SBC);
@@ -795,14 +759,14 @@ TEST_F(StackA2dpTest, test_a2dp_sink_codec_index) {
 
 TEST_F(StackA2dpTest, test_a2dp_codec_index_str) {
   // Explicit tests for known codecs
-  EXPECT_STREQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SOURCE_SBC), "SBC");
-  EXPECT_STREQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SINK_SBC), "SBC SINK");
-  EXPECT_STREQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SOURCE_AAC), "AAC");
-  EXPECT_STREQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SOURCE_OPUS), "Opus");
-  EXPECT_STREQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SINK_OPUS), "Opus SINK");
+  EXPECT_EQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SOURCE_SBC), "SBC");
+  EXPECT_EQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SINK_SBC), "SBC SINK");
+  EXPECT_EQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SOURCE_AAC), "AAC");
+  EXPECT_EQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SOURCE_OPUS), "Opus");
+  EXPECT_EQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_SINK_OPUS), "Opus SINK");
 
   // Test that the unknown codec string has not changed
-  EXPECT_STREQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_MAX), "UNKNOWN CODEC INDEX");
+  EXPECT_EQ(A2DP_CodecIndexStr(BTAV_A2DP_CODEC_INDEX_MAX), "UNKNOWN CODEC INDEX");
 
   // Test that each codec has a known string
   for (int i = BTAV_A2DP_CODEC_INDEX_MIN; i < BTAV_A2DP_CODEC_INDEX_MAX; i++) {
@@ -811,7 +775,7 @@ TEST_F(StackA2dpTest, test_a2dp_codec_index_str) {
       continue;
     }
     btav_a2dp_codec_index_t codec_index = static_cast<btav_a2dp_codec_index_t>(i);
-    EXPECT_STRNE(A2DP_CodecIndexStr(codec_index), "UNKNOWN CODEC INDEX");
+    EXPECT_NE(A2DP_CodecIndexStr(codec_index), "UNKNOWN CODEC INDEX");
   }
 }
 

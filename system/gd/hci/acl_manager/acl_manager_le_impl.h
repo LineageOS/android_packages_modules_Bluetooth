@@ -17,6 +17,7 @@
 #pragma once
 
 #include <bluetooth/log.h>
+#include <bluetooth/storage/storage_module.h>
 
 #include <future>
 #include <memory>
@@ -35,7 +36,6 @@
 #include "hci/le_address_manager.h"
 #include "hci/le_on_advertising_set_terminated_interface.h"
 #include "os/handler.h"
-#include "storage/storage_module.h"
 
 namespace bluetooth {
 namespace shim {
@@ -69,7 +69,7 @@ public:
   // compiling AclManagerLeImpl's destructor. Hence we need to forward declare the
   // destructor for AclManagerLeImpl to delay compiling AclManagerLeImpl's destructor until
   // it starts linking the .cc file.
-  virtual ~AclManagerLeImpl() { log::verbose("AclManagerLe module stopped !!"); }
+  ~AclManagerLeImpl() override { log::verbose("AclManagerLe module stopped !!"); }
 
   void Dump(int fd) const override;
 
@@ -80,8 +80,9 @@ public:
                              std::promise<void> promise) override;
 
   // Generates OnLeConnectSuccess if connected, or OnLeConnectFail otherwise
-  void CreateLeConnection(AddressWithType address_with_type, bool is_direct,
-                          bool prefer_relax_mode) override;
+  void CreateLeConnection(AddressWithType address_with_type, bool is_direct, bool prefer_relax_mode,
+                          int8_t path_loss_threshold = kPathLossThresholdNoFiltering,
+                          int8_t rssi_threshold = kRssiThresholdNoFiltering) override;
   void CancelLeConnect(AddressWithType address_with_type) override;
   void CancelDirectConnect(AddressWithType address_with_type) override;
 
@@ -117,6 +118,9 @@ public:
   void SetSystemSuspendState(bool suspended, std::promise<void> promise) override;
 
   Address HACK_GetLeAddress(uint16_t connection_handle) override;
+
+  void LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency,
+                           uint16_t cont_num, uint16_t sup_tout) override;
 
   // LeAclDataConsumer
   bool SendPacketUpward(uint16_t handle,

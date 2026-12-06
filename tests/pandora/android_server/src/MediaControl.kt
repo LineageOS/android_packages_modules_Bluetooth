@@ -30,7 +30,7 @@ import kotlinx.coroutines.cancel
 import pandora.MediaControlGrpc.MediaControlImplBase
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class MediaControl(val context: Context) : MediaControlImplBase(), Closeable {
+class MediaControl(private val context: Context) : MediaControlImplBase(), Closeable {
 
     private val scope = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
     private val mediaSessionManager =
@@ -87,7 +87,7 @@ class MediaControl(val context: Context) : MediaControlImplBase(), Closeable {
         scope.cancel()
     }
 
-    companion object {
-        private const val TAG = "PandoraMediaControl"
+    private companion object {
+        const val TAG = "PandoraMediaControl"
     }
 }

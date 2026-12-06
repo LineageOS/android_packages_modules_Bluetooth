@@ -31,15 +31,16 @@
 #include "bta/test/common/mock_csis_client.h"
 #include "bta/test/common/mock_device_groups.h"
 #include "bta/vcp/vcp_controller_types.h"
-#include "gatt/database_builder.h"
 #include "hardware/bt_gatt_types.h"
 #include "include/bind_helpers.h"
 #include "osi/test/alarm_mock.h"
+#include "stack/gatt/database_builder.h"
 #include "stack/include/bt_uuid16.h"
 #include "stack/include/btm_status.h"
 #include "stack/mock/mock_stack_btm_interface.h"
 #include "stack/mock/mock_stack_security_client_interface.h"
 #include "test/common/mock_functions.h"
+#include "test/mock/mock_btif_storage.h"
 
 struct alarm_t {
   alarm_callback_t cb = nullptr;
@@ -443,6 +444,7 @@ protected:
   void SetUp(void) override {
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
     com_android_bluetooth_flags_reset_flags();
+    set_com_android_bluetooth_flags_vcp_handle_redundant_disconnects(true);
 
     MockCsisClient::SetMockInstanceForTesting(&mock_csis_client_module_);
     MockDeviceGroups::SetMockInstanceForTesting(&mock_groups_module_);
@@ -495,11 +497,11 @@ protected:
             })));
 
     // default action for RegisterForNotifications function call
-    ON_CALL(gatt_interface, RegisterForNotifications(gatt_if, _, _))
+    ON_CALL(gatt_interface, RegisterForNotifications(app_id, _, _))
             .WillByDefault(Return(GATT_SUCCESS));
 
     // default action for DeregisterForNotifications function call
-    ON_CALL(gatt_interface, DeregisterForNotifications(gatt_if, _, _))
+    ON_CALL(gatt_interface, DeregisterForNotifications(app_id, _, _))
             .WillByDefault(Return(GATT_SUCCESS));
 
     // default action for WriteDescriptor function call
@@ -555,25 +557,22 @@ protected:
   void TearDown(void) override {
     services_map.clear();
     reset_mock_btm_client_interface();
+    reset_mock_security_client_interface();
     gatt::SetMockBtaGattQueue(nullptr);
     gatt::SetMockBtaGattInterface(nullptr);
     AlarmMock::Reset();
   }
 
   void TestAppRegister(void) {
-    BtaAppRegisterCallback app_register_callback;
-    EXPECT_CALL(gatt_interface, AppRegister(_, _, _, _))
-            .WillOnce(DoAll(SaveArg<1>(&gatt_callback),
-                            WithArg<2>([&](auto arg) { app_register_callback = std::move(arg); })));
-    VolumeController::Initialize(&callbacks, base::DoNothing());
+    EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+            .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+    VolumeController::Initialize(&callbacks);
     ASSERT_TRUE(gatt_callback);
-    ASSERT_TRUE(app_register_callback);
-    std::move(app_register_callback).Run(gatt_if, GATT_SUCCESS);
     ASSERT_TRUE(VolumeController::IsRunning());
   }
 
   void TestAppUnregister(void) {
-    EXPECT_CALL(gatt_interface, AppDeregister(gatt_if));
+    EXPECT_CALL(gatt_interface, AppDeregister(app_id));
     VolumeController::CleanUp();
     ASSERT_FALSE(VolumeController::IsRunning());
     gatt_callback = nullptr;
@@ -583,13 +582,13 @@ protected:
     // by default indicate link as encrypted
     ON_CALL(mock_btm_security_, BTM_IsEncrypted(address, _)).WillByDefault(DoAll(Return(true)));
 
-    EXPECT_CALL(gatt_interface, Open(gatt_if, address, BTM_BLE_OPPORTUNISTIC));
+    EXPECT_CALL(gatt_interface, Open(app_id, address, BTM_BLE_OPPORTUNISTIC));
     VolumeController::Get()->Connect(address);
     Mock::VerifyAndClearExpectations(&gatt_interface);
   }
 
   void TestRemove(const RawAddress& address, uint16_t conn_id) {
-    EXPECT_CALL(gatt_interface, CancelOpen(gatt_if, address, true));
+    EXPECT_CALL(gatt_interface, CancelOpen(app_id, address, true));
     if (conn_id) {
       EXPECT_CALL(gatt_interface, Close(conn_id));
     } else {
@@ -613,7 +612,7 @@ protected:
     // by default indicate link as encrypted
     ON_CALL(mock_btm_security_, BTM_IsEncrypted(address, _)).WillByDefault(DoAll(Return(true)));
 
-    EXPECT_CALL(gatt_interface, Open(gatt_if, address, BTM_BLE_OPPORTUNISTIC));
+    EXPECT_CALL(gatt_interface, Open(app_id, address, BTM_BLE_OPPORTUNISTIC));
     VolumeController::Get()->AddFromStorage(address);
   }
 
@@ -632,7 +631,7 @@ protected:
       EXPECT_CALL(gatt_queue,
                   WriteDescriptor(conn_id, handles.second, notify_value, GATT_WRITE, _, _))
               .WillOnce(DoDefault());
-      EXPECT_CALL(gatt_interface, RegisterForNotifications(gatt_if, address, handles.first))
+      EXPECT_CALL(gatt_interface, RegisterForNotifications(app_id, address, handles.first))
               .WillOnce(DoDefault());
     }
 
@@ -655,45 +654,20 @@ protected:
 
   void GetConnectedEvent(const RawAddress& address, uint16_t conn_id,
                          tGATT_STATUS status = GATT_SUCCESS) {
-    tBTA_GATTC_OPEN event_data = {
-            .status = status,
-            .conn_id = conn_id,
-            .client_if = gatt_if,
-            .remote_bda = address,
-            .transport = BT_TRANSPORT_LE,
-            .mtu = 240,
-    };
-
-    gatt_callback(BTA_GATTC_OPEN_EVT, reinterpret_cast<tBTA_GATTC*>(&event_data));
+    gatt_callback->p_open_cb(conn_id, status, app_id, address, BT_TRANSPORT_LE);
   }
 
   void GetDisconnectedEvent(const RawAddress& address, uint16_t conn_id) {
-    tBTA_GATTC_CLOSE event_data = {
-            .conn_id = conn_id,
-            .status = GATT_SUCCESS,
-            .client_if = gatt_if,
-            .remote_bda = address,
-            .reason = GATT_CONN_TERMINATE_PEER_USER,
-    };
-
-    gatt_callback(BTA_GATTC_CLOSE_EVT, reinterpret_cast<tBTA_GATTC*>(&event_data));
+    gatt_callback->p_close_cb(conn_id, GATT_SUCCESS, app_id, address, BT_TRANSPORT_LE,
+                              GATT_CONN_TERMINATE_PEER_USER);
   }
 
   void GetSearchCompleteEvent(uint16_t conn_id) {
-    tBTA_GATTC_SEARCH_CMPL event_data = {
-            .conn_id = conn_id,
-            .status = GATT_SUCCESS,
-    };
-
-    gatt_callback(BTA_GATTC_SEARCH_CMPL_EVT, reinterpret_cast<tBTA_GATTC*>(&event_data));
+    gatt_callback->p_search_cmpl_cb(conn_id, GATT_SUCCESS);
   }
 
   void GetEncryptionCompleteEvt(const RawAddress& bda) {
-    tBTA_GATTC cb_data{};
-
-    cb_data.enc_cmpl.client_if = gatt_if;
-    cb_data.enc_cmpl.remote_bda = bda;
-    gatt_callback(BTA_GATTC_ENC_CMPL_CB_EVT, &cb_data);
+    gatt_callback->p_enc_cmpl_cb(app_id, bda);
   }
 
   void SetEncryptionResult(const RawAddress& address, bool success) {
@@ -755,8 +729,8 @@ protected:
   NiceMock<gatt::MockBtaGattQueue> gatt_queue;
   NiceMock<MockSecurityClientInterface> mock_btm_security_;
 
-  tBTA_GATTC_CBACK* gatt_callback;
-  const uint8_t gatt_if = 0xff;
+  const tBTA_GATTC_CBACK* gatt_callback;
+  const uint8_t app_id = 0xff;
   std::map<uint16_t, std::list<gatt::Service>> services_map;
   bluetooth::groups::DeviceGroupsCallbacks* group_callbacks_ = nullptr;
 };
@@ -768,33 +742,29 @@ TEST_F(VolumeControlDeathTest, get_while_uninitialized) {
 }
 
 TEST_F(VolumeControlTest, test_initialize) {
-  bool init_cb_called = false;
-  BtaAppRegisterCallback app_register_callback;
-  EXPECT_CALL(gatt_interface, AppRegister(_, _, _, _))
-          .WillOnce(DoAll(SaveArg<1>(&gatt_callback),
-                          WithArg<2>([&](auto arg) { app_register_callback = std::move(arg); })));
-  VolumeController::Initialize(
-          &callbacks,
-          base::Bind([](bool* init_cb_called) { *init_cb_called = true; }, &init_cb_called));
+  EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+          .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+  VolumeController::Initialize(&callbacks);
   ASSERT_TRUE(gatt_callback);
-  ASSERT_TRUE(app_register_callback);
-  std::move(app_register_callback).Run(gatt_if, GATT_SUCCESS);
-  ASSERT_TRUE(init_cb_called);
 
   ASSERT_TRUE(VolumeController::IsRunning());
   VolumeController::CleanUp();
 }
 
 TEST_F(VolumeControlTest, test_initialize_twice) {
-  VolumeController::Initialize(&callbacks, base::DoNothing());
+  EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+          .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+  VolumeController::Initialize(&callbacks);
   VolumeController* volume_control_p = VolumeController::Get();
-  VolumeController::Initialize(&callbacks, base::DoNothing());
+  VolumeController::Initialize(&callbacks);
   ASSERT_EQ(volume_control_p, VolumeController::Get());
   VolumeController::CleanUp();
 }
 
 TEST_F(VolumeControlTest, test_cleanup_initialized) {
-  VolumeController::Initialize(&callbacks, base::DoNothing());
+  EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+          .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+  VolumeController::Initialize(&callbacks);
   VolumeController::CleanUp();
   ASSERT_FALSE(VolumeController::IsRunning());
 }
@@ -889,8 +859,8 @@ TEST_F(VolumeControlTest, test_verify_opportunistic_connect_active_after_connect
   EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, address)).Times(1);
   TestConnect(address);
 
-  EXPECT_CALL(gatt_interface, CancelOpen(gatt_if, address, _)).Times(0);
-  EXPECT_CALL(gatt_interface, Open(gatt_if, address, BTM_BLE_OPPORTUNISTIC)).Times(1);
+  EXPECT_CALL(gatt_interface, CancelOpen(app_id, address, _)).Times(0);
+  EXPECT_CALL(gatt_interface, Open(app_id, address, BTM_BLE_OPPORTUNISTIC)).Times(1);
 
   GetConnectedEvent(address, 1, GATT_ERROR);
   Mock::VerifyAndClearExpectations(&callbacks);
@@ -911,7 +881,7 @@ TEST_F(VolumeControlTest, test_reconnect_after_timeout) {
   // Disconnect not connected device - upper layer times out and needs a
   // disconnection event to leave the transient Connecting state
   EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, address));
-  EXPECT_CALL(gatt_interface, CancelOpen(gatt_if, address, _)).Times(0);
+  EXPECT_CALL(gatt_interface, CancelOpen(app_id, address, _)).Times(0);
   TestDisconnect(address, 0);
 
   // Above the device was not connected and we got Disconnect request from the
@@ -978,6 +948,48 @@ TEST_F(VolumeControlTest, test_disconnect_connected) {
   TestAppUnregister();
 }
 
+TEST_F(VolumeControlTest, test_active_disconnect_followed_by_gatt_disconnected) {
+  const RawAddress test_address = GetTestAddress(0);
+  TestAppRegister();
+  TestConnect(test_address);
+  GetConnectedEvent(test_address, 1);
+
+  // Active disconnect notifies upper layer immediately
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(1);
+  TestDisconnect(test_address, 1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  // Subsequent GATT disconnect event should be ignored for already disconnected device
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(0);
+  GetDisconnectedEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  TestAppUnregister();
+}
+
+TEST_F(VolumeControlTest, test_active_disconnect_reconnect_then_stale_gatt_disconnected) {
+  const RawAddress test_address = GetTestAddress(0);
+  TestAppRegister();
+  TestConnect(test_address);
+  GetConnectedEvent(test_address, 1);
+
+  // Active disconnect
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(1);
+  TestDisconnect(test_address, 1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  // Reconnect before old GATT disconnect arrives
+  TestConnect(test_address);
+  GetConnectedEvent(test_address, 2);
+
+  // Stale GATT disconnect for conn_id = 1 should be ignored and not tear down active conn_id = 2
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(0);
+  GetDisconnectedEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  TestAppUnregister();
+}
+
 TEST_F(VolumeControlTest, test_disconnected) {
   const RawAddress test_address = GetTestAddress(0);
   TestAppRegister();
@@ -985,6 +997,47 @@ TEST_F(VolumeControlTest, test_disconnected) {
   GetConnectedEvent(test_address, 1);
   EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address));
   GetDisconnectedEvent(test_address, 1);
+  TestAppUnregister();
+}
+
+TEST_F(VolumeControlTest, test_disconnected_opportunistic_reconnect_failed) {
+  const RawAddress test_address = GetTestAddress(0);
+  TestAppRegister();
+  TestConnect(test_address);
+  GetConnectedEvent(test_address, 1);
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(1);
+  GetDisconnectedEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  // Opportunistic reconnect fails after disconnection - must not notify upper layer again
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(0);
+  GetConnectedEvent(test_address, 1, GATT_ERROR);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  TestAppUnregister();
+}
+
+TEST_F(VolumeControlTest, test_device_ready_disconnected_opportunistic_reconnect_failed) {
+  const RawAddress test_address = GetTestAddress(0);
+  SetSampleDatabaseVCS(1);
+  TestAppRegister();
+  TestConnect(test_address);
+
+  EXPECT_CALL(callbacks, OnDeviceAvailable(test_address, group_id, _, _));
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::CONNECTED, test_address)).Times(1);
+  GetConnectedEvent(test_address, 1);
+  GetSearchCompleteEvent(1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(1);
+  GetDisconnectedEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
+  // Opportunistic reconnect fails after disconnection - must not notify upper layer again
+  EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address)).Times(0);
+  GetConnectedEvent(test_address, 1, GATT_ERROR);
+  Mock::VerifyAndClearExpectations(&callbacks);
+
   TestAppUnregister();
 }
 
@@ -1123,6 +1176,31 @@ TEST_F(VolumeControlTest, test_read_vcs_volume_state) {
   EXPECT_CALL(callbacks, OnVolumeStateChanged(test_address, _, _, _, true)).Times(1);
   std::vector<uint16_t> handles({0x0021});
   TestReadCharacteristic(test_address, 1, handles);
+}
+
+TEST_F(VolumeControlTest, test_read_vcs_volume_state_when_gatt_multi_read_broken) {
+  const RawAddress test_address = GetTestAddress(0);
+  EXPECT_CALL(callbacks, OnVolumeStateChanged(test_address, _, _, _, true)).Times(1);
+
+  // Mark the device as GATT multi-read broken in mock storage
+  test::mock::btif_storage::btif_storage_is_gatt_multi_read_broken.return_value = true;
+
+  SetSampleDatabase(1);
+  TestAppRegister();
+  TestConnect(test_address);
+  GetConnectedEvent(test_address, 1);
+
+  // Since it is broken, we expect 0 ReadMultiCharacteristic calls
+  EXPECT_CALL(gatt_queue, ReadMultiCharacteristic(_, _, _, _)).Times(0);
+
+  // And instead we expect individual ReadCharacteristic calls
+  EXPECT_CALL(gatt_queue, ReadCharacteristic(_, _, _, _)).Times(testing::AtLeast(1));
+
+  GetSearchCompleteEvent(1);
+  TestAppUnregister();
+
+  // Reset the mock storage return value to default (false) for subsequent tests
+  test::mock::btif_storage::btif_storage_is_gatt_multi_read_broken.return_value = false;
 }
 
 TEST_F(VolumeControlTest, test_read_vcs_volume_flags) {
@@ -1269,16 +1347,8 @@ protected:
   }
 
   void GetNotificationEvent(uint16_t handle, const std::vector<uint8_t>& value) {
-    tBTA_GATTC_NOTIFY event_data = {
-            .conn_id = conn_id,
-            .bda = test_address,
-            .handle = handle,
-            .len = (uint8_t)value.size(),
-            .is_notify = true,
-    };
-
-    std::copy(value.begin(), value.end(), event_data.value);
-    gatt_callback(BTA_GATTC_NOTIF_EVT, reinterpret_cast<tBTA_GATTC*>(&event_data));
+    gatt_callback->p_notif_cb(conn_id, test_address, handle, value.size(), value.data(), true, 0,
+                              false);
   }
 };
 
@@ -1559,16 +1629,8 @@ protected:
   }
 
   void GetNotificationEvent(uint16_t handle, const std::vector<uint8_t>& value) {
-    tBTA_GATTC_NOTIFY event_data = {
-            .conn_id = conn_id,
-            .bda = test_address,
-            .handle = handle,
-            .len = (uint8_t)value.size(),
-            .is_notify = true,
-    };
-
-    std::copy(value.begin(), value.end(), event_data.value);
-    gatt_callback(BTA_GATTC_NOTIF_EVT, reinterpret_cast<tBTA_GATTC*>(&event_data));
+    gatt_callback->p_notif_cb(conn_id, test_address, handle, value.size(), value.data(), true, 0,
+                              false);
   }
 
   void TearDown(void) override {
@@ -2101,26 +2163,43 @@ protected:
 
   void GetNotificationEvent(uint16_t conn_id, const RawAddress& test_address, uint16_t handle,
                             const std::vector<uint8_t>& value) {
-    tBTA_GATTC_NOTIFY event_data = {
-            .conn_id = conn_id,
-            .bda = test_address,
-            .handle = handle,
-            .len = (uint8_t)value.size(),
-            .is_notify = true,
-    };
+    gatt_callback->p_notif_cb(conn_id, test_address, handle, value.size(), value.data(), true, 0,
+                              false);
+  }
 
-    std::copy(value.begin(), value.end(), event_data.value);
-    gatt_callback(BTA_GATTC_NOTIF_EVT, reinterpret_cast<tBTA_GATTC*>(&event_data));
+  void InitializeGroupDevices() {
+    TestConnect(test_address_1);
+    GetConnectedEvent(test_address_1, conn_id_1);
+    SetSampleDatabase(conn_id_1);
+    GetSearchCompleteEvent(conn_id_1);
+
+    TestConnect(test_address_2);
+    GetConnectedEvent(test_address_2, conn_id_2);
+    SetSampleDatabase(conn_id_2);
+    GetSearchCompleteEvent(conn_id_2);
+  }
+
+  void SetInitialGroupState(uint8_t volume = 0x00, uint8_t mute = 0x00,
+                            uint16_t vol_state_handle = 0x0021) {
+    uint8_t init_state[] = {volume, mute, 0x00};
+    GetNotificationEvent(conn_id_1, test_address_1, vol_state_handle,
+                         std::vector<uint8_t>(init_state, init_state + sizeof(init_state)));
+    GetNotificationEvent(conn_id_2, test_address_2, vol_state_handle,
+                         std::vector<uint8_t>(init_state, init_state + sizeof(init_state)));
+  }
+
+  void InjectGroupNotification(uint8_t volume, uint8_t mute, uint8_t change_counter,
+                               uint16_t vol_state_handle = 0x0021) {
+    uint8_t ntf[] = {volume, mute, change_counter};
+    GetNotificationEvent(conn_id_1, test_address_1, vol_state_handle,
+                         std::vector<uint8_t>(ntf, ntf + sizeof(ntf)));
+    GetNotificationEvent(conn_id_2, test_address_2, vol_state_handle,
+                         std::vector<uint8_t>(ntf, ntf + sizeof(ntf)));
   }
 };
 
 TEST_F(VolumeControlGroupId, test_set_volume) {
-  TestConnect(test_address_1);
-  GetConnectedEvent(test_address_1, conn_id_1);
-  GetSearchCompleteEvent(conn_id_1);
-  TestConnect(test_address_2);
-  GetConnectedEvent(test_address_2, conn_id_2);
-  GetSearchCompleteEvent(conn_id_2);
+  InitializeGroupDevices();
 
   /* Set value for the group */
   EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_1, 0x0024, _, GATT_WRITE, _, _));
@@ -2224,15 +2303,7 @@ TEST_F(VolumeControlGroupId, test_set_volume_device_not_ready_no_group) {
 }
 
 TEST_F(VolumeControlGroupId, autonomous_test_set_volume_forward_required) {
-  // Connect and ready
-  TestConnect(test_address_1);
-  GetConnectedEvent(test_address_1, conn_id_1);
-  GetSearchCompleteEvent(conn_id_1);
-
-  // Connect and ready
-  TestConnect(test_address_2);
-  GetConnectedEvent(test_address_2, conn_id_2);
-  GetSearchCompleteEvent(conn_id_2);
+  InitializeGroupDevices();
 
   const std::vector<uint8_t> vol({0x04, /*change_cnt*/ 0, 0x10});
   std::vector<uint8_t> ntf({0x10, 0, /*change_cnt*/ 1});
@@ -2252,15 +2323,7 @@ TEST_F(VolumeControlGroupId, autonomous_test_set_volume_forward_required) {
 }
 
 TEST_F(VolumeControlGroupId, autonomous_test_set_volume_and_unmute_both_forward_required) {
-  // Connect and ready
-  TestConnect(test_address_1);
-  GetConnectedEvent(test_address_1, conn_id_1);
-  GetSearchCompleteEvent(conn_id_1);
-
-  // Connect and ready
-  TestConnect(test_address_2);
-  GetConnectedEvent(test_address_2, conn_id_2);
-  GetSearchCompleteEvent(conn_id_2);
+  InitializeGroupDevices();
 
   // In this test we simulate notification coming later and operations will be queued
   ON_CALL(gatt_queue, WriteCharacteristic(_, 0x0024, _, GATT_WRITE, _, _))
@@ -2320,15 +2383,7 @@ TEST_F(VolumeControlGroupId, autonomous_test_set_volume_and_unmute_both_forward_
 }
 
 TEST_F(VolumeControlGroupId, autonomous_test_set_volume_and_unmute_one_forward_required) {
-  // Connect and ready
-  TestConnect(test_address_1);
-  GetConnectedEvent(test_address_1, conn_id_1);
-  GetSearchCompleteEvent(conn_id_1);
-
-  // Connect and ready
-  TestConnect(test_address_2);
-  GetConnectedEvent(test_address_2, conn_id_2);
-  GetSearchCompleteEvent(conn_id_2);
+  InitializeGroupDevices();
 
   // In this test we simulate notification coming later and operations will be queued but some could
   // be removed from the queue
@@ -2428,15 +2483,7 @@ TEST_F(VolumeControlGroupId, autonomous_test_set_volume_forward_not_required_sam
 }
 
 TEST_F(VolumeControlGroupId, autonomous_single_device_test_set_volume) {
-  // Connect and ready
-  TestConnect(test_address_1);
-  GetConnectedEvent(test_address_1, conn_id_1);
-  GetSearchCompleteEvent(conn_id_1);
-
-  // Connect and ready
-  TestConnect(test_address_2);
-  GetConnectedEvent(test_address_2, conn_id_2);
-  GetSearchCompleteEvent(conn_id_2);
+  InitializeGroupDevices();
 
   // Disconnect second device
   EXPECT_CALL(callbacks, OnConnectionState(ConnectionState::DISCONNECTED, test_address_1));
@@ -2449,6 +2496,143 @@ TEST_F(VolumeControlGroupId, autonomous_single_device_test_set_volume) {
   EXPECT_CALL(callbacks, OnGroupVolumeStateChanged(group_id, 0x10, false, true));
   std::vector<uint8_t> ntf({0x10, 0, /*change_cnt*/ 1});
   GetNotificationEvent(conn_id_2, test_address_2, 0x0021, ntf);
+}
+
+TEST_F(VolumeControlGroupId, test_queued_operation_and_duplicate_notification) {
+  const uint8_t target_volume = 0x0a;  // 10
+  const uint16_t vol_state_handle = 0x0021;
+  const uint16_t cp_handle = 0x0024;
+
+  InitializeGroupDevices();
+  ON_CALL(callbacks, OnGroupVolumeStateChanged(_, _, _, _)).WillByDefault(Return());
+  SetInitialGroupState(0x00, 0x01);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Volume change requested, stack sends operations to both devices
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_1, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_2, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+
+  // Send volume change request
+  VolumeController::Get()->SetVolume(group_id, target_volume);
+
+  // UnMute requested. Since the previous operation is still ongoing, it must be queued.
+  // Explicitly verify that no GATT write requests are dispatched immediately.
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(_, cp_handle, _, GATT_WRITE, _, _)).Times(0);
+  VolumeController::Get()->UnMute(group_id);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Notification from device A (volume 0xa, mute 0x1, change_counter 0x25)
+  uint8_t ntf_a1[] = {target_volume, 0x01, 0x25};
+  GetNotificationEvent(conn_id_1, test_address_1, vol_state_handle,
+                       std::vector<uint8_t>(ntf_a1, ntf_a1 + sizeof(ntf_a1)));
+
+  // Duplicate notification from device A with different change_counter (0x24)
+  // This should not trigger any state transitions or incorrectly close operations.
+  uint8_t ntf_a2[] = {target_volume, 0x01, 0x24};
+  GetNotificationEvent(conn_id_1, test_address_1, vol_state_handle,
+                       std::vector<uint8_t>(ntf_a2, ntf_a2 + sizeof(ntf_a2)));
+
+  // Expected behavior after all notifications for active SetVolume operation are received:
+  // Dequeue and dispatch UnMute operation to devices A and B.
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_1, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_2, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  EXPECT_CALL(callbacks, OnGroupVolumeStateChanged(group_id, target_volume, 0x01, false)).Times(1);
+
+  // Notification from device B (volume 0xa, mute 0x1, change_counter 0x24)
+  // Active SetVolume operation completes, triggering StartQueueOperation() to process the pending
+  // UnMute.
+  uint8_t ntf_b1[] = {target_volume, 0x01, 0x24};
+  GetNotificationEvent(conn_id_2, test_address_2, vol_state_handle,
+                       std::vector<uint8_t>(ntf_b1, ntf_b1 + sizeof(ntf_b1)));
+
+  // Verify that the queued UnMute requests were successfully dispatched to the GATT queue
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+  Mock::VerifyAndClearExpectations(&callbacks);
+}
+
+TEST_F(VolumeControlGroupId, test_queued_operation_skipped_when_state_matches) {
+  const uint8_t target_volume = 0x0a;  // 10
+  const uint16_t cp_handle = 0x0024;
+
+  InitializeGroupDevices();
+  ON_CALL(callbacks, OnGroupVolumeStateChanged(_, _, _, _)).WillByDefault(Return());
+  SetInitialGroupState(0x00, 0x00);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Dispatch initial active operation (SetVolume) to occupy active slot
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_1, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_2, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  VolumeController::Get()->SetVolume(group_id, target_volume);
+
+  // Queue UnMute (device is already unmuted) and SetVolume(10)
+  VolumeController::Get()->UnMute(group_id);
+  VolumeController::Get()->SetVolume(group_id, target_volume);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Active operation completes with notification matching target volume 10 and mute 0
+  // Queued operations (UnMute, SetVolume(10)) should be skipped since state_matches evaluates to
+  // true
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(_, cp_handle, _, GATT_WRITE, _, _)).Times(0);
+  InjectGroupNotification(target_volume, 0x00, 0x01);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Dispatch another active operation (SetVolume) and queue a Mute operation
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_1, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_2, cp_handle, _, GATT_WRITE, _, _)).Times(1);
+  VolumeController::Get()->SetVolume(group_id, target_volume);
+  VolumeController::Get()->Mute(group_id);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Intermediate notifications arrive with mute=1
+  // Queued Mute operation state_matches should evaluate to true
+  InjectGroupNotification(target_volume, 0x01, 0x02);
+
+  // Queued Mute should be skipped as devices are already muted
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(_, cp_handle, _, GATT_WRITE, _, _)).Times(0);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+}
+
+TEST_F(VolumeControlGroupId, test_autonomous_change_triggered_when_no_active_operation_matches) {
+  const uint8_t initial_volume = 0x05;
+  const uint8_t autonomous_volume = 0x0f;  // 15
+  const uint16_t vol_state_handle = 0x0021;
+  const uint16_t cp_handle = 0x0024;
+
+  InitializeGroupDevices();
+  SetInitialGroupState(initial_volume, 0x00);
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Inject autonomous notification from device A when no active operations exist
+  // HandleAutonomousVolumeChange is triggered, generating a volume change command to sync device B
+  const std::vector<uint8_t> expected_vol_cmd({0x04, /*change_cnt*/ 0, autonomous_volume});
+  EXPECT_CALL(gatt_queue, WriteCharacteristic(conn_id_1, cp_handle, _, GATT_WRITE, _, _)).Times(0);
+  EXPECT_CALL(gatt_queue,
+              WriteCharacteristic(conn_id_2, cp_handle, expected_vol_cmd, GATT_WRITE, _, _));
+  EXPECT_CALL(callbacks, OnGroupVolumeStateChanged(_, _, _, _)).Times(0);
+
+  uint8_t auto_ntf_a[] = {autonomous_volume, 0x00, 0x01};
+  GetNotificationEvent(conn_id_1, test_address_1, vol_state_handle,
+                       std::vector<uint8_t>(auto_ntf_a, auto_ntf_a + sizeof(auto_ntf_a)));
+
+  Mock::VerifyAndClearExpectations(&gatt_queue);
+
+  // Second device (B) responds to autonomous sync, triggering OnGroupVolumeStateChanged(...,
+  // is_autonomous = true)
+  EXPECT_CALL(callbacks, OnGroupVolumeStateChanged(group_id, autonomous_volume, false, true));
+
+  uint8_t auto_ntf_b[] = {autonomous_volume, 0x00, 0x01};
+  GetNotificationEvent(conn_id_2, test_address_2, vol_state_handle,
+                       std::vector<uint8_t>(auto_ntf_b, auto_ntf_b + sizeof(auto_ntf_b)));
+
+  Mock::VerifyAndClearExpectations(&callbacks);
 }
 
 }  // namespace

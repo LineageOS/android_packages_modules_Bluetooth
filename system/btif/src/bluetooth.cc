@@ -33,6 +33,9 @@
 #include <base/functional/callback.h>
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/metric_id_api.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/bt_octets.h>
@@ -71,7 +74,6 @@
 #include "btif/include/btif_av.h"
 #include "btif/include/btif_bqr.h"
 #include "btif/include/btif_common.h"
-#include "btif/include/btif_config.h"
 #include "btif/include/btif_debug_conn.h"
 #include "btif/include/btif_dm.h"
 #include "btif/include/btif_gatt.h"
@@ -90,7 +92,7 @@
 #include "btif/include/btif_sock_logging.h"
 #include "btif/include/btif_storage.h"
 #include "btif/include/core_callbacks.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "common/address_obfuscator.h"
 #include "common/os_utils.h"
 #include "device/include/device_iot_config.h"
@@ -109,7 +111,6 @@
 #include "os/parameter_provider.h"
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
 #include "osi/include/wakelock.h"
 #include "stack/btm/btm_dev.h"
 #include "stack/btm/btm_sco_hfp_hal.h"
@@ -134,11 +135,6 @@
 #include "stack/include/main_thread.h"
 #include "stack/include/pan_api.h"
 #include "stack/include/sdp_api.h"
-#include "storage/config_keys.h"
-
-#ifdef TARGET_FLOSS
-#include "sysprops/sysprops_module.h"
-#endif
 
 using namespace bluetooth;
 
@@ -186,7 +182,8 @@ static bool restricted_mode = false;
 static bool common_criteria_mode = false;
 static constexpr int CONFIG_COMPARE_ALL_PASS = 0b11;
 static int common_criteria_config_compare_result = CONFIG_COMPARE_ALL_PASS;
-static bool is_local_device_atv = false;
+
+static int disconnect_acl(RawAddress bd_addr, int transport);
 
 /*******************************************************************************
  *  Callbacks from bluetooth::core (see go/invisalign-bt)
@@ -198,19 +195,15 @@ struct ConfigInterfaceImpl : bluetooth::core::ConfigInterface {
   bool isRestrictedMode() override { return is_restricted_mode(); }
 
   bool isA2DPOffloadEnabled() override {
-    char value_sup[PROPERTY_VALUE_MAX] = {'\0'};
-    char value_dis[PROPERTY_VALUE_MAX] = {'\0'};
-
-    osi_property_get("ro.bluetooth.a2dp_offload.supported", value_sup, "false");
-    osi_property_get("persist.bluetooth.a2dp_offload.disabled", value_dis, "false");
-    auto a2dp_offload_enabled =
-            (strcmp(value_sup, "true") == 0) && (strcmp(value_dis, "false") == 0);
+    bool value_sup =
+            bluetooth::os::GetSystemPropertyBool("ro.bluetooth.a2dp_offload.supported", false);
+    bool value_dis =
+            bluetooth::os::GetSystemPropertyBool("persist.bluetooth.a2dp_offload.disabled", false);
+    auto a2dp_offload_enabled = value_sup && !value_dis;
     log::verbose("a2dp_offload.enable = {}", a2dp_offload_enabled);
 
     return a2dp_offload_enabled;
   }
-
-  bool isAndroidTVDevice() override { return is_atv_device(); }
 };
 
 // TODO(aryarahul): remove unnecessary indirection through hfp_msbc_*.cc
@@ -227,11 +220,11 @@ struct MSBCCodec : bluetooth::core::CodecInterface {
     hfp_msbc_encoder_cleanup();
   }
 
-  uint32_t encodePacket(int16_t* input, uint8_t* output) {
+  uint32_t encodePacket(int16_t* input, uint8_t* output) override {
     return hfp_msbc_encode_frames(input, output);
   }
 
-  bool decodePacket(const uint8_t* i_buf, int16_t* o_buf, size_t out_len) {
+  bool decodePacket(const uint8_t* i_buf, int16_t* o_buf, size_t out_len) override {
     return hfp_msbc_decoder_decode_packet(i_buf, o_buf, out_len);
   }
 };
@@ -249,11 +242,11 @@ struct LC3Codec : bluetooth::core::CodecInterface {
     hfp_lc3_decoder_cleanup();
   }
 
-  uint32_t encodePacket(int16_t* input, uint8_t* output) {
+  uint32_t encodePacket(int16_t* input, uint8_t* output) override {
     return hfp_lc3_encode_frames(input, output);
   }
 
-  bool decodePacket(const uint8_t* i_buf, int16_t* o_buf, size_t out_len) {
+  bool decodePacket(const uint8_t* i_buf, int16_t* o_buf, size_t out_len) override {
     return hfp_lc3_decoder_decode_packet(i_buf, o_buf, out_len);
   }
 };
@@ -336,9 +329,14 @@ struct CoreInterfaceImpl : bluetooth::core::CoreInterface {
       btif_vcp_controller_get_interface()->RemoveDevice(bd_addr);
     }
 
-    if (com_android_bluetooth_flags_hap_keep_bonded_dev_in_ram()) {
-      if (bluetooth::le_audio::has::HasClient::IsHasClientRunning()) {
-        btif_has_client_get_interface()->RemoveDevice(bd_addr);
+    if (bluetooth::le_audio::has::HasClient::IsHasClientRunning()) {
+      btif_has_client_get_interface()->RemoveDevice(bd_addr);
+    }
+
+    if (com_android_bluetooth_flags_leaudio_peripheral_feature() &&
+        com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+      if (btif_le_audio_server_is_running()) {
+        btif_le_audio_server_get_interface()->RemoveDevice(bd_addr);
       }
     }
   }
@@ -357,7 +355,6 @@ struct CoreInterfaceImpl : bluetooth::core::CoreInterface {
 
 static bluetooth::core::CoreInterface* CreateInterfaceToProfiles() {
   static bluetooth::core::EventCallbacks eventCallbacks{
-          .invoke_adapter_state_changed_cb = invoke_adapter_state_changed_cb,
           .invoke_adapter_properties_cb = invoke_adapter_properties_cb,
           .invoke_remote_device_properties_cb = invoke_remote_device_properties_cb,
           .invoke_device_found_cb = invoke_device_found_cb,
@@ -373,8 +370,9 @@ static bluetooth::core::CoreInterface* CreateInterfaceToProfiles() {
           .invoke_le_test_mode_cb = invoke_le_test_mode_cb,
           .invoke_energy_info_cb = invoke_energy_info_cb,
           .invoke_link_quality_report_cb = invoke_link_quality_report_cb,
-          .invoke_key_missing_cb = invoke_key_missing_cb,
+          .invoke_bond_loss_cb = invoke_bond_loss_cb,
           .invoke_encryption_change_cb = invoke_encryption_change_cb,
+          .invoke_tak_session_status_change_cb = invoke_tak_session_status_change_cb,
   };
   static bluetooth::core::HACK_ProfileInterface profileInterface{
           // HID
@@ -408,7 +406,7 @@ static bluetooth::core::CoreInterface* CreateInterfaceToProfiles() {
  *  Functions
  ******************************************************************************/
 
-static bool interface_ready(void) { return bt_hal_cbacks != NULL; }
+static bool interface_ready(void) { return bt_hal_cbacks != nullptr; }
 static void set_hal_cbacks(bt_callbacks_t* callbacks) { bt_hal_cbacks = callbacks; }
 
 static bool is_profile(const char* p1, const char* p2) {
@@ -433,19 +431,13 @@ int GetAdapterIndex() { return 0; }  // Unsupported outside of FLOSS
 #endif  // TARGET_FLOSS
 
 void bluetooth_init(bt_callbacks_t* callbacks, bool start_restricted, bool is_common_criteria_mode,
-                    int config_compare_result, bool is_atv, const std::string hci_instance_name,
-                    bt_os_callouts_t* callouts, bool autonomous_repairing_initiation) {
+                    int config_compare_result, std::string hci_instance_name,
+                    bt_os_callouts_t* callouts) {
   log::assert_that(callbacks != nullptr, "assert failed: callbacks != nullptr");
-  set_autonomous_repairing_supported(autonomous_repairing_initiation);
 
   log::info(
           "start_restricted={} common_criteria_mode={}, config_compare_result={} instance_name={}",
           start_restricted, is_common_criteria_mode, config_compare_result, hci_instance_name);
-
-#ifdef TARGET_FLOSS
-  // Floss queries Aflags from this module, thus this needs to be called before anything.
-  sysprops::InitSyspropsModule();
-#endif
 
   set_hal_cbacks(callbacks);
 
@@ -457,9 +449,7 @@ void bluetooth_init(bt_callbacks_t* callbacks, bool start_restricted, bool is_co
   } else {
     bluetooth::os::ParameterProvider::SetCommonCriteriaConfigCompareResult(CONFIG_COMPARE_ALL_PASS);
   }
-  bluetooth::os::ParameterProvider::SetHciInstanceName(std::move(hci_instance_name));
-
-  is_local_device_atv = is_atv;
+  bluetooth::os::ParameterProvider::SetHciInstanceName(hci_instance_name);
 
   stack_init(CreateInterfaceToProfiles());
 
@@ -487,10 +477,10 @@ static void stop_profiles() {
   btif_pan_cleanup();
 }
 
-void bluetooth_enable(const std::string local_name) {
+void bluetooth_enable(std::string local_name) {
   log::assert_that(interface_ready(), "interface not ready");
 
-  stack_enable(&start_profiles, local_name);
+  stack_enable(&start_profiles, std::move(local_name));
 }
 
 void bluetooth_disable(void) {
@@ -518,8 +508,6 @@ int get_common_criteria_config_compare_result() {
   return is_common_criteria_mode() ? common_criteria_config_compare_result
                                    : CONFIG_COMPARE_ALL_PASS;
 }
-
-bool is_atv_device() { return is_local_device_atv; }
 
 static int get_adapter_property(bt_property_type_t type) {
   /* Allow get_adapter_property only for BDADDR and BDNAME if BT is disabled */
@@ -554,7 +542,7 @@ static int set_adapter_property(const bt_property_t* property) {
             btif_set_adapter_property(property);
             osi_free(property);
           },
-          property_deep_copy(property)));
+          property_deep_copy(*property)));
   return BT_STATUS_SUCCESS;
 }
 
@@ -586,7 +574,7 @@ static int set_remote_device_property(RawAddress remote_addr, const bt_property_
             btif_set_remote_device_property(remote_addr, property);
             osi_free(property);
           },
-          remote_addr, property_deep_copy(property)));
+          remote_addr, property_deep_copy(*property)));
   return BT_STATUS_SUCCESS;
 }
 
@@ -677,7 +665,11 @@ static int cancel_bond(const RawAddress bd_addr) {
 static int remove_bond(const RawAddress bd_addr) {
   if (is_restricted_mode() && !btif_storage_is_restricted_device(bd_addr)) {
     log::info("{} cannot be removed in restricted mode", bd_addr);
-    return BT_STATUS_SUCCESS;
+    if (!com_android_bluetooth_flags_guest_mode_remove_bond_handling()) {
+      return BT_STATUS_SUCCESS;
+    }
+    disconnect_acl(bd_addr, BT_TRANSPORT_AUTO);  // Disconnect all ACL connections to the device
+    return BT_STATUS_UNSUPPORTED;
   }
 
   if (!interface_ready()) {
@@ -749,37 +741,7 @@ static int clear_event_filter() {
   if (!interface_ready()) {
     return BT_STATUS_NOT_READY;
   }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_clear_event_filter();
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_clear_event_filter));
-  return BT_STATUS_SUCCESS;
-}
-
-static int clear_event_mask() {
-  log::verbose("");
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_clear_event_mask();
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_clear_event_mask));
-  return BT_STATUS_SUCCESS;
-}
-
-static int clear_filter_accept_list() {
-  log::verbose("");
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_clear_filter_accept_list();
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_clear_filter_accept_list));
+  btif_dm_clear_event_filter();
   return BT_STATUS_SUCCESS;
 }
 
@@ -788,11 +750,7 @@ static int disconnect_all_acls() {
   if (!interface_ready()) {
     return BT_STATUS_NOT_READY;
   }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_disconnect_all_acls();
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_disconnect_all_acls));
+  btif_dm_disconnect_all_acls();
   return BT_STATUS_SUCCESS;
 }
 
@@ -806,97 +764,13 @@ static int disconnect_acl(RawAddress bd_addr, int transport) {
   return BT_STATUS_SUCCESS;
 }
 
-static void le_rand_btif_cb(uint64_t random_number) {
-  log::verbose("");
-  do_in_jni_thread(base::BindOnce(
-          [](uint64_t random) { HAL_CBACK(bt_hal_cbacks, le_rand_cb, random); }, random_number));
-}
-
-static int le_rand() {
-  log::verbose("");
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_le_rand(get_main_thread()->BindOnce(&le_rand_btif_cb));
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_le_rand, get_main_thread()->BindOnce(&le_rand_btif_cb)));
-  return BT_STATUS_SUCCESS;
-}
-
-static int set_event_filter_inquiry_result_all_devices() {
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_set_event_filter_inquiry_result_all_devices();
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_set_event_filter_inquiry_result_all_devices));
-  return BT_STATUS_SUCCESS;
-}
-
-static int set_default_event_mask_except(uint64_t mask, uint64_t le_mask) {
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_set_default_event_mask_except(mask, le_mask);
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_set_default_event_mask_except, mask, le_mask));
-  return BT_STATUS_SUCCESS;
-}
-
-static int restore_filter_accept_list() {
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  // TODO(b/260922031) - When restoring the filter accept list after a system
-  // suspend, we need to re-arm the LE connections that had `is_direct=False`.
-  // This should be the list of bonded devices and potentially any GATT
-  // connections that have `is_direct=False`. Currently, we only restore LE hid
-  // devices.
-  std::vector<std::pair<RawAddress, uint8_t>> le_hid_addrs;
-  if (!com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-    le_hid_addrs = btif_storage_get_le_hid_devices();
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_restore_filter_accept_list(std::move(le_hid_addrs));
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_restore_filter_accept_list, std::move(le_hid_addrs)));
-  return BT_STATUS_SUCCESS;
-}
-
 static int allow_wake_by_hid() {
   if (!interface_ready()) {
     return BT_STATUS_NOT_READY;
   }
   std::vector<std::pair<RawAddress, uint8_t>> le_hid_addrs;
-  if (!com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-    le_hid_addrs = btif_storage_get_le_hid_devices();
-  }
   auto classic_hid_addrs = btif_storage_get_wake_capable_classic_hid_devices();
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_allow_wake_by_hid(std::move(classic_hid_addrs), std::move(le_hid_addrs));
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_allow_wake_by_hid, std::move(classic_hid_addrs),
-                                   std::move(le_hid_addrs)));
-  return BT_STATUS_SUCCESS;
-}
-
-static int set_event_filter_connection_setup_all_devices() {
-  if (!interface_ready()) {
-    return BT_STATUS_NOT_READY;
-  }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_set_event_filter_connection_setup_all_devices();
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_set_event_filter_connection_setup_all_devices));
+  btif_dm_allow_wake_by_hid(std::move(classic_hid_addrs), std::move(le_hid_addrs));
   return BT_STATUS_SUCCESS;
 }
 
@@ -904,11 +778,7 @@ static int set_suspend_state(bool suspend) {
   if (!interface_ready()) {
     return BT_STATUS_NOT_READY;
   }
-  if (com_android_bluetooth_flags_clean_up_posting_on_main_thread()) {
-    btif_dm_set_suspend_state(suspend);
-    return BT_STATUS_SUCCESS;
-  }
-  do_in_main_thread(base::BindOnce(btif_dm_set_suspend_state, suspend));
+  btif_dm_set_suspend_state(suspend);
   return BT_STATUS_SUCCESS;
 }
 
@@ -931,16 +801,14 @@ static void dump(int fd, const char** /*arguments*/) {
   btif_sock_dump(fd);
   bluetooth::avrcp::AvrcpService::DebugDump(fd);
   gatt_tcb_dump(fd);
-  if (com_android_bluetooth_flags_gatt_offload_api()) {
-    gatt_offload_sessions_dump(fd);
-  }
+  gatt_offload_sessions_dump(fd);
   bta_gatt_client_dump(fd);
   device_debug_iot_config_dump(fd);
   BTA_HfClientDumpStatistics(fd);
   wakelock_debug_dump(fd);
   alarm_debug_dump(fd);
   bluetooth::csis::CsisClient::DebugDump(fd);
-  ::bluetooth::le_audio::has::HasClient::DebugDump(fd);
+  dprintf(fd, "%s\n", ::bluetooth::le_audio::has::HasClient::ToString().c_str());
   ::bluetooth::asha::HearingAid::DebugDump(fd);
   LeAudioClient::DebugDump(fd);
   btif_debug_le_audio_server_dump(fd);
@@ -984,7 +852,7 @@ static const void* get_profile_interface(const char* profile_id) {
 
   /* sanity check */
   if (!interface_ready()) {
-    return NULL;
+    return nullptr;
   }
 
   /* check for supported profile interfaces */
@@ -1068,7 +936,7 @@ static const void* get_profile_interface(const char* profile_id) {
     return bluetooth::bqr::getBluetoothQualityReportInterface();
   }
 
-  return NULL;
+  return nullptr;
 }
 
 static int le_test_mode(uint16_t opcode, uint8_t* buf, uint8_t len) {
@@ -1140,7 +1008,7 @@ static void metadata_changed(RawAddress remote_bd_addr, int key, std::vector<uin
 }
 
 static bool interop_match_addr(const char* feature_name, RawAddress addr) {
-  if (feature_name == NULL) {
+  if (feature_name == nullptr) {
     return false;
   }
 
@@ -1154,7 +1022,7 @@ static bool interop_match_addr(const char* feature_name, RawAddress addr) {
 }
 
 static bool interop_match_name(const char* feature_name, const char* name) {
-  if (feature_name == NULL || name == NULL) {
+  if (feature_name == nullptr || name == nullptr) {
     return false;
   }
 
@@ -1168,7 +1036,7 @@ static bool interop_match_name(const char* feature_name, const char* name) {
 }
 
 static bool interop_match_addr_or_name(const char* feature_name, RawAddress addr) {
-  if (feature_name == NULL) {
+  if (feature_name == nullptr) {
     return false;
   }
 
@@ -1184,7 +1052,7 @@ static bool interop_match_addr_or_name(const char* feature_name, RawAddress addr
 
 static void interop_database_add_remove_addr(bool do_add, const char* feature_name, RawAddress addr,
                                              int length) {
-  if (feature_name == NULL) {
+  if (feature_name == nullptr) {
     return;
   }
 
@@ -1203,7 +1071,7 @@ static void interop_database_add_remove_addr(bool do_add, const char* feature_na
 
 static void interop_database_add_remove_name(bool do_add, const char* feature_name,
                                              const char* name) {
-  if (feature_name == NULL || name == NULL) {
+  if (feature_name == nullptr || name == nullptr) {
     return;
   }
 
@@ -1220,6 +1088,15 @@ static void interop_database_add_remove_name(bool do_add, const char* feature_na
   }
 }
 
+static int start_tak_session(RawAddress bd_addr, Tak tak) {
+  if (!interface_ready()) {
+    return BT_STATUS_NOT_READY;
+  }
+  do_in_main_thread(base::BindOnce(btif_dm_start_tak_session, bd_addr, tak));
+  return BT_STATUS_SUCCESS;
+}
+
+extern bt_interface_t bluetoothInterface;
 EXPORT_SYMBOL bt_interface_t bluetoothInterface = {
         sizeof(bluetoothInterface),
 #ifdef TARGET_FLOSS
@@ -1258,17 +1135,9 @@ EXPORT_SYMBOL bt_interface_t bluetoothInterface = {
         .generate_local_oob_data = generate_local_oob_data,
         .allow_low_latency_audio = allow_low_latency_audio,
         .clear_event_filter = clear_event_filter,
-        .clear_event_mask = clear_event_mask,
-        .clear_filter_accept_list = clear_filter_accept_list,
         .disconnect_all_acls = disconnect_all_acls,
         .disconnect_acl = disconnect_acl,
-        .le_rand = le_rand,
-        .set_event_filter_inquiry_result_all_devices = set_event_filter_inquiry_result_all_devices,
-        .set_default_event_mask_except = set_default_event_mask_except,
-        .restore_filter_accept_list = restore_filter_accept_list,
         .allow_wake_by_hid = allow_wake_by_hid,
-        .set_event_filter_connection_setup_all_devices =
-                set_event_filter_connection_setup_all_devices,
         .set_suspend_state = set_suspend_state,
         .get_wbs_supported = get_wbs_supported,
         .get_swb_supported = get_swb_supported,
@@ -1281,6 +1150,7 @@ EXPORT_SYMBOL bt_interface_t bluetoothInterface = {
         .interop_database_add_remove_name = interop_database_add_remove_name,
         .get_remote_pbap_pce_version = get_remote_pbap_pce_version,
         .pbap_pse_dynamic_version_upgrade_is_enabled = pbap_pse_dynamic_version_upgrade_is_enabled,
+        .start_tak_session = start_tak_session,
 };
 
 // callback reporting helpers
@@ -1313,12 +1183,6 @@ static bt_property_t* property_deep_copy_array(int num_properties, bt_property_t
     }
   }
   return copy;
-}
-
-void invoke_adapter_state_changed_cb(bt_state_t state) {
-  do_in_jni_thread(base::BindOnce(
-          [](bt_state_t state) { HAL_CBACK(bt_hal_cbacks, adapter_state_changed_cb, state); },
-          state));
 }
 
 void invoke_adapter_properties_cb(bt_status_t status, int num_properties,
@@ -1404,11 +1268,7 @@ void invoke_oob_data_request_cb(tBT_TRANSPORT t, bool valid, Octet16 c, Octet16 
   }
 
   // Set the local address
-  int j = 5;
-  for (int i = 0; i < 6; i++) {
-    oob_data.address[i] = raw_address.address[j];
-    j--;
-  }
+  raw_address.ToLittleEndianOctets(oob_data.address);
   oob_data.address[6] = address_type;
 
   // Each value (for C and R) is 16 octets in length
@@ -1484,7 +1344,7 @@ void invoke_thread_evt_cb(bt_cb_thread_evt event) {
           [](bt_cb_thread_evt event) {
             HAL_CBACK(bt_hal_cbacks, thread_evt_cb, event);
             if (event == DISASSOCIATE_JVM) {
-              bt_hal_cbacks = NULL;
+              bt_hal_cbacks = nullptr;
             }
           },
           event));
@@ -1522,30 +1382,12 @@ void invoke_link_quality_report_cb(uint64_t timestamp, int report_id, int rssi, 
           negative_acknowledgement_count));
 }
 
-void invoke_switch_buffer_size_cb(bool is_low_latency_buffer_size) {
+void invoke_bond_loss_cb(RawAddress bd_addr, BondLossReason reason) {
   do_in_jni_thread(base::BindOnce(
-          [](bool is_low_latency_buffer_size) {
-            HAL_CBACK(bt_hal_cbacks, switch_buffer_size_cb, is_low_latency_buffer_size);
+          [](RawAddress bd_addr, BondLossReason reason) {
+            HAL_CBACK(bt_hal_cbacks, bond_loss_cb, bd_addr, static_cast<uint8_t>(reason));
           },
-          is_low_latency_buffer_size));
-}
-
-void invoke_switch_codec_cb(bool is_low_latency_buffer_size) {
-  log::assert_that(!com_android_bluetooth_flags_a2dp_handle_sa_reconfig_in_native(),
-                   "Reconfig is in native");
-  do_in_jni_thread(base::BindOnce(
-          [](bool is_low_latency_buffer_size) {
-            HAL_CBACK(bt_hal_cbacks, switch_codec_cb, is_low_latency_buffer_size);
-          },
-          is_low_latency_buffer_size));
-}
-
-void invoke_key_missing_cb(tBTA_DM_KEY_MISSING key_missing) {
-  do_in_jni_thread(base::BindOnce(
-          [](tBTA_DM_KEY_MISSING key_missing) {
-            HAL_CBACK(bt_hal_cbacks, key_missing_cb, key_missing.bd_addr, key_missing.reason);
-          },
-          key_missing));
+          bd_addr, reason));
 }
 
 void invoke_encryption_change_cb(bt_encryption_change_evt encryption_change) {
@@ -1554,6 +1396,15 @@ void invoke_encryption_change_cb(bt_encryption_change_evt encryption_change) {
             HAL_CBACK(bt_hal_cbacks, encryption_change_cb, encryption_change);
           },
           encryption_change));
+}
+
+void invoke_tak_session_status_change_cb(RawAddress bd_addr, TakState state, int reason) {
+  log::info("bd_addr:{}, state:{}, reason:{}", bd_addr, state, reason);
+  do_in_jni_thread(base::BindOnce(
+          [](RawAddress bd_addr, TakState state, int reason) {
+            HAL_CBACK(bt_hal_cbacks, tak_session_status_change_cb, bd_addr, state, reason);
+          },
+          bd_addr, state, reason));
 }
 
 namespace bluetooth::testing {

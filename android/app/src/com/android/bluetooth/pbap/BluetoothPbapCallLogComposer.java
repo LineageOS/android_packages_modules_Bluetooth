@@ -27,20 +27,27 @@ import android.util.Log;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.bluetooth.R;
+import com.android.bluetooth.flags.Flags;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.vcard.VCardBuilder;
 import com.android.vcard.VCardConfig;
 import com.android.vcard.VCardConstants;
 import com.android.vcard.VCardUtils;
 
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Locale;
 
 /** VCard composer especially for Call Log used in Bluetooth. */
 public class BluetoothPbapCallLogComposer implements AutoCloseable {
     private static final String TAG = BluetoothPbapCallLogComposer.class.getSimpleName();
+
+    /** Format according to RFC 2445 DATETIME type. The format is: ("%Y%m%dT%H%M%S"). */
+    private static final DateTimeFormatter DATE_TIME_FORMATTER_RFC2455 =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                    .withZone(ZoneId.systemDefault());
 
     @VisibleForTesting
     static final String FAILURE_REASON_FAILED_TO_GET_DATABASE_INFO =
@@ -164,22 +171,29 @@ public class BluetoothPbapCallLogComposer implements AutoCloseable {
             name = "";
         }
         if (numberPresentation != Calls.PRESENTATION_ALLOWED) {
-            // setting name to "" as FN/N must be empty fields in this case.
-            name = "";
-            // TODO: there are really 3 possible strings that could be set here:
-            // "unknown", "private", and "payphone".
-            number = mContext.getString(R.string.unknownNumber);
+            if (Flags.pbapOmitUnknownNumberFromTel()) {
+                name = mContext.getString(R.string.unknownNumber);
+                number = "";
+            } else {
+                // setting name to "" as FN/N must be empty fields in this case.
+                name = "";
+                // TODO: there are really 3 possible strings that could be set here:
+                // "unknown", "private", and "payphone".
+                number = mContext.getString(R.string.unknownNumber);
+            }
         }
         final boolean needCharset = !(VCardUtils.containsOnlyPrintableAscii(name));
         builder.appendLine(VCardConstants.PROPERTY_FN, name, needCharset, false);
         builder.appendLine(VCardConstants.PROPERTY_N, name, needCharset, false);
 
-        final int type = mCursor.getInt(CALLER_NUMBERTYPE_COLUMN_INDEX);
-        String label = mCursor.getString(CALLER_NUMBERLABEL_COLUMN_INDEX);
-        if (TextUtils.isEmpty(label)) {
-            label = Integer.toString(type);
+        if (!Flags.pbapOmitUnknownNumberFromTel() || !TextUtils.isEmpty(number)) {
+            final int type = mCursor.getInt(CALLER_NUMBERTYPE_COLUMN_INDEX);
+            String label = mCursor.getString(CALLER_NUMBERLABEL_COLUMN_INDEX);
+            if (TextUtils.isEmpty(label)) {
+                label = Integer.toString(type);
+            }
+            builder.appendTelLine(type, label, number, false);
         }
-        builder.appendTelLine(type, label, number, false);
         tryAppendCallHistoryTimeStampField(builder);
 
         return builder.toString();
@@ -211,11 +225,7 @@ public class BluetoothPbapCallLogComposer implements AutoCloseable {
 
     /** Format according to RFC 2445 DATETIME type. The format is: ("%Y%m%dT%H%M%S"). */
     private static String toRfc2455Format(final long millSecs) {
-        String rfc2455Format = "yyyyMMdd'T'HHmmss";
-        Calendar cal = Calendar.getInstance();
-        cal.setTimeInMillis(millSecs);
-        SimpleDateFormat df = new SimpleDateFormat(rfc2455Format, Locale.ROOT);
-        return df.format(cal.getTime());
+        return DATE_TIME_FORMATTER_RFC2455.format(Instant.ofEpochMilli(millSecs));
     }
 
     /**
@@ -231,17 +241,32 @@ public class BluetoothPbapCallLogComposer implements AutoCloseable {
         // when connected over bluetooth)
         //
         // e.g. "X-IRMC-CALL-DATETIME;MISSED:20050320T100000"
-        final String callLogTypeStr =
-                switch (mCursor.getInt(CALL_TYPE_COLUMN_INDEX)) {
-                    case Calls.REJECTED_TYPE, Calls.INCOMING_TYPE ->
-                            VCARD_PROPERTY_CALLTYPE_INCOMING;
-                    case Calls.OUTGOING_TYPE -> VCARD_PROPERTY_CALLTYPE_OUTGOING;
-                    case Calls.MISSED_TYPE -> VCARD_PROPERTY_CALLTYPE_MISSED;
-                    default -> {
-                        Log.w(TAG, "Call log type not correct.");
-                        yield null;
-                    }
-                };
+        String callLogTypeStr = null;
+        if (Flags.pbapRejectedRecordAsMissed()) {
+            callLogTypeStr =
+                    switch (mCursor.getInt(CALL_TYPE_COLUMN_INDEX)) {
+                        case Calls.INCOMING_TYPE -> VCARD_PROPERTY_CALLTYPE_INCOMING;
+                        case Calls.OUTGOING_TYPE -> VCARD_PROPERTY_CALLTYPE_OUTGOING;
+                        case Calls.REJECTED_TYPE, Calls.MISSED_TYPE ->
+                                VCARD_PROPERTY_CALLTYPE_MISSED;
+                        default -> {
+                            Log.w(TAG, "Call log type not correct.");
+                            yield null;
+                        }
+                    };
+        } else {
+            callLogTypeStr =
+                    switch (mCursor.getInt(CALL_TYPE_COLUMN_INDEX)) {
+                        case Calls.REJECTED_TYPE, Calls.INCOMING_TYPE ->
+                                VCARD_PROPERTY_CALLTYPE_INCOMING;
+                        case Calls.OUTGOING_TYPE -> VCARD_PROPERTY_CALLTYPE_OUTGOING;
+                        case Calls.MISSED_TYPE -> VCARD_PROPERTY_CALLTYPE_MISSED;
+                        default -> {
+                            Log.w(TAG, "Call log type not correct.");
+                            yield null;
+                        }
+                    };
+        }
         if (callLogTypeStr == null) {
             return;
         }

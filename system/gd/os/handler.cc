@@ -26,8 +26,14 @@
 #include <ctime>
 
 #include "os/reactor.h"
+
+using namespace std::chrono_literals;
+
 namespace bluetooth {
 namespace os {
+
+BlockedThreads Handler::blocked_threads_;
+std::atomic<int> Handler::sync_task_posted_count_{0};
 
 Handler::Handler(Thread* thread)
     : tasks_(new std::queue<base::OnceClosure>()),
@@ -77,8 +83,8 @@ std::optional<base::OnceClosure> Handler::Post(base::OnceClosure closure) {
   return std::nullopt;
 }
 
-void Handler::Clear() {
-  std::queue<base::OnceClosure>* tmp = nullptr;
+void Handler::ClearAndWaitUntilStopped(std::chrono::milliseconds timeout) {
+  std::queue<base::OnceClosure>* tasks = nullptr;
   Reactor::Reactable* reactable = nullptr;
   DelayedTaskQueue* delayed_tasks = nullptr;
   Alarm* alarm = nullptr;
@@ -87,7 +93,7 @@ void Handler::Clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     log::assert_that(!was_cleared(), "Handlers must only be cleared once, thread: {}",
                      thread_->GetThreadName());
-    std::swap(tasks_, tmp);
+    std::swap(tasks_, tasks);
     std::swap(reactable_, reactable);
     std::swap(delayed_tasks_, delayed_tasks);
     std::swap(alarm_, alarm);
@@ -95,7 +101,7 @@ void Handler::Clear() {
 
   alarm->Cancel();
 
-  delete tmp;
+  delete tasks;
   delete delayed_tasks;
   delete alarm;
   // TODO: Log all the pending tasks from the queue.
@@ -103,9 +109,7 @@ void Handler::Clear() {
   event_->Clear();
 
   thread_->GetReactor()->Unregister(reactable);
-}
 
-void Handler::WaitUntilStopped(std::chrono::milliseconds timeout) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     log::assert_that(reactable_ == nullptr, "assert failed: reactable_ == nullptr, for thread: {}",
@@ -190,8 +194,7 @@ void Handler::handle_delayed_event() {
 
     // Post all the expired tasks to the main task queue.
     // Either the task is expired (<= deadline), or the task is due in less than 1ms.
-    while (!delayed_tasks_->empty() &&
-           ((delayed_tasks_->top().first - deadline) <= std::chrono::milliseconds(1))) {
+    while (!delayed_tasks_->empty() && ((delayed_tasks_->top().first - deadline) <= 1ms)) {
       base::OnceClosure closure =
               std::move(const_cast<base::OnceClosure&>(delayed_tasks_->top().second));
       delayed_tasks_->pop();
@@ -220,10 +223,61 @@ void Handler::reschedule_delayed_tasks() {
   }
   std::chrono::duration next_task_time = delayed_tasks_->top().first - current_time;
   std::chrono::milliseconds next_task_time_ms =
-          std::max(std::chrono::duration_cast<std::chrono::milliseconds>(next_task_time),
-                   std::chrono::milliseconds(1));
+          std::max(std::chrono::duration_cast<std::chrono::milliseconds>(next_task_time), 1ms);
   alarm_->Schedule(base::BindOnce(&Handler::handle_delayed_event, base::Unretained(this)),
                    next_task_time_ms);
+}
+
+std::optional<base::OnceClosure> Handler::CallSynchronously(base::OnceClosure closure) {
+  if (thread_ == nullptr) {
+    log::warn("Handler thread is null, indicating block status to caller");
+    return std::move(closure);
+  }
+
+  if (thread_->IsSameThread()) {
+    std::move(closure).Run();
+    return std::nullopt;
+  }
+
+  auto target_thread_id = thread_->GetLinuxTid();
+  auto caller_thread_id = static_cast<pid_t>(syscall(SYS_gettid));
+  int task_number = ++sync_task_posted_count_;
+
+  if (blocked_threads_.testAndBlock(caller_thread_id, target_thread_id)) {
+    log::warn("Target thread: {}(tid: {}) is blocked, indicating block status to caller",
+              thread_->GetThreadName(), target_thread_id);
+    return std::move(closure);
+  }
+
+  auto promise = std::make_shared<std::promise<void>>();
+  std::future<void> future = promise->get_future();
+
+  auto task = [](const std::shared_ptr<base::OnceClosure>& func,
+                 const std::shared_ptr<std::promise<void>>& p, Handler* self, int task_num) {
+    log::verbose("Task#: {} started on thread: {}", task_num, self->thread().GetThreadName());
+    std::move(*func).Run();
+    p->set_value();
+  };
+
+  log::verbose("Blocked current_thread id: {}, on the target thread: {}({}), for task#: {}",
+               caller_thread_id, target_thread_id, thread_->GetThreadName(), task_number);
+
+  auto shared_closure = std::make_shared<base::OnceClosure>(std::move(closure));
+  std::optional<base::OnceClosure> posted_task =
+          Post(base::BindOnce(task, shared_closure, std::move(promise), this, task_number));
+
+  if (!posted_task.has_value()) {
+    auto result = future.wait_for(kHandlerStopTimeout);
+    blocked_threads_.unblock(caller_thread_id);
+    log::assert_that(result == std::future_status::ready,
+                     "assert failed: Thread: {}, is not idle after waiting for: {} ms",
+                     thread_->GetThreadName(), kHandlerStopTimeout.count());
+    return std::nullopt;
+  }
+
+  blocked_threads_.unblock(caller_thread_id);
+  log::warn("Failed to post task#: {} on thread: {}", task_number, thread_->GetThreadName());
+  return std::move(*shared_closure);
 }
 
 }  // namespace os

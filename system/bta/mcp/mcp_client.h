@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "mcp/mcp_types.h"
+#include "otp/otp_client.h"
 #include "stack/include/gatt_api.h"
 
 namespace bluetooth {
@@ -39,6 +40,7 @@ struct Mcs {
 
   // Attribute handles for the Media Control Service (MCS) characteristics.
   uint16_t media_player_name_handle = kInvalidGattHandle;
+  uint16_t media_player_icon_obj_id_handle = kInvalidGattHandle;
   uint16_t track_changed_handle = kInvalidGattHandle;
   uint16_t track_title_handle = kInvalidGattHandle;
   uint16_t track_duration_handle = kInvalidGattHandle;
@@ -47,10 +49,44 @@ struct Mcs {
   uint16_t playing_order_handle = kInvalidGattHandle;
   uint16_t playing_orders_supported_handle = kInvalidGattHandle;
   uint16_t seeking_speed_handle = kInvalidGattHandle;
+  uint16_t segment_obj_id_handle = kInvalidGattHandle;
+  uint16_t current_track_obj_id_handle = kInvalidGattHandle;
+  uint16_t next_track_obj_id_handle = kInvalidGattHandle;
+  uint16_t parent_group_obj_id_handle = kInvalidGattHandle;
+  uint16_t current_group_obj_id_handle = kInvalidGattHandle;
   uint16_t media_state_handle = kInvalidGattHandle;
   uint16_t media_control_point_handle = kInvalidGattHandle;
   uint16_t opcodes_supported_handle = kInvalidGattHandle;
   uint16_t content_control_id_handle = kInvalidGattHandle;
+
+  // CCCD descriptor handles for notifying/indicating characteristics.
+  uint16_t media_player_name_ccc_handle = kInvalidGattHandle;
+  uint16_t track_changed_ccc_handle = kInvalidGattHandle;
+  uint16_t track_title_ccc_handle = kInvalidGattHandle;
+  uint16_t track_duration_ccc_handle = kInvalidGattHandle;
+  uint16_t track_position_ccc_handle = kInvalidGattHandle;
+  uint16_t playback_speed_ccc_handle = kInvalidGattHandle;
+  uint16_t playing_order_ccc_handle = kInvalidGattHandle;
+  uint16_t seeking_speed_ccc_handle = kInvalidGattHandle;
+  uint16_t media_state_ccc_handle = kInvalidGattHandle;
+  uint16_t media_control_point_ccc_handle = kInvalidGattHandle;
+  uint16_t opcodes_supported_ccc_handle = kInvalidGattHandle;
+  uint16_t current_track_obj_id_ccc_handle = kInvalidGattHandle;
+  uint16_t next_track_obj_id_ccc_handle = kInvalidGattHandle;
+  uint16_t parent_group_obj_id_ccc_handle = kInvalidGattHandle;
+  uint16_t current_group_obj_id_ccc_handle = kInvalidGattHandle;
+
+  enum class PendingOtsAction : uint8_t {
+    NONE = 0x00,
+    DISCOVER_ALL_METADATA = 0x02,
+    READ_OBJECT = 0x03,
+  };
+  PendingOtsAction pending_ots_action = PendingOtsAction::NONE;
+  uint64_t read_object_id = 0;
+  std::vector<bluetooth::otp::ObjectMetadata> discovered_metadata_list;
+
+  // Object Transfer Profile Client for included OTS
+  std::shared_ptr<bluetooth::otp::OtpClient> otp_client;
 };
 
 // Base class for GATT service devices, holding common connection state.
@@ -96,9 +132,10 @@ public:
   void DebugDump(std::stringstream& stream) const {
     GattServiceDevice::DebugDump(stream);
 
-    stream << "\n    Media Player Name Handle: ";
     for (const auto& service : services) {
       stream << "\n    Service ID: " << service.id << (service.is_gmcs ? " (GMCS)" : " (MCS)")
+             << "\n      Start Handle: " << bluetooth::common::ToHexString(service.start_handle)
+             << "\n      End Handle: " << bluetooth::common::ToHexString(service.end_handle)
              << "\n      Media Player Name Handle: "
              << bluetooth::common::ToHexString(service.media_player_name_handle)
              << "\n      Track Changed Handle: "
@@ -125,13 +162,16 @@ public:
              << bluetooth::common::ToHexString(service.opcodes_supported_handle)
              << "\n      Content Control ID Handle: "
              << bluetooth::common::ToHexString(service.content_control_id_handle) << "\n";
+      if (service.otp_client) {
+        service.otp_client->DebugDump(stream);
+      }
     }
   }
 
   void ClearHandles() {
     service_found = false;
+    active_ots_service_id = -1;
     services.clear();
-    searching_for_gmcs = false;
   }
 
   Mcs* GetService(int service_id) {
@@ -148,12 +188,15 @@ public:
       if (handle >= s.start_handle && handle <= s.end_handle) {
         return &s;
       }
+      if (s.otp_client && s.otp_client->ContainsHandle(handle)) {
+        return &s;
+      }
     }
     return nullptr;
   }
 
   std::vector<Mcs> services;
-  bool searching_for_gmcs = false;
+  int active_ots_service_id = -1;
 };
 
 }  // namespace mcp

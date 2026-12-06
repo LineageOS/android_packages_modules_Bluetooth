@@ -30,6 +30,9 @@
 #include "stack/include/bt_hdr.h"
 
 class A2dpCodecConfigAacBase : public A2dpCodecConfig {
+public:
+  int getTrackBitRate() const override;
+
 protected:
   A2dpCodecConfigAacBase(btav_a2dp_codec_index_t codec_index, const std::string& name,
                          btav_a2dp_codec_priority_t codec_priority, bool is_source)
@@ -38,7 +41,6 @@ protected:
   tA2DP_STATUS setCodecConfig(const uint8_t* p_peer_codec_info, bool is_capability,
                               uint8_t* p_result_codec_config) override;
   bool setPeerCodecCapabilities(const uint8_t* p_peer_codec_capabilities) override;
-  int getTrackBitRate() const override;
 
 private:
   bool is_source_;  // True if local is Source
@@ -47,24 +49,24 @@ private:
 class A2dpCodecConfigAacSource : public A2dpCodecConfigAacBase {
 public:
   A2dpCodecConfigAacSource(btav_a2dp_codec_priority_t codec_priority);
-  virtual ~A2dpCodecConfigAacSource();
+  ~A2dpCodecConfigAacSource() override;
 
-  bool init() override;
-
-private:
   bool useRtpHeaderMarkerBit() const override;
+
+protected:
+  bool init() override;
   void debug_codec_dump(int fd) override;
 };
 
 class A2dpCodecConfigAacSink : public A2dpCodecConfigAacBase {
 public:
   A2dpCodecConfigAacSink(btav_a2dp_codec_priority_t codec_priority);
-  virtual ~A2dpCodecConfigAacSink();
+  ~A2dpCodecConfigAacSink() override;
 
-  bool init() override;
-
-private:
   bool useRtpHeaderMarkerBit() const override;
+
+protected:
+  bool init() override;
 };
 
 // Checks whether the codec capabilities contain a valid A2DP AAC Source
@@ -185,12 +187,6 @@ const tA2DP_ENCODER_INTERFACE* A2DP_GetEncoderInterfaceAac(const uint8_t* p_code
 // Returns the A2DP AAC decoder interface if the |p_codec_info| is valid and
 // supported, otherwise NULL.
 const tA2DP_DECODER_INTERFACE* A2DP_GetDecoderInterfaceAac(const uint8_t* p_codec_info);
-
-// Adjusts the A2DP AAC codec, based on local support and Bluetooth
-// specification.
-// |p_codec_info| contains the codec information to adjust.
-// Returns true if |p_codec_info| is valid and supported, otherwise false.
-bool A2DP_AdjustCodecAac(uint8_t* p_codec_info);
 
 // Initializes A2DP AAC Source codec information into |AvdtpSepConfig|
 // configuration entry pointed by |p_cfg|.

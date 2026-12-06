@@ -49,11 +49,11 @@ public:
   MOCK_METHOD(void, OnTrackAdvFoundLost,
               (bluetooth::hci::AdvertisingFilterOnFoundOnLostInfo on_found_on_lost_info),
               (override));
-  MOCK_METHOD(void, OnBatchScanReports,
-              (int client_if, int status, int report_format, int num_records,
+  MOCK_METHOD((void), OnBatchScanReports,
+              (int app_id, int status, int report_format, int num_records,
                std::vector<uint8_t> data),
               (override));
-  MOCK_METHOD(void, OnBatchScanThresholdCrossed, (int client_if), (override));
+  MOCK_METHOD((void), OnBatchScanThresholdCrossed, (int app_id), (override));
   MOCK_METHOD(void, OnTimeout, (), (override));
   MOCK_METHOD(void, OnFilterEnable, (Enable enable, uint8_t status), (override));
   MOCK_METHOD(void, OnFilterParamSetup,
@@ -110,20 +110,18 @@ protected:
 
   void TearDown() override {
     if (msft_extension_manager_ != nullptr) {
-      client_handler_->Synchronize(std::chrono::milliseconds(20));
+      client_handler_->Synchronize(20ms);
     }
     test_hci_layer_.reset();
     test_hal_.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     delete client_handler_;
     delete thread_;
   }
 
   void sync_client_handler() {
-    log::assert_that(thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2)),
+    log::assert_that(thread_->GetReactor()->WaitForIdle(2s),
                      "assert failed: thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2))");
   }
 

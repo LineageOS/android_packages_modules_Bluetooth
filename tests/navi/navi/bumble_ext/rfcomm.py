@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -12,6 +12,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 """Extended RFCOMM implemenatation from Bumble."""
+
+from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Self, TypeAlias
@@ -122,7 +124,7 @@ class Manager:
     """
         if ((server := device.l2cap_channel_manager.servers.get(rfcomm.RFCOMM_PSM)) and
                 server.handler and (obj := getattr(server.handler, '__self__', None)) and
-                isinstance(obj, Manager)):
+                isinstance(obj, cls)):
             return obj
         return None
 

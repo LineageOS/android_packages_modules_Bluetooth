@@ -28,40 +28,38 @@
 
 #define LOG_TAG "bt_btif_core"
 
-#include <android_bluetooth_sysprop.h>
 #include <base/at_exit.h>
 #include <base/functional/bind.h>
 #include <base/threading/platform_thread.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
 #include <sys/types.h>
 
+#include <algorithm>
 #include <cstdint>
 
 #include "btif/include/btif_api.h"
 #include "btif/include/btif_common.h"
-#include "btif/include/btif_config.h"
 #include "btif/include/btif_dm.h"
 #include "btif/include/btif_jni_task.h"
 #include "btif/include/btif_profile_queue.h"
 #include "btif/include/btif_sock.h"
 #include "btif/include/btif_storage.h"
 #include "btif/include/core_callbacks.h"
-#include "btif/include/stack_manager_t.h"
-#include "common/message_loop_thread.h"
+#include "btif/include/stack_manager.h"
 #include "device/include/device_iot_config.h"
 #include "hci/controller.h"
-#include "internal_include/bt_target.h"
 #include "lpp/lpp_offload_interface.h"
 #include "main/shim/entry.h"
 #include "main/shim/helpers.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
 #include "stack/include/a2dp_api.h"
 #include "stack/include/btm_ble_api.h"
-#include "storage/config_keys.h"
 
 using bluetooth::Uuid;
 using namespace bluetooth;
@@ -69,17 +67,6 @@ using namespace bluetooth;
 /*******************************************************************************
  *  Constants & Macros
  ******************************************************************************/
-
-#ifndef BTE_DID_CONF_FILE
-// TODO(armansito): Find a better way than searching by a hardcoded path.
-#if defined(TARGET_FLOSS)
-#define BTE_DID_CONF_FILE "/var/lib/bluetooth/bt_did.conf"
-#elif defined(__ANDROID__)
-#define BTE_DID_CONF_FILE "/apex/com.android.bt/etc/bluetooth/bt_did.conf"
-#else  // !defined(__ANDROID__)
-#define BTE_DID_CONF_FILE "bt_did.conf"
-#endif  // defined(__ANDROID__)
-#endif  // BTE_DID_CONF_FILE
 
 #define CODEC_TYPE_NUMBER 32
 #define DEFAULT_BUFFER_TIME (MAX_PCM_FRAME_NUM_PER_TICK * 2)
@@ -133,11 +120,8 @@ void btif_enable_bluetooth_evt() {
 
   std::string bdstr = local_bd_addr.ToString();
 
-  // save bd addr to iot conf file
-  device_iot_config_set_str(IOT_CONF_KEY_SECTION_ADAPTER, IOT_CONF_KEY_ADDRESS, bdstr);
-
-  char val[PROPERTY_VALUE_MAX] = "";
-  int val_size = PROPERTY_VALUE_MAX;
+  char val[32] = "";  // Needs to be large enough for a bluetooth address.
+  size_t val_size = 32;
   if (!btif_config_get_str(BTIF_STORAGE_SECTION_ADAPTER, BTIF_STORAGE_KEY_ADDRESS, val,
                            &val_size) ||
       strcmp(bdstr.c_str(), val) != 0) {
@@ -172,8 +156,8 @@ void btif_enable_bluetooth_evt() {
                           DI_VENDOR_ID_SOURCE_BTSIG)),
           .product = uint16_t(
                   android::sysprop::bluetooth::DeviceIDProperties::product_id().value_or(0)),
-          .version = uint16_t(
-                  android::sysprop::bluetooth::DeviceIDProperties::version().value_or(0)),
+          .version =
+                  uint16_t(android::sysprop::bluetooth::DeviceIDProperties::version().value_or(0)),
           .primary_record = true,
   };
 
@@ -213,9 +197,9 @@ bt_status_t btif_cleanup_bluetooth() {
  ****************************************************************************/
 
 static bt_status_t btif_in_get_remote_device_properties(RawAddress bd_addr) {
-  bt_property_t remote_properties[10];
+  bt_property_t remote_properties[11];
   uint32_t num_props = 0;
-
+  LeAppearance appearance = LE_APPEARANCE_UNKNOWN;
   bt_bdname_t name, alias;
   uint32_t cod, devtype;
   Uuid remote_uuids[BT_MAX_NUM_UUIDS];
@@ -236,6 +220,15 @@ static bt_status_t btif_in_get_remote_device_properties(RawAddress bd_addr) {
                              sizeof(cod), &cod);
   btif_storage_get_remote_device_property(bd_addr, &remote_properties[num_props]);
   num_props++;
+
+  if (com_android_bluetooth_flags_report_le_appearance_to_apps()) {
+    BTIF_STORAGE_FILL_PROPERTY(&remote_properties[num_props], BT_PROPERTY_APPEARANCE,
+                               sizeof(appearance), &appearance);
+    if (btif_storage_get_remote_device_property(bd_addr, &remote_properties[num_props]) ==
+        BT_STATUS_SUCCESS) {
+      num_props++;
+    }
+  }
 
   BTIF_STORAGE_FILL_PROPERTY(&remote_properties[num_props], BT_PROPERTY_TYPE_OF_DEVICE,
                              sizeof(devtype), &devtype);
@@ -357,6 +350,9 @@ void btif_get_adapter_property(bt_property_type_t type) {
             controller->SupportsBleConnectedIsochronousStreamPeripheral();
     local_le_features.le_big_set_channel_map_classification_support =
             cmn_vsc_cb.big_set_channel_map_classification_support > 0;
+    local_le_features.le_rssi_distance_measurement_supported =
+            controller->SupportsBlePowerControlRequest() &&
+            controller->IsSupported(bluetooth::hci::OpCode::READ_RSSI);
 
     memcpy(prop.val, &local_le_features, prop.len);
   } else if (prop.type == BT_PROPERTY_DYNAMIC_AUDIO_BUFFER) {
@@ -399,14 +395,12 @@ void btif_get_adapter_property(bt_property_type_t type) {
             socket_offload_capabilities.le_coc_capabilities.number_of_supported_sockets;
     lpp_offload_features.number_of_supported_offloaded_rfcomm_sockets =
             socket_offload_capabilities.rfcomm_capabilities.number_of_supported_sockets;
-    if (com_android_bluetooth_flags_gatt_offload_api()) {
-      hal::GattCapabilities gatt_offload_capabilities =
-              bluetooth::shim::GetLppOffloadManager()->GetGattCapabilities();
-      lpp_offload_features.supported_offloaded_gatt_client_properties =
-              gatt_offload_capabilities.supported_gatt_client_properties;
-      lpp_offload_features.supported_offloaded_gatt_server_properties =
-              gatt_offload_capabilities.supported_gatt_server_properties;
-    }
+    hal::GattCapabilities gatt_offload_capabilities =
+            bluetooth::shim::GetLppOffloadManager()->GetGattCapabilities();
+    lpp_offload_features.supported_offloaded_gatt_client_properties =
+            gatt_offload_capabilities.supported_gatt_client_properties;
+    lpp_offload_features.supported_offloaded_gatt_server_properties =
+            gatt_offload_capabilities.supported_gatt_server_properties;
     prop.len = sizeof(bt_lpp_offload_features_t);
     memcpy(prop.val, &lpp_offload_features, prop.len);
   } else {
@@ -415,12 +409,20 @@ void btif_get_adapter_property(bt_property_type_t type) {
   GetInterfaceToProfiles()->events->invoke_adapter_properties_cb(status, 1, &prop);
 }
 
-bt_property_t* property_deep_copy(const bt_property_t* prop) {
-  bt_property_t* copy = (bt_property_t*)osi_calloc(sizeof(bt_property_t) + prop->len);
-  copy->type = prop->type;
-  copy->len = prop->len;
-  copy->val = (uint8_t*)(copy + 1);
-  memcpy(copy->val, prop->val, prop->len);
+bt_property_t* property_deep_copy(const bt_property_t& prop) {
+  if (static_cast<intmax_t>(prop.len) < 0 || prop.len > 65535 ||
+      (prop.len > 0 && prop.val == nullptr)) {
+    log::fatal("Invalid property: len={}, val={}", prop.len, std::format_ptr(prop.val));
+  }
+  bt_property_t* copy = (bt_property_t*)osi_calloc(sizeof(bt_property_t) + prop.len);
+  copy->type = prop.type;
+  copy->len = prop.len;
+  if (prop.len > 0) {
+    copy->val = (uint8_t*)(copy + 1);
+    std::copy_n(static_cast<const uint8_t*>(prop.val), prop.len, static_cast<uint8_t*>(copy->val));
+  } else {
+    copy->val = nullptr;
+  }
   return copy;
 }
 

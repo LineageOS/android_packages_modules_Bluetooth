@@ -41,6 +41,7 @@
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_constants.h"
 #include "stack/include/a2dp_ext.h"
+#include "stack/include/a2dp_hardware_codec_manager.h"
 #include "stack/include/a2dp_sbc.h"
 #include "stack/include/a2dp_vendor.h"
 #include "stack/include/a2dp_vendor_aptx_constants.h"
@@ -56,9 +57,11 @@
 #include "stack/include/a2dp_vendor_opus.h"
 #endif
 
+#include <bluetooth/sysprop.h>
+
 #include "audio_hal_interface/a2dp_encoding.h"
+#include "audio_hal_interface/hal_version_manager.h"
 #include "bta/include/bta_av_api.h"
-#include "osi/include/properties.h"
 #include "stack/include/bt_hdr.h"
 
 /* The Media Type offset within the codec info byte array */
@@ -129,6 +132,7 @@ std::string CodecIdToString(CodecId codec_id) {
 
 using namespace bluetooth;
 using bluetooth::a2dp::CodecId;
+using bluetooth::a2dp::HardwareCodecManager;
 
 // Initializes the codec config.
 // |codec_config| is the codec config to initialize.
@@ -180,13 +184,15 @@ void A2dpCodecConfig::setDefaultCodecPriority() {
   codec_config_.codec_priority = codec_priority_;
 }
 
-A2dpCodecConfig* A2dpCodecConfig::createCodec(btav_a2dp_codec_index_t codec_index,
-                                              btav_a2dp_codec_priority_t codec_priority) {
+A2dpCodecConfig* A2dpCodecConfig::createCodec(
+        btav_a2dp_codec_index_t codec_index, btav_a2dp_codec_priority_t codec_priority,
+        btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates,
+        std::optional<btav_a2dp_codec_info_t> codec_info) {
   // Hardware offload codec extensibility:
-  // management of the codec is moved under the ProviderInfo
-  // class of the aidl audio HAL client.
-  if (::bluetooth::audio::a2dp::provider::supports_codec(codec_index)) {
-    return new A2dpCodecConfigExt(codec_index, codec_index < BTAV_A2DP_CODEC_INDEX_SOURCE_EXT_MAX);
+  // management of the codec is moved under the HardwareCodecManager.
+  if (codec_info.has_value()) {
+    return new A2dpCodecConfigExt(codec_index, codec_info.value(),
+                                  codec_index < BTAV_A2DP_CODEC_INDEX_SOURCE_EXT_MAX);
   }
 
   A2dpCodecConfig* codec_config = nullptr;
@@ -220,14 +226,13 @@ A2dpCodecConfig* A2dpCodecConfig::createCodec(btav_a2dp_codec_index_t codec_inde
       codec_config = new A2dpCodecConfigOpusSink(codec_priority);
       break;
     case BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV5:
-      codec_config = new A2dpCodecConfigLhdcV5Source(codec_priority);
+      codec_config = new A2dpCodecConfigLhdcV5Source(codec_priority, supported_pcm_sample_rates);
       break;
 #endif
     case BTAV_A2DP_CODEC_INDEX_MAX:
     default:
       break;
   }
-
   if (codec_config != nullptr) {
     if (!codec_config->init()) {
       delete codec_config;
@@ -316,7 +321,7 @@ bool A2dpCodecConfig::copyOutOtaCodecConfig(uint8_t* p_codec_info) {
 
   // TODO: We should use a mechanism to verify codec config,
   // not codec capability.
-  if (!A2DP_IsSourceCodecValid(ota_codec_config_.data())) {
+  if (!isHardwareProviderCodec() && !A2DP_IsSourceCodecValid(ota_codec_config_.data())) {
     return false;
   }
   memcpy(p_codec_info, ota_codec_config_.data(), AVDT_CODEC_SIZE);
@@ -463,37 +468,37 @@ std::string A2dpCodecConfig::codecSampleRate2Str(btav_a2dp_codec_sample_rate_t c
 
   if (codec_sample_rate & BTAV_A2DP_CODEC_SAMPLE_RATE_44100) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "44100";
   }
   if (codec_sample_rate & BTAV_A2DP_CODEC_SAMPLE_RATE_48000) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "48000";
   }
   if (codec_sample_rate & BTAV_A2DP_CODEC_SAMPLE_RATE_88200) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "88200";
   }
   if (codec_sample_rate & BTAV_A2DP_CODEC_SAMPLE_RATE_96000) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "96000";
   }
   if (codec_sample_rate & BTAV_A2DP_CODEC_SAMPLE_RATE_176400) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "176400";
   }
   if (codec_sample_rate & BTAV_A2DP_CODEC_SAMPLE_RATE_192000) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "192000";
   }
@@ -512,19 +517,19 @@ std::string A2dpCodecConfig::codecBitsPerSample2Str(
 
   if (codec_bits_per_sample & BTAV_A2DP_CODEC_BITS_PER_SAMPLE_16) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "16";
   }
   if (codec_bits_per_sample & BTAV_A2DP_CODEC_BITS_PER_SAMPLE_24) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "24";
   }
   if (codec_bits_per_sample & BTAV_A2DP_CODEC_BITS_PER_SAMPLE_32) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "32";
   }
@@ -543,13 +548,13 @@ std::string A2dpCodecConfig::codecChannelMode2Str(
 
   if (codec_channel_mode & BTAV_A2DP_CODEC_CHANNEL_MODE_MONO) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "MONO";
   }
   if (codec_channel_mode & BTAV_A2DP_CODEC_CHANNEL_MODE_STEREO) {
     if (!result.empty()) {
-      result += "|";
+      result += '|';
     }
     result += "STEREO";
   }
@@ -647,11 +652,11 @@ A2dpCodecs::~A2dpCodecs() {
   lock.unlock();
 }
 
-bool A2dpCodecs::init() {
+bool A2dpCodecs::init(btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates) {
   log::info("");
   std::lock_guard<std::recursive_mutex> lock(codec_mutex_);
 
-  bool opus_enabled = osi_property_get_bool("persist.bluetooth.opus.enabled", false);
+  bool opus_enabled = bluetooth::os::GetSystemPropertyBool("persist.bluetooth.opus.enabled", false);
 
   for (int i = BTAV_A2DP_CODEC_INDEX_MIN; i < BTAV_A2DP_CODEC_INDEX_MAX; i++) {
     btav_a2dp_codec_index_t codec_index = static_cast<btav_a2dp_codec_index_t>(i);
@@ -665,7 +670,8 @@ bool A2dpCodecs::init() {
 
 #if !defined(UNIT_TESTS)
     if (codec_index == BTAV_A2DP_CODEC_INDEX_SOURCE_OPUS) {
-      if (!bluetooth::audio::a2dp::is_opus_supported()) {
+      if (bluetooth::audio::HalVersionManager::GetHalTransport() !=
+          bluetooth::audio::BluetoothAudioHalTransport::AIDL) {
         // We are using HIDL HAL which does not support OPUS codec
         // Mark OPUS as disabled
         opus_enabled = false;
@@ -679,13 +685,11 @@ bool A2dpCodecs::init() {
       log::info("OPUS codec disabled, updated priority to {}", codec_priority);
     }
 
-    if (!com_android_bluetooth_flags_lhdc_codec_support() &&
-        codec_index == BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV5) {
-      codec_priority = BTAV_A2DP_CODEC_PRIORITY_DISABLED;
-      log::info("LHDCv5 codec disabled");
-    }
+    std::optional<btav_a2dp_codec_info_t> codec_info =
+            HardwareCodecManager::GetInstance()->GetCodecInfo(codec_index);
 
-    A2dpCodecConfig* codec_config = A2dpCodecConfig::createCodec(codec_index, codec_priority);
+    A2dpCodecConfig* codec_config = A2dpCodecConfig::createCodec(
+            codec_index, codec_priority, supported_pcm_sample_rates, codec_info);
     if (codec_config == nullptr) {
       continue;
     }
@@ -699,7 +703,7 @@ bool A2dpCodecs::init() {
 
     indexed_codecs_.insert(std::make_pair(codec_index, codec_config));
 
-    if (codec_index < BTAV_A2DP_CODEC_INDEX_SOURCE_MAX) {
+    if (codec_index < BTAV_A2DP_CODEC_INDEX_SOURCE_EXT_MAX) {
       ordered_source_codecs_.push_back(codec_config);
       ordered_source_codecs_.sort(compare_codec_priority);
     } else {
@@ -1451,7 +1455,7 @@ bool A2DP_BuildCodecHeader(const uint8_t* p_codec_info, BT_HDR* p_buf, uint16_t 
 const tA2DP_ENCODER_INTERFACE* A2DP_GetEncoderInterface(const uint8_t* p_codec_info) {
   tA2DP_CODEC_TYPE codec_type = A2DP_GetCodecType(p_codec_info);
 
-  if (::bluetooth::audio::a2dp::provider::supports_codec(A2DP_SourceCodecIndex(p_codec_info))) {
+  if (HardwareCodecManager::GetInstance()->SupportsCodec(A2DP_SourceCodecIndex(p_codec_info))) {
     return A2DP_GetEncoderInterfaceExt(p_codec_info);
   }
 
@@ -1469,7 +1473,7 @@ const tA2DP_ENCODER_INTERFACE* A2DP_GetEncoderInterface(const uint8_t* p_codec_i
   }
 
   log::error("unsupported codec type 0x{:x}", codec_type);
-  return NULL;
+  return nullptr;
 }
 
 const tA2DP_DECODER_INTERFACE* A2DP_GetDecoderInterface(const uint8_t* p_codec_info) {
@@ -1489,33 +1493,13 @@ const tA2DP_DECODER_INTERFACE* A2DP_GetDecoderInterface(const uint8_t* p_codec_i
   }
 
   log::error("unsupported codec type 0x{:x}", codec_type);
-  return NULL;
-}
-
-bool A2DP_AdjustCodec(uint8_t* p_codec_info) {
-  tA2DP_CODEC_TYPE codec_type = A2DP_GetCodecType(p_codec_info);
-
-  switch (codec_type) {
-    case A2DP_MEDIA_CT_SBC:
-      return A2DP_AdjustCodecSbc(p_codec_info);
-#if !defined(EXCLUDE_NONSTANDARD_CODECS)
-    case A2DP_MEDIA_CT_AAC:
-      return A2DP_AdjustCodecAac(p_codec_info);
-    case A2DP_MEDIA_CT_NON_A2DP:
-      return A2DP_VendorAdjustCodec(p_codec_info);
-#endif
-    default:
-      break;
-  }
-
-  log::error("unsupported codec type 0x{:x}", codec_type);
-  return false;
+  return nullptr;
 }
 
 btav_a2dp_codec_index_t A2DP_SourceCodecIndex(const uint8_t* p_codec_info) {
   tA2DP_CODEC_TYPE codec_type = A2DP_GetCodecType(p_codec_info);
 
-  auto ext_codec_index = bluetooth::audio::a2dp::provider::source_codec_index(p_codec_info);
+  auto ext_codec_index = HardwareCodecManager::GetInstance()->SourceCodecIndex(p_codec_info);
   if (ext_codec_index.has_value()) {
     return ext_codec_index.value();
   }
@@ -1540,7 +1524,7 @@ btav_a2dp_codec_index_t A2DP_SourceCodecIndex(const uint8_t* p_codec_info) {
 btav_a2dp_codec_index_t A2DP_SinkCodecIndex(const uint8_t* p_codec_info) {
   tA2DP_CODEC_TYPE codec_type = A2DP_GetCodecType(p_codec_info);
 
-  auto ext_codec_index = bluetooth::audio::a2dp::provider::sink_codec_index(p_codec_info);
+  auto ext_codec_index = HardwareCodecManager::GetInstance()->SinkCodecIndex(p_codec_info);
   if (ext_codec_index.has_value()) {
     return ext_codec_index.value();
   }
@@ -1562,15 +1546,12 @@ btav_a2dp_codec_index_t A2DP_SinkCodecIndex(const uint8_t* p_codec_info) {
   return BTAV_A2DP_CODEC_INDEX_MAX;
 }
 
-const char* A2DP_CodecIndexStr(btav_a2dp_codec_index_t codec_index) {
+std::string A2DP_CodecIndexStr(btav_a2dp_codec_index_t codec_index) {
   if ((codec_index >= BTAV_A2DP_CODEC_INDEX_SOURCE_EXT_MIN &&
        codec_index < BTAV_A2DP_CODEC_INDEX_SOURCE_EXT_MAX) ||
       (codec_index >= BTAV_A2DP_CODEC_INDEX_SINK_EXT_MIN &&
        codec_index < BTAV_A2DP_CODEC_INDEX_SINK_EXT_MAX)) {
-    auto codec_index_str = bluetooth::audio::a2dp::provider::codec_index_str(codec_index);
-    if (codec_index_str.has_value()) {
-      return codec_index_str.value();
-    }
+    return HardwareCodecManager::GetInstance()->CodecIndexStr(codec_index);
   }
 
   switch (codec_index) {
@@ -1605,7 +1586,8 @@ const char* A2DP_CodecIndexStr(btav_a2dp_codec_index_t codec_index) {
   return "UNKNOWN CODEC INDEX";
 }
 
-bool A2DP_InitCodecConfig(btav_a2dp_codec_index_t codec_index, AvdtpSepConfig* p_cfg) {
+bool A2DP_InitCodecConfig(btav_a2dp_codec_index_t codec_index, AvdtpSepConfig* p_cfg,
+                          btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates) {
   log::debug("codec {}", A2DP_CodecIndexStr(codec_index));
 
   /* Default: no content protection info */
@@ -1629,7 +1611,7 @@ bool A2DP_InitCodecConfig(btav_a2dp_codec_index_t codec_index, AvdtpSepConfig* p
 
 #if !defined(EXCLUDE_NONSTANDARD_CODECS)
   if (codec_index < BTAV_A2DP_CODEC_INDEX_MAX) {
-    return A2DP_VendorInitCodecConfig(codec_index, p_cfg);
+    return A2DP_VendorInitCodecConfig(supported_pcm_sample_rates, codec_index, p_cfg);
   }
 #endif
 

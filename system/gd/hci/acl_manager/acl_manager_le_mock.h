@@ -50,7 +50,8 @@ public:
               (acl_manager::LeConnectionCallbacks * callbacks, std::promise<void> promise),
               (override));
   MOCK_METHOD(void, CreateLeConnection,
-              (AddressWithType address_with_type, bool is_direct, bool prefer_relax_mode),
+              (AddressWithType address_with_type, bool is_direct, bool prefer_relax_mode,
+               int8_t path_loss_threshold, int8_t rssi_threshold),
               (override));
   MOCK_METHOD(void, CancelLeConnect, (AddressWithType address_with_type), (override));
   MOCK_METHOD(void, CancelDirectConnect, (AddressWithType address_with_type), (override));
@@ -77,6 +78,10 @@ public:
   MOCK_METHOD(void, SetSystemSuspendState, (bool suspended, std::promise<void> promise),
               (override));
   MOCK_METHOD(Address, HACK_GetLeAddress, (uint16_t connection_handle), (override));
+  MOCK_METHOD(void, LeSetDefaultSubrate,
+              (uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency, uint16_t cont_num,
+               uint16_t sup_tout),
+              (override));
 };
 
 }  // namespace testing

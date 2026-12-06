@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"फ़ाइल \"<xliff:g id="RECIPIENT">%1$s</xliff:g>\" को नहीं भेजी गई थी."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"फ़ाइल: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"बंद करें"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"ब्लूटूथ OBEX की मदद से शेयर करने की सुविधा"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"बैटरी सेवा"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"BassClient सेवा"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"ठीक है"</string>
     <string name="unknown_file" msgid="3719981572107052685">"अज्ञात फ़ाइल"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"इस प्रकार की फ़ाइल प्रबंधित करने के लिए कोई ऐप्लिकेशन नहीं है. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE Audio"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"सुनने के लिए, LE Audio डिवाइस कनेक्ट करें"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"अपने <xliff:g id="DEVICE_NAME">%2$s</xliff:g> पर <xliff:g id="STREAM_NAME">%1$s</xliff:g> की ऑडियो स्ट्रीम सुनें"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"सार्वजनिक ऑडियो स्ट्रीम उपलब्ध हैं"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"अपने <xliff:g id="DEVICE_NAME">%1$s</xliff:g> पर सुनने के लिए कोई ऑडियो स्ट्रीम चुनें"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"कनेक्ट करें"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"आपके <xliff:g id="DEVICE_NAME">%2$s</xliff:g> पर, <xliff:g id="STREAM_NAME">%1$s</xliff:g> की ऑडियो स्ट्रीम से कनेक्ट नहीं किया जा सका."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"सिग्नल की खराब क्वालिटी की वजह से, ऑडियो स्ट्रीम डिसकनेक्ट हो गई"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"सिग्नल की क्वालिटी खराब होने की वजह से, ऑडियो स्ट्रीम में रुकावट आ सकती है"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"आस-पास"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"स्ट्रीम की जानकारी नहीं है"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"डिवाइस"</string>
 </resources>

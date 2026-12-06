@@ -27,17 +27,36 @@
 #include <bluetooth/log.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/bt_octets.h>
+#include <com_android_bluetooth_flags.h>
 #include <stddef.h>
 
 #include <bitset>
+#include <utility>
+#include <vector>
 
+#include "hci/controller.h"
 #include "hcimsgs.h"
 #include "internal_include/bt_target.h"
+#include "main/shim/entry.h"
 #include "osi/include/allocator.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/btu_hcif.h"
 #include "stack/include/hcidefs.h"
+
+namespace {
+inline base::OnceCallback<void(const bluetooth::hci::CommandCompleteView&)> make_cmd_complete_cb(
+        base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
+  return base::BindOnce(
+          [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
+             const bluetooth::hci::CommandCompleteView& view) {
+            auto payload = view.GetPayload();
+            std::vector<uint8_t> data(payload.begin(), payload.end());
+            std::move(cb).Run(data.data(), data.size());
+          },
+          std::move(cb));
+}
+}  // namespace
 
 /*******************************************************************************
  * BLE Commands
@@ -71,6 +90,9 @@
 #define HCIC_PARAM_SIZE_LTK_REQ_NEG_REPLY 2
 #define HCIC_BLE_CHNL_MAP_SIZE 5
 
+#define HCIC_PARAM_SIZE_BLE_START_ENC_V2 (6 + HCIC_BLE_RAND_DI_SIZE + HCIC_BLE_ENCRYPT_KEY_SIZE)
+#define HCIC_PARAM_SIZE_REFRESH_KEY_V2 2
+
 #define HCIC_PARAM_SIZE_BLE_ADD_DEV_RESOLVING_LIST (7 + HCIC_BLE_IRK_SIZE * 2)
 #define HCIC_PARAM_SIZE_BLE_RM_DEV_RESOLVING_LIST 7
 #define HCIC_PARAM_SIZE_BLE_SET_PRIVACY_MODE 8
@@ -88,6 +110,7 @@
 #define HCIC_PARAM_SIZE_BLE_ENH_TX_TEST 4
 
 #define HCIC_PARAM_SIZE_BLE_SET_DATA_LENGTH 6
+#define HCIC_PARAM_SIZE_BLE_SET_DATA_LENGTH_V2 7
 #define HCIC_PARAM_SIZE_BLE_WRITE_EXTENDED_SCAN_PARAM 11
 
 #define HCIC_PARAM_SIZE_BLE_RC_PARAM_REQ_REPLY 14
@@ -95,9 +118,19 @@
 
 #define HCIC_PARAM_SIZE_SET_CIG_PARAMS_BASE_LEN 15
 #define HCIC_PARAM_SIZE_SET_CIG_PARAMS_PER_CIS_LEN 9
+#define HCIC_PARAM_SIZE_SET_CIG_PARAMS_V2_PER_CIS_LEN 17
 #define HCIC_PARAM_SIZE_CREATE_CIS_BASE_LEN 1
+#define HCIC_PARAM_SIZE_CREATE_CIS_V2_BASE_LEN 2
 #define HCIC_PARAM_SIZE_CREATE_CIS_PER_CIS_LEN 4
 #define HCIC_PARAM_SIZE_BLE_SETUP_ISO_DATA_PATH_BASE_LEN 13
+#define HCIC_PARAM_SIZE_BLE_CREATE_BIG 31
+
+#define HCIC_PARAM_SIZE_ADD_CIG_CONFIG_BASE_LEN 18
+#define HCIC_PARAM_SIZE_ADD_CIG_CONFIG_PER_CIS_LEN 17
+#define HCIC_PARAM_SIZE_SET_DEFAULT_CIS_UPDATE_PARAMS 2
+#define HCIC_PARAM_SIZE_REMOVE_CIG_CONFIG 2
+#define HCIC_PARAM_SIZE_UPDATE_CIG 7
+#define HCIC_PARAM_SIZE_UPDATE_PERIPHERAL_REQUEST_REPLY 7
 
 #define HCIC_PARAM_SIZE_SET_BIG_CHANNEL_MAP_CLASSIFICATION_VSC_BASE 4
 
@@ -159,7 +192,7 @@ void btsnd_hcic_ble_rand(base::OnceCallback<void(Octet8)> cb) {
           HCI_BLE_RAND, nullptr, 0,
           base::BindOnce(
                   [](base::OnceCallback<void(Octet8)> cb,
-                     bluetooth::hci::CommandCompleteView view) {
+                     const bluetooth::hci::CommandCompleteView& view) {
                     auto complete_view = bluetooth::hci::LeRandCompleteView::Create(view);
                     if (!complete_view.IsValid()) {
                       bluetooth::log::error("Invalid LE Rand complete view");
@@ -369,13 +402,18 @@ void btsnd_hcic_ble_set_extended_scan_enable(uint8_t enable, uint8_t filter_dupl
   btu_hcif_send_cmd(LOCAL_BR_EDR_CONTROLLER_ID, p);
 }
 
-void btsnd_hcic_ble_set_cig_params(uint8_t cig_id, uint32_t sdu_itv_c_to_p, uint32_t sdu_itv_p_to_c,
-                                   uint8_t sca, uint8_t packing, uint8_t framing,
-                                   uint16_t max_trans_lat_c_to_p, uint16_t max_trans_lat_p_to_c,
-                                   uint8_t cis_cnt, const EXT_CIS_CFG* cis_cfg,
+void btsnd_hcic_ble_set_cig_params(uint8_t cig_id, uint32_t sdu_interval_c_to_p,
+                                   uint32_t sdu_interval_p_to_c, uint8_t sca, uint8_t packing,
+                                   uint8_t framing, uint16_t max_trans_lat_c_to_p,
+                                   uint16_t max_trans_lat_p_to_c, uint8_t cis_cnt,
+                                   const EXT_CIS_CFG* cis_cfg,
                                    base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
-  const int params_len = HCIC_PARAM_SIZE_SET_CIG_PARAMS_BASE_LEN +
-                         cis_cnt * HCIC_PARAM_SIZE_SET_CIG_PARAMS_PER_CIS_LEN;
+  const bool is_v2_supported = com_android_bluetooth_flags_core_ipu_support() &&
+                               bluetooth::shim::GetController()->IsSupported(
+                                       bluetooth::hci::OpCode::LE_SET_CIG_PARAMETERS_V2);
+  const int per_cis_len = is_v2_supported ? HCIC_PARAM_SIZE_SET_CIG_PARAMS_V2_PER_CIS_LEN
+                                          : HCIC_PARAM_SIZE_SET_CIG_PARAMS_PER_CIS_LEN;
+  int params_len = HCIC_PARAM_SIZE_SET_CIG_PARAMS_BASE_LEN + (cis_cnt * per_cis_len);
   bluetooth::log::assert_that(params_len <= kMaxParametersSize,
                               "assert failed: params_len={} <= kMaxParametersSize={}", params_len,
                               kMaxParametersSize);
@@ -383,8 +421,8 @@ void btsnd_hcic_ble_set_cig_params(uint8_t cig_id, uint32_t sdu_itv_c_to_p, uint
   uint8_t* pp = param;
 
   UINT8_TO_STREAM(pp, cig_id);
-  UINT24_TO_STREAM(pp, sdu_itv_c_to_p);
-  UINT24_TO_STREAM(pp, sdu_itv_p_to_c);
+  UINT24_TO_STREAM(pp, sdu_interval_c_to_p);
+  UINT24_TO_STREAM(pp, sdu_interval_p_to_c);
   UINT8_TO_STREAM(pp, sca);
   UINT8_TO_STREAM(pp, packing);
   UINT8_TO_STREAM(pp, framing);
@@ -400,28 +438,39 @@ void btsnd_hcic_ble_set_cig_params(uint8_t cig_id, uint32_t sdu_itv_c_to_p, uint
     UINT8_TO_STREAM(pp, cis_cfg[i].phy_p_to_c);
     UINT8_TO_STREAM(pp, cis_cfg[i].rtn_c_to_p);
     UINT8_TO_STREAM(pp, cis_cfg[i].rtn_p_to_c);
+    if (is_v2_supported) {
+      UINT8_TO_STREAM(pp, cis_cfg[i].coded_rates_c_to_p);
+      UINT8_TO_STREAM(pp, cis_cfg[i].coded_rates_p_to_c);
+      UINT16_TO_STREAM(pp, cis_cfg[i].hdt_rates_c_to_p);
+      UINT16_TO_STREAM(pp, cis_cfg[i].hdt_rates_p_to_c);
+      UINT8_TO_STREAM(pp, cis_cfg[i].hdt_mic_length);
+      UINT8_TO_STREAM(pp, cis_cfg[i].hdt_packet_format);
+    }
   }
 
-  btu_hcif_send_cmd_with_cb(HCI_LE_SET_CIG_PARAMS, param, params_len,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+  uint16_t opcode = is_v2_supported ? HCI_LE_SET_CIG_PARAMETERS_V2 : HCI_LE_SET_CIG_PARAMS;
+
+  btu_hcif_send_cmd_with_cb(opcode, param, params_len, make_cmd_complete_cb(std::move(cb)));
 }
 
-void btsnd_hcic_ble_create_cis(uint8_t num_cis, const EXT_CIS_CREATE_CFG* cis_cfg,
+void btsnd_hcic_ble_create_cis(uint8_t config_id, uint8_t num_cis,
+                               const EXT_CIS_CREATE_CFG* cis_cfg,
                                base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
-  const int params_len =
-          HCIC_PARAM_SIZE_CREATE_CIS_BASE_LEN + num_cis * HCIC_PARAM_SIZE_CREATE_CIS_PER_CIS_LEN;
+  const bool is_v2_supported =
+          com_android_bluetooth_flags_core_ipu_support() &&
+          bluetooth::shim::GetController()->IsSupported(bluetooth::hci::OpCode::LE_CREATE_CIS_V2);
+  const int base_params_len = is_v2_supported ? HCIC_PARAM_SIZE_CREATE_CIS_V2_BASE_LEN
+                                              : HCIC_PARAM_SIZE_CREATE_CIS_BASE_LEN;
+  int params_len = base_params_len + (num_cis * HCIC_PARAM_SIZE_CREATE_CIS_PER_CIS_LEN);
   bluetooth::log::assert_that(params_len <= kMaxParametersSize,
                               "assert failed: params_len={} <= kMaxParametersSize={}", params_len,
                               kMaxParametersSize);
   uint8_t param[kMaxParametersSize];
   uint8_t* pp = param;
+
+  if (is_v2_supported) {
+    UINT8_TO_STREAM(pp, config_id);
+  }
 
   UINT8_TO_STREAM(pp, num_cis);
 
@@ -430,15 +479,114 @@ void btsnd_hcic_ble_create_cis(uint8_t num_cis, const EXT_CIS_CREATE_CFG* cis_cf
     UINT16_TO_STREAM(pp, cis_cfg[i].acl_conn_handle);
   }
 
-  btu_hcif_send_cmd_with_cb(HCI_LE_CREATE_CIS, param, params_len,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+  uint16_t opcode = is_v2_supported ? HCI_LE_CREATE_CIS_V2 : HCI_LE_CREATE_CIS;
+
+  btu_hcif_send_cmd_with_cb(opcode, param, params_len, make_cmd_complete_cb(std::move(cb)));
+}
+
+void btsnd_hcic_ble_add_cig_configuration(
+        uint8_t cig_id, uint8_t config_id, uint8_t config_group_id, uint8_t tl_group_id,
+        uint32_t sdu_interval_c_to_p, uint32_t sdu_interval_p_to_c, uint8_t sca, uint8_t packing,
+        uint8_t framing, uint16_t max_trans_lat_c_to_p, uint16_t max_trans_lat_p_to_c,
+        uint8_t cis_cnt, const EXT_ADD_CIS_CFG* cis_cfg,
+        base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
+  const int params_len = HCIC_PARAM_SIZE_ADD_CIG_CONFIG_BASE_LEN +
+                         cis_cnt * HCIC_PARAM_SIZE_ADD_CIG_CONFIG_PER_CIS_LEN;
+  bluetooth::log::assert_that(params_len <= kMaxParametersSize,
+                              "assert failed: params_len={} <= kMaxParametersSize={}", params_len,
+                              kMaxParametersSize);
+  uint8_t param[kMaxParametersSize];
+  uint8_t* pp = param;
+
+  UINT8_TO_STREAM(pp, cig_id);
+  UINT8_TO_STREAM(pp, config_id);
+  UINT8_TO_STREAM(pp, config_group_id);
+  UINT8_TO_STREAM(pp, tl_group_id);
+  UINT24_TO_STREAM(pp, sdu_interval_c_to_p);
+  UINT24_TO_STREAM(pp, sdu_interval_p_to_c);
+  UINT8_TO_STREAM(pp, sca);
+  UINT8_TO_STREAM(pp, packing);
+  UINT8_TO_STREAM(pp, framing);
+  UINT16_TO_STREAM(pp, max_trans_lat_c_to_p);
+  UINT16_TO_STREAM(pp, max_trans_lat_p_to_c);
+  UINT8_TO_STREAM(pp, cis_cnt);
+
+  for (int i = 0; i < cis_cnt; i++) {
+    UINT16_TO_STREAM(pp, cis_cfg[i].cis_conn_handle);
+    UINT16_TO_STREAM(pp, cis_cfg[i].max_sdu_size_c_to_p);
+    UINT16_TO_STREAM(pp, cis_cfg[i].max_sdu_size_p_to_c);
+    UINT8_TO_STREAM(pp, cis_cfg[i].phy_c_to_p);
+    UINT8_TO_STREAM(pp, cis_cfg[i].phy_p_to_c);
+    UINT8_TO_STREAM(pp, cis_cfg[i].rtn_c_to_p);
+    UINT8_TO_STREAM(pp, cis_cfg[i].rtn_p_to_c);
+    UINT8_TO_STREAM(pp, cis_cfg[i].coded_rates_c_to_p);
+    UINT8_TO_STREAM(pp, cis_cfg[i].coded_rates_p_to_c);
+    UINT16_TO_STREAM(pp, cis_cfg[i].hdt_rates_c_to_p);
+    UINT16_TO_STREAM(pp, cis_cfg[i].hdt_rates_p_to_c);
+    UINT8_TO_STREAM(pp, cis_cfg[i].hdt_mic_length);
+  }
+
+  btu_hcif_send_cmd_with_cb(HCI_LE_ADD_CIG_CONFIGURATION, param, params_len,
+                            make_cmd_complete_cb(std::move(cb)));
+}
+
+void btsnd_hcic_ble_remove_cig_configuration(uint8_t cig_id, uint8_t config_id,
+                                             base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
+  constexpr int kParamsLen = HCIC_PARAM_SIZE_REMOVE_CIG_CONFIG;
+  uint8_t param[kParamsLen];
+  uint8_t* pp = param;
+
+  UINT8_TO_STREAM(pp, cig_id);
+  UINT8_TO_STREAM(pp, config_id);
+
+  btu_hcif_send_cmd_with_cb(HCI_LE_REMOVE_CIG_CONFIGURATION, param, kParamsLen,
+                            make_cmd_complete_cb(std::move(cb)));
+}
+
+void btsnd_hcic_ble_update_cig(uint8_t cig_id, uint8_t role, uint16_t conn_handle,
+                               uint8_t config_id, uint16_t suggested_update_offset,
+                               base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
+  constexpr int kParamsLen = HCIC_PARAM_SIZE_UPDATE_CIG;
+  uint8_t param[kParamsLen];
+  uint8_t* pp = param;
+
+  UINT8_TO_STREAM(pp, cig_id);
+  UINT8_TO_STREAM(pp, role);
+  UINT16_TO_STREAM(pp, conn_handle);
+  UINT8_TO_STREAM(pp, config_id);
+  UINT16_TO_STREAM(pp, suggested_update_offset);
+
+  btu_hcif_send_cmd_with_cb(HCI_LE_UPDATE_CIG, param, kParamsLen,
+                            make_cmd_complete_cb(std::move(cb)));
+}
+
+void btsnd_hcic_ble_set_default_cis_update_params(uint16_t update_offset,
+                                                  base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
+  constexpr int kParamsLen = HCIC_PARAM_SIZE_SET_DEFAULT_CIS_UPDATE_PARAMS;
+  uint8_t param[kParamsLen];
+  uint8_t* pp = param;
+
+  UINT16_TO_STREAM(pp, update_offset);
+
+  btu_hcif_send_cmd_with_cb(HCI_LE_SET_DEFAULT_CIS_UPDATE_PARAMS, param, kParamsLen,
+                            make_cmd_complete_cb(std::move(cb)));
+}
+
+void btsnd_hcic_ble_update_cig_peripheral_request_reply(
+        uint8_t cig_id, uint8_t config_id, uint16_t conn_handle, uint8_t update_status,
+        uint16_t update_offset, base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
+  constexpr int kParamsLen = HCIC_PARAM_SIZE_UPDATE_PERIPHERAL_REQUEST_REPLY;
+  uint8_t param[kParamsLen];
+  uint8_t* pp = param;
+
+  UINT8_TO_STREAM(pp, cig_id);
+  UINT8_TO_STREAM(pp, config_id);
+  UINT16_TO_STREAM(pp, conn_handle);
+  UINT8_TO_STREAM(pp, update_status);
+  UINT16_TO_STREAM(pp, update_offset);
+
+  btu_hcif_send_cmd_with_cb(HCI_LE_UPDATE_CIG_PERIPHERAL_REQUEST_REPLY, param, kParamsLen,
+                            make_cmd_complete_cb(std::move(cb)));
 }
 
 void btsnd_hcic_ble_remove_cig(uint8_t cig_id, base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
@@ -449,14 +597,7 @@ void btsnd_hcic_ble_remove_cig(uint8_t cig_id, base::OnceCallback<void(uint8_t*,
   UINT8_TO_STREAM(pp, cig_id);
 
   btu_hcif_send_cmd_with_cb(HCI_LE_REMOVE_CIG, param, kParamsLen,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+                            make_cmd_complete_cb(std::move(cb)));
 }
 
 void btsnd_hcic_ble_req_peer_sca(uint16_t conn_handle) {
@@ -475,23 +616,23 @@ void btsnd_hcic_ble_req_peer_sca(uint16_t conn_handle) {
 }
 
 void btsnd_hcic_ble_create_big(uint8_t big_handle, uint8_t adv_handle, uint8_t num_bis,
-                               uint32_t sdu_itv, uint16_t max_sdu_size, uint16_t transport_latency,
-                               uint8_t rtn, uint8_t phy, uint8_t packing, uint8_t framing,
-                               uint8_t enc, std::array<uint8_t, 16> bcst_code) {
+                               uint32_t sdu_interval, uint16_t max_sdu_size,
+                               uint16_t transport_latency, uint8_t rtn, uint8_t phy,
+                               uint8_t packing, uint8_t framing, uint8_t enc,
+                               std::array<uint8_t, 16> bcst_code) {
   BT_HDR* p = (BT_HDR*)osi_malloc(HCI_CMD_BUF_SIZE);
   uint8_t* pp = (uint8_t*)(p + 1);
 
-  const int param_len = 31;
-  p->len = HCIC_PREAMBLE_SIZE + param_len;
+  p->len = HCIC_PREAMBLE_SIZE + HCIC_PARAM_SIZE_BLE_CREATE_BIG;
   p->offset = 0;
 
   UINT16_TO_STREAM(pp, HCI_LE_CREATE_BIG);
-  UINT8_TO_STREAM(pp, param_len);
+  UINT8_TO_STREAM(pp, HCIC_PARAM_SIZE_BLE_CREATE_BIG);
 
   UINT8_TO_STREAM(pp, big_handle);
   UINT8_TO_STREAM(pp, adv_handle);
   UINT8_TO_STREAM(pp, num_bis);
-  UINT24_TO_STREAM(pp, sdu_itv);
+  UINT24_TO_STREAM(pp, sdu_interval);
   UINT16_TO_STREAM(pp, max_sdu_size);
   UINT16_TO_STREAM(pp, transport_latency);
   UINT8_TO_STREAM(pp, rtn);
@@ -525,17 +666,15 @@ void btsnd_hcic_ble_term_big(uint8_t big_handle, uint8_t reason) {
 
 void btsnd_hcic_ble_big_create_sync(uint8_t big_handle, uint16_t sync_handle, uint8_t encryption,
                                     const std::array<uint8_t, 16>& bcast_code, uint8_t mse,
-                                    uint16_t sync_timeout, const std::vector<uint8_t>& bis) {
-  BT_HDR* p = (BT_HDR*)osi_malloc(HCI_CMD_BUF_SIZE);
-  uint8_t* pp = (uint8_t*)(p + 1);
-
+                                    uint16_t sync_timeout, const std::vector<uint8_t>& bis,
+                                    base::OnceCallback<void(uint8_t*, uint16_t)> cb) {
   constexpr uint8_t kBigCreateSyncCommandBaseSize = 24;  // Command size excluding bis[i] field.
-  auto param_len = kBigCreateSyncCommandBaseSize + bis.size();
-  p->len = HCIC_PREAMBLE_SIZE + param_len;
-  p->offset = 0;
-
-  UINT16_TO_STREAM(pp, HCI_LE_BIG_CREATE_SYNC);
-  UINT8_TO_STREAM(pp, param_len);
+  const int params_len = kBigCreateSyncCommandBaseSize + bis.size();
+  bluetooth::log::assert_that(params_len <= kMaxParametersSize,
+                              "assert failed: params_len={} <= kMaxParametersSize={}", params_len,
+                              kMaxParametersSize);
+  uint8_t param[kMaxParametersSize];
+  uint8_t* pp = param;
 
   UINT8_TO_STREAM(pp, big_handle);
   UINT16_TO_STREAM(pp, sync_handle);
@@ -544,9 +683,10 @@ void btsnd_hcic_ble_big_create_sync(uint8_t big_handle, uint16_t sync_handle, ui
   UINT8_TO_STREAM(pp, mse);
   UINT16_TO_STREAM(pp, sync_timeout);
   UINT8_TO_STREAM(pp, bis.size());
-  ARRAY_TO_STREAM(pp, bis.data(), bis.size());
+  ARRAY_TO_STREAM(pp, bis.data(), static_cast<int>(bis.size()));
 
-  btu_hcif_send_cmd(LOCAL_BR_EDR_CONTROLLER_ID, p);
+  btu_hcif_send_cmd_with_cb(HCI_LE_BIG_CREATE_SYNC, param, params_len,
+                            make_cmd_complete_cb(std::move(cb)));
 }
 
 void btsnd_hcic_ble_big_terminate_sync(uint8_t big_handle,
@@ -556,15 +696,7 @@ void btsnd_hcic_ble_big_terminate_sync(uint8_t big_handle,
 
   UINT8_TO_STREAM(pp, big_handle);
 
-  btu_hcif_send_cmd_with_cb(HCI_LE_BIG_TERM_SYNC, param, 1,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+  btu_hcif_send_cmd_with_cb(HCI_LE_BIG_TERM_SYNC, param, 1, make_cmd_complete_cb(std::move(cb)));
 }
 void btsnd_hcic_ble_setup_iso_data_path(uint16_t iso_handle, uint8_t data_path_dir,
                                         uint8_t data_path_id, uint8_t codec_id_format,
@@ -589,14 +721,7 @@ void btsnd_hcic_ble_setup_iso_data_path(uint16_t iso_handle, uint8_t data_path_d
   ARRAY_TO_STREAM(pp, codec_conf.data(), static_cast<int>(codec_conf.size()));
 
   btu_hcif_send_cmd_with_cb(HCI_LE_SETUP_ISO_DATA_PATH, param, params_len,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+                            make_cmd_complete_cb(std::move(cb)));
 }
 
 void btsnd_hcic_ble_remove_iso_data_path(uint16_t iso_handle, uint8_t data_path_dir,
@@ -609,14 +734,7 @@ void btsnd_hcic_ble_remove_iso_data_path(uint16_t iso_handle, uint8_t data_path_
   UINT8_TO_STREAM(pp, data_path_dir);
 
   btu_hcif_send_cmd_with_cb(HCI_LE_REMOVE_ISO_DATA_PATH, param, kParamsLen,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+                            make_cmd_complete_cb(std::move(cb)));
 }
 
 void btsnd_hcic_ble_read_iso_link_quality(uint16_t iso_handle,
@@ -628,14 +746,7 @@ void btsnd_hcic_ble_read_iso_link_quality(uint16_t iso_handle,
   UINT16_TO_STREAM(pp, iso_handle);
 
   btu_hcif_send_cmd_with_cb(HCI_LE_READ_ISO_LINK_QUALITY, param, kParamsLen,
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+                            make_cmd_complete_cb(std::move(cb)));
 }
 
 void btsnd_hcic_ble_set_big_channel_map_classification_vsc(uint8_t action, uint8_t big_handle,
@@ -683,12 +794,5 @@ void btsnd_hcic_ble_reject_cis_req(uint16_t cis_conn_handle, uint8_t reason,
   UINT16_TO_STREAM(pp, cis_conn_handle);
   UINT8_TO_STREAM(pp, reason);
   btu_hcif_send_cmd_with_cb(HCI_LE_REJ_CIS_REQ, param, sizeof(param),
-                            base::BindOnce(
-                                    [](base::OnceCallback<void(uint8_t*, uint16_t)> cb,
-                                       bluetooth::hci::CommandCompleteView view) {
-                                      auto payload = view.GetPayload();
-                                      std::vector<uint8_t> data(payload.begin(), payload.end());
-                                      std::move(cb).Run(data.data(), data.size());
-                                    },
-                                    std::move(cb)));
+                            make_cmd_complete_cb(std::move(cb)));
 }

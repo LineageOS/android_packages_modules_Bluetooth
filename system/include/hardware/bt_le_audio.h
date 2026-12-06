@@ -494,7 +494,10 @@ public:
   virtual void GroupConfirmActive(int group_id) = 0;
 
   /* Set Game mode */
-  virtual void SetInGame(bool game_mode) = 0;
+  virtual void SetInGame(bool in_game, bool is_background) = 0;
+
+  /* Set Voice Assistant mode */
+  virtual void SetInVoiceAssistant(bool in_voice_assistant) = 0;
 };
 
 /* Represents the broadcast source state. */

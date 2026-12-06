@@ -29,25 +29,20 @@
 #include "bta/include/bta_le_audio_api.h"
 #include "test/common/mock_functions.h"
 
-/* Empty class to satisfy compiler */
-namespace bluetooth {
-namespace audio {
-
-class HalVersionManager {
-  static inline std::unique_ptr<HalVersionManager> instance_ptr =
-          std::make_unique<HalVersionManager>();
+namespace bluetooth::audio {
+class HalVersionManager {  // Empty class to satisfy compiler
+  static std::unique_ptr<HalVersionManager> instance_ptr;
 };
-
-}  // namespace audio
-}  // namespace bluetooth
+}  // namespace bluetooth::audio
 
 void LeAudioClient::AddFromStorage(
         const RawAddress& /* addr */, bool /* autoconnect */,
         std::optional<int> /* sink_audio_location */,
         std::optional<int> /* source_audio_location */, int /* sink_supported_context_types */,
-        int /* source_supported_context_types */, const std::vector<uint8_t>& /* handles */,
-        const std::vector<uint8_t>& /* sink_pacs */, const std::vector<uint8_t>& /* source_pacs */,
-        const std::vector<uint8_t>& /* ases */, const std::vector<uint8_t>& /* gmap */) {
+        int /* source_supported_context_types */, int /* ascs_feature_flags */,
+        const std::vector<uint8_t>& /* handles */, const std::vector<uint8_t>& /* sink_pacs */,
+        const std::vector<uint8_t>& /* source_pacs */, const std::vector<uint8_t>& /* ases */,
+        const std::vector<uint8_t>& /* gmap */) {
   inc_func_call_count(__func__);
 }
 
@@ -96,7 +91,6 @@ bool LeAudioClient::IsLeAudioClientInStreaming(void) {
   return false;
 }
 void LeAudioClient::Initialize(bluetooth::le_audio::LeAudioClientCallbacks* /* callbacks_ */,
-                               base::OnceClosure /* initCb */,
                                base::OnceCallback<bool()> /* hal_2_1_verifier */,
                                const std::vector<bluetooth::le_audio::btle_audio_codec_config_t>&
                                /* offloading_preference */) {

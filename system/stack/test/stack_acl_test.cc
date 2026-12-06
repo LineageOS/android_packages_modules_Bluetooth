@@ -18,6 +18,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 
 #include "bta/gatt/bta_gattc_int.h"
@@ -79,48 +80,98 @@ TEST_F(StackAclTest, acl_process_extended_features) {
                                  .transport = transport};
 
   btm_acl_created(link_spec, hci_handle, link_role);
-  tACL_CONN* p_acl = btm_acl_for_bda(kRawAddress, transport);
-  ASSERT_NE(nullptr, p_acl);
+  BtmLink* link = btm_acl_for_bda(kRawAddress, transport);
+  ASSERT_NE(nullptr, link);
 
   // Handle typical case
   {
     const uint8_t max_page = 3;
-    memset((void*)p_acl->peer_lmp_feature_valid, 0, HCI_EXT_FEATURES_PAGE_MAX + 1);
+    std::fill_n(link->peer_lmp_feature_valid, HCI_EXT_FEATURES_PAGE_MAX + 1, false);
     acl_process_extended_features(hci_handle, 1, max_page, 0xf123456789abcde);
     acl_process_extended_features(hci_handle, 2, max_page, 0xef123456789abcd);
     acl_process_extended_features(hci_handle, 3, max_page, 0xdef123456789abc);
 
     /* page 0 is the standard feature set */
-    ASSERT_FALSE(p_acl->peer_lmp_feature_valid[0]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[1]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[2]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[3]);
+    ASSERT_FALSE(link->peer_lmp_feature_valid[0]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[1]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[2]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[3]);
   }
 
   // Handle extreme case
   {
     const uint8_t max_page = 255;
-    memset((void*)p_acl->peer_lmp_feature_valid, 0, HCI_EXT_FEATURES_PAGE_MAX + 1);
+    std::fill_n(link->peer_lmp_feature_valid, HCI_EXT_FEATURES_PAGE_MAX + 1, false);
     for (int i = 1; i < HCI_EXT_FEATURES_PAGE_MAX + 1; i++) {
       acl_process_extended_features(hci_handle, static_cast<uint8_t>(i), max_page,
                                     0x123456789abcdef);
     }
     /* page 0 is the standard feature set */
-    ASSERT_FALSE(p_acl->peer_lmp_feature_valid[0]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[1]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[2]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[3]);
+    ASSERT_FALSE(link->peer_lmp_feature_valid[0]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[1]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[2]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[3]);
   }
 
   // Handle case where device returns max page of zero
   {
-    memset((void*)p_acl->peer_lmp_feature_valid, 0, HCI_EXT_FEATURES_PAGE_MAX + 1);
+    std::fill_n(link->peer_lmp_feature_valid, HCI_EXT_FEATURES_PAGE_MAX + 1, false);
     acl_process_extended_features(hci_handle, 1, 0, 0xdef123456789abc);
-    ASSERT_FALSE(p_acl->peer_lmp_feature_valid[0]);
-    ASSERT_TRUE(p_acl->peer_lmp_feature_valid[1]);
-    ASSERT_FALSE(p_acl->peer_lmp_feature_valid[2]);
-    ASSERT_FALSE(p_acl->peer_lmp_feature_valid[3]);
+    ASSERT_FALSE(link->peer_lmp_feature_valid[0]);
+    ASSERT_TRUE(link->peer_lmp_feature_valid[1]);
+    ASSERT_FALSE(link->peer_lmp_feature_valid[2]);
+    ASSERT_FALSE(link->peer_lmp_feature_valid[3]);
   }
 
+  btm_acl_removed(hci_handle);
+}
+
+TEST_F(StackAclTest, acl_peer_supports_cis_parameter_update) {
+  const uint16_t hci_handle = 0x123;
+  const tBT_TRANSPORT transport = BT_TRANSPORT_LE;
+  const tHCI_ROLE link_role = HCI_ROLE_CENTRAL;
+  const AclLinkSpec link_spec = {.addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+                                 .transport = transport};
+
+  // 1. ACL not found -> should return nullopt
+  ASSERT_EQ(std::nullopt, acl_peer_supports_cis_parameter_update(kRawAddress));
+  ASSERT_EQ(std::nullopt, acl_peer_supports_cis_transport_latency_change(kRawAddress));
+
+  // Create ACL
+  btm_acl_created(link_spec, hci_handle, link_role);
+
+  // 2. ACL found but features not ready -> should return nullopt
+  ASSERT_EQ(std::nullopt, acl_peer_supports_cis_parameter_update(kRawAddress));
+  ASSERT_EQ(std::nullopt, acl_peer_supports_cis_transport_latency_change(kRawAddress));
+
+  // Set features: both unsupported
+  uint8_t features[8] = {0};
+  acl_set_peer_le_features_from_handle(hci_handle, features);
+  ASSERT_EQ(std::optional<bool>(false), acl_peer_supports_cis_parameter_update(kRawAddress));
+  ASSERT_EQ(std::optional<bool>(false),
+            acl_peer_supports_cis_transport_latency_change(kRawAddress));
+
+  // Set features: parameter update supported (both controller and host bits)
+  features[7] = 0x40 | 0x20;
+  acl_set_peer_le_features_from_handle(hci_handle, features);
+  ASSERT_EQ(std::optional<bool>(true), acl_peer_supports_cis_parameter_update(kRawAddress));
+  ASSERT_EQ(std::optional<bool>(false),
+            acl_peer_supports_cis_transport_latency_change(kRawAddress));
+
+  // Set features: latency change supported (both bits)
+  features[7] = 0;  // reset parameter update
+  features[6] = 0x20 | 0x10;
+  acl_set_peer_le_features_from_handle(hci_handle, features);
+  ASSERT_EQ(std::optional<bool>(false), acl_peer_supports_cis_parameter_update(kRawAddress));
+  ASSERT_EQ(std::optional<bool>(true), acl_peer_supports_cis_transport_latency_change(kRawAddress));
+
+  // Set features: both supported
+  features[7] = 0x40 | 0x20;
+  features[6] = 0x20 | 0x10;
+  acl_set_peer_le_features_from_handle(hci_handle, features);
+  ASSERT_EQ(std::optional<bool>(true), acl_peer_supports_cis_parameter_update(kRawAddress));
+  ASSERT_EQ(std::optional<bool>(true), acl_peer_supports_cis_transport_latency_change(kRawAddress));
+
+  // Clean up ACL
   btm_acl_removed(hci_handle);
 }

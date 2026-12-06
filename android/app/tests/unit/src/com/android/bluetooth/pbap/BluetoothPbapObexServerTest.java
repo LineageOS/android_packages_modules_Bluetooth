@@ -41,7 +41,6 @@ import static com.android.obex.ApplicationParameter.TRIPLET_TAGID.VCARDSELECTOR_
 import static com.android.obex.ApplicationParameter.TRIPLET_VALUE.ORDER.ORDER_BY_ALPHANUMERIC;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.common.truth.Truth.assertWithMessage;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,17 +52,21 @@ import static org.mockito.Mockito.verify;
 import android.os.Handler;
 import android.os.Message;
 import android.os.UserManager;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
+import android.provider.CallLog;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.BluetoothMethodProxy;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.pbap.BluetoothPbapObexServer.AppParamValue;
 import com.android.obex.ApplicationParameter;
 import com.android.obex.HeaderSet;
 import com.android.obex.Operation;
 import com.android.obex.ResponseCodes;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -80,11 +83,12 @@ import java.io.OutputStream;
 
 /** Test cases for {@link BluetoothPbapObexServer}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothPbapObexServerTest {
     private static final String TAG = BluetoothPbapObexServerTest.class.getSimpleName();
 
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Mock Handler mMockHandler;
     @Mock PbapStateMachine mMockStateMachine;
@@ -100,12 +104,10 @@ public class BluetoothPbapObexServerTest {
                 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x00,
             };
-
     private static final byte[] WRONG_LENGTH_UUID =
             new byte[] {
                 0x79, 0x61, 0x35,
             };
-
     private static final String ILLEGAL_PATH = "some/random/path";
 
     @Before
@@ -121,6 +123,34 @@ public class BluetoothPbapObexServerTest {
     @After
     public void tearDown() throws Exception {
         BluetoothMethodProxy.setInstanceForTesting(null);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PBAP_REJECTED_RECORD_AS_MISSED)
+    public void testCreateSelectionPara_incomingCallHistory_flagEnabled() {
+        String selection =
+                BluetoothPbapObexServer.createSelectionPara(
+                        BluetoothPbapObexServer.ContentType.INCOMING_CALL_HISTORY);
+        assertThat(selection).isEqualTo(CallLog.Calls.TYPE + "=" + CallLog.Calls.INCOMING_TYPE);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PBAP_REJECTED_RECORD_AS_MISSED)
+    public void testCreateSelectionPara_missedCallHistory_flagEnabled() {
+        String selection =
+                BluetoothPbapObexServer.createSelectionPara(
+                        BluetoothPbapObexServer.ContentType.MISSED_CALL_HISTORY);
+        assertThat(selection)
+                .isEqualTo(
+                        "("
+                                + CallLog.Calls.TYPE
+                                + "="
+                                + CallLog.Calls.MISSED_TYPE
+                                + " OR "
+                                + CallLog.Calls.TYPE
+                                + "="
+                                + CallLog.Calls.REJECTED_TYPE
+                                + ")");
     }
 
     @Test
@@ -293,21 +323,13 @@ public class BluetoothPbapObexServerTest {
     @Test
     public void testOnAuthenticationFailure() {
         byte[] userName = {0x57, 0x68, 0x79};
-        try {
-            mServer.onAuthenticationFailure(userName);
-        } catch (Exception ex) {
-            assertWithMessage("Exception should not happen.").fail();
-        }
+        mServer.onAuthenticationFailure(userName);
     }
 
     @Test
     public void testLogHeader() throws Exception {
         HeaderSet headerSet = new HeaderSet();
-        try {
-            BluetoothPbapObexServer.logHeader(headerSet);
-        } catch (Exception ex) {
-            assertWithMessage("Exception should not happen.").fail();
-        }
+        BluetoothPbapObexServer.logHeader(headerSet);
     }
 
     @Test

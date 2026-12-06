@@ -16,6 +16,8 @@
 
 package com.android.bluetooth.a2dp;
 
+import static android.platform.test.flag.junit.DeviceFlagsValueProvider.createCheckFlagsRule;
+
 import static com.android.bluetooth.TestUtils.getTestDevice;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -32,11 +34,13 @@ import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.content.res.Resources;
 import android.media.AudioManager;
+import android.platform.test.annotations.RequiresFlagsDisabled;
+import android.platform.test.flag.junit.CheckFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.R;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -49,8 +53,9 @@ import java.util.Arrays;
 
 /** Test cases for {@link A2dpCodecConfig}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class A2dpCodecConfigTest {
+    @Rule public final CheckFlagsRule mCheckFlagsRule = createCheckFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
     @Mock private Context mContext;
@@ -75,7 +80,6 @@ public class A2dpCodecConfigTest {
     private static final int LDAC_PRIORITY_DEFAULT = 9001;
     private static final int OPUS_PRIORITY_DEFAULT = 13001;
     private static final int PRIORITY_HIGH = 1000000;
-
     private static final BluetoothCodecConfig[] sCodecCapabilities =
             new BluetoothCodecConfig[] {
                 buildBluetoothCodecConfig(
@@ -147,7 +151,6 @@ public class A2dpCodecConfigTest {
                         0,
                         0) // Codec-specific fields
             };
-
     private static final BluetoothCodecConfig[] sDefaultCodecConfigs =
             new BluetoothCodecConfig[] {
                 buildBluetoothCodecConfig(
@@ -703,6 +706,8 @@ public class A2dpCodecConfigTest {
     }
 
     @Test
+    @RequiresFlagsDisabled(
+            "com.android.bluetooth.flags.a2dp_store_optional_codecs_disabled_devices_in_native")
     public void testDisableOptionalCodecs() {
         BluetoothCodecConfig[] codecConfigsArray = new BluetoothCodecConfig[7];
         codecConfigsArray[0] =
@@ -738,6 +743,8 @@ public class A2dpCodecConfigTest {
     }
 
     @Test
+    @RequiresFlagsDisabled(
+            "com.android.bluetooth.flags.a2dp_store_optional_codecs_disabled_devices_in_native")
     public void testEnableOptionalCodecs() {
         BluetoothCodecConfig[] codecConfigsArray = new BluetoothCodecConfig[7];
         codecConfigsArray[0] =

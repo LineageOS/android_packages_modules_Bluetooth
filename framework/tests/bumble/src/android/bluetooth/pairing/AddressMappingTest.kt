@@ -47,13 +47,13 @@ import pandora.HostProto.SetDiscoverabilityModeRequest
 
 /** Test cases for [AddressMappingTest]. */
 @RunWith(AndroidJUnit4::class)
-@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@kotlinx.coroutines.ExperimentalCoroutinesApi
 class AddressMappingTest {
-    @get:Rule val mockitoRule = MockitoJUnit.rule()
-    @get:Rule(order = 0) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
-    @get:Rule(order = 1) val permissionRule = AdoptShellPermissionsRule()
-    @get:Rule(order = 2) val bumble = PandoraDevice()
-    @get:Rule(order = 3) val enableBluetoothRule = EnableBluetoothRule(false, true)
+    @get:Rule(order = 0) val mockitoRule = MockitoJUnit.rule()
+    @get:Rule(order = 1) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
+    @get:Rule(order = 2) val permissionRule = AdoptShellPermissionsRule()
+    @get:Rule(order = 3) val bumble = PandoraDevice()
+    @get:Rule(order = 4) val enableBluetoothRule = EnableBluetoothRule(false, true)
 
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val manager: BluetoothManager = context.getSystemService(BluetoothManager::class.java)
@@ -102,7 +102,6 @@ class AddressMappingTest {
      * <p>Expectation: Pairing is successful after address rotation
      */
     @Test
-    @Throws(Exception::class)
     fun testLePairing_whenRpaRotates() {
         val device = testStep_discoverAndPair()
         val firstDevAddr = device.address
@@ -119,7 +118,6 @@ class AddressMappingTest {
         assertThat(firstDevIdAddr).isEqualTo(secondDevice.identityAddress)
     }
 
-    @Throws(Exception::class)
     private fun testStep_discoverAndPair(): BluetoothDevice {
         // Make Bumble non-discoverable over BR/EDR
         bumble

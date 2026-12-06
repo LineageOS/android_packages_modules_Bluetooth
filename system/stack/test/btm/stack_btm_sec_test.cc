@@ -16,15 +16,18 @@
  */
 
 #include <bluetooth/types/address.h>
+#include <bluetooth/types/bt_octets.h>
 #include <bluetooth/types/string_helpers.h>
 #include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <future>
 #include <vector>
 
 #include "hci/hci_layer_mock.h"
 #include "internal_include/bt_target.h"
+#include "osi/mock/mock_osi_alarm.h"
 #include "stack/btm/btm_ble_sec.h"
 #include "stack/btm/btm_dev.h"
 #include "stack/btm/btm_device_record.h"
@@ -32,9 +35,12 @@
 #include "stack/btm/btm_sec.h"
 #include "stack/btm/btm_security.h"
 #include "stack/btm/internal/btm_api.h"
+#include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_status.h"
 #include "stack/include/main_thread.h"
 #include "stack/include/sec_hci_link_interface.h"
+#include "stack/include/smp_api_types.h"
+#include "stack/mock/mock_stack_l2cap_interface.h"
 #include "stack/test/btm/btm_test_fixtures.h"
 #include "test/mock/mock_main_shim_entry.h"
 
@@ -73,10 +79,10 @@ protected:
     bluetooth::hci::testing::mock_gd_shim_handler_ = up_handler_;
   }
   void TearDown() override {
-    up_handler_->Clear();
+    up_handler_->ClearAndWaitUntilStopped();
     delete up_handler_;
     delete up_thread_;
-    down_handler_->Clear();
+    down_handler_->ClearAndWaitUntilStopped();
     delete down_handler_;
     delete down_thread_;
     bluetooth::hci::testing::mock_hci_layer_.reset();
@@ -148,6 +154,15 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_encrypt_change) {
   btm_sec_encrypt_change(ble_handle, HCI_SUCCESS, 0x01, 0x10);
   ASSERT_EQ(BTM_SEC_IN_USE | BTM_SEC_LE_ENCRYPTED, p_device->sec_rec.sec_flags);
 
+  // With le device encryption V3 enable (checking parameter storage and masking of dirty upper
+  // bits)
+  btm_sec_encrypt_change(ble_handle, HCI_SUCCESS, 0x01, 0x10, false, static_cast<uint8_t>(2 | 0xFC),
+                         static_cast<uint8_t>(1 | 0xFC), static_cast<uint8_t>(1 | 0xFE));
+  ASSERT_EQ(BTM_SEC_IN_USE | BTM_SEC_LE_ENCRYPTED, p_device->sec_rec.sec_flags);
+  ASSERT_EQ(2, p_device->sec_rec.mic_length);
+  ASSERT_EQ(1, p_device->sec_rec.key_sched_enabled);
+  ASSERT_EQ(1, p_device->sec_rec.key_sched_debug_flag);
+
   // With le device encryption disable
   btm_sec_encrypt_change(ble_handle, HCI_SUCCESS, 0x00, 0x10);
   ASSERT_EQ(BTM_SEC_IN_USE, p_device->sec_rec.sec_flags);
@@ -189,40 +204,24 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_allocate_dev_rec__all) {
   const RawAddress bd_addr = RawAddress("11:22:33:44:55:66");
 
   // Fill up the records
-  if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-    for (size_t i = 0; i < kBtmSecMaxDeviceRecords; i++) {
-      ASSERT_EQ(i, list_length(::BtmSecurity::Get().sec_dev_rec_));
-      p_devices[i] = btm_sec_allocate_dev_rec(bd_addr);
-      ASSERT_NE(nullptr, p_devices[i]);
-    }
-  } else {
-    for (size_t i = 0; i < kBtmSecMaxDeviceRecords; i++) {
-      p_devices[i] = btm_sec_allocate_dev_rec(bd_addr);
-    }
+  for (size_t i = 0; i < kBtmSecMaxDeviceRecords; i++) {
+    p_devices[i] = btm_sec_allocate_dev_rec(bd_addr);
   }
 
   // Second pass up the records
-  if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-    for (size_t i = 0; i < kBtmSecMaxDeviceRecords; i++) {
-      ASSERT_EQ(kBtmSecMaxDeviceRecords, list_length(::BtmSecurity::Get().sec_dev_rec_));
-      p_devices[i] = btm_sec_allocate_dev_rec(bd_addr);
-      ASSERT_NE(nullptr, p_devices[i]);
-    }
-  } else {
-    for (size_t i = 0; i < kBtmSecMaxDeviceRecords; i++) {
-      /**
-       * Since we are now using BtmSecurity::Get().device_records_ as static array, so
-       * there will be no deletion/creation of records, and hence the addresses will be the same.
-       * So, need to store the timestamp, before the second allocation of record (or clean and
-       * re-allocate in this case) and then see whether the timestamp has changed.
-       */
-      auto timestamp = p_devices[i]->timestamp;
+  for (size_t i = 0; i < kBtmSecMaxDeviceRecords; i++) {
+    /**
+     * Since we are now using BtmSecurity::Get().device_records_ as static array, so
+     * there will be no deletion/creation of records, and hence the addresses will be the same.
+     * So, need to store the timestamp, before the second allocation of record (or clean and
+     * re-allocate in this case) and then see whether the timestamp has changed.
+     */
+    auto recency_index = p_devices[i]->get_recency_index();
 
-      BtmDevice* p_device = btm_sec_allocate_dev_rec(bd_addr);
-      ASSERT_NE(nullptr, p_device);               // must be a valid entry
-      ASSERT_NE(timestamp, p_device->timestamp);  // should be a new record
-      p_devices[i] = p_device;
-    }
+    BtmDevice* p_device = btm_sec_allocate_dev_rec(bd_addr);
+    ASSERT_NE(nullptr, p_device);                             // must be a valid entry
+    ASSERT_NE(recency_index, p_device->get_recency_index());  // should be a new record
+    p_devices[i] = p_device;
   }
 
   // NOTE: The memory allocated for each record is automatically
@@ -249,19 +248,32 @@ TEST_F(StackBtmSecTest, btm_oob_data_text) {
                   .c_str());
 }
 
-TEST_F(StackBtmSecTest, bond_type_text) {
-  std::vector<std::pair<tBTM_BOND_TYPE, std::string>> datas = {
-          std::make_pair(BOND_TYPE_UNKNOWN, "BOND_TYPE_UNKNOWN"),
-          std::make_pair(BOND_TYPE_PERSISTENT, "BOND_TYPE_PERSISTENT"),
-          std::make_pair(BOND_TYPE_TEMPORARY, "BOND_TYPE_TEMPORARY"),
-  };
-  for (const auto& data : datas) {
-    ASSERT_STREQ(data.second.c_str(), bond_type_text(data.first).c_str());
-  }
-  auto unknown = std::format("UNKNOWN[{}]", std::numeric_limits<std::uint8_t>::max());
-  ASSERT_STREQ(unknown.c_str(),
-               bond_type_text(static_cast<tBTM_BOND_TYPE>(std::numeric_limits<std::uint8_t>::max()))
-                       .c_str());
+TEST_F(StackBtmSecTest, btm_security_record_persistent_and_temporary) {
+  BtmSecurityRecord sec_rec{};
+
+  // Initial state: not persistent, no link key
+  EXPECT_FALSE(sec_rec.is_bond_type_persistent());
+  EXPECT_FALSE(sec_rec.is_bond_type_temporary());
+  EXPECT_FALSE(sec_rec.is_bonded(BT_TRANSPORT_BR_EDR));
+
+  // Temporary bond: link key known, persistent = false
+  sec_rec.set_link_key_known();
+  sec_rec.persistent = false;
+  EXPECT_FALSE(sec_rec.is_bond_type_persistent());
+  EXPECT_TRUE(sec_rec.is_bond_type_temporary());
+  EXPECT_FALSE(sec_rec.is_bonded(BT_TRANSPORT_BR_EDR));
+
+  // Persistent bond: link key known, persistent = true
+  sec_rec.persistent = true;
+  EXPECT_TRUE(sec_rec.is_bond_type_persistent());
+  EXPECT_FALSE(sec_rec.is_bond_type_temporary());
+  EXPECT_TRUE(sec_rec.is_bonded(BT_TRANSPORT_BR_EDR));
+
+  // Persistent flag true, but link key NOT known: not bonded
+  sec_rec.reset_link_key_known();
+  EXPECT_TRUE(sec_rec.is_bond_type_persistent());
+  EXPECT_FALSE(sec_rec.is_bond_type_temporary());
+  EXPECT_FALSE(sec_rec.is_bonded(BT_TRANSPORT_BR_EDR));
 }
 
 TEST_F(StackBtmSecWithInitFreeTest, wipe_secrets_and_remove) {
@@ -276,7 +288,24 @@ TEST_F(StackBtmSecWithInitFreeTest, wipe_secrets_and_remove) {
   p_device->hci_handle = classic_handle;
   p_device->ble_hci_handle = ble_handle;
 
+  // Case 1: device is not the collided device
+  BtmSecurity::Get().p_collided_dev_ = nullptr;
   wipe_secrets_and_remove(p_device);
+  EXPECT_EQ(nullptr, BtmSecurity::Get().p_collided_dev_);
+
+  // Re-allocate device since wipe_secrets_and_remove cleared/removed it
+  p_device = btm_sec_allocate_dev_rec(bd_addr);
+  ASSERT_NE(nullptr, p_device);
+
+  // Case 2: device is the collided device and collision timer is active
+  BtmSecurity::Get().p_collided_dev_ = p_device;
+  alarm_set_on_mloop(BtmSecurity::Get().sec_collision_timer_, 10000, [](void*) {}, nullptr);
+  ASSERT_TRUE(alarm_is_scheduled(BtmSecurity::Get().sec_collision_timer_));
+
+  wipe_secrets_and_remove(p_device);
+
+  EXPECT_EQ(nullptr, BtmSecurity::Get().p_collided_dev_);
+  EXPECT_FALSE(alarm_is_scheduled(BtmSecurity::Get().sec_collision_timer_));
 }
 
 TEST_F(StackBtmSecWithInitFreeTest, btm_sec_rmt_name_request_complete) {
@@ -314,7 +343,8 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_temp_bond_auth_authenticated_tempora
 
   p_device->sec_rec.sec_flags |= BTM_SEC_AUTHENTICATED;
   p_device->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;
-  p_device->sec_rec.bond_type = BOND_TYPE_TEMPORARY;
+  p_device->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
+  p_device->sec_rec.persistent = false;
 
   BtmSecurity::Get().security_mode_ = BTM_SEC_MODE_SERVICE;
   BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;
@@ -338,7 +368,8 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_temp_bond_auth_non_authenticated_tem
 
   p_device->sec_rec.sec_flags &= ~BTM_SEC_AUTHENTICATED;
   p_device->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;
-  p_device->sec_rec.bond_type = BOND_TYPE_TEMPORARY;
+  p_device->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
+  p_device->sec_rec.persistent = false;
 
   BtmSecurity::Get().security_mode_ = BTM_SEC_MODE_SERVICE;
   BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;
@@ -364,7 +395,7 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_temp_bond_auth_authenticated_persist
 
   p_device->sec_rec.sec_flags |= BTM_SEC_AUTHENTICATED;
   p_device->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;
-  p_device->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
+  p_device->sec_rec.persistent = true;
 
   BtmSecurity::Get().security_mode_ = BTM_SEC_MODE_SERVICE;
   BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;
@@ -390,7 +421,7 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_temp_bond_auth_upgrade_needed) {
 
   p_device->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;
   p_device->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
-  p_device->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
+  p_device->sec_rec.persistent = true;
 
   BtmSecurity::Get().security_mode_ = BTM_SEC_MODE_SERVICE;
   BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;
@@ -421,7 +452,7 @@ TEST_F(StackBtmSecWithInitFreeTest, btm_sec_temp_bond_auth_encryption_required) 
 
   p_device->sec_rec.sec_flags |= BTM_SEC_AUTHENTICATED;
   p_device->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;
-  p_device->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
+  p_device->sec_rec.persistent = true;
 
   BtmSecurity::Get().security_mode_ = BTM_SEC_MODE_SERVICE;
   BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;
@@ -445,8 +476,8 @@ protected:
     p_device_ = btm_sec_allocate_dev_rec(kRawAddress);
     ASSERT_NE(p_device_, nullptr);
     p_device_->hci_handle = 0x1;  // Needed for btm_sec_service_access_request
-    p_device_->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;  // Avoid RNR
-    p_device_->sm4 = BTM_SM4_TRUE;                       // Enable SM4 path
+    p_device_->sec_rec.sec_flags |= BTM_SEC_NAME_KNOWN;       // Avoid RNR
+    p_device_->sm4 = BTM_SM4_TRUE;                            // Enable SM4 path
     BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_IDLE;  // Ensure not busy
   }
 
@@ -463,7 +494,7 @@ TEST_F(StackBtmSecSecurityUpgradeTest, PairedNoUpgradeNeeded) {
   // Setup: Paired with authenticated key, persistent bond, no special requirements.
   p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
   p_device_->sec_rec.link_key_type = BTM_LKEY_TYPE_AUTH_COMB;
-  p_device_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
+  p_device_->sec_rec.persistent = true;
   uint16_t initial_sec_flags = p_device_->sec_rec.sec_flags;
   uint8_t initial_sm4 = p_device_->sm4;
 
@@ -480,7 +511,7 @@ TEST_F(StackBtmSecSecurityUpgradeTest, PairedNoUpgradeNeeded) {
 TEST_F(StackBtmSecSecurityUpgradeTest, TemporaryBondingUpgrade) {
   // Setup: Paired with a temporary bond.
   p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
-  p_device_->sec_rec.bond_type = BOND_TYPE_TEMPORARY;
+  p_device_->sec_rec.persistent = false;
 
   // Action: Request access for a service that requires authentication.
   btm_sec_service_access_request(kRawAddress, true /* outgoing */, BTM_SEC_OUT_AUTHENTICATE, NULL,
@@ -497,7 +528,7 @@ TEST_F(StackBtmSecSecurityUpgradeTest, MitmUpgradePossible) {
   // Setup: Paired with an unauthenticated key, but MITM is possible.
   p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
   p_device_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB;
-  p_device_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
+  p_device_->sec_rec.persistent = true;
   p_device_->sec_rec.rmt_io_caps = BtIoCap::KEYBOARD_ONLY;
 
   // Action: Request access for a service that requires MITM.
@@ -514,7 +545,7 @@ TEST_F(StackBtmSecSecurityUpgradeTest, MitmUpgradeNotPossible) {
   // Setup: Paired with an unauthenticated key, but MITM is not possible.
   p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_KNOWN;
   p_device_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB;
-  p_device_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
+  p_device_->sec_rec.persistent = true;
   p_device_->sec_rec.rmt_io_caps = BtIoCap::NO_INPUT_NO_OUTPUT;
   uint16_t initial_sec_flags = p_device_->sec_rec.sec_flags;
   uint8_t initial_sm4 = p_device_->sm4;
@@ -527,18 +558,12 @@ TEST_F(StackBtmSecSecurityUpgradeTest, MitmUpgradeNotPossible) {
   ASSERT_EQ(p_device_->sec_rec.sec_flags, initial_sec_flags);
 }
 
-// Must be global to resolve the symbol within the legacy stack
-struct alarm_t {
-  alarm_callback_t cb;
-  void* data;
-};
-
 static tBTM_STATUS dummy_pin_callback(const RawAddress&, const DEV_CLASS&, const BD_NAME&, bool,
                                       PairingAlgorithm) {
   return tBTM_STATUS::BTM_SUCCESS;
 }
 static tBTM_STATUS dummy_link_key_callback(const RawAddress&, const BD_NAME&, const LinkKey&,
-                                           uint8_t, bool) {
+                                           uint8_t, std::optional<PairingVariant>) {
   return tBTM_STATUS::BTM_SUCCESS;
 }
 static void dummy_auth_complete_callback(const RawAddress&, const BD_NAME&, tHCI_REASON) {}
@@ -553,6 +578,7 @@ static void dummy_le_key_callback(uint8_t, tBTM_BLE_LOCAL_KEYS*) {}
 static tBTM_STATUS dummy_sirk_verification_callback(const RawAddress&) {
   return tBTM_STATUS::BTM_SUCCESS;
 }
+static void dummy_tak_callback(const RawAddress&, TakState, tBTM_STATUS) {}
 
 static BtmAppReg dummy_app_reg = {dummy_pin_callback,
                                   dummy_link_key_callback,
@@ -561,7 +587,24 @@ static BtmAppReg dummy_app_reg = {dummy_pin_callback,
                                   dummy_sp_callback,
                                   dummy_le_callback,
                                   dummy_le_key_callback,
-                                  dummy_sirk_verification_callback};
+                                  dummy_sirk_verification_callback,
+                                  dummy_tak_callback};
+
+TEST_F(StackBtmSecWithInitFreeTest, btm_sec_register_success) {
+  // Ensure IR is zero to trigger btm_ble_reset_id which might generate keys
+  // and notify the app. The app_ pointer must be set before this happens
+  // to prevent null pointer dereference.
+  BtmSecurity::Get().devcb_.id_keys.ir = ZERO_OCTET16;
+
+  // Register the application
+  bool result = btm_sec_register(dummy_app_reg);
+
+  // Verify registration was successful
+  EXPECT_TRUE(result);
+
+  // Verify the app pointer was set
+  EXPECT_EQ(BtmSecurity::Get().app_, &dummy_app_reg);
+}
 
 // Test fixture for testing the Link Key Request Timer logic.
 class StackBtmSecLinkKeyRequestTest : public StackBtmSecWithInitFreeTest {
@@ -596,7 +639,7 @@ TEST_F(StackBtmSecLinkKeyRequestTest, LinkKeyRequest_TimerStarted) {
 
   // Assert
   ASSERT_NE(nullptr, BtmSecurity::Get().lk_req_timer_);
-  ASSERT_NE(nullptr, BtmSecurity::Get().lk_req_timer_->cb);
+  ASSERT_TRUE(alarm_is_scheduled(BtmSecurity::Get().lk_req_timer_));
 
   wipe_secrets_and_remove(p_device);
 }
@@ -613,13 +656,19 @@ TEST_F(StackBtmSecLinkKeyRequestTest, LinkKeyRequest_Timeout) {
 
   btm_sec_link_key_request(bd_addr);
   ASSERT_NE(nullptr, BtmSecurity::Get().lk_req_timer_);
+  ASSERT_TRUE(alarm_is_scheduled(BtmSecurity::Get().lk_req_timer_));
 
-  // Trigger callback
-  alarm_callback_t cb = BtmSecurity::Get().lk_req_timer_->cb;
-  void* data = BtmSecurity::Get().lk_req_timer_->data;
-  cb(data);
+  // Wait for the timeout to occur and dispatch on the message loop
+  std::promise<void> promise;
+  auto future = promise.get_future();
+  alarm_t* test_alarm = alarm_new("test_sync_alarm");
+  alarm_set_on_mloop(
+          test_alarm, 1100, [](void* p) { static_cast<std::promise<void>*>(p)->set_value(); },
+          &promise);
+  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(3)));
+  alarm_free(test_alarm);
 
-  // Verify timer is reset
+  // Verify timer is reset by timeout handler
   ASSERT_EQ(nullptr, BtmSecurity::Get().lk_req_timer_);
 
   wipe_secrets_and_remove(p_device);
@@ -639,10 +688,9 @@ TEST_F(StackBtmSecLinkKeyRequestTest, LinkKeyRequest_ReplyCancelsTimer) {
 
   // Act: Reply with link key (via notification)
   LinkKey link_key;
-  // Key type for CTKD: BTM_LTK_DERIVED_LKEY_OFFSET + BTM_LKEY_TYPE_COMBINATION ...
-  uint8_t key_type = BTM_LTK_DERIVED_LKEY_OFFSET + BTM_LKEY_TYPE_AUTH_COMB_P_256;
 
-  btm_sec_link_key_notification(bd_addr, link_key, key_type);
+  btm_sec_link_key_notification(bd_addr, link_key, BTM_LKEY_TYPE_AUTH_COMB_P_256,
+                                PairingVariant::OOB);
 
   // Assert
   ASSERT_EQ(nullptr, BtmSecurity::Get().lk_req_timer_);
@@ -668,6 +716,235 @@ TEST_F(StackBtmSecLinkKeyRequestTest, LinkKeyRequest_DisconnectCancelsTimer) {
 
   // Assert
   ASSERT_EQ(nullptr, BtmSecurity::Get().lk_req_timer_);
+
+  wipe_secrets_and_remove(p_device);
+}
+
+namespace {
+struct CallbackTracker {
+  bool called = false;
+  tBTM_STATUS status = tBTM_STATUS::BTM_SUCCESS;
+  void reset() {
+    called = false;
+    status = tBTM_STATUS::BTM_SUCCESS;
+  }
+};
+CallbackTracker g_callback_tracker;
+void encryption_callback(RawAddress /* bd_addr */, tBT_TRANSPORT /* transport */,
+                         void* /* p_ref_data */, tBTM_STATUS status) {
+  g_callback_tracker.called = true;
+  g_callback_tracker.status = status;
+}
+}  // namespace
+
+extern tSMP_STATUS smp_pair_return_value;
+
+TEST_F(StackBtmSecWithInitFreeTest, PairingLeCallbackPostPairingCompletion) {
+  set_com_android_bluetooth_flags_encrypt_post_pairing(true);
+  btm_sec_register(dummy_app_reg);
+
+  smp_pair_return_value = SMP_STARTED;
+
+  auto org_is_acl_up = get_btm_client_interface().peer.BTM_IsAclConnectionUp;
+  auto org_is_ble_conn = get_btm_client_interface().peer.BTM_IsBleConnection;
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = [](const RawAddress&, tBT_TRANSPORT) {
+    return true;
+  };
+  get_btm_client_interface().peer.BTM_IsBleConnection = [](uint16_t) { return true; };
+
+  bluetooth::testing::stack::l2cap::Mock mock_l2cap;
+  bluetooth::testing::stack::l2cap::set_interface(&mock_l2cap);
+  EXPECT_CALL(mock_l2cap, L2CA_GetBleConnRole(kRawAddress))
+          .WillRepeatedly(::testing::Return(HCI_ROLE_PERIPHERAL));
+
+  BtmDevice* p_device = btm_sec_allocate_dev_rec(kRawAddress);
+  ASSERT_NE(nullptr, p_device);
+  p_device->ble_hci_handle = 0x1234;
+
+  BtmSecurity::Get().change_pairing_state(BTM_PAIR_STATE_WAIT_AUTH_COMPLETE);
+  BtmSecurity::Get().link_spec_.addrt.bda = kRawAddress;
+  BtmSecurity::Get().link_spec_.transport = BT_TRANSPORT_LE;
+  BtmSecurity::Get().pairing_flags_ |= BTM_PAIR_FLAGS_LE_ACTIVE;
+  BtmSecurity::Get().pairing_state_ = BTM_PAIR_STATE_WAIT_AUTH_COMPLETE;
+
+  g_callback_tracker.reset();
+
+  tBTM_STATUS status = get_security_client_interface().BTM_SetEncryption(
+          kRawAddress, BT_TRANSPORT_LE, encryption_callback, nullptr, BTM_BLE_SEC_ENCRYPT);
+  EXPECT_EQ(tBTM_STATUS::BTM_CMD_STARTED, status);
+
+  btm_sec_encrypt_change(p_device->ble_hci_handle, HCI_SUCCESS, 0x01, 0x10);
+
+  EXPECT_FALSE(g_callback_tracker.called);
+
+  tSMP_EVT_DATA smp_data;
+  smp_data.cmplt.reason = SMP_SUCCESS;
+  smp_data.cmplt.sec_level = SMP_SEC_AUTHENTICATED;
+  smp_data.cmplt.smp_over_br = false;
+  smp_data.cmplt.is_pair_cancel = false;
+
+  btm_proc_smp_cback(SMP_COMPLT_EVT, kRawAddress, &smp_data);
+
+  EXPECT_TRUE(g_callback_tracker.called);
+  EXPECT_EQ(tBTM_STATUS::BTM_SUCCESS, g_callback_tracker.status);
+
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = org_is_acl_up;
+  get_btm_client_interface().peer.BTM_IsBleConnection = org_is_ble_conn;
+  bluetooth::testing::stack::l2cap::reset_interface();
+  smp_pair_return_value = SMP_SUCCESS;
+  wipe_secrets_and_remove(p_device);
+}
+
+TEST_F(StackBtmSecWithInitFreeTest, PairingBredrCallbackImmediatelyAfterEncryption) {
+  set_com_android_bluetooth_flags_encrypt_post_pairing(true);
+
+  auto org_is_acl_up = get_btm_client_interface().peer.BTM_IsAclConnectionUp;
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = [](const RawAddress&, tBT_TRANSPORT) {
+    return true;
+  };
+
+  BtmDevice* p_device = btm_sec_allocate_dev_rec(kRawAddress);
+  ASSERT_NE(nullptr, p_device);
+  p_device->hci_handle = 0x1234;
+
+  BtmSecurity::Get().change_pairing_state(BTM_PAIR_STATE_WAIT_AUTH_COMPLETE);
+  BtmSecurity::Get().link_spec_.addrt.bda = kRawAddress;
+  BtmSecurity::Get().link_spec_.transport = BT_TRANSPORT_BR_EDR;
+  BtmSecurity::Get().pairing_flags_ |= BTM_PAIR_FLAGS_WE_STARTED_DD;
+  p_device->sec_rec.classic_link = tSECURITY_STATE::AUTHENTICATING;
+
+  g_callback_tracker.reset();
+
+  tBTM_STATUS status = get_security_client_interface().BTM_SetEncryption(
+          kRawAddress, BT_TRANSPORT_BR_EDR, encryption_callback, nullptr, BTM_BLE_SEC_NONE);
+  EXPECT_EQ(tBTM_STATUS::BTM_CMD_STARTED, status);
+
+  btm_sec_encrypt_change(p_device->hci_handle, HCI_SUCCESS, 0x01, 0x10);
+
+  EXPECT_TRUE(g_callback_tracker.called);
+  EXPECT_EQ(tBTM_STATUS::BTM_SUCCESS, g_callback_tracker.status);
+
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = org_is_acl_up;
+  wipe_secrets_and_remove(p_device);
+}
+
+TEST_F(StackBtmSecWithInitFreeTest, BondedLeCallbackImmediatelyAfterEncryption) {
+  set_com_android_bluetooth_flags_encrypt_post_pairing(true);
+
+  auto org_is_acl_up = get_btm_client_interface().peer.BTM_IsAclConnectionUp;
+  auto org_is_ble_conn = get_btm_client_interface().peer.BTM_IsBleConnection;
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = [](const RawAddress&, tBT_TRANSPORT) {
+    return true;
+  };
+  get_btm_client_interface().peer.BTM_IsBleConnection = [](uint16_t) { return true; };
+
+  bluetooth::testing::stack::l2cap::Mock mock_l2cap;
+  bluetooth::testing::stack::l2cap::set_interface(&mock_l2cap);
+  EXPECT_CALL(mock_l2cap, L2CA_GetBleConnRole(kRawAddress))
+          .WillRepeatedly(::testing::Return(HCI_ROLE_CENTRAL));
+
+  BtmDevice* p_device = btm_sec_allocate_dev_rec(kRawAddress);
+  ASSERT_NE(nullptr, p_device);
+  p_device->ble_hci_handle = 0x1234;
+
+  BtmSecurity::Get().change_pairing_state(BTM_PAIR_STATE_IDLE);
+  p_device->sec_rec.le_link = tSECURITY_STATE::ENCRYPTING;
+
+  g_callback_tracker.reset();
+
+  tBTM_STATUS status = get_security_client_interface().BTM_SetEncryption(
+          kRawAddress, BT_TRANSPORT_LE, encryption_callback, nullptr, BTM_BLE_SEC_ENCRYPT);
+  EXPECT_EQ(tBTM_STATUS::BTM_CMD_STARTED, status);
+
+  btm_sec_encrypt_change(p_device->ble_hci_handle, HCI_SUCCESS, 0x01, 0x10);
+
+  EXPECT_TRUE(g_callback_tracker.called);
+  EXPECT_EQ(tBTM_STATUS::BTM_SUCCESS, g_callback_tracker.status);
+
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = org_is_acl_up;
+  get_btm_client_interface().peer.BTM_IsBleConnection = org_is_ble_conn;
+  bluetooth::testing::stack::l2cap::reset_interface();
+  wipe_secrets_and_remove(p_device);
+}
+
+TEST_F(StackBtmSecWithInitFreeTest, ConcurrentEncryptionExclusivity) {
+  set_com_android_bluetooth_flags_encrypt_post_pairing(true);
+
+  auto org_is_acl_up = get_btm_client_interface().peer.BTM_IsAclConnectionUp;
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = [](const RawAddress&, tBT_TRANSPORT) {
+    return true;
+  };
+
+  BtmDevice* p_device = btm_sec_allocate_dev_rec(kRawAddress);
+  ASSERT_NE(nullptr, p_device);
+  p_device->hci_handle = 0x1234;
+  p_device->ble_hci_handle = 0x5678;
+
+  // Simulate LE is already encrypting
+  p_device->sec_rec.le_link = tSECURITY_STATE::ENCRYPTING;
+
+  // Clear queue just in case
+  BtmSecurity::Get().enc_request_q_.clear();
+
+  g_callback_tracker.reset();
+
+  // Try to start encryption on BR/EDR
+  tBTM_STATUS status = get_security_client_interface().BTM_SetEncryption(
+          kRawAddress, BT_TRANSPORT_BR_EDR, encryption_callback, nullptr, BTM_BLE_SEC_NONE);
+
+  // It should return BTM_CMD_STARTED because LE is encrypting (exclusivity)
+  EXPECT_EQ(tBTM_STATUS::BTM_CMD_STARTED, status);
+
+  // Verify that the request was queued
+  EXPECT_EQ(1U, BtmSecurity::Get().enc_request_q_.size());
+  EXPECT_EQ(BT_TRANSPORT_BR_EDR, BtmSecurity::Get().enc_request_q_.front().transport);
+
+  // Verify that the callback was not called yet
+  EXPECT_FALSE(g_callback_tracker.called);
+
+  get_btm_client_interface().peer.BTM_IsAclConnectionUp = org_is_acl_up;
+  BtmSecurity::Get().enc_request_q_.clear();
+  wipe_secrets_and_remove(p_device);
+}
+
+TEST_F(StackBtmSecWithInitFreeTest, btm_sec_disconnected_temporary_key_removed) {
+  RawAddress bd_addr = RawAddress("A1:A2:A3:A4:A5:A6");
+  const uint16_t classic_handle = 0x1234;
+
+  BtmDevice* p_device = btm_sec_allocate_dev_rec(bd_addr);
+  ASSERT_NE(nullptr, p_device);
+  p_device->hci_handle = classic_handle;
+  p_device->sec_rec.set_link_key_known();
+  p_device->sec_rec.persistent = false;  // Temporary bond
+
+  EXPECT_TRUE(p_device->sec_rec.is_bond_type_temporary());
+  EXPECT_TRUE(p_device->sec_rec.is_link_key_known());
+
+  btm_sec_disconnected(classic_handle, HCI_ERR_PEER_USER, "test");
+
+  // Temporary bond link key should be cleared upon disconnection
+  EXPECT_FALSE(p_device->sec_rec.is_link_key_known());
+
+  wipe_secrets_and_remove(p_device);
+}
+
+TEST_F(StackBtmSecWithInitFreeTest, btm_sec_disconnected_persistent_key_retained) {
+  RawAddress bd_addr = RawAddress("A1:A2:A3:A4:A5:A6");
+  const uint16_t classic_handle = 0x1234;
+
+  BtmDevice* p_device = btm_sec_allocate_dev_rec(bd_addr);
+  ASSERT_NE(nullptr, p_device);
+  p_device->hci_handle = classic_handle;
+  p_device->sec_rec.set_link_key_known();
+  p_device->sec_rec.persistent = true;  // Persistent bond
+
+  EXPECT_TRUE(p_device->sec_rec.is_bond_type_persistent());
+  EXPECT_TRUE(p_device->sec_rec.is_link_key_known());
+
+  btm_sec_disconnected(classic_handle, HCI_ERR_PEER_USER, "test");
+
+  // Persistent bond link key should NOT be cleared upon disconnection
+  EXPECT_TRUE(p_device->sec_rec.is_link_key_known());
 
   wipe_secrets_and_remove(p_device);
 }

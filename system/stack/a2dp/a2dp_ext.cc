@@ -23,33 +23,24 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include "audio_hal_interface/a2dp_encoding.h"
 #include "hardware/bt_av.h"
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_constants.h"
+#include "stack/include/a2dp_hardware_codec_manager.h"
 
 using namespace bluetooth;
 
-static a2dp::CodecId codec_id(btav_a2dp_codec_index_t codec_index) {
-  bluetooth::a2dp::CodecId id;
-  auto result = ::bluetooth::audio::a2dp::provider::codec_info(codec_index, &id, nullptr, nullptr);
-  log::assert_that(result, "provider::codec_info unexpectdly failed");
-  return id;
-}
-
-A2dpCodecConfigExt::A2dpCodecConfigExt(btav_a2dp_codec_index_t codec_index, bool is_source)
-    : A2dpCodecConfig(codec_index, codec_id(codec_index),
-                      bluetooth::audio::a2dp::provider::codec_index_str(codec_index).value(),
+A2dpCodecConfigExt::A2dpCodecConfigExt(btav_a2dp_codec_index_t codec_index,
+                                       const btav_a2dp_codec_info_t& codec_info, bool is_source)
+    : A2dpCodecConfig(codec_index, codec_info.codec_id, codec_info.name,
                       BTAV_A2DP_CODEC_PRIORITY_DEFAULT),
       is_source_(is_source) {
-  // Load the local capabilities from the provider info.
-  uint8_t codec_info[AVDT_CODEC_SIZE];
-  auto result = ::bluetooth::audio::a2dp::provider::codec_info(codec_index, nullptr, codec_info,
-                                                               &codec_local_capability_);
-  log::assert_that(result, "provider::codec_info unexpectdly failed");
-  ota_codec_config_ = bluetooth::a2dp::MediaCodecCapabilities(codec_info);
+  codec_local_capability_ = codec_info.codec_capabilities;
+  ota_codec_config_ = bluetooth::a2dp::MediaCodecCapabilities(codec_info.media_codec_capabilities);
 }
 
 tA2DP_STATUS A2dpCodecConfigExt::setCodecConfig(const uint8_t* p_peer_codec_info,
@@ -68,13 +59,33 @@ tA2DP_STATUS A2dpCodecConfigExt::setCodecConfig(const uint8_t* p_peer_codec_info
           .capabilities = p_peer_codec_info,
   };
 
+  // Compute the codec bitrate hint in the stack (e.g. LDAC Developer-Options
+  // bit rate) so it can be forwarded to the audio HAL without codec-specific
+  // logic in the HAL.
+  auto user_preferences = codec_user_config_;
+#if !defined(EXCLUDE_NONSTANDARD_CODECS)
+  auto bitrate_range = A2DP_VendorGetBitRateRange(codec_id_, user_preferences);
+  if (bitrate_range.has_value()) {
+    user_preferences.min_bitrate = bitrate_range->min_bitrate;
+    user_preferences.max_bitrate = bitrate_range->max_bitrate;
+  }
+#endif
+
   auto result = provider::get_a2dp_configuration(
           RawAddress::kEmpty, std::vector<provider::a2dp_remote_capabilities>{capabilities},
-          codec_user_config_, codec_id_, is_source_);
+          user_preferences, codec_id_, is_source_);
   if (!result.has_value()) {
     log::error("Failed to set a configuration for {}", name_);
     return AVDTP_UNSUPPORTED_CONFIGURATION;
   }
+
+  auto index_opt =
+          is_source_ ? ::bluetooth::a2dp::HardwareCodecManager::GetInstance()->SourceCodecIndex(
+                               result->codec_id)
+                     : ::bluetooth::a2dp::HardwareCodecManager::GetInstance()->SinkCodecIndex(
+                               result->codec_id);
+  log::assert_that(index_opt.has_value(), "Codec index not found for provider configuration");
+  result->codec_parameters.codec_type = index_opt.value();
 
   // Use the local capabilities for the selectable capabilities:
   // the provider AIDL HAL does not provide an interface to parse the

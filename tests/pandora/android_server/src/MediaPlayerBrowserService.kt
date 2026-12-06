@@ -18,12 +18,12 @@ package com.android.pandora
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Bundle
-import android.support.v4.media.*
 import android.support.v4.media.MediaBrowserCompat.MediaItem
+import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
-import android.support.v4.media.session.*
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_ALL
@@ -35,14 +35,12 @@ import androidx.media.MediaBrowserServiceCompat.BrowserRoot
 
 /* MediaBrowserService to handle MediaButton and Browsing */
 class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
-    private val TAG = "PandoraMediaPlayerBrowserService"
-
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var playbackStateBuilder: PlaybackStateCompat.Builder
-    private var mMediaPlayer: MediaPlayer? = null
+    private var mediaPlayer: MediaPlayer? = null
     private val mediaIdToChildren = mutableMapOf<String, MutableList<MediaItem>>()
-    private var metadataItems = mutableMapOf<String, MediaMetadataCompat>()
-    private var queue = mutableListOf<MediaSessionCompat.QueueItem>()
+    private val metadataItems = mutableMapOf<String, MediaMetadataCompat>()
+    private val queue = mutableListOf<MediaSessionCompat.QueueItem>()
     private var currentTrack = -1
     private val testIcon = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
 
@@ -55,7 +53,7 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
 
     private fun setupMediaSession() {
         mediaSession = MediaSessionCompat(this, "MediaSession")
-        mediaSession.setCallback(mSessionCallback)
+        mediaSession.setCallback(sessionCallback)
         initQueue()
         mediaSession.setQueue(queue)
         playbackStateBuilder =
@@ -66,8 +64,8 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
         mediaSession.setPlaybackState(playbackStateBuilder.build())
         mediaSession.setMetadata(null)
         mediaSession.setQueueTitle(NOW_PLAYING_PREFIX)
-        mediaSession.setActive(true)
-        setSessionToken(mediaSession.getSessionToken())
+        mediaSession.isActive = true
+        sessionToken = mediaSession.sessionToken
     }
 
     private fun getAvailableActions(): Long =
@@ -79,54 +77,93 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
             PlaybackStateCompat.ACTION_STOP or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE or
+            PlaybackStateCompat.ACTION_SET_REPEAT_MODE or
             PlaybackStateCompat.ACTION_SEEK_TO
 
     private fun setPlaybackState(state: Int) {
         val position =
-            mMediaPlayer?.currentPosition?.toLong() ?: PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
+            mediaPlayer?.currentPosition?.toLong() ?: PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN
         playbackStateBuilder
             .setState(state, position, 1.0f)
             .setActiveQueueItemId(currentTrack.toLong())
         mediaSession.setPlaybackState(playbackStateBuilder.build())
     }
 
-    fun startTestPlayback() {
-        if (mMediaPlayer == null) {
-            // File copied from: development/samples/ApiDemos/res/raw/test_cbr.mp3
-            // to: packages/modules/Bluetooth/android/pandora/server/res/raw/test_cbr.mp3
-            val resourceId: Int = getResources().getIdentifier("test_cbr", "raw", getPackageName())
-            mMediaPlayer = MediaPlayer.create(this, resourceId)
-            if (mMediaPlayer == null) {
-                Log.e(TAG, "Failed to create MediaPlayer.")
+    fun startTestPlayback(
+        audioUsage: Int = AudioAttributes.USAGE_MEDIA,
+        metadataTag: String? = null,
+    ) {
+        if (mediaPlayer != null) {
+            stopTestPlayback()
+        }
+        val resourceId: Int = resources.getIdentifier("test_cbr", "raw", packageName)
+        val contentType =
+            when (audioUsage) {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION,
+                AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
+                AudioAttributes.USAGE_CALL_ASSISTANT -> AudioAttributes.CONTENT_TYPE_SPEECH
+                else -> AudioAttributes.CONTENT_TYPE_MUSIC
+            }
+        val attributesBuilder =
+            AudioAttributes.Builder().setUsage(audioUsage).setContentType(contentType)
+        if (!metadataTag.isNullOrEmpty()) {
+            attributesBuilder.addTag(metadataTag)
+        }
+        val attributes = attributesBuilder.build()
+
+        try {
+            val player = MediaPlayer()
+            val afd = resources.openRawResourceFd(resourceId)
+            if (afd != null) {
+                player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                player.setAudioAttributes(attributes)
+                player.prepare()
+                mediaPlayer = player
+            } else {
+                Log.e(TAG, "Failed to open raw resource test_cbr")
                 return
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize MediaPlayer: $e")
+            mediaPlayer = MediaPlayer.create(this, resourceId)
+            mediaPlayer?.setAudioAttributes(attributes)
         }
 
-        mMediaPlayer?.setOnCompletionListener { stopTestPlayback() }
+        val isRepeating = getRepeatMode() != PlaybackStateCompat.REPEAT_MODE_NONE
+        mediaPlayer?.isLooping = isRepeating
+        if (!isRepeating) {
+            mediaPlayer?.setOnCompletionListener { stopTestPlayback() }
+        } else {
+            mediaPlayer?.setOnCompletionListener(null)
+        }
 
-        mMediaPlayer?.start()
+        mediaPlayer?.start()
         setPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         updateDuration()
     }
 
     fun stopTestPlayback() {
-        mMediaPlayer?.stop()
-        mMediaPlayer?.setOnCompletionListener(null)
-        mMediaPlayer?.release()
-        mMediaPlayer = null
+        mediaPlayer?.stop()
+        mediaPlayer?.setOnCompletionListener(null)
+        mediaPlayer?.release()
+        mediaPlayer = null
     }
 
     fun play() {
-        if (currentTrack == -1 || currentTrack == QUEUE_SIZE) currentTrack = QUEUE_START_INDEX
-        else currentTrack += 1
+        if (currentTrack == -1 || currentTrack == QUEUE_SIZE) {
+            currentTrack = QUEUE_START_INDEX
+        } else {
+            currentTrack += 1
+        }
         setPlaybackState(PlaybackStateCompat.STATE_PLAYING)
-        mediaSession.setMetadata(metadataItems.get("" + currentTrack))
+        mediaSession.setMetadata(metadataItems["$currentTrack"])
     }
 
     fun playUpdated() {
         currentTrack = NEW_QUEUE_ITEM_INDEX
         setPlaybackState(PlaybackStateCompat.STATE_PLAYING)
-        mediaSession.setMetadata(metadataItems.get("" + currentTrack))
+        mediaSession.setMetadata(metadataItems["$currentTrack"])
     }
 
     fun stop() {
@@ -147,24 +184,30 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
     }
 
     fun forward() {
-        if (currentTrack == QUEUE_SIZE || currentTrack == -1) currentTrack = QUEUE_START_INDEX
-        else currentTrack += 1
+        if (currentTrack == QUEUE_SIZE || currentTrack == -1) {
+            currentTrack = QUEUE_START_INDEX
+        } else {
+            currentTrack += 1
+        }
         setPlaybackState(PlaybackStateCompat.STATE_SKIPPING_TO_NEXT)
-        mediaSession.setMetadata(metadataItems.get("" + currentTrack))
+        mediaSession.setMetadata(metadataItems["$currentTrack"])
         setPlaybackState(PlaybackStateCompat.STATE_PLAYING)
     }
 
     fun backward() {
-        if (currentTrack == QUEUE_START_INDEX || currentTrack == -1) currentTrack = QUEUE_SIZE
-        else currentTrack -= 1
+        if (currentTrack == QUEUE_START_INDEX || currentTrack == -1) {
+            currentTrack = QUEUE_SIZE
+        } else {
+            currentTrack -= 1
+        }
         setPlaybackState(PlaybackStateCompat.STATE_SKIPPING_TO_PREVIOUS)
-        mediaSession.setMetadata(metadataItems.get("" + currentTrack))
+        mediaSession.setMetadata(metadataItems["$currentTrack"])
         setPlaybackState(PlaybackStateCompat.STATE_PLAYING)
     }
 
     fun setLargeMetadata() {
         currentTrack = QUEUE_SIZE
-        mediaSession.setMetadata(metadataItems.get("" + currentTrack))
+        mediaSession.setMetadata(metadataItems["$currentTrack"])
         setPlaybackState(PlaybackStateCompat.STATE_PLAYING)
     }
 
@@ -174,7 +217,7 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
             MediaMetadataCompat.Builder(metadata)
                 .putLong(
                     MediaMetadataCompat.METADATA_KEY_DURATION,
-                    mMediaPlayer?.duration?.toLong() ?: -1L,
+                    mediaPlayer?.duration?.toLong() ?: -1L,
                 )
                 .build()
         )
@@ -187,9 +230,9 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
                     MediaMetadataCompat.METADATA_KEY_MEDIA_ID,
                     NOW_PLAYING_PREFIX + NEW_QUEUE_ITEM_INDEX,
                 )
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, "Title" + NEW_QUEUE_ITEM_INDEX)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "Artist" + NEW_QUEUE_ITEM_INDEX)
-                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, "Album" + NEW_QUEUE_ITEM_INDEX)
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, "Title$NEW_QUEUE_ITEM_INDEX")
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "Artist$NEW_QUEUE_ITEM_INDEX")
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, "Album$NEW_QUEUE_ITEM_INDEX")
                 .putLong(
                     MediaMetadataCompat.METADATA_KEY_TRACK_NUMBER,
                     NEW_QUEUE_ITEM_INDEX.toLong(),
@@ -197,7 +240,7 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
                 .putLong(MediaMetadataCompat.METADATA_KEY_NUM_TRACKS, NEW_QUEUE_ITEM_INDEX.toLong())
                 .build()
         val mediaItem = MediaItem(metaData.description, MediaItem.FLAG_PLAYABLE)
-        metadataItems.put("" + NEW_QUEUE_ITEM_INDEX, metaData)
+        metadataItems["$NEW_QUEUE_ITEM_INDEX"] = metaData
         queue.add(
             MediaSessionCompat.QueueItem(mediaItem.description, NEW_QUEUE_ITEM_INDEX.toLong())
         )
@@ -205,8 +248,8 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
     }
 
     fun resetQueue() {
-        if (metadataItems.contains("" + NEW_QUEUE_ITEM_INDEX)) {
-            metadataItems.remove("" + NEW_QUEUE_ITEM_INDEX)
+        if ("$NEW_QUEUE_ITEM_INDEX" in metadataItems) {
+            metadataItems.remove("$NEW_QUEUE_ITEM_INDEX")
             queue.removeLast()
             mediaSession.setQueue(queue)
             stop()
@@ -214,14 +257,10 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
         }
     }
 
-    fun getShuffleMode(): Int {
-        val controller = mediaSession.getController()
-        return controller.getShuffleMode()
-    }
+    fun getShuffleMode(): Int = mediaSession.controller.shuffleMode
 
     fun setShuffleMode(shuffleMode: Int) {
-        val controller = mediaSession.getController()
-        val transportControls = controller.getTransportControls()
+        val transportControls = mediaSession.controller.transportControls
         when (shuffleMode) {
             SHUFFLE_MODE_NONE,
             SHUFFLE_MODE_ALL,
@@ -230,12 +269,25 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
         }
     }
 
+    fun getRepeatMode(): Int = mediaSession.controller.repeatMode
+
+    fun setRepeatMode(repeatMode: Int) {
+        val transportControls = mediaSession.controller.transportControls
+        when (repeatMode) {
+            PlaybackStateCompat.REPEAT_MODE_NONE,
+            PlaybackStateCompat.REPEAT_MODE_ONE,
+            PlaybackStateCompat.REPEAT_MODE_ALL,
+            PlaybackStateCompat.REPEAT_MODE_GROUP -> transportControls.setRepeatMode(repeatMode)
+            else -> transportControls.setRepeatMode(PlaybackStateCompat.REPEAT_MODE_NONE)
+        }
+    }
+
     fun seekTo(position: Long) {
-        mMediaPlayer?.seekTo(position.toInt())
+        mediaPlayer?.seekTo(position.toInt())
         setPlaybackState(mediaSession.controller.playbackState.state)
     }
 
-    private val mSessionCallback: MediaSessionCompat.Callback =
+    private val sessionCallback: MediaSessionCompat.Callback =
         object : MediaSessionCompat.Callback() {
             override fun onPlay() {
                 Log.i(TAG, "onPlay")
@@ -267,16 +319,20 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
                 mediaSession.setShuffleMode(shuffleMode)
             }
 
+            override fun onSetRepeatMode(repeatMode: Int) {
+                Log.i(TAG, "MediaSessionCallback——》onSetRepeatMode $repeatMode")
+                mediaSession.setRepeatMode(repeatMode)
+                mediaPlayer?.isLooping = (repeatMode != PlaybackStateCompat.REPEAT_MODE_NONE)
+            }
+
             override fun onSeekTo(pos: Long) {
                 Log.i(TAG, "onSeekTo")
                 seekTo(pos)
             }
         }
 
-    override fun onGetRoot(p0: String, clientUid: Int, rootHints: Bundle?): BrowserRoot? {
-        Log.i(TAG, "onGetRoot")
-        return BrowserRoot(ROOT, null)
-    }
+    override fun onGetRoot(p0: String, clientUid: Int, rootHints: Bundle?): BrowserRoot =
+        BrowserRoot(ROOT, null)
 
     override fun onLoadChildren(parentId: String, result: Result<MutableList<MediaItem>>) {
         Log.i(TAG, "onLoadChildren")
@@ -293,7 +349,7 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
     }
 
     private fun initMediaItems() {
-        var mediaItems = mutableListOf<MediaItem>()
+        val mediaItems = mutableListOf<MediaItem>()
         for (item in QUEUE_START_INDEX..QUEUE_SIZE) {
             val metaData: MediaMetadataCompat =
                 MediaMetadataCompat.Builder()
@@ -313,7 +369,7 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
                     .build()
             val mediaItem = MediaItem(metaData.description, MediaItem.FLAG_PLAYABLE)
             mediaItems.add(mediaItem)
-            metadataItems.put("" + item, metaData)
+            metadataItems["$item"] = metaData
         }
         mediaIdToChildren[NOW_PLAYING_PREFIX] = mediaItems
     }
@@ -326,7 +382,7 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
     }
 
     private fun initBrowseFolderList() {
-        var rootList = mediaIdToChildren[ROOT] ?: mutableListOf()
+        val rootList = mediaIdToChildren[ROOT] ?: mutableListOf()
 
         val emptyFolderMetaData =
             MediaMetadataCompat.Builder()
@@ -361,6 +417,8 @@ class MediaPlayerBrowserService : MediaBrowserServiceCompat() {
     }
 
     companion object {
+        private const val TAG = "PandoraMediaPlayerBrowserService"
+
         lateinit var instance: MediaPlayerBrowserService
         const val ROOT = "__ROOT__"
         const val EMPTY_FOLDER = "@empty@"

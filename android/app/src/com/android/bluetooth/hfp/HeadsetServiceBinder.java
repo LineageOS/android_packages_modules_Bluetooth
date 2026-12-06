@@ -25,6 +25,7 @@ import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTED;
 import static java.util.Objects.requireNonNull;
 
 import android.annotation.RequiresPermission;
+import android.app.compat.CompatChanges;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothProtoEnums;
@@ -32,7 +33,10 @@ import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.IBluetoothHeadset;
 import android.content.AttributionSource;
 
+import com.android.bluetooth.ChangeIds;
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.Util;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.metrics.MetricsLogger;
 import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder;
 
@@ -72,8 +76,8 @@ class HeadsetServiceBinder extends IBluetoothHeadset.Stub implements IProfileSer
         }
 
         if (!Util.checkProfileAvailable(service, TAG)
-                || !Util.checkCallerIsSystemOrActiveOrManagedUser(service, TAG)
-                || !Util.enforceConnectPermissionForDataDelivery(
+                || !PermissionUtil.callerIsSystemOrActiveOrManagedUser(service, TAG)
+                || !PermissionUtil.enforceConnectForDataDelivery(
                         service, source, TAG, null, allowPccBypass)) {
             return null;
         }
@@ -88,6 +92,13 @@ class HeadsetServiceBinder extends IBluetoothHeadset.Stub implements IProfileSer
         }
 
         service.enforceCallingOrSelfPermission(MODIFY_PHONE_STATE, null);
+        if (Flags.enforceBluetoothPrivilegedForHeadset()) {
+            if (CompatChanges.isChangeEnabled(
+                    ChangeIds.ENFORCE_BLUETOOTH_PRIVILEGED_FOR_HEADSET, source.getUid())) {
+                service.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null);
+            }
+        }
+        service.associateDevice(device, source);
         return service.connect(device);
     }
 
@@ -96,6 +107,12 @@ class HeadsetServiceBinder extends IBluetoothHeadset.Stub implements IProfileSer
         HeadsetService service = getService(source);
         if (service == null) {
             return false;
+        }
+        if (Flags.enforceBluetoothPrivilegedForHeadset()) {
+            if (CompatChanges.isChangeEnabled(
+                    ChangeIds.ENFORCE_BLUETOOTH_PRIVILEGED_FOR_HEADSET, source.getUid())) {
+                service.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null);
+            }
         }
         return service.disconnect(device);
     }
@@ -138,6 +155,7 @@ class HeadsetServiceBinder extends IBluetoothHeadset.Stub implements IProfileSer
 
         service.enforceCallingOrSelfPermission(MODIFY_PHONE_STATE, null);
         service.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null);
+        service.associateDevice(device, source);
         return service.setConnectionPolicy(device, connectionPolicy);
     }
 

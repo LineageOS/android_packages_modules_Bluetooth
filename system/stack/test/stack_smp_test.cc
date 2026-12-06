@@ -16,14 +16,15 @@
  *
  ******************************************************************************/
 #include <bluetooth/types/address.h>
-#include <bluetooth/types/bt_octets.h>
 #include <bluetooth/types/hci_role.h>
+#include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <stdarg.h>
 
 #include <string>
 
+#include "btm_sec_api_types.h"
 #include "crypto_toolbox/crypto_toolbox.h"
 #include "hci/include/packet_fragmenter.h"
 #include "internal_include/stack_config.h"
@@ -32,6 +33,7 @@
 #include "stack/btm/internal/btm_api.h"
 #include "stack/include/acl_api.h"
 #include "stack/include/btm_ble_api.h"
+#include "stack/include/smp_api.h"
 #include "stack/include/smp_status.h"
 #include "stack/mock/mock_stack_acl.h"
 #include "stack/mock/mock_stack_btm_dev.h"
@@ -39,6 +41,7 @@
 #include "stack/smp/p_256_ecc_pp.h"
 #include "stack/smp/smp_int.h"
 
+using ::testing::_;
 using testing::StrEq;
 
 tBTM_CB btm_cb;
@@ -55,7 +58,6 @@ static bool get_pts_force_eatt_for_notifications(void) { return false; }
 static bool get_pts_connect_eatt_unconditionally(void) { return false; }
 static bool get_pts_connect_eatt_before_encryption(void) { return false; }
 static bool get_pts_unencrypt_broadcast(void) { return false; }
-static bool get_pts_eatt_peripheral_collision_support(void) { return false; }
 static bool get_pts_use_eatt_for_all_services(void) { return false; }
 static bool get_pts_force_le_audio_multiple_contexts_metadata(void) { return false; }
 static bool get_pts_l2cap_ecoc_upper_tester(void) { return false; }
@@ -81,7 +83,6 @@ stack_config_t mock_stack_config{
         .get_pts_connect_eatt_unconditionally = get_pts_connect_eatt_unconditionally,
         .get_pts_connect_eatt_before_encryption = get_pts_connect_eatt_before_encryption,
         .get_pts_unencrypt_broadcast = get_pts_unencrypt_broadcast,
-        .get_pts_eatt_peripheral_collision_support = get_pts_eatt_peripheral_collision_support,
         .get_pts_use_eatt_for_all_services = get_pts_use_eatt_for_all_services,
         .get_pts_force_le_audio_multiple_contexts_metadata =
                 get_pts_force_le_audio_multiple_contexts_metadata,
@@ -128,7 +129,7 @@ const stack_config_t* stack_config_get_interface(void) { return &mock_stack_conf
 
 static void dump_uint128_reverse(const Octet16& a, char* buffer) {
   for (int i = (int)(kOctet16Length - 1); i >= 0; --i) {
-    snprintf(buffer, 3, "%02x", a[i]);
+    snprintf(buffer, 3, "%02x", a[i]);  // NOLINT(runtime/printf)
     buffer += 2;
   }
   *buffer = '\0';
@@ -142,6 +143,7 @@ protected:
                 0x63, 0x88, 0x27, 0x4E, 0xC6, 0x70, 0x2E, 0xE0};
 
   void SetUp() override {
+    test::mock::stack_acl::SetInstance(&mock_stack_acl_);
     p_cb_.tk = {0};
     // Set pairing request packet to 0x070710000001(01)
     p_cb_.local_io_capability = BtIoCap::DISPLAY_YES_NO;  // 0x01
@@ -161,29 +163,30 @@ protected:
     p_cb_.role = HCI_ROLE_CENTRAL;
     std::reverse(rand_.begin(), rand_.end());
   }
-  void TearDown() override {}
+  void TearDown() override { test::mock::stack_acl::SetInstance(nullptr); }
 
 public:
+  test::mock::stack_acl::MockStackAcl mock_stack_acl_;
 };
 
 // Test smp_gen_p2_4_confirm function implementation
 TEST_F(SmpCalculateConfirmTest, test_smp_gen_p2_4_confirm_as_central) {
   // Set local_bda to 0xA1A2A3A4A5A6
-  test::mock::stack_acl::BTM_ReadConnectionAddr.body =
-          [](const RawAddress& /*remote_bda*/, RawAddress& local_conn_addr,
-             tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
+  ON_CALL(mock_stack_acl_, BTM_ReadConnectionAddr(_, _, _, _))
+          .WillByDefault([](const RawAddress& /*remote_bda*/, RawAddress& local_conn_addr,
+                            tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
             local_conn_addr = RawAddress("A1:A2:A3:A4:A5:A6");
             *p_addr_type = BLE_ADDR_RANDOM;
-          };
+          });
 
   // Set remote bda to 0xB1B2B3B4B5B6
-  test::mock::stack_acl::BTM_ReadRemoteConnectionAddr.body =
-          [](const RawAddress& /*pseudo_addr*/, RawAddress& conn_addr, tBLE_ADDR_TYPE* p_addr_type,
-             bool /*ota_address*/) {
+  ON_CALL(mock_stack_acl_, BTM_ReadRemoteConnectionAddr(_, _, _, _))
+          .WillByDefault([](const RawAddress& /*pseudo_addr*/, RawAddress& conn_addr,
+                            tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
             conn_addr = RawAddress("B1:B2:B3:B4:B5:B6");
             *p_addr_type = BLE_ADDR_PUBLIC;
             return true;
-          };
+          });
 
   RawAddress remote_bda;
   tBLE_ADDR_TYPE remote_bd_addr_type = BLE_ADDR_PUBLIC;
@@ -195,29 +198,26 @@ TEST_F(SmpCalculateConfirmTest, test_smp_gen_p2_4_confirm_as_central) {
   char p2_str[2 * kOctet16Length + 1];
   dump_uint128_reverse(p2, p2_str);
   ASSERT_THAT(p2_str, StrEq(expected_p2_str));
-
-  test::mock::stack_acl::BTM_ReadConnectionAddr = {};
-  test::mock::stack_acl::BTM_ReadRemoteConnectionAddr = {};
 }
 
 // Test smp_gen_p1_4_confirm and aes_128 function implementation
 TEST_F(SmpCalculateConfirmTest, test_aes_128_as_central) {
   // Set local_bda to 0xA1A2A3A4A5A6
-  test::mock::stack_acl::BTM_ReadConnectionAddr.body =
-          [](const RawAddress& /*remote_bda*/, RawAddress& local_conn_addr,
-             tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
+  ON_CALL(mock_stack_acl_, BTM_ReadConnectionAddr(_, _, _, _))
+          .WillByDefault([](const RawAddress& /*remote_bda*/, RawAddress& local_conn_addr,
+                            tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
             local_conn_addr = RawAddress("A1:A2:A3:A4:A5:A6");
             *p_addr_type = BLE_ADDR_RANDOM;
-          };
+          });
 
   // Set remote bda to 0xB1B2B3B4B5B6
-  test::mock::stack_acl::BTM_ReadRemoteConnectionAddr.body =
-          [](const RawAddress& /*pseudo_addr*/, RawAddress& conn_addr, tBLE_ADDR_TYPE* p_addr_type,
-             bool /*ota_address*/) {
+  ON_CALL(mock_stack_acl_, BTM_ReadRemoteConnectionAddr(_, _, _, _))
+          .WillByDefault([](const RawAddress& /*pseudo_addr*/, RawAddress& conn_addr,
+                            tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
             conn_addr = RawAddress("B1:B2:B3:B4:B5:B6");
             *p_addr_type = BLE_ADDR_PUBLIC;
             return true;
-          };
+          });
 
   RawAddress remote_bda;
   tBLE_ADDR_TYPE remote_bd_addr_type = BLE_ADDR_PUBLIC;
@@ -240,29 +240,26 @@ TEST_F(SmpCalculateConfirmTest, test_aes_128_as_central) {
   char p1_prime_str[2 * kOctet16Length + 1];
   dump_uint128_reverse(output, p1_prime_str);
   ASSERT_THAT(p1_prime_str, StrEq(expected_p1_prime_str));
-
-  test::mock::stack_acl::BTM_ReadConnectionAddr = {};
-  test::mock::stack_acl::BTM_ReadRemoteConnectionAddr = {};
 }
 
 // Test smp_calculate_confirm function implementation
 TEST_F(SmpCalculateConfirmTest, test_smp_calculate_confirm_as_central) {
   // Set local_bda to 0xA1A2A3A4A5A6
-  test::mock::stack_acl::BTM_ReadConnectionAddr.body =
-          [](const RawAddress& /*remote_bda*/, RawAddress& local_conn_addr,
-             tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
+  ON_CALL(mock_stack_acl_, BTM_ReadConnectionAddr(_, _, _, _))
+          .WillByDefault([](const RawAddress& /*remote_bda*/, RawAddress& local_conn_addr,
+                            tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
             local_conn_addr = RawAddress("A1:A2:A3:A4:A5:A6");
             *p_addr_type = BLE_ADDR_RANDOM;
-          };
+          });
 
   // Set remote bda to 0xB1B2B3B4B5B6
-  test::mock::stack_acl::BTM_ReadRemoteConnectionAddr.body =
-          [](const RawAddress& /*pseudo_addr*/, RawAddress& conn_addr, tBLE_ADDR_TYPE* p_addr_type,
-             bool /*ota_address*/) {
+  ON_CALL(mock_stack_acl_, BTM_ReadRemoteConnectionAddr(_, _, _, _))
+          .WillByDefault([](const RawAddress& /*pseudo_addr*/, RawAddress& conn_addr,
+                            tBLE_ADDR_TYPE* p_addr_type, bool /*ota_address*/) {
             conn_addr = RawAddress("B1:B2:B3:B4:B5:B6");
             *p_addr_type = BLE_ADDR_PUBLIC;
             return true;
-          };
+          });
 
   Octet16 output;
   tSMP_STATUS status = smp_calculate_confirm(&p_cb_, rand_, &output);
@@ -272,9 +269,6 @@ TEST_F(SmpCalculateConfirmTest, test_smp_calculate_confirm_as_central) {
   char confirm_str[2 * kOctet16Length + 1];
   dump_uint128_reverse(output, confirm_str);
   ASSERT_THAT(confirm_str, StrEq(expected_confirm_str));
-
-  test::mock::stack_acl::BTM_ReadConnectionAddr = {};
-  test::mock::stack_acl::BTM_ReadRemoteConnectionAddr = {};
 }
 
 // Test ECC point validation
@@ -358,6 +352,29 @@ TEST(SmpEccValidationTest, test_invalid_points) {
   p.y[0]--;
 
   EXPECT_FALSE(ECC_ValidatePoint(p));
+
+  // Buganizer b/522373484: Invalid point with lower 128 bits of x-coordinate zeroed
+  // which triggers the carry-sign bug in multprecision.
+  Point p2 = {};
+  p2.x[7] = 0x6513270e;
+  p2.x[6] = 0x269e0d37;
+  p2.x[5] = 0xf2a74de4;
+  p2.x[4] = 0x52e6b439;
+  p2.x[3] = 0x00000000;
+  p2.x[2] = 0x00000000;
+  p2.x[1] = 0x00000000;
+  p2.x[0] = 0x00000000;
+
+  p2.y[7] = 0x3a5b0aee;
+  p2.y[6] = 0x6fe2703c;
+  p2.y[5] = 0xbf1357ba;
+  p2.y[4] = 0xd319f001;
+  p2.y[3] = 0x731dd974;
+  p2.y[2] = 0x23b3cd13;
+  p2.y[1] = 0x8d1bea60;
+  p2.y[0] = 0x3dc5d450;
+
+  EXPECT_FALSE(ECC_ValidatePoint(p2));
 }
 
 TEST(SmpStatusText, smp_status_text) {
@@ -400,12 +417,12 @@ TEST(SmpStatusText, smp_status_text) {
 }
 
 class SmpBrProcessPairingCommandTest : public testing::Test {
- public:
+public:
   static constexpr uint8_t SMP_PAIRING_REQ_SIZE = 7;
 
- protected:
+protected:
   tSMP_CB cb_;
-  BtmDevice* p_dev_rec_;
+  BtmDevice* p_device_;
   const RawAddress pairing_bda_ = RawAddress("11:22:33:44:55:66");
 
   void SetUp() override {
@@ -415,19 +432,18 @@ class SmpBrProcessPairingCommandTest : public testing::Test {
 
     test::mock::stack_btm_dev::btm_get_dev.body = [this](const RawAddress& bd_addr) {
       if (bd_addr == pairing_bda_) {
-        return p_dev_rec_;
+        return p_device_;
       }
       return static_cast<BtmDevice*>(nullptr);
     };
 
     cb_ = {};
     cb_.smp_rsp_timer_ent = alarm_new("smp_rsp_timer");
-    cb_.delayed_auth_timer_ent = alarm_new("delayed_auth_timer");
     cb_.rcvd_cmd_len = SmpBrProcessPairingCommandTest::SMP_PAIRING_REQ_SIZE;
     cb_.pairing_bda = pairing_bda_;
     cb_.role = HCI_ROLE_CENTRAL;
-    p_dev_rec_ = new BtmDevice();
-    p_dev_rec_->bd_addr = pairing_bda_;
+    p_device_ = new BtmDevice();
+    p_device_->bd_addr = pairing_bda_;
   }
 
   void TearDown() override {
@@ -437,16 +453,12 @@ class SmpBrProcessPairingCommandTest : public testing::Test {
       alarm_free(cb_.smp_rsp_timer_ent);
       cb_.smp_rsp_timer_ent = nullptr;
     }
-    if (cb_.delayed_auth_timer_ent) {
-      alarm_free(cb_.delayed_auth_timer_ent);
-      cb_.delayed_auth_timer_ent = nullptr;
-    }
-    delete p_dev_rec_;
-    p_dev_rec_ = nullptr;
+    delete p_device_;
+    p_device_ = nullptr;
   }
 
   void CallProcessPairingCommand() {
-    tSMP_INT_DATA data;
+    tSMP_INT_DATA data = {};
     uint8_t pkt[6] = {0};
     pkt[0] = static_cast<uint8_t>(cb_.peer_io_caps);
     pkt[1] = cb_.peer_oob_flag;
@@ -474,7 +486,7 @@ TEST_F(SmpBrProcessPairingCommandTest, test_invalid_command_length) {
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_device_not_found) {
-  cb_.pairing_bda = RawAddress::kEmpty;
+  cb_.pairing_bda = RawAddress("00:00:00:00:00:00");
 
   CallProcessPairingCommand();
 
@@ -487,18 +499,18 @@ TEST_F(SmpBrProcessPairingCommandTest, test_device_not_found) {
 
 TEST_F(SmpBrProcessPairingCommandTest, test_ctkd_not_bonded_br_edr) {
   // Not bonded
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_UNKNOWN;
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
+  p_device_->sec_rec.persistent = false;
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
   CallProcessPairingCommand();
   EXPECT_EQ(cb_.status, SMP_XTRANS_DERIVE_NOT_ALLOW);
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_ctkd_temp_paired) {
   // Temporarily paired
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_TEMPORARY;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.persistent = false;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
   CallProcessPairingCommand();
   EXPECT_EQ(cb_.status, SMP_XTRANS_DERIVE_NOT_ALLOW);
 }
@@ -506,49 +518,49 @@ TEST_F(SmpBrProcessPairingCommandTest, test_ctkd_temp_paired) {
 TEST_F(SmpBrProcessPairingCommandTest, test_ctkd_no_sc) {
   // Bonded but no SC
   cb_.status = SMP_SUCCESS;
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_COMBINATION;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::BREDR_LEGACY;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
   CallProcessPairingCommand();
   EXPECT_EQ(cb_.status, SMP_XTRANS_DERIVE_NOT_ALLOW);
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_ctkd_device_not_encrypted) {
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags &= ~BTM_SEC_ENCRYPTED;  // Not encrypted
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags &= ~BTM_SEC_ENCRYPTED;  // Not encrypted
 
   CallProcessPairingCommand();
   EXPECT_EQ(cb_.status, SMP_XTRANS_DERIVE_NOT_ALLOW);
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_ctkd_already_bonded_le_higher_security) {
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
 
   // LE link key is authed
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_LE_LINK_KEY_AUTHED;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_LE_LINK_KEY_AUTHED;
   // BR link key is NOT authed
-  p_dev_rec_->sec_rec.sec_flags &= ~BTM_SEC_LINK_KEY_AUTHED;
+  p_device_->sec_rec.sec_flags &= ~BTM_SEC_LINK_KEY_AUTHED;
 
   // Setup BLE keys so is_bonded(LE) logic passes
-  p_dev_rec_->sec_rec.set_le_link_key_known();
-  p_dev_rec_->sec_rec.ble_keys.key_type = BTM_LE_KEY_PENC;
+  p_device_->sec_rec.set_le_link_key_known();
+  p_device_->sec_rec.ble_keys.key_type = BTM_LE_KEY_PENC;
 
   CallProcessPairingCommand();
   EXPECT_EQ(cb_.status, SMP_XTRANS_DERIVE_NOT_ALLOW);
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_encryption_key_size_too_small) {
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
 
   cb_.peer_enc_size = MIN_KEY_SIZE_DEFAULT - 1;  // Key size smaller than minimum required
 
@@ -557,25 +569,25 @@ TEST_F(SmpBrProcessPairingCommandTest, test_encryption_key_size_too_small) {
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_invalid_parameters) {
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
 
   cb_.peer_enc_size = 16;
-  cb_.peer_io_caps = BtIoCap::IO_CAP_UNKNOWN;
+  cb_.peer_io_caps = static_cast<BtIoCap>(0xFF);
 
   CallProcessPairingCommand();
   EXPECT_EQ(cb_.status, SMP_INVALID_PARAMETERS);
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_success_as_peripheral) {
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
 
   cb_.peer_enc_size = 16;
   cb_.peer_io_caps = BtIoCap::NO_INPUT_NO_OUTPUT;  // Valid
@@ -588,15 +600,15 @@ TEST_F(SmpBrProcessPairingCommandTest, test_success_as_peripheral) {
   EXPECT_TRUE(cb_.flags & SMP_PAIR_FLAG_ENC_AFTER_PAIR);
   EXPECT_TRUE(cb_.peer_auth_req & SMP_AUTH_BOND);
   EXPECT_TRUE(cb_.loc_auth_req & SMP_AUTH_BOND);
-  EXPECT_FALSE(p_dev_rec_->sec_rec.new_encryption_key_is_p256);
+  EXPECT_EQ(p_device_->sec_rec.bredr_sc_enc_reason, BtmSecurityRecord::BrEdrScEncReason::OTHER);
 }
 
 TEST_F(SmpBrProcessPairingCommandTest, test_success_as_central) {
-  p_dev_rec_->sec_rec.bond_type = BOND_TYPE_PERSISTENT;
-  p_dev_rec_->sec_rec.set_link_key_known();
-  p_dev_rec_->sec_rec.link_key_type = BTM_LKEY_TYPE_UNAUTH_COMB_P_256;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
-  p_dev_rec_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
+  p_device_->sec_rec.persistent = true;
+  p_device_->sec_rec.set_link_key_known();
+  p_device_->sec_rec.pairing_algorithm = PairingAlgorithm::SC;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_ENCRYPTED;
+  p_device_->sec_rec.sec_flags |= BTM_SEC_LINK_KEY_AUTHED;
 
   cb_.peer_enc_size = 16;
   cb_.peer_io_caps = BtIoCap::NO_INPUT_NO_OUTPUT;  // Valid
@@ -615,5 +627,178 @@ TEST_F(SmpBrProcessPairingCommandTest, test_success_as_central) {
   EXPECT_TRUE(cb_.flags & SMP_PAIR_FLAG_ENC_AFTER_PAIR);
   EXPECT_TRUE(cb_.peer_auth_req & SMP_AUTH_BOND);
   EXPECT_TRUE(cb_.loc_auth_req & SMP_AUTH_BOND);
-  EXPECT_FALSE(p_dev_rec_->sec_rec.new_encryption_key_is_p256);
+  EXPECT_EQ(p_device_->sec_rec.bredr_sc_enc_reason, BtmSecurityRecord::BrEdrScEncReason::OTHER);
+}
+
+class MockSmpCallback {
+public:
+  MOCK_METHOD(tBTM_STATUS, Callback,
+              (tSMP_EVT event, const RawAddress& bd_addr, tSMP_EVT_DATA* p_data));
+};
+
+static MockSmpCallback* p_mock_smp_callback = nullptr;
+
+static tBTM_STATUS StaticSmpCallback(tSMP_EVT event, const RawAddress& bd_addr,
+                                     tSMP_EVT_DATA* p_data) {
+  if (p_mock_smp_callback) {
+    return p_mock_smp_callback->Callback(event, bd_addr, p_data);
+  }
+  return tBTM_STATUS::BTM_SUCCESS;
+}
+
+class SmpProcPairingCmplTest : public testing::Test {
+protected:
+  tSMP_CB cb_;
+  MockSmpCallback mock_smp_callback_;
+
+  void SetUp() override {
+    cb_ = {};
+    cb_.pairing_bda = RawAddress("11:22:33:44:55:66");
+    p_mock_smp_callback = &mock_smp_callback_;
+    cb_.p_callback = StaticSmpCallback;
+    cb_.smp_rsp_timer_ent = alarm_new("smp_rsp_timer");
+  }
+
+  void TearDown() override {
+    test::mock::stack_acl::SetInstance(nullptr);
+    if (cb_.smp_rsp_timer_ent) {
+      alarm_free(cb_.smp_rsp_timer_ent);
+      cb_.smp_rsp_timer_ent = nullptr;
+    }
+    p_mock_smp_callback = nullptr;
+  }
+};
+
+TEST_F(SmpProcPairingCmplTest, test_encryption_request_peripheral_role_separate_smp_req_true) {
+  set_com_android_bluetooth_flags_separate_smp_encryption_request(true);
+
+  cb_.flags |= SMP_PAIR_FLAGS_ENCRYPTION_REQUEST;
+  cb_.status = SMP_SUCCESS;
+  cb_.sec_level = SMP_SEC_AUTHENTICATED;
+
+  EXPECT_CALL(mock_smp_callback_,
+              Callback(static_cast<tSMP_EVT>(SMP_ENCRYPT_REQ_CMPLT_EVT), cb_.pairing_bda, _))
+          .WillOnce(testing::Return(tBTM_STATUS::BTM_SUCCESS));
+  EXPECT_CALL(mock_smp_callback_, Callback(static_cast<tSMP_EVT>(SMP_COMPLT_EVT), _, _)).Times(0);
+
+  smp_proc_pairing_cmpl(&cb_);
+}
+
+TEST_F(SmpProcPairingCmplTest, test_regular_pairing_complete) {
+  set_com_android_bluetooth_flags_separate_smp_encryption_request(true);
+
+  cb_.flags = 0;
+  cb_.status = SMP_SUCCESS;
+  cb_.sec_level = SMP_SEC_AUTHENTICATED;
+
+  EXPECT_CALL(mock_smp_callback_,
+              Callback(static_cast<tSMP_EVT>(SMP_COMPLT_EVT), cb_.pairing_bda, _))
+          .WillOnce(testing::Return(tBTM_STATUS::BTM_SUCCESS));
+  EXPECT_CALL(mock_smp_callback_, Callback(static_cast<tSMP_EVT>(SMP_ENCRYPT_REQ_CMPLT_EVT), _, _))
+          .Times(0);
+
+  smp_proc_pairing_cmpl(&cb_);
+}
+
+class SmpPairCancelTest : public testing::Test {
+protected:
+  MockSmpCallback mock_smp_callback_;
+  const RawAddress kTestAddress = RawAddress("11:22:33:44:55:66");
+
+  void SetUp() override {
+    com_android_bluetooth_flags_reset_flags();
+    smp_cb = {};
+    smp_cb.pairing_bda = kTestAddress;
+    p_mock_smp_callback = &mock_smp_callback_;
+    smp_cb.p_callback = StaticSmpCallback;
+    smp_cb.smp_rsp_timer_ent = alarm_new("smp_rsp_timer");
+  }
+
+  void TearDown() override {
+    test::mock::stack_acl::SetInstance(nullptr);
+    if (smp_cb.smp_rsp_timer_ent) {
+      alarm_free(smp_cb.smp_rsp_timer_ent);
+      smp_cb.smp_rsp_timer_ent = nullptr;
+    }
+    p_mock_smp_callback = nullptr;
+    com_android_bluetooth_flags_reset_flags();
+  }
+};
+
+TEST_F(SmpPairCancelTest, test_pair_cancel_during_connection_flag_enabled) {
+  set_com_android_bluetooth_flags_cancel_le_pairing_during_connection(true);
+
+  smp_cb.state = SMP_STATE_IDLE;
+  smp_cb.flags = SMP_PAIR_FLAGS_WE_STARTED_DD;
+
+  EXPECT_CALL(mock_smp_callback_, Callback(static_cast<tSMP_EVT>(SMP_COMPLT_EVT), kTestAddress, _))
+          .WillOnce(testing::Return(tBTM_STATUS::BTM_SUCCESS));
+
+  EXPECT_TRUE(SMP_PairCancel(kTestAddress));
+}
+
+TEST_F(SmpPairCancelTest, test_pair_cancel_during_connection_flag_disabled) {
+  set_com_android_bluetooth_flags_cancel_le_pairing_during_connection(false);
+
+  smp_cb.state = SMP_STATE_IDLE;
+  smp_cb.flags = SMP_PAIR_FLAGS_WE_STARTED_DD;
+
+  EXPECT_CALL(mock_smp_callback_, Callback(_, _, _)).Times(0);
+
+  EXPECT_FALSE(SMP_PairCancel(kTestAddress));
+}
+
+TEST_F(SmpPairCancelTest, test_pair_cancel_in_idle_state_without_started_dd) {
+  set_com_android_bluetooth_flags_cancel_le_pairing_during_connection(true);
+
+  smp_cb.state = SMP_STATE_IDLE;
+  smp_cb.flags = 0;
+
+  EXPECT_CALL(mock_smp_callback_, Callback(_, _, _)).Times(0);
+
+  EXPECT_FALSE(SMP_PairCancel(kTestAddress));
+}
+
+TEST_F(SmpPairCancelTest, test_pair_cancel_wrong_address) {
+  set_com_android_bluetooth_flags_cancel_le_pairing_during_connection(true);
+
+  smp_cb.state = SMP_STATE_IDLE;
+  smp_cb.flags = SMP_PAIR_FLAGS_WE_STARTED_DD;
+
+  const RawAddress kWrongAddress = RawAddress("AA:BB:CC:DD:EE:FF");
+  EXPECT_CALL(mock_smp_callback_, Callback(_, _, _)).Times(0);
+
+  EXPECT_FALSE(SMP_PairCancel(kWrongAddress));
+}
+
+TEST(SmpEccMulOverflowTest, test_ecc_naf_overflow) {
+  p_256_init_curve();
+  Point p = curve_p256.G;
+  Point q;
+  uint32_t n[KEY_LENGTH_DWORDS_P256];
+  for (int i = 0; i < KEY_LENGTH_DWORDS_P256; i++) {
+    n[i] = 0xFFFFFFFF;
+  }
+  ECC_PointMult(&q, &p, n);
+
+  EXPECT_TRUE(ECC_ValidatePoint(q));
+
+  // Verify coordinates
+  EXPECT_EQ(q.x[7], 0xf72cbd24U);
+  EXPECT_EQ(q.x[6], 0x0e26c0d2U);
+  EXPECT_EQ(q.x[5], 0x1b102317U);
+  EXPECT_EQ(q.x[4], 0x9586eb53U);
+  EXPECT_EQ(q.x[3], 0x2c6102c4U);
+  EXPECT_EQ(q.x[2], 0x9c3677ccU);
+  EXPECT_EQ(q.x[1], 0x1a3d132bU);
+  EXPECT_EQ(q.x[0], 0x9db9d31aU);
+
+  EXPECT_EQ(q.y[7], 0x43e4ca77U);
+  EXPECT_EQ(q.y[6], 0xe2a36621U);
+  EXPECT_EQ(q.y[5], 0xdc0dbd91U);
+  EXPECT_EQ(q.y[4], 0xbfe7a5d2U);
+  EXPECT_EQ(q.y[3], 0x23250ef0U);
+  EXPECT_EQ(q.y[2], 0xcdca831eU);
+  EXPECT_EQ(q.y[1], 0xe453d93fU);
+  EXPECT_EQ(q.y[0], 0xa83408a7U);
 }

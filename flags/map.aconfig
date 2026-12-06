@@ -1,0 +1,40 @@
+package: "com.android.bluetooth.flags"
+container: "com.android.bt"
+
+flag {
+    name: "map_handle_parent_folders"
+    namespace: "bluetooth"
+    description: "Fallback to Inbox when Car Kits incorrectly request message listings from parent folders (telecom, msg, root) to improve interoperability."
+    bug: "502304702"
+}
+
+flag {
+    name: "map_fix_anr"
+    namespace: "bluetooth"
+    description: "Fix ANR during BOOT_COMPLETED in BluetoothMapContentObserver"
+    bug: "522542539"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "map_email_and_folder_interop"
+    namespace: "bluetooth"
+    description: "Guard behavioral changes for MAP Email bMessage parsing, OBEX negotiation, and Content Provider Extras."
+    bug: "530757850"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "map_email_bugfix"
+    namespace: "bluetooth"
+    description: "Enable minor interoperability and stability fixes in the Bluetooth MAP Email stack."
+    bug: "545898233"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+

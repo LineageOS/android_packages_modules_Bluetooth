@@ -27,21 +27,20 @@ import android.content.AttributionSource
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.Signature
+import android.content.pm.SigningInfo
 import android.os.Process
 import android.os.UserHandle
 import android.permission.PermissionManager
-import android.platform.test.annotations.DisableFlags
 import android.platform.test.flag.junit.SetFlagsRule
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.core.content.pm.PackageInfoBuilder
 import androidx.test.filters.SmallTest
-import com.android.bluetooth.flags.Flags
 import com.android.server.bluetooth.ChangeIds
 import com.android.server.bluetooth.PermissionChecker
 import com.android.server.bluetooth.PermissionChecker.BluetoothPermissionException
 import com.android.tests.bluetooth.FlagsWrapper
 import kotlin.test.assertFailsWith
-import libcore.junit.util.compat.CoreCompatChangeRule.EnableCompatChanges
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -54,7 +53,6 @@ import org.mockito.kotlin.whenever
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowBinder
 import org.robolectric.shadows.ShadowProcess
 
@@ -121,23 +119,6 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_SYSTEM_SERVER_NO_LONGER_PROVIDE_PROCESS_EXEMPTION)
-    fun `enableAllowed for special UIDs succeeds without permission`() {
-        val specialUids =
-            mapOf(
-                Process.SYSTEM_UID to "android",
-                Process.NFC_UID to "com.android.nfc",
-                Process.SHELL_UID to "com.android.shell",
-                Process.ROOT_UID to "root",
-            )
-        for ((uid, pkg) in specialUids) {
-            ShadowBinder.setCallingUid(uid)
-            val specialSource = AttributionSource.Builder(uid).setPackageName(pkg).build()
-            permissionChecker.enableAllowed(specialSource, true) // no throw
-        }
-    }
-
-    @Test
     fun `enableAllowed with mismatched package name fails`() {
         shadowPackageManager.setPackagesForUid(TEST_APP_UID, "my.correct.package")
         val wrongSource =
@@ -199,9 +180,11 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    fun `getAddressAllowed fails without LOCAL_MAC_ADDRESS`() {
+    // @DisableCompatChanges(ChangeIds.ENFORCE_LOCAL_MAC_ADDRESS) // Doesn't work in robolectric
+    fun `getAddressAllowed fails without LOCAL_MAC_ADDRESS on older sdk`() {
         grantBluetoothConnect(permissionManager)
         denyBluetoothPrivileged()
+        DisableCompatChanges(ChangeIds.ENFORCE_LOCAL_MAC_ADDRESS, source.uid)
         val exception =
             assertFailsWith<BluetoothPermissionException> {
                 permissionChecker.getAddressAllowed(source)
@@ -210,6 +193,15 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
             exception.message ==
                 "getAddress enforce android.permission.LOCAL_MAC_ADDRESS. But permission is missing"
         )
+    }
+
+    @Test
+    // @EnableCompatChanges(ChangeIds.ENFORCE_LOCAL_MAC_ADDRESS) // Doesn't work in robolectric
+    fun `getAddressAllowed throw without LOCAL_MAC_ADDRESS on new sdk`() {
+        grantBluetoothConnect(permissionManager)
+        denyBluetoothPrivileged()
+        EnableCompatChanges(ChangeIds.ENFORCE_LOCAL_MAC_ADDRESS, source.uid)
+        assertFailsWith<SecurityException> { permissionChecker.getAddressAllowed(source) }
     }
 
     @Test
@@ -225,8 +217,6 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @Config(sdk = [36])
-    @EnableCompatChanges(ChangeIds.RESTRICT_ENABLE_DISABLE)
     fun `enableAllowed with compat change enabled succeeds for system app`() {
         grantBluetoothConnect(permissionManager)
 
@@ -247,8 +237,6 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @Config(sdk = [36])
-    @EnableCompatChanges(ChangeIds.RESTRICT_ENABLE_DISABLE)
     fun `enableAllowed with compat change enabled succeeds for privileged app`() {
         grantBluetoothConnect(permissionManager)
         shadowOf(application).grantPermissions(BLUETOOTH_PRIVILEGED)
@@ -256,8 +244,6 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @Config(sdk = [36])
-    @EnableCompatChanges(ChangeIds.RESTRICT_ENABLE_DISABLE)
     fun `enableAllowed with compat change enabled succeeds for device owner`() {
         grantBluetoothConnect(permissionManager)
         val componentName = ComponentName(TEST_APP_PACKAGE_NAME, "DeviceAdmin")
@@ -267,8 +253,6 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @Config(sdk = [36])
-    @EnableCompatChanges(ChangeIds.RESTRICT_ENABLE_DISABLE)
     fun `enableAllowed with compat change enabled succeeds for profile owner`() {
         grantBluetoothConnect(permissionManager)
         val componentName = ComponentName(TEST_APP_PACKAGE_NAME, "DeviceAdmin")
@@ -296,8 +280,6 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @Config(sdk = [36])
-    @EnableCompatChanges(ChangeIds.RESTRICT_ENABLE_DISABLE)
     fun `enableAllowed with compat change enabled succeeds for updated system app`() {
         grantBluetoothConnect(permissionManager)
 
@@ -318,19 +300,11 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
     }
 
     @Test
-    @Config(sdk = [36])
-    @EnableCompatChanges(ChangeIds.RESTRICT_ENABLE_DISABLE)
     fun `enableAllowed with compat change enabled succeeds for app with system signature`() {
         grantBluetoothConnect(permissionManager)
         denyBluetoothPrivileged()
 
-        val sig =
-            android.content.pm.SigningInfo(
-                1,
-                listOf(android.content.pm.Signature("1234")),
-                null,
-                null,
-            )
+        val sig = SigningInfo(1, listOf(Signature("1234")), null, null)
 
         val appInfo =
             ApplicationInfo().apply {
@@ -385,6 +359,12 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
                 .checkPermissionForDataDeliveryFromDataSource(eq(BLUETOOTH_CONNECT), any(), any())
         }
 
+        internal fun denyBluetoothConnect(mockManager: PermissionManager) {
+            doReturn(PermissionManager.PERMISSION_HARD_DENIED)
+                .whenever(mockManager)
+                .checkPermissionForDataDeliveryFromDataSource(eq(BLUETOOTH_CONNECT), any(), any())
+        }
+
         internal fun grantBluetoothPrivileged() {
             val application: Application = ApplicationProvider.getApplicationContext()
             shadowOf(application).grantPermissions(BLUETOOTH_PRIVILEGED)
@@ -395,9 +375,32 @@ class PermissionCheckerTest(private val flags: FlagsWrapper) {
             shadowOf(application).denyPermissions(BLUETOOTH_PRIVILEGED)
         }
 
-        @JvmStatic
-        @Parameters(name = "{0}")
-        fun getParams() =
-            FlagsWrapper.progressionOf(Flags.FLAG_SYSTEM_SERVER_NO_LONGER_PROVIDE_PROCESS_EXEMPTION)
+        private fun set_isChangeEnabled_viaReflection(id: Long, uid: Int, enabled: Boolean) {
+            val compatChangesClass = Class.forName("android.app.compat.CompatChanges")
+            val field = compatChangesClass.getDeclaredField("QUERY_CACHE")
+            field.isAccessible = true
+            val cache = field.get(null)
+            val serviceField = cache.javaClass.getDeclaredField("mPlatformCompat")
+            serviceField.isAccessible = true
+            val iPlatformCompatClass = Class.forName("com.android.internal.compat.IPlatformCompat")
+            val mockPlatformCompat = org.mockito.Mockito.mock(iPlatformCompatClass)
+            serviceField.set(cache, mockPlatformCompat)
+
+            val method =
+                mockPlatformCompat.javaClass.getMethod(
+                    "isChangeEnabledByUid",
+                    Long::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                )
+            method.invoke(doReturn(enabled).whenever(mockPlatformCompat), id, uid)
+        }
+
+        fun DisableCompatChanges(id: Long, uid: Int) =
+            set_isChangeEnabled_viaReflection(id, uid, false)
+
+        fun EnableCompatChanges(id: Long, uid: Int) =
+            set_isChangeEnabled_viaReflection(id, uid, true)
+
+        @JvmStatic @Parameters(name = "{0}") fun getParams() = FlagsWrapper.progressionOf()
     }
 }

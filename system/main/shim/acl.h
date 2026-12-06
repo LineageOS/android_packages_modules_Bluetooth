@@ -18,6 +18,7 @@
 
 #include <bluetooth/types/address.h>
 
+#include <cstddef>
 #include <future>
 #include <memory>
 
@@ -34,17 +35,27 @@ void DumpsysAcl(int fd);
 void DumpsysNeighbor(int fd);
 
 namespace bluetooth {
+namespace hci {
+class Controller;
+class AclManagerLe;
+namespace acl_manager {
+class AclManagerClassic;
+}  // namespace acl_manager
+}  // namespace hci
+
 namespace shim {
 
 class Acl : public hci::acl_manager::ConnectionCallbacks,
             public hci::acl_manager::LeConnectionCallbacks {
 public:
-  Acl(os::Handler* handler, const acl_interface_t& acl_interface);
+  Acl(os::Handler* handler, const acl_interface_t& acl_interface,
+      hci::acl_manager::AclManagerClassic* acl_manager_classic, hci::AclManagerLe* acl_manager_le,
+      hci::Controller* controller);
 
   Acl(const Acl&) = delete;
   Acl& operator=(const Acl&) = delete;
 
-  ~Acl();
+  ~Acl() override;
 
   // hci::acl_manager::ConnectionCallbacks
   void OnConnectSuccess(std::unique_ptr<hci::acl_manager::ClassicAclConnection>,
@@ -59,6 +70,7 @@ public:
                           std::unique_ptr<hci::acl_manager::LeAclConnection>) override;
   void OnLeConnectFail(hci::AddressWithType, hci::ErrorCode reason) override;
   void OnLeLinkDisconnected(uint16_t handle, hci::ErrorCode reason);
+  bool IsLeConnectionUp(const RawAddress& address);
   void GetConnectionLocalAddress(uint16_t handle, bool ota_address,
                                  std::promise<bluetooth::hci::AddressWithType> promise);
   void GetConnectionPeerAddress(uint16_t handle, bool ota_address,
@@ -68,8 +80,8 @@ public:
 
   void CreateClassicConnection(const hci::Address& address, uint16_t clock_offset);
   void CancelClassicConnection(const hci::Address& address);
-  void DisconnectClassic(uint16_t handle, tHCI_REASON reason, const std::string& comment);
-  void DisconnectLe(uint16_t handle, tHCI_REASON reason, const std::string& comment);
+  void DisconnectClassic(uint16_t handle, tHCI_REASON reason, std::string comment);
+  void DisconnectLe(uint16_t handle, tHCI_REASON reason, std::string comment);
   void UpdateConnectionParameters(uint16_t handle, uint16_t conn_int_min, uint16_t conn_int_max,
                                   uint16_t conn_latency, uint16_t conn_timeout, uint16_t min_ce_len,
                                   uint16_t max_ce_len);
@@ -77,7 +89,15 @@ public:
   void LeSubrateRequest(uint16_t hci_handle, uint16_t subrate_min, uint16_t subrate_max,
                         uint16_t max_latency, uint16_t cont_num, uint16_t sup_tout);
 
-  void WriteData(uint16_t hci_handle, std::unique_ptr<packet::RawBuilder> packet);
+  void LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency,
+                           uint16_t cont_num, uint16_t sup_tout);
+
+  /**
+   * Writes the ACL packet to the controller.
+   *
+   * Returns the number of HCI data fragments (segments) used to send the packet.
+   */
+  size_t WriteData(uint16_t hci_handle, std::unique_ptr<packet::RawBuilder> packet, bool is_le);
 
   void Flush(uint16_t hci_handle);
 
@@ -104,6 +124,7 @@ private:
 
   struct impl;
   std::unique_ptr<impl> pimpl_;
+  hci::Controller* controller_ = nullptr;
 };
 
 }  // namespace shim

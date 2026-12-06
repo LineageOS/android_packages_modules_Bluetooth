@@ -22,8 +22,7 @@
 
 bool A2DP_IsCodecValidAptxHd(const uint8_t* p_codec_info) { return false; }
 
-bool A2DP_VendorUsesRtpHeaderAptxHd(bool content_protection_enabled,
-                                    const uint8_t* p_codec_info) {
+bool A2DP_VendorUsesRtpHeaderAptxHd(bool content_protection_enabled, const uint8_t* p_codec_info) {
   return false;
 }
 
@@ -69,8 +68,6 @@ const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceAptxHd(const uint8_
 const tA2DP_DECODER_INTERFACE* A2DP_VendorGetDecoderInterfaceAptxHd(const uint8_t* p_codec_info) {
   return nullptr;
 }
-
-bool A2DP_VendorAdjustCodecAptxHd(uint8_t* p_codec_info) { return false; }
 
 bool A2DP_VendorInitCodecConfigAptxHd(AvdtpSepConfig* p_cfg) { return false; }
 

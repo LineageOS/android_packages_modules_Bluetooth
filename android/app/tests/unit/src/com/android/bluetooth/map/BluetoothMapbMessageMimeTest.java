@@ -20,22 +20,24 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.text.util.Rfc822Token;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
+
+import com.android.tests.bluetooth.BluetoothTestRunner;
 
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.Locale;
 
 /** Test cases for {@link BluetoothMapbMessageMime}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothMapbMessageMimeTest {
     private static final String TAG = BluetoothMapbMessageMimeTest.class.getSimpleName();
 
@@ -45,21 +47,20 @@ public class BluetoothMapbMessageMimeTest {
     private static final String TEST_CONTENT_TYPE = "text/plain";
     private static final boolean TEST_TEXT_ONLY = true;
     private static final boolean TEST_INCLUDE_ATTACHMENTS = true;
+    private static final ArrayList<Rfc822Token> TEST_TO =
+            new ArrayList<>(Arrays.asList(new Rfc822Token("to_name", "to_address", null)));
+    private static final ArrayList<Rfc822Token> TEST_CC =
+            new ArrayList<>(Arrays.asList(new Rfc822Token("cc_name", "cc_address", null)));
 
-    private final SimpleDateFormat format =
-            new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US);
-
-    @SuppressWarnings("JavaUtilDate")
-    private final Date date = new Date(TEST_DATE);
+    private final DateTimeFormatter format =
+            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US)
+                    .withZone(ZoneId.systemDefault());
+    private Instant date = Instant.ofEpochMilli(TEST_DATE);
 
     private final ArrayList<Rfc822Token> TEST_FROM =
             new ArrayList<>(Arrays.asList(new Rfc822Token("from_name", "from_address", null)));
     private final ArrayList<Rfc822Token> TEST_SENDER =
             new ArrayList<>(Arrays.asList(new Rfc822Token("sender_name", "sender_address", null)));
-    private static final ArrayList<Rfc822Token> TEST_TO =
-            new ArrayList<>(Arrays.asList(new Rfc822Token("to_name", "to_address", null)));
-    private static final ArrayList<Rfc822Token> TEST_CC =
-            new ArrayList<>(Arrays.asList(new Rfc822Token("cc_name", "cc_address", null)));
     private final ArrayList<Rfc822Token> TEST_BCC =
             new ArrayList<>(Arrays.asList(new Rfc822Token("bcc_name", "bcc_address", null)));
     private final ArrayList<Rfc822Token> TEST_REPLY_TO =

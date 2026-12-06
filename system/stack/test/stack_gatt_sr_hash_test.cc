@@ -19,7 +19,6 @@
 #include <bluetooth/types/uuid.h>
 #include <gtest/gtest.h>
 
-#include "bta/ag/bta_ag_int.h"
 #include "bta/sys/bta_sys.h"
 #include "stack/gatt/gatt_int.h"
 
@@ -28,7 +27,6 @@ using bluetooth::Uuid;
 tGATT_CB gatt_cb;
 
 // TODO: remove dependency on BTA symbols.
-bool bta_ag_get_swb_supported() { return false; }
 void bta_sys_add_uuid(uint16_t) {}
 
 static void add_item_to_list(std::shared_ptr<std::list<tGATT_SRV_LIST_ELEM>> srv_list_info,
@@ -85,7 +83,31 @@ TEST(GattDatabaseTest, matchExampleInBtSpecV52) {
                         0x8A, 0x88, 0x30, 0xBB, 0xB9, 0xFB, 0xA9, 0x90};
   std::reverse(expected_hash.begin(), expected_hash.end());
 
-  Octet16 result_hash = gatts_calculate_database_hash(srv_list_info);
+  Octet16 result_hash = gatts_calculate_database_hash(*srv_list_info);
+
+  ASSERT_EQ(result_hash, expected_hash);
+}
+
+TEST(GattDatabaseTest, included_service_with_128bit_uuid_hash_test) {
+  tGATT_SVC_DB local_db[2];
+  for (int i = 0; i < 2; i++) {
+    local_db[i] = tGATT_SVC_DB();
+  }
+  auto srv_list_info = std::make_shared<std::list<tGATT_SRV_LIST_ELEM>>();
+
+  // 128-bit service
+  add_item_to_list(srv_list_info, &local_db[0], false);
+  Uuid uuid_128bit = Uuid::FromString("12345678-1234-1234-1234-123456789012").value();
+  gatts_init_service_db(local_db[0], uuid_128bit, false, 0x0010, 1);
+
+  // 16-bit service including the 128-bit service
+  add_item_to_list(srv_list_info, &local_db[1], true);
+  gatts_init_service_db(local_db[1], Uuid::From16Bit(0x1808), true, 0x0001, 2);
+  gatts_add_included_service(local_db[1], 0x0010, 0x0010, uuid_128bit);
+
+  Octet16 result_hash = gatts_calculate_database_hash(*srv_list_info);
+  Octet16 expected_hash{0x5B, 0xF0, 0xAB, 0x8F, 0x1B, 0xB4, 0xDA, 0x60,
+                        0x6A, 0x00, 0x3E, 0xAF, 0xB4, 0x98, 0xC3, 0xB0};
 
   ASSERT_EQ(result_hash, expected_hash);
 }

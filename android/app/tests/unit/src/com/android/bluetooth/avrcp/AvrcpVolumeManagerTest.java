@@ -35,12 +35,11 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.media.AudioManager;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
-import com.android.bluetooth.btservice.AdapterService;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -52,15 +51,13 @@ import org.mockito.Mock;
 
 /** Test cases for {@link AvrcpVolumeManager}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
-public class AvrcpVolumeManagerTest {
+@RunWith(BluetoothTestRunner.class)
+public class AvrcpVolumeManagerTest extends BaseRealStorageManagerTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
     @Rule public final TestName testName = new TestName();
 
     @Mock private Resources mResources;
-    @Mock private BluetoothStorageManager mStorage;
     @Mock private AvrcpNativeInterface mNativeInterface;
-    @Mock private AdapterService mAdapterService;
     @Mock private AudioManager mAudioManager;
 
     private static final int TEST_DEVICE_MAX_VOLUME = 25;

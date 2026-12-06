@@ -34,7 +34,7 @@ typedef void(tGATT_DISC_CMPL_CB)(tCONN_ID conn_id, tGATT_DISC_TYPE disc_type, tG
 typedef void(tGATT_CMPL_CBACK)(tCONN_ID conn_id, tGATTC_OPTYPE op, tGATT_STATUS status,
                                tGATT_CL_COMPLETE* p_data);
 /* Define a callback function when an initialized connection is established. */
-typedef void(tGATT_CONN_CBACK)(tGATT_IF gatt_if, const RawAddress& bda, tCONN_ID conn_id,
+typedef void(tGATT_CONN_CBACK)(AppId app_id, const RawAddress& bda, tCONN_ID conn_id,
                                bool connected, tGATT_DISCONN_REASON reason,
                                tBT_TRANSPORT transport);
 
@@ -52,33 +52,34 @@ struct tGATT_REQ_CBACK {
                               uint8_t* value, uint16_t len);
   void (&exec_write_cb)(tCONN_ID conn_id, uint32_t trans_id, const RawAddress& remote_bda,
                         tGATT_EXEC_FLAG exec_write);
-  void (&mtu_changed_cb)(tCONN_ID conn_id, const RawAddress& remote_bda, uint16_t mtu);
   void (&conf_cb)(tCONN_ID conn_id, uint32_t trans_id, const RawAddress& remote_bda);
 
   /* in case your server implementation needs to do nothing... */
   template <typename... Args>
   static void do_nothing(Args...) noexcept {}
 };
+/* Define a callback function when MTU is changed.
+ * status is only set to some error code for a client that triggered MTU change that can't be
+ * performed, i.e. bad transport, disconnected device etc. */
+typedef void(tGATT_MTU_CHANGED_CBACK)(tCONN_ID conn_id, uint16_t mtu, tGATT_STATUS status);
 /* channel congestion/uncongestion callback */
 typedef void(tGATT_CONGESTION_CBACK)(tCONN_ID conn_id, bool congested);
 /* Define a callback function when encryption is established. */
-typedef void(tGATT_ENC_CMPL_CB)(tGATT_IF gatt_if, const RawAddress& bda);
+typedef void(tGATT_ENC_CMPL_CB)(AppId app_id, const RawAddress& bda);
 /* Define a callback function when phy is updated. */
-typedef void(tGATT_PHY_UPDATE_CB)(tGATT_IF gatt_if, tCONN_ID conn_id, uint8_t tx_phy,
-                                  uint8_t rx_phy, tGATT_STATUS status);
+typedef void(tGATT_PHY_UPDATE_CB)(AppId app_id, tCONN_ID conn_id, uint8_t tx_phy, uint8_t rx_phy,
+                                  tGATT_STATUS status);
 /* Define a callback function when connection parameters are updated */
-typedef void(tGATT_CONN_UPDATE_CB)(tGATT_IF gatt_if, tCONN_ID conn_id, uint16_t interval,
+typedef void(tGATT_CONN_UPDATE_CB)(AppId app_id, tCONN_ID conn_id, uint16_t interval,
                                    uint16_t latency, uint16_t timeout, tGATT_STATUS status);
 /* Define a callback function when subrate change event is received */
-typedef void(tGATT_SUBRATE_CHG_CB)(tGATT_IF gatt_if, tCONN_ID conn_id, uint16_t subrate_factor,
+typedef void(tGATT_SUBRATE_CHG_CB)(AppId app_id, tCONN_ID conn_id, uint16_t subrate_factor,
                                    uint16_t latency, uint16_t cont_num, uint16_t timeout,
                                    tGATT_SUBRATE_MODE subrate_mode, tGATT_STATUS status);
 /* Define a callback function when characteristics unoffload event is received
  */
-typedef void(tGATT_CHARACTERISTICS_UNOFFLOADED_CB)(tGATT_IF gatt_if, tCONN_ID conn_id,
-                                                   uint32_t session_id, tGATT_STATUS status);
-/* Define a callback function when offloaded service change indication is requested */
-typedef void(tGATT_OFFLOADED_SERVICE_CHG_CB)(tCONN_ID conn_id);
+typedef void(tGATT_CHARACTERISTICS_UNOFFLOADED_CB)(tCONN_ID conn_id, uint32_t session_id,
+                                                   tGATT_STATUS status);
 
 /* Define the structure that applications use to register with
  * GATT. This structure includes callback functions. All functions
@@ -90,34 +91,31 @@ typedef struct {
   tGATT_DISC_RES_CB* p_disc_res_cb{nullptr};
   tGATT_DISC_CMPL_CB* p_disc_cmpl_cb{nullptr};
   tGATT_REQ_CBACK* p_req_cb{nullptr};
+  tGATT_MTU_CHANGED_CBACK* p_mtu_changed_cb{nullptr};
   tGATT_ENC_CMPL_CB* p_enc_cmpl_cb{nullptr};
   tGATT_CONGESTION_CBACK* p_congestion_cb{nullptr};
   tGATT_PHY_UPDATE_CB* p_phy_update_cb{nullptr};
   tGATT_CONN_UPDATE_CB* p_conn_update_cb{nullptr};
   tGATT_SUBRATE_CHG_CB* p_subrate_chg_cb{nullptr};
   tGATT_CHARACTERISTICS_UNOFFLOADED_CB* p_characteristics_unoffloaded_cb{nullptr};
-  tGATT_OFFLOADED_SERVICE_CHG_CB* p_offloaded_service_chg_cb{nullptr};
-} tGATT_CBACK;
+} AppCallbacks;
 
-inline constexpr tGATT_IF GATT_IF_INVALID = static_cast<tGATT_IF>(0);
+inline constexpr AppId APP_ID_INVALID = static_cast<AppId>(0);
 
 /*******************************************************************************
  *
  * Function         stack::appRegister
  *
- * Description      This function is called to register an  application
- *                  with GATT
- *
- * Parameter        p_app_uuid128: Application UUID
+ * Parameter        name: Application name
  *                  p_cb_info: callback functions.
  *                  eatt_support: set support for eatt
  *
- * Returns          GATT_IF_INVALID for error, otherwise the index of the client registered
+ * Returns          APP_ID_INVALID for error, otherwise the index of the client registered
  *                  with GATT
  *
  ******************************************************************************/
-[[nodiscard]] tGATT_IF appRegister(const bluetooth::Uuid& p_app_uuid128, const std::string& name,
-                                   const tGATT_CBACK* p_cb_info, bool eatt_support);
+[[nodiscard]] AppId appRegister(const std::string& name, const AppCallbacks* p_cb_info,
+                                bool eatt_support);
 
 /*******************************************************************************
  *
@@ -125,26 +123,11 @@ inline constexpr tGATT_IF GATT_IF_INVALID = static_cast<tGATT_IF>(0);
  *
  * Description      This function deregistered the application from GATT.
  *
- * Parameters       gatt_if: application interface.
+ * Parameters       app_id: application interface.
  *
  * Returns          None.
  *
  ******************************************************************************/
-void appDeregister(tGATT_IF gatt_if);
-
-/*******************************************************************************
- *
- * Function         stack::appStartIf
- *
- * Description      This function is called after registration to start
- *                  receiving callbacks for registered interface.  Function may
- *                  call back with connection status and queued notifications
- *
- * Parameter        gatt_if: application interface.
- *
- * Returns          None
- *
- ******************************************************************************/
-void appStartIf(tGATT_IF gatt_if);
+void appDeregister(AppId app_id);
 
 }  // namespace bluetooth::stack

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include "device_groups.h"
@@ -44,6 +45,9 @@ enum class StateMachineInvalidStatus {
   INVALID_CIS_ESTABLISHED_EVENT,
   UNABLE_TO_ASSIGN_CISES,
   INVALID_DEVICE_CONFIGURATION,
+  FAILED_TO_ADD_CONFIG,
+  FAILED_TO_UPDATE_CONFIG,
+  INVALID_CIS_UPDATE_EVENT,
 };
 
 inline std::ostream& operator<<(std::ostream& out, const StateMachineInvalidStatus value) {
@@ -60,6 +64,9 @@ inline std::ostream& operator<<(std::ostream& out, const StateMachineInvalidStat
     CASE_SET_PTR_TO_TOKEN_STR(StateMachineInvalidStatus, INVALID_CIS_ESTABLISHED_EVENT);
     CASE_SET_PTR_TO_TOKEN_STR(StateMachineInvalidStatus, UNABLE_TO_ASSIGN_CISES);
     CASE_SET_PTR_TO_TOKEN_STR(StateMachineInvalidStatus, INVALID_DEVICE_CONFIGURATION);
+    CASE_SET_PTR_TO_TOKEN_STR(StateMachineInvalidStatus, FAILED_TO_ADD_CONFIG);
+    CASE_SET_PTR_TO_TOKEN_STR(StateMachineInvalidStatus, FAILED_TO_UPDATE_CONFIG);
+    CASE_SET_PTR_TO_TOKEN_STR(StateMachineInvalidStatus, INVALID_CIS_UPDATE_EVENT);
     default:
       ch = "Invalid status code";
       break;
@@ -80,6 +87,11 @@ public:
     virtual uint8_t OnGetEnabledDirections(int group_id) = 0;
     virtual void OnStateMachineInvalidStatusCb(int group_id,
                                                StateMachineInvalidStatus invalid_state) = 0;
+    virtual void OnActiveConfigUpdatedWithUpdatePacketSeqNum(
+            int group_id, uint16_t update_packet_sequence_number,
+            std::optional<types::BidirectionalPair<uint16_t>> updated_sdu = std::nullopt) = 0;
+    virtual void OnIsoConfigurationUpdateCompleted(int group_id) = 0;
+    virtual void OnAbrTransitionInitiated(int group_id) = 0;
   };
 
   virtual ~LeAudioGroupStateMachine() = default;
@@ -105,9 +117,10 @@ public:
   virtual bool EnableStreamingDirection(LeAudioDeviceGroup* group, uint8_t remote_direction) = 0;
   virtual bool DisableStreamingDirection(LeAudioDeviceGroup* group, uint8_t remote_direction) = 0;
   virtual void StopStream(LeAudioDeviceGroup* group) = 0;
+  virtual void UpdateStreamConfiguration(LeAudioDeviceGroup* group) = 0;
   virtual void ProcessGattCtpNotification(LeAudioDeviceGroup* group, LeAudioDevice* leAudioDevice,
-                                          uint8_t* value, uint16_t len) = 0;
-  virtual void ProcessGattNotifEvent(uint8_t* value, uint16_t len, struct types::ase* ase,
+                                          const uint8_t* value, uint16_t len) = 0;
+  virtual void ProcessGattNotifEvent(const uint8_t* value, uint16_t len, struct types::ase* ase,
                                      LeAudioDevice* leAudioDevice, LeAudioDeviceGroup* group) = 0;
 
   virtual void ProcessHciNotifOnCigCreate(LeAudioDeviceGroup* group, uint8_t status, uint8_t cig_id,
@@ -133,6 +146,11 @@ public:
           uint32_t duplicate_packets) = 0;
   virtual void ProcessHciNotifAclDisconnected(LeAudioDeviceGroup* group,
                                               LeAudioDevice* leAudioDevice) = 0;
+  virtual void ProcessHciNotifOnCigAddConfig(LeAudioDeviceGroup* group, uint8_t status,
+                                             uint8_t cig_id, uint8_t config_id) = 0;
+  virtual void ProcessHciNotifCisUpdated(
+          LeAudioDeviceGroup* group, LeAudioDevice* leAudioDevice,
+          const bluetooth::hci::iso_manager::cis_update_evt* event) = 0;
 };
 }  // namespace bluetooth::le_audio
 

@@ -24,7 +24,7 @@ import kotlinx.coroutines.cancel
 import pandora.AvrcpControllerGrpc.AvrcpControllerImplBase
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class AvrcpController(val context: Context) : AvrcpControllerImplBase(), Closeable {
+class AvrcpController(private val context: Context) : AvrcpControllerImplBase(), Closeable {
 
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
 
@@ -36,7 +36,7 @@ class AvrcpController(val context: Context) : AvrcpControllerImplBase(), Closeab
         scope.cancel()
     }
 
-    companion object {
-        private const val TAG = "PandoraAvrcpController"
+    private companion object {
+        const val TAG = "PandoraAvrcpController"
     }
 }

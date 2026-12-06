@@ -79,12 +79,10 @@ class RawAddress;
 typedef enum { eNOT_REGISTERED, eREGISTERED, eINTERIM } btif_rc_nfn_reg_status_t;
 
 struct btif_rc_supported_event_t {
-  uint8_t event_id;
+  tAVRC_EVT event_id;
   uint8_t label;
   btif_rc_nfn_reg_status_t status;
 };
-
-#define BTIF_RC_STS_TIMEOUT 0xFE
 
 struct btif_rc_player_app_settings_t {
   bool query_started;
@@ -108,7 +106,7 @@ struct rc_passthru_context_t {
 // The context associated with a vendor command
 struct rc_vendor_context_t {
   uint8_t pdu_id;
-  uint8_t event_id;
+  tAVRC_EVT event_id;
 };
 
 // The context associated with a browsing command
@@ -126,9 +124,9 @@ typedef union {
 // The opcode determines how to determine the data in the union. Context is
 // used to track which requests have which labels
 struct rc_transaction_context_t {
-  RawAddress rc_addr;
+  RawAddress bd_addr;
   uint8_t label;
-  uint8_t opcode;
+  tAVRC_OP opcode;
   rc_command_context_t command;
 };
 
@@ -145,12 +143,12 @@ struct rc_transaction_set_t {
 };
 
 struct btif_rc_device_cb_t {
+  RawAddress bd_addr;
   uint8_t rc_handle;
   tBTA_AV_FEAT rc_features;
   uint16_t rc_cover_art_psm;  // AVRCP-BIP psm
   btrc_connection_state_t rc_state;
   btrc_connection_state_t br_state;  // Browsing channel state.
-  RawAddress rc_addr;
   unsigned int rc_volume;
   uint8_t rc_vol_label;
   list_t* rc_supported_event_list;
@@ -184,7 +182,7 @@ void btif_rc_handler(tBTA_AV_EVT event, tBTA_AV* p_data);
 uint8_t btif_rc_get_connected_peer_handle(const RawAddress& peer_addr);
 bool btif_rc_is_connected_peer(const RawAddress& peer_addr);
 void btif_rc_check_pending_cmd(const RawAddress& peer_addr);
-void btif_rc_get_addr_by_handle(uint8_t handle, RawAddress& rc_addr);
+RawAddress btif_rc_get_addr_by_handle(uint8_t handle);
 void btif_debug_rc_dump(int fd);
 
 namespace bluetooth {
@@ -206,8 +204,8 @@ struct btif_rc_interface {
                                                       btif_rc_device_cb_t* p_dev);
   void (*btif_rc_ctrl_upstreams_rsp_cmd)(uint8_t event, tAVRC_COMMAND* pavrc_cmd, uint8_t label,
                                          btif_rc_device_cb_t* p_dev);
-  void (*send_reject_response)(uint8_t rc_handle, uint8_t label, uint8_t pdu, uint8_t status,
-                               uint8_t opcode);
+  void (*send_reject_response)(uint8_t rc_handle, uint8_t label, uint8_t pdu, tAVRC_STS status,
+                               tAVRC_OP opcode);
 
   /*************************************************************************
    * Group 2: Player Metadata & Status Tracking
@@ -284,7 +282,7 @@ struct btif_rc_interface {
   void (*handle_set_addressed_player_response)(tBTA_AV_META_MSG* pmeta_msg, tAVRC_RSP* p_rsp);
   void (*handle_set_browsed_player_response)(tBTA_AV_META_MSG* pmeta_msg,
                                              tAVRC_SET_BR_PLAYER_RSP* p_rsp);
-  [[nodiscard]] std::string (*dump_peer_features)(const uint16_t feats);
+  [[nodiscard]] std::string (*dump_peer_features)(tBTA_AV_FEAT feats);
   [[nodiscard]] uint8_t (*get_requested_attributes_list_size)(btif_rc_device_cb_t* p_dev);
 
   /*************************************************************************
@@ -332,13 +330,13 @@ struct btif_rc_interface {
    * Focus: Management of asynchronous status updates and error recovery
    * for timed-out transactions.
    *************************************************************************/
-  [[nodiscard]] BtStatus (*register_notification_cmd)(uint8_t event_id, uint32_t event_value,
+  [[nodiscard]] BtStatus (*register_notification_cmd)(tAVRC_EVT event_id, uint32_t event_value,
                                                       btif_rc_device_cb_t* p_dev);
   void (*register_for_event_notification)(btif_rc_supported_event_t* p_event,
                                           btif_rc_device_cb_t* p_dev);
   void (*handle_notification_response)(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_NOTIF_RSP* p_rsp);
   [[nodiscard]] bool (*iterate_supported_event_list_for_interim_rsp)(void* data, void* cb_data);
-  void (*rc_notification_interim_timeout)(btif_rc_device_cb_t* p_dev, uint8_t event_id);
+  void (*rc_notification_interim_timeout)(btif_rc_device_cb_t* p_dev, tAVRC_EVT event_id);
   void (*rc_ctrl_procedure_complete)(btif_rc_device_cb_t* p_dev);
   void (*start_transaction_timer)(btif_rc_device_cb_t* p_dev, uint8_t label, uint64_t timeout_ms);
   void (*clear_cmd_timeout)(btif_rc_device_cb_t* p_dev, uint8_t label);
@@ -350,8 +348,8 @@ struct btif_rc_interface {
                                      rc_browse_context_t* p_context);
   void (*btif_rc_transaction_timer_timeout)(void* data);
   void (*btif_rc_transaction_timeout_handler)(uint16_t /* event */, char* data);
-  void (*handle_rc_passthrough_rsp)(tBTA_AV_REMOTE_RSP* p_remote_rsp);
-  void (*handle_rc_vendorunique_rsp)(tBTA_AV_REMOTE_RSP* p_remote_rsp);
+  void (*handle_rc_passthrough_rsp)(tBTA_AV_PASS_THRU_RSP* p_pass_thru_rsp);
+  void (*handle_rc_vendorunique_rsp)(tBTA_AV_PASS_THRU_RSP* p_pass_thru_rsp);
   void (*handle_avk_rc_metamsg_cmd)(tBTA_AV_META_MSG* pmeta_msg);
   void (*handle_avk_rc_metamsg_rsp)(tBTA_AV_META_MSG* pmeta_msg);
 };

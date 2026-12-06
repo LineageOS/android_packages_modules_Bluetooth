@@ -41,7 +41,8 @@
 #include "main/shim/le_advertising_manager.h"
 #include "stack/include/main_thread.h"
 
-const btgatt_callbacks_t* bt_gatt_callbacks = NULL;
+extern const btgatt_callbacks_t* bt_gatt_callbacks;
+const btgatt_callbacks_t* bt_gatt_callbacks = nullptr;
 
 /*******************************************************************************
  *
@@ -61,11 +62,13 @@ static BtStatus btif_gatt_init(const btgatt_callbacks_t* callbacks) {
 static void btif_gatt_cleanup_impl() {
   if (bt_gatt_callbacks) {
     bluetooth::log::info("btif_gatt_cleanup clearing bt_gatt_callbacks");
-    bt_gatt_callbacks = NULL;
+    bt_gatt_callbacks = nullptr;
   }
 
-  BTA_GATTC_Disable();
-  do_in_main_thread(base::BindOnce(&BTA_GATTS_Disable));
+  do_in_main_thread(base::BindOnce([]() {
+    BTA_GATTC_Disable();
+    BTA_GATTS_Disable();
+  }));
 }
 /*******************************************************************************
  *
@@ -93,6 +96,8 @@ static btgatt_interface_t btgattInterface = {
 
         .client = &btgattClientInterface,
         .server = &btgattServerInterface,
+        .le_connection = &btLeConnectionInterface,
+
         .scanner = nullptr,                      // filled in btif_gatt_get_interface
         .advertiser = nullptr,                   // filled in btif_gatt_get_interface
         .distance_measurement_manager = nullptr  // filled in btif_gatt_get_interface

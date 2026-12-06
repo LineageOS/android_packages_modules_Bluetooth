@@ -30,13 +30,13 @@
 
 using namespace bluetooth;
 
-static void srvc_eng_connect_cback(tGATT_IF /* gatt_if */, const RawAddress& bda, tCONN_ID conn_id,
+static void srvc_eng_connect_cback(AppId /* app_id */, const RawAddress& bda, tCONN_ID conn_id,
                                    bool connected, tGATT_DISCONN_REASON reason,
                                    tBT_TRANSPORT transport);
 static void srvc_eng_c_cmpl_cback(tCONN_ID conn_id, tGATTC_OPTYPE op, tGATT_STATUS status,
                                   tGATT_CL_COMPLETE* p_data);
 
-static stack::tGATT_CBACK srvc_gatt_cback = {
+static stack::AppCallbacks srvc_gatt_cback = {
         .p_conn_cb = srvc_eng_connect_cback,
         .p_cmpl_cb = srvc_eng_c_cmpl_cback,
         .p_disc_res_cb = nullptr,
@@ -68,9 +68,9 @@ tSRVC_ENG_CB srvc_eng_cb;
  * Returns          Pointer to the found link connection control block.
  *
  ******************************************************************************/
-static tSRVC_CLCB* srvc_eng_find_clcb_by_bd_addr(const RawAddress& bda) {
+tSRVC_CLCB* srvc_eng_find_clcb_by_bd_addr(const RawAddress& bda) {
   uint8_t i_clcb;
-  tSRVC_CLCB* p_clcb = NULL;
+  tSRVC_CLCB* p_clcb = nullptr;
 
   for (i_clcb = 0, p_clcb = srvc_eng_cb.clcb; i_clcb < SRVC_MAX_APPS; i_clcb++, p_clcb++) {
     if (p_clcb->in_use && p_clcb->connected && p_clcb->bda == bda) {
@@ -78,7 +78,7 @@ static tSRVC_CLCB* srvc_eng_find_clcb_by_bd_addr(const RawAddress& bda) {
     }
   }
 
-  return NULL;
+  return nullptr;
 }
 /*******************************************************************************
  *
@@ -91,7 +91,7 @@ static tSRVC_CLCB* srvc_eng_find_clcb_by_bd_addr(const RawAddress& bda) {
  ******************************************************************************/
 tSRVC_CLCB* srvc_eng_find_clcb_by_conn_id(tCONN_ID conn_id) {
   uint8_t i_clcb;
-  tSRVC_CLCB* p_clcb = NULL;
+  tSRVC_CLCB* p_clcb = nullptr;
 
   for (i_clcb = 0, p_clcb = srvc_eng_cb.clcb; i_clcb < SRVC_MAX_APPS; i_clcb++, p_clcb++) {
     if (p_clcb->in_use && p_clcb->connected && p_clcb->conn_id == conn_id) {
@@ -99,7 +99,7 @@ tSRVC_CLCB* srvc_eng_find_clcb_by_conn_id(tCONN_ID conn_id) {
     }
   }
 
-  return NULL;
+  return nullptr;
 }
 /*******************************************************************************
  *
@@ -111,9 +111,9 @@ tSRVC_CLCB* srvc_eng_find_clcb_by_conn_id(tCONN_ID conn_id) {
  *                  block.
  *
  ******************************************************************************/
-static tSRVC_CLCB* srvc_eng_clcb_alloc(tCONN_ID conn_id, const RawAddress& bda) {
+tSRVC_CLCB* srvc_eng_clcb_alloc(tCONN_ID conn_id, const RawAddress& bda) {
   uint8_t i_clcb = 0;
-  tSRVC_CLCB* p_clcb = NULL;
+  tSRVC_CLCB* p_clcb = nullptr;
 
   for (i_clcb = 0, p_clcb = srvc_eng_cb.clcb; i_clcb < SRVC_MAX_APPS; i_clcb++, p_clcb++) {
     if (!p_clcb->in_use) {
@@ -137,7 +137,7 @@ static tSRVC_CLCB* srvc_eng_clcb_alloc(tCONN_ID conn_id, const RawAddress& bda) 
  ******************************************************************************/
 static bool srvc_eng_clcb_dealloc(tCONN_ID conn_id) {
   uint8_t i_clcb = 0;
-  tSRVC_CLCB* p_clcb = NULL;
+  tSRVC_CLCB* p_clcb = nullptr;
 
   for (i_clcb = 0, p_clcb = srvc_eng_cb.clcb; i_clcb < SRVC_MAX_APPS; i_clcb++, p_clcb++) {
     if (p_clcb->in_use && p_clcb->connected && (p_clcb->conn_id == conn_id)) {
@@ -168,7 +168,7 @@ static void srvc_eng_c_cmpl_cback(tCONN_ID conn_id, tGATTC_OPTYPE op, tGATT_STAT
 
   log::verbose("srvc_eng_c_cmpl_cback() - op_code: 0x{:02x}  status: 0x{:02x}", op, status);
 
-  if (p_clcb == NULL) {
+  if (p_clcb == nullptr) {
     log::error("received for unknown connection");
     return;
   }
@@ -187,13 +187,18 @@ static void srvc_eng_c_cmpl_cback(tCONN_ID conn_id, tGATTC_OPTYPE op, tGATT_STAT
  * Returns          void
  *
  ******************************************************************************/
-static void srvc_eng_connect_cback(tGATT_IF /* gatt_if */, const RawAddress& bda, tCONN_ID conn_id,
+static void srvc_eng_connect_cback(AppId /* app_id */, const RawAddress& bda, tCONN_ID conn_id,
                                    bool connected, tGATT_DISCONN_REASON /* reason */,
                                    tBT_TRANSPORT /* transport */) {
   log::verbose("from {} connected:{} conn_id={}", bda, connected, conn_id);
 
   if (connected) {
-    if (srvc_eng_clcb_alloc(conn_id, bda) == NULL) {
+    tSRVC_CLCB* p_clcb = srvc_eng_find_clcb_by_bd_addr(bda);
+    if (p_clcb != nullptr) {
+      return;
+    }
+
+    if (srvc_eng_clcb_alloc(conn_id, bda) == nullptr) {
       log::error("srvc_eng_connect_cback: no_resource");
       return;
     }
@@ -214,7 +219,7 @@ bool srvc_eng_request_channel(const RawAddress& remote_bda, uint8_t srvc_id) {
   bool set = true;
   tSRVC_CLCB* p_clcb = srvc_eng_find_clcb_by_bd_addr(remote_bda);
 
-  if (p_clcb == NULL) {
+  if (p_clcb == nullptr) {
     p_clcb = srvc_eng_clcb_alloc(0, remote_bda);
   }
 
@@ -238,7 +243,7 @@ bool srvc_eng_request_channel(const RawAddress& remote_bda, uint8_t srvc_id) {
 void srvc_eng_release_channel(tCONN_ID conn_id) {
   tSRVC_CLCB* p_clcb = srvc_eng_find_clcb_by_conn_id(conn_id);
 
-  if (p_clcb == NULL) {
+  if (p_clcb == nullptr) {
     log::error("invalid connection id {}", conn_id);
     return;
   }
@@ -264,12 +269,9 @@ tGATT_STATUS srvc_eng_init(void) {
     memset(&srvc_eng_cb, 0, sizeof(tSRVC_ENG_CB));
 
     /* Create a GATT profile service */
-    bluetooth::Uuid app_uuid = bluetooth::Uuid::From16Bit(UUID_SERVCLASS_DEVICE_INFO);
-    srvc_eng_cb.gatt_if =
-            stack::appRegister(app_uuid, "GattServiceEngine", &srvc_gatt_cback, false);
-    stack::appStartIf(srvc_eng_cb.gatt_if);
+    srvc_eng_cb.app_id = stack::appRegister("GattServiceEngine", &srvc_gatt_cback, false);
 
-    log::verbose("Srvc_Init:  gatt_if={}", srvc_eng_cb.gatt_if);
+    log::verbose("Srvc_Init:  app_id={}", srvc_eng_cb.app_id);
 
     srvc_eng_cb.enabled = true;
     dis_cb.dis_read_uuid_idx = 0xff;

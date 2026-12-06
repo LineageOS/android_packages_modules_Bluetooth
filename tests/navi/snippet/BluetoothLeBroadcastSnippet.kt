@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -85,7 +85,9 @@ class BluetoothLeBroadcastSnippet : Snippet {
                 .setPublicBroadcast(
                     settings?.optBoolean(SnippetConstants.LEA_BROADCAST_FIELD_PUBLIC) ?: false
                 )
-                .setBroadcastName(settings?.optString(SnippetConstants.FIELD_NAME))
+                .setBroadcastName(
+                    settings?.optString(SnippetConstants.FIELD_NAME)?.takeIf { it.isNotEmpty() }
+                )
                 .setBroadcastCode(broadcastCode)
                 .apply {
                     val subgroups =

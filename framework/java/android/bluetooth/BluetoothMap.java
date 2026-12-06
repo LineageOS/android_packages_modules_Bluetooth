@@ -46,7 +46,6 @@ import java.util.Collections;
 import java.util.List;
 
 /** This class provides the APIs to control the Bluetooth MAP Profile. */
-@Hide
 @SystemApi
 public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothMap.class.getSimpleName();
@@ -103,7 +102,6 @@ public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
      * return default error results once close() has been called. Multiple invocations of close()
      * are ok.
      */
-    @Hide
     @SystemApi
     @Override
     public void close() {
@@ -269,7 +267,6 @@ public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
      *
      * @return list of connected devices
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -299,7 +296,6 @@ public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
      *
      * @return list of matching devices
      */
-    @Hide
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(int[] states) {
@@ -386,7 +382,6 @@ public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
      *
      * @return device connection state
      */
-    @Hide
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public int getConnectionState(BluetoothDevice device) {
@@ -419,7 +414,6 @@ public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
      * @param connectionPolicy is the connection policy to set to for this profile
      * @return true if connectionPolicy is set, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -455,7 +449,6 @@ public final class BluetoothMap implements BluetoothProfile, AutoCloseable {
      * @param device Bluetooth device
      * @return connection policy of the device
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(

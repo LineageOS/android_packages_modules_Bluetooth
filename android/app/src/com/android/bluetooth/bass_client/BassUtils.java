@@ -33,6 +33,8 @@ import java.util.Objects;
 class BassUtils {
     private static final String TAG = BassUtils.class.getSimpleName();
 
+    public static final String ATTRIBUTION_TAG = "BassClient";
+
     private BassUtils() {}
 
     static boolean containUuid(List<ScanFilter> filters, ParcelUuid uuid) {
@@ -46,13 +48,13 @@ class BassUtils {
 
     static PublicBroadcastData getPublicBroadcastData(ScanRecord scanRecord) {
         if (scanRecord == null) {
-            Log.e(TAG, "Null scan record");
+            Log.v(TAG, "Null scan record");
             return null;
         }
 
         Map<ParcelUuid, byte[]> listOfUuids = scanRecord.getServiceData();
         if (listOfUuids == null) {
-            Log.e(TAG, "Null service data");
+            Log.v(TAG, "Null service data");
             return null;
         }
 
@@ -68,7 +70,7 @@ class BassUtils {
 
     static String getBroadcastName(ScanRecord scanRecord) {
         if (scanRecord == null) {
-            Log.e(TAG, "Null scan record");
+            Log.v(TAG, "Null scan record");
             return null;
         }
         byte[] rawBytes = scanRecord.getBytes();
@@ -96,7 +98,7 @@ class BassUtils {
     }
 
     static void log(String msg) {
-        Log.d(TAG, msg);
+        Log.v(TAG, msg);
     }
 
     static String byteArrayToHexString(byte[] array) {

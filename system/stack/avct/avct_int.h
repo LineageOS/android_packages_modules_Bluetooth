@@ -29,7 +29,6 @@
 #include <string>
 
 #include "include/macros.h"
-#include "internal_include/bt_target.h"
 #include "osi/include/fixed_queue.h"
 #include "stack/include/avct_api.h"
 #include "stack/include/bt_hdr.h"
@@ -38,6 +37,12 @@
 /*****************************************************************************
  * constants
  ****************************************************************************/
+
+// Number of simultaneous ACL links to different peer devices.
+constexpr uint8_t AVCT_NUM_LINKS = 6;
+
+// Number of simultaneous AVCTP connections.
+constexpr uint8_t AVCT_NUM_CONN = 14;  // 2 * MaxDevices + 2
 
 /* lcb state machine events */
 enum {
@@ -69,16 +74,13 @@ inline std::string avct_ch_state_text(const int& state) {
   RETURN_UNKNOWN_TYPE_STRING(int, state);
 }
 
-/* "no event" indicator used by ccb dealloc */
-#define AVCT_NO_EVT 0xFF
-
 /*****************************************************************************
  * data types
  ****************************************************************************/
 /* link control block type */
 typedef struct {
   uint16_t peer_mtu;      /* peer l2c mtu */
-  uint16_t ch_result;     /* L2CAP connection result value */
+  tL2CAP_CONN ch_result;  /* L2CAP connection result value */
   uint16_t ch_lcid;       /* L2CAP channel LCID */
   uint8_t allocated;      /* 0, not allocated. index+1, otherwise. */
   uint8_t state;          /* The state machine state */
@@ -93,7 +95,7 @@ typedef struct {
 /* browse control block type */
 typedef struct {
   uint16_t peer_mtu;      /* peer l2c mtu */
-  uint16_t ch_result;     /* L2CAP connection result value */
+  tL2CAP_CONN ch_result;  /* L2CAP connection result value */
   uint16_t ch_lcid;       /* L2CAP channel LCID */
   uint8_t allocated;      // 0: no link allocated. otherwise link index+1
   uint8_t state;          /* The state machine state */
@@ -129,7 +131,7 @@ typedef union {
   tAVCT_UL_MSG ul_msg;
   BT_HDR* p_buf;
   tAVCT_CCB* p_ccb;
-  uint16_t result;
+  tL2CAP_CONN result;
   bool cong;
   uint8_t err_code;
 } tAVCT_LCB_EVT;
@@ -157,7 +159,7 @@ tAVCT_LCB* avct_lcb_by_bd(const RawAddress& bd_addr);
 tAVCT_LCB* avct_lcb_alloc(const RawAddress& bd_addr);
 void avct_lcb_dealloc(tAVCT_LCB* p_lcb, tAVCT_LCB_EVT* p_data);
 tAVCT_LCB* avct_lcb_by_lcid(uint16_t lcid);
-tAVCT_CCB* avct_lcb_has_pid(tAVCT_LCB* p_lcb, uint16_t pid);
+tAVCT_CCB* avct_lcb_has_profile_id(tAVCT_LCB* p_lcb, uint16_t profile_id);
 bool avct_lcb_last_ccb(tAVCT_LCB* p_lcb, tAVCT_CCB* p_ccb_last);
 
 /* LCB action functions */
@@ -184,13 +186,14 @@ extern const tAVCT_BCB_ACTION avct_bcb_action[];
 extern const uint8_t avct_lcb_pkt_type_len[];
 
 /* CCB function declarations */
-tAVCT_CCB* avct_ccb_alloc(tAVCT_CC* p_cc);
-void avct_ccb_dealloc(tAVCT_CCB* p_ccb, uint8_t event, uint16_t result, const RawAddress* bd_addr);
+tAVCT_CCB* avct_ccb_alloc(const tAVCT_CC& cc);
+void avct_ccb_dealloc(tAVCT_CCB* p_ccb);
 uint8_t avct_ccb_to_idx(tAVCT_CCB* p_ccb);
 tAVCT_CCB* avct_ccb_by_idx(uint8_t idx);
 
 extern bool avct_msg_ind_for_src_sink_coexist(tAVCT_LCB* p_lcb, tAVCT_LCB_EVT* p_data,
-                                              uint8_t label, uint8_t cr_ipid, uint16_t pid);
+                                              uint8_t label, uint8_t cr_ipid, uint16_t pid,
+                                              bool is_browse);
 
 std::string avct_sm_state_text(const int& state);
 
@@ -205,8 +208,19 @@ extern tAVCT_CB avct_cb;
 extern const tL2CAP_APPL_INFO avct_l2c_appl;
 extern const tL2CAP_APPL_INFO avct_l2c_br_appl;
 
-void avct_l2c_disconnect(uint16_t lcid, uint16_t result);
-void avct_l2c_br_disconnect(uint16_t lcid, uint16_t result);
+void avct_l2c_disconnect(uint16_t lcid);
+void avct_l2c_br_disconnect(uint16_t lcid);
+
+inline AvctResult l2cap_to_avct_result(const tL2CAP_CONN& l2cap_result) {
+  switch (l2cap_result) {
+    case tL2CAP_CONN::OK:
+      return AvctResult::kSuccess;
+    case tL2CAP_CONN::NO_RESOURCES:
+      return AvctResult::kNoResources;
+    default:
+      return AvctResult::kFail;
+  }
+}
 
 constexpr uint16_t kAvrcMtu = 512;
 constexpr uint16_t kAvrcBrMtu = 1008;

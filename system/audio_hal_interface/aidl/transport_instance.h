@@ -18,6 +18,8 @@
 
 #include <hardware/audio.h>
 
+#include <utility>
+
 #include "audio_aidl_interfaces.h"
 #include "audio_ctrl_ack.h"
 
@@ -106,8 +108,8 @@ private:
 class IBluetoothSinkTransportInstance : public IBluetoothTransportInstance {
 public:
   IBluetoothSinkTransportInstance(SessionType sessionType, AudioConfiguration audioConfig)
-      : IBluetoothTransportInstance{sessionType, audioConfig} {}
-  virtual ~IBluetoothSinkTransportInstance() = default;
+      : IBluetoothTransportInstance{sessionType, std::move(audioConfig)} {}
+  ~IBluetoothSinkTransportInstance() override = default;
 
   /***
    * Invoked when the transport is requested to log bytes read
@@ -118,8 +120,8 @@ public:
 class IBluetoothSourceTransportInstance : public IBluetoothTransportInstance {
 public:
   IBluetoothSourceTransportInstance(SessionType sessionType, AudioConfiguration audioConfig)
-      : IBluetoothTransportInstance{sessionType, audioConfig} {}
-  virtual ~IBluetoothSourceTransportInstance() = default;
+      : IBluetoothTransportInstance{sessionType, std::move(audioConfig)} {}
+  ~IBluetoothSourceTransportInstance() override = default;
 
   /***
    * Invoked when the transport is requested to log bytes written

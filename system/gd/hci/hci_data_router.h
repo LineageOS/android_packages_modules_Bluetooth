@@ -69,40 +69,12 @@ private:
     WaitingPacket(AclView packet, std::chrono::steady_clock::time_point enqueued_timestamp)
         : packet(std::move(packet)), enqueued_timestamp(enqueued_timestamp) {}
     WaitingPacket(const WaitingPacket&) = default;
-    WaitingPacket& operator=(const WaitingPacket&) = default;
+    WaitingPacket& operator=(const WaitingPacket&) = delete;
     WaitingPacket(WaitingPacket&&) = default;
     WaitingPacket& operator=(WaitingPacket&&) = default;
   };
 
-  void retry_unknown_acl_packets_(bool timed_out) {
-    std::vector<WaitingPacket> unsent_packets;
-    for (const auto& itr : waiting_packets_) {
-      auto handle = itr.packet.GetHandle();
-      if (!classic_acl_data_consumer_->SendPacketUpward(
-                  handle,
-                  [itr](struct acl_manager::assembler* assembler) {
-                    assembler->on_incoming_packet(itr.packet);
-                  }) &&
-          !le_acl_data_consumer_->SendPacketUpward(handle,
-                                                   [itr](struct acl_manager::assembler* assembler) {
-                                                     assembler->on_incoming_packet(itr.packet);
-                                                   })) {
-        if (!timed_out) {
-          unsent_packets.push_back(itr);
-        } else {
-          log::error("Dropping packet of size {} to unknown connection 0x{:x}", itr.packet.size(),
-                     itr.packet.GetHandle());
-        }
-      }
-    }
-    waiting_packets_ = std::move(unsent_packets);
-  }
-
   void retry_unknown_acl(bool timed_out) {
-    if (!com_android_bluetooth_flags_discard_unknown_acl_packet()) {
-      retry_unknown_acl_packets_(timed_out);
-      return;
-    }
     std::erase_if(waiting_packets_, [this](const WaitingPacket& packet) {
       if ((classic_acl_data_consumer_->SendPacketUpward(
                   packet.packet.GetHandle(),
@@ -131,14 +103,10 @@ private:
     });
 
     if (waiting_packets_.empty()) {
-      if (!com_android_bluetooth_flags_fix_module_shutdown_sync_with_stack()) {
-        unknown_acl_alarm_.reset();
-      } else {
-        // Do not reset the alarm, instead just cancel it.
-        // Reset will wait on the reactable to shutdown, which will be a deadlock since the action
-        // is still going on waiting on itself.
-        unknown_acl_alarm_->Cancel();
-      }
+      // Do not reset the alarm, instead just cancel it.
+      // Reset will wait on the reactable to shutdown, which will be a deadlock since the action
+      // is still going on waiting on itself.
+      unknown_acl_alarm_->Cancel();
     } else if (timed_out) {
       unknown_acl_alarm_->Schedule(
               common::BindOnce(&HciDataRouter::on_unknown_acl_timer, common::Unretained(this)),
@@ -149,14 +117,6 @@ private:
   void on_unknown_acl_timer() {
     log::info("Timer fired!");
     retry_unknown_acl(/* timed_out = */ true);
-    if (!com_android_bluetooth_flags_discard_unknown_acl_packet() &&
-        !com_android_bluetooth_flags_fix_module_shutdown_sync_with_stack()) {
-      // Do not reset the alarm if the work is done as we are now waiting for the reactable to
-      // finished which will overlap with this and never succeed.
-      // Instead re-use this object as that will be rescheduled again in
-      // `dequeue_and_route_acl_packet_to_connection()`.
-      unknown_acl_alarm_.reset();
-    }
   }
 
   void dequeue_and_route_acl_packet_to_connection() {
@@ -189,18 +149,12 @@ private:
       return;
     }
     if (unknown_acl_alarm_ == nullptr) {
-      if (com_android_bluetooth_flags_fix_module_shutdown_sync_with_stack()) {
-        // Do a blocking wait for `kHandlerStopTimeout` before destructing the alarm. This prevents
-        // the HciDataRouter destruction while the alarm's task is still running.
-        unknown_acl_alarm_.reset(new os::Alarm(&handler_->thread(), kHandlerStopTimeout));
-      } else {
-        unknown_acl_alarm_.reset(new os::Alarm(&handler_->thread()));
-      }
-      if (com_android_bluetooth_flags_discard_unknown_acl_packet()) {
-        unknown_acl_alarm_->Schedule(
-                common::BindOnce(&HciDataRouter::on_unknown_acl_timer, common::Unretained(this)),
-                kWaitBeforeDroppingUnknownAcl);
-      }
+      // Do a blocking wait for `kHandlerStopTimeout` before destructing the alarm. This prevents
+      // the HciDataRouter destruction while the alarm's task is still running.
+      unknown_acl_alarm_.reset(new os::Alarm(&handler_->thread(), kHandlerStopTimeout));
+      unknown_acl_alarm_->Schedule(
+              common::BindOnce(&HciDataRouter::on_unknown_acl_timer, common::Unretained(this)),
+              kWaitBeforeDroppingUnknownAcl);
     }
 #ifdef USE_FAKE_TIMERS
     waiting_packets_.emplace_back(*packet,
@@ -211,11 +165,6 @@ private:
 #endif
     log::info("Saving packet of size {} to unknown connection 0x{:x}", packet->size(),
               packet->GetHandle());
-    if (!com_android_bluetooth_flags_discard_unknown_acl_packet()) {
-      unknown_acl_alarm_->Schedule(
-              common::BindOnce(&HciDataRouter::on_unknown_acl_timer, common::Unretained(this)),
-              kWaitBeforeDroppingUnknownAcl);
-    }
   }
 
   os::Handler* handler_;

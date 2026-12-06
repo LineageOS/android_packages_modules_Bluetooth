@@ -265,6 +265,11 @@
 #define MAX_L2CAP_CHANNELS 64
 #endif
 
+/* The maximum number of simultaneous remote initiated SDP connections on given ACL link. */
+#ifndef MAX_SDP_CONNECTIONS
+#define MAX_SDP_CONNECTIONS 5
+#endif
+
 /* The maximum number of simultaneous applications that can register with L2CAP.
  */
 #ifndef MAX_L2CAP_CLIENTS
@@ -660,22 +665,6 @@
 
 #ifndef HID_HOST_REPAGE_WIN
 #define HID_HOST_REPAGE_WIN 2
-#endif
-
-/******************************************************************************
- *
- * AVCTP
- *
- *****************************************************************************/
-
-/* Number of simultaneous ACL links to different peer devices. */
-#ifndef AVCT_NUM_LINKS
-#define AVCT_NUM_LINKS 6
-#endif
-
-/* Number of simultaneous AVCTP connections. */
-#ifndef AVCT_NUM_CONN
-#define AVCT_NUM_CONN 14  // 2 * MaxDevices + 2
 #endif
 
 /******************************************************************************

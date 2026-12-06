@@ -16,112 +16,53 @@
 
 package com.android.bluetooth.le_scan
 
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
-import android.os.UserHandle
+import android.bluetooth.le.ScanSettings.SCAN_MODE_OPPORTUNISTIC
 import com.android.bluetooth.flags.Flags
-import com.android.bluetooth.le_scan.ScanUtil.toBuilder
 import java.util.Objects
+import kotlin.time.Duration
 
 /** Helper class identifying a client that has requested LE scan results. */
-class ScanClient
-private constructor(
-    val app: ScannerApp,
-    val appUid: Int,
-    val scannerId: Int,
-    var settings: ScanSettings,
-    val scanModeApp: Int,
-    val filters: List<ScanFilter>,
-    val userHandle: UserHandle?,
-    val isInternal: Boolean = false,
-    val hasLocationPermission: Boolean = false,
-    val isEligibleForSanitizedExposureNotification: Boolean = false,
-    val hasNetworkSettingsPermission: Boolean = false,
-    val hasNetworkSetupWizardPermission: Boolean = false,
-    val hasScanWithoutLocationPermission: Boolean = false,
-    val hasDisavowedLocation: Boolean = false,
-    val associatedDevices: List<String> = emptyList(),
-) {
+class ScanClient(val app: ScannerApp.Registered) {
     val appScanStats = app.appScanStats
+    val appUid = app.uid
+    val scannerId = app.scannerId
+    val settings = app.settings
+    val requestedScanMode = settings.scanMode
+    val filters = app.filters
+    val userHandle = app.userHandle
+    val hasLocationPermission = app.hasLocationPermission
+    val isEligibleForSanitizedExposureNotification = app.eligibleForSanitizedExposureNotification
+    val hasNetworkSettingsPermission = app.hasNetworkSettingsPermission
+    val hasNetworkSetupWizardPermission = app.hasNetworkSetupWizardPermission
+    val hasScanWithoutLocationPermission = app.hasScanWithoutLocationPermission
+    val hasDisavowedLocation = app.hasDisavowedLocation
+    val associatedDevices = app.associatedDevices
+
+    var adjustedScanMode = settings.scanMode
+
+    /**
+     * Determines if the scan qualifies for "Filtered" status.
+     *
+     * Hierarchy of Enforcement:
+     * 1. TODO(b/507764599): anyEmptyFilterMeansUnfiltered: Strict policy. If a single filter is
+     *    empty, the whole scan is unfiltered; Preventing apps from bypassing restrictions
+     * 2. Moderate policy. Scan is filtered if at least one valid filter exists.
+     */
     val isFiltered: Boolean
         get() =
-            if (Flags.treatEmptyFiltersAsUnfiltered()) hasNonEmptyFilters else filters.isNotEmpty()
-
-    // TODO(b/461650493) inline within the above `val isFiltered` on flag cleanup
-    // A valid filter need at least one field not empty
-    val hasNonEmptyFilters = filters.any { !it.isAllFieldsEmpty }
+            if (Flags.anyEmptyFilterMeansUnfiltered()) {
+                filters.isNotEmpty() && filters.none { it.isAllFieldsEmpty }
+            } else {
+                filters.any { !it.isAllFieldsEmpty }
+            }
 
     var started = false
     var appDied = false
+    var startUseAllowanceTimestamp: Long? = null
 
-    constructor(
-        app: ScannerApp,
-        settings: ScanSettings,
-        userHandle: UserHandle,
-        eligibleForSanitizedExposureNotification: Boolean = false,
-        hasDisavowedLocation: Boolean = false,
-        hasLocationPermission: Boolean = false,
-        hasNetworkSettingsPermission: Boolean = false,
-        hasNetworkSetupWizardPermission: Boolean = false,
-        hasScanWithoutLocationPermission: Boolean = false,
-        associatedDevices: List<String> = emptyList(),
-    ) : this(
-        app = app,
-        appUid = app.uid,
-        scannerId = app.scannerId,
-        settings = settings,
-        scanModeApp = settings.scanMode,
-        filters = app.filters,
-        userHandle = userHandle,
-        isEligibleForSanitizedExposureNotification = eligibleForSanitizedExposureNotification,
-        hasDisavowedLocation = hasDisavowedLocation,
-        hasLocationPermission = hasLocationPermission,
-        hasNetworkSettingsPermission = hasNetworkSettingsPermission,
-        hasNetworkSetupWizardPermission = hasNetworkSetupWizardPermission,
-        hasScanWithoutLocationPermission = hasScanWithoutLocationPermission,
-        associatedDevices = associatedDevices,
-    )
-
-    // Constructor to be used for internal clients only
-    constructor(
-        app: ScannerApp,
-        appUid: Int,
-        userHandle: UserHandle,
-        hasNetworkSettingsPermission: Boolean,
-        hasNetworkSetupWizardPermission: Boolean,
-        hasScanWithoutLocationPermission: Boolean,
-    ) : this(
-        app = app,
-        appUid = appUid,
-        scannerId = app.scannerId,
-        settings = app.settings,
-        scanModeApp = app.settings.scanMode,
-        filters = app.filters,
-        userHandle = userHandle,
-        isInternal = true,
-        hasNetworkSettingsPermission = hasNetworkSettingsPermission,
-        hasNetworkSetupWizardPermission = hasNetworkSetupWizardPermission,
-        hasScanWithoutLocationPermission = hasScanWithoutLocationPermission,
-    )
-
-    constructor(
-        app: ScannerApp
-    ) : this(
-        app = app,
-        appUid = app.uid,
-        scannerId = app.scannerId,
-        settings = app.settings,
-        scanModeApp = app.settings.scanMode,
-        filters = app.filters,
-        userHandle = app.userHandle,
-        hasLocationPermission = app.hasLocationPermission,
-        isEligibleForSanitizedExposureNotification = app.eligibleForSanitizedExposureNotification,
-        hasNetworkSettingsPermission = app.hasNetworkSettingsPermission,
-        hasNetworkSetupWizardPermission = app.hasNetworkSetupWizardPermission,
-        hasScanWithoutLocationPermission = app.hasScanWithoutLocationPermission,
-        associatedDevices = app.associatedDevices ?: emptyList(),
-        hasDisavowedLocation = app.hasDisavowedLocation,
-    )
+    var triggerBackOff = Duration.ZERO
+    var previousSendTime = Duration.ZERO
 
     override fun equals(other: Any?): Boolean {
         if (this === other) {
@@ -138,8 +79,8 @@ private constructor(
     }
 
     override fun toString() =
-        "ScanClient(${appScanStats.name}" +
-            "id=$scannerId, mode[${ScanMode(scanModeApp)}, used=${ScanMode(settings.scanMode)}])"
+        "Client(${appScanStats.name}, $scannerId, mode[${ScanMode(requestedScanMode)}" +
+            ", used=${ScanMode(adjustedScanMode)}])"
 
     /**
      * Update scan settings with the new scan mode.
@@ -147,11 +88,32 @@ private constructor(
      * @return true if scan settings are updated, false otherwise.
      */
     fun updateScanMode(newScanMode: Int): Boolean {
-        if (settings.scanMode == newScanMode) {
+        if (adjustedScanMode == newScanMode) {
             return false
         }
 
-        settings = settings.toBuilder().setScanMode(newScanMode).build()
+        adjustedScanMode = newScanMode
         return true
     }
+
+    val isInternal: Boolean
+        get() = app.type is ScannerApp.Type.Callback.Internal
+
+    val isPendingIntentScan: Boolean
+        get() = app.type is ScannerApp.Type.PendingIntent
+
+    val isBatch: Boolean
+        get() = settings.isBatchScan()
+
+    val isFirstMatch: Boolean
+        get() = (settings.callbackType and ScanSettings.CALLBACK_TYPE_FIRST_MATCH) != 0
+
+    val isMatchLost: Boolean
+        get() = (settings.callbackType and ScanSettings.CALLBACK_TYPE_MATCH_LOST) != 0
+
+    val isAllMatchesAutoBatch: Boolean
+        get() = settings.callbackType == ScanSettings.CALLBACK_TYPE_ALL_MATCHES_AUTO_BATCH
+
+    val isOpportunistic: Boolean
+        get() = adjustedScanMode == SCAN_MODE_OPPORTUNISTIC
 }

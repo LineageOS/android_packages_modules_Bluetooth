@@ -34,6 +34,7 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasAction;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 
 import static com.android.bluetooth.TestUtils.getRealDevice;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -54,6 +55,7 @@ import android.content.Intent;
 import android.media.AudioManager;
 import android.os.Binder;
 import android.os.ParcelUuid;
+import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
@@ -66,6 +68,7 @@ import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.csip.CsipSetCoordinatorService;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.le_audio.LeAudioService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.MockitoRule;
 
@@ -83,18 +86,16 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.IntStream;
 
 /** Test cases for {@link VolumeControlService}. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class VolumeControlServiceTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
     @Rule public Expect expect = Expect.create();
@@ -112,6 +113,8 @@ public class VolumeControlServiceTest {
     private static final int MEDIA_MAX_VOL = 25;
     private static final int CALL_MIN_VOL = 1;
     private static final int CALL_MAX_VOL = 8;
+    private static final int ASSISTANT_MIN_VOL = 2;
+    private static final int ASSISTANT_MAX_VOL = 10;
     private static final int GROUP_ID = 1;
     private static final int GROUP_ID_2 = 2;
     private static final int GROUP_ID_INVALID = -1;
@@ -146,9 +149,7 @@ public class VolumeControlServiceTest {
                 .when(mAdapterService)
                 .getRemoteUuids(any(BluetoothDevice.class));
 
-        doReturn(Optional.of(mCsipService)).when(mAdapterService).getCsipSetCoordinatorService();
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
-        doReturn(Optional.of(mBassClientService)).when(mAdapterService).getBassClientService();
+        mockProfiles(mAdapterService, mBassClientService, mCsipService, mLeAudioService);
 
         doReturn(MEDIA_MIN_VOL)
                 .when(mAudioManager)
@@ -162,6 +163,12 @@ public class VolumeControlServiceTest {
         doReturn(CALL_MAX_VOL)
                 .when(mAudioManager)
                 .getStreamMaxVolume(eq(AudioManager.STREAM_VOICE_CALL));
+        doReturn(ASSISTANT_MIN_VOL)
+                .when(mAudioManager)
+                .getStreamMinVolume(eq(AudioManager.STREAM_ASSISTANT));
+        doReturn(ASSISTANT_MAX_VOL)
+                .when(mAudioManager)
+                .getStreamMaxVolume(eq(AudioManager.STREAM_ASSISTANT));
         TestUtils.mockGetSystemService(mAdapterService, AudioManager.class, mAudioManager);
 
         mInOrder = inOrder(mAdapterService);
@@ -317,7 +324,7 @@ public class VolumeControlServiceTest {
         assertThat(mService.getConnectionState(mDevice1)).isEqualTo(STATE_CONNECTING);
         assertThat(mService.getDevices()).contains(mDevice1);
 
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         assertThat(mService.getDevices()).contains(mDevice1);
         assertThat(mLooper.nextMessage().what)
                 .isEqualTo(VolumeControlStateMachine.MESSAGE_DISCONNECT);
@@ -330,7 +337,7 @@ public class VolumeControlServiceTest {
         assertThat(mService.getConnectionState(mDevice1)).isEqualTo(STATE_CONNECTED);
         assertThat(mService.getDevices()).contains(mDevice1);
 
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         assertThat(mService.getDevices()).contains(mDevice1);
         assertThat(mLooper.nextMessage().what)
                 .isEqualTo(VolumeControlStateMachine.MESSAGE_DISCONNECT);
@@ -344,7 +351,7 @@ public class VolumeControlServiceTest {
         assertThat(mService.getConnectionState(mDevice1)).isEqualTo(STATE_DISCONNECTING);
         assertThat(mService.getDevices()).contains(mDevice1);
 
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         assertThat(mService.getDevices()).contains(mDevice1);
         assertThat(mLooper.nextMessage().what)
                 .isEqualTo(VolumeControlStateMachine.MESSAGE_DISCONNECT);
@@ -359,7 +366,7 @@ public class VolumeControlServiceTest {
         assertThat(mService.getConnectionState(mDevice1)).isEqualTo(STATE_DISCONNECTED);
         assertThat(mService.getDevices()).contains(mDevice1);
 
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         mLooper.dispatchAll();
         assertThat(mService.getDevices()).doesNotContain(mDevice1);
     }
@@ -396,7 +403,7 @@ public class VolumeControlServiceTest {
 
         // Unbond first device, group and second device volume should remain
         doReturn(BOND_NONE).when(mAdapterService).getBondState(mDevice1);
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
 
         expect.that(mService.getDevices()).doesNotContain(mDevice1);
         expect.that(mService.getDevices()).contains(mDevice2);
@@ -406,7 +413,7 @@ public class VolumeControlServiceTest {
 
         // Unbond second device, both devices and group data should be removed
         doReturn(BOND_NONE).when(mAdapterService).getBondState(mDevice2);
-        mService.bondStateChanged(mDevice2, BOND_NONE);
+        mService.bondStateChanged(mDevice2, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         mLooper.dispatchAll();
 
         expect.that(mService.getDevices()).doesNotContain(mDevice1);
@@ -434,7 +441,7 @@ public class VolumeControlServiceTest {
         assertThat(mService.getDevices()).contains(mDevice1);
 
         doReturn(BOND_NONE).when(mAdapterService).getBondState(any());
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         assertThat(mService.getDevices()).contains(mDevice1);
 
         generateConnectionMessageFromNative(mDevice1, STATE_DISCONNECTED, STATE_DISCONNECTING);
@@ -469,9 +476,9 @@ public class VolumeControlServiceTest {
 
         // Unbond both devices, data should remain
         doReturn(BOND_NONE).when(mAdapterService).getBondState(mDevice1);
-        mService.bondStateChanged(mDevice1, BOND_NONE);
+        mService.bondStateChanged(mDevice1, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         doReturn(BOND_NONE).when(mAdapterService).getBondState(mDevice2);
-        mService.bondStateChanged(mDevice2, BOND_NONE);
+        mService.bondStateChanged(mDevice2, BOND_NONE, BluetoothDevice.TRANSPORT_LE);
         assertThat(mService.getDevices()).contains(mDevice1);
         assertThat(mService.getDevices()).contains(mDevice2);
         assertThat(mService.getDeviceVolume(mDevice1)).isEqualTo(groupVolume);
@@ -526,6 +533,7 @@ public class VolumeControlServiceTest {
     }
 
     @Test
+    @EnableFlags(Flags.FLAG_VCP_USE_STREAM_ASSISTANT)
     public void incomingAutonomousVolumeStateChange_isApplied() {
         // Make device Active now. This will trigger setting volume to AF
         doReturn(GROUP_ID).when(mLeAudioService).getActiveGroupId();
@@ -535,6 +543,9 @@ public class VolumeControlServiceTest {
 
         doReturn(AudioManager.MODE_NORMAL).when(mAudioManager).getMode();
         testVolumeCalculations(AudioManager.STREAM_MUSIC, MEDIA_MIN_VOL, MEDIA_MAX_VOL);
+
+        doReturn(AudioManager.MODE_ASSISTANT_CONVERSATION).when(mAudioManager).getMode();
+        testVolumeCalculations(AudioManager.STREAM_ASSISTANT, ASSISTANT_MIN_VOL, ASSISTANT_MAX_VOL);
     }
 
     @Test
@@ -1793,7 +1804,6 @@ public class VolumeControlServiceTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_VCP_NOTIFY_VOLUME_ON_EACH_DEVICE_CONNECTION)
     public void initialAutonomousVolume_notifiesRegisteredCallbacks() throws Exception {
         int initialVolume = 128;
         int flags = VolumeControlService.VOLUME_FLAGS_PERSISTED_USER_SET_VOLUME_MASK;
@@ -1850,6 +1860,63 @@ public class VolumeControlServiceTest {
         // Group is broadcast primary group, AF will be notified
         generateVolumeStateChanged(null, GROUP_ID, groupVolume, 0, false, true);
         inOrderAudio.verify(mAudioManager).setStreamVolume(anyInt(), anyInt(), anyInt());
+    }
+
+    @Test
+    @EnableFlags(com.android.bluetooth.flags.Flags.FLAG_VCP_AICS_AVOID_REDUNDANT_RECREATION)
+    public void handleExternalInputs_doesNotRecreateDescriptorIfSizeMatches() {
+        generateDeviceAvailableMessageFromNative(mDevice1, GROUP_ID, 1, 1);
+        mService.onExtAudioInGainSettingPropertiesChanged(mDevice1, 0, 2, -60, 30);
+
+        VolumeControlInputDescriptor input = mService.getAudioInputs().get(mDevice1);
+        assertThat(input).isNotNull();
+        assertThat(input.getGainSettingMin(0)).isEqualTo(-60);
+
+        // Call handleExternalInputs again via generateDeviceAvailableMessageFromNative
+        generateDeviceAvailableMessageFromNative(mDevice1, GROUP_ID, 1, 1);
+
+        // Verify it was NOT recreated by checking that the min gain is still -60
+        input = mService.getAudioInputs().get(mDevice1);
+        assertThat(input).isNotNull();
+        assertThat(input.getGainSettingMin(0)).isEqualTo(-60);
+    }
+
+    @Test
+    @EnableFlags(com.android.bluetooth.flags.Flags.FLAG_VCP_AICS_AVOID_REDUNDANT_RECREATION)
+    public void handleExternalInputs_recreatesDescriptorIfSizeChanges() {
+        generateDeviceAvailableMessageFromNative(mDevice1, GROUP_ID, 1, 1);
+        mService.onExtAudioInGainSettingPropertiesChanged(mDevice1, 0, 2, -60, 30);
+
+        VolumeControlInputDescriptor input = mService.getAudioInputs().get(mDevice1);
+        assertThat(input).isNotNull();
+        assertThat(input.getGainSettingMin(0)).isEqualTo(-60);
+
+        // Call handleExternalInputs again with DIFFERENT size
+        generateDeviceAvailableMessageFromNative(mDevice1, GROUP_ID, 1, 2);
+
+        // Verify it WAS recreated by checking that the min gain is now 0 (default)
+        input = mService.getAudioInputs().get(mDevice1);
+        assertThat(input).isNotNull();
+        assertThat(input.getGainSettingMin(0)).isEqualTo(0);
+    }
+
+    @Test
+    @DisableFlags(com.android.bluetooth.flags.Flags.FLAG_VCP_AICS_AVOID_REDUNDANT_RECREATION)
+    public void handleExternalInputs_alwaysRecreatesDescriptorWhenFlagDisabled() {
+        generateDeviceAvailableMessageFromNative(mDevice1, GROUP_ID, 1, 1);
+        mService.onExtAudioInGainSettingPropertiesChanged(mDevice1, 0, 2, -60, 30);
+
+        VolumeControlInputDescriptor input = mService.getAudioInputs().get(mDevice1);
+        assertThat(input).isNotNull();
+        assertThat(input.getGainSettingMin(0)).isEqualTo(-60);
+
+        // Call handleExternalInputs again with SAME size
+        generateDeviceAvailableMessageFromNative(mDevice1, GROUP_ID, 1, 1);
+
+        // Verify it WAS recreated (min gain reset to 0) because flag is disabled
+        input = mService.getAudioInputs().get(mDevice1);
+        assertThat(input).isNotNull();
+        assertThat(input.getGainSettingMin(0)).isEqualTo(0);
     }
 
     private void generateConnectionMessageFromNative(

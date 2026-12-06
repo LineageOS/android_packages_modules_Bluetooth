@@ -28,6 +28,7 @@
 #include "macros.h"
 #include "stack/btm/sco_pkt_status.h"
 #include "stack/include/btm_api_types.h"
+#include "stack/include/hfp_ag_callbacks.h"
 
 #define BTM_MSBC_CODE_SIZE 240
 #define BTM_LC3_CODE_SIZE 480
@@ -202,6 +203,7 @@ typedef enum : uint16_t {
   SCO_ST_PEND_UNSNIFF = 6,
   SCO_ST_PEND_ROLECHANGE = 7,
   SCO_ST_PEND_MODECHANGE = 8,
+  SCO_ST_PEND_DISCONNECT = 9,
 } tSCO_STATE;
 
 inline std::string sco_state_text(const tSCO_STATE& state) {
@@ -215,6 +217,7 @@ inline std::string sco_state_text(const tSCO_STATE& state) {
     CASE_RETURN_TEXT(SCO_ST_PEND_UNSNIFF);
     CASE_RETURN_TEXT(SCO_ST_PEND_ROLECHANGE);
     CASE_RETURN_TEXT(SCO_ST_PEND_MODECHANGE);
+    CASE_RETURN_TEXT(SCO_ST_PEND_DISCONNECT);
     default:
       return std::string("unknown_sco_state: ") + std::to_string(static_cast<uint16_t>(state));
   }
@@ -230,10 +233,10 @@ typedef struct {
 
 /* Define the structure used for SCO Management */
 typedef struct {
-  tBTM_ESCO_INFO esco;    /* Current settings             */
-  tBTM_SCO_CB* p_conn_cb; /* Callback for when connected  */
+  tBTM_ESCO_INFO esco;                /* Current settings             */
+  tBTM_SCO_CB* p_conn_cb;             /* Callback for when connected  */
   tBTM_SCO_WITH_REASON_CB* p_disc_cb; /* Callback for when SCO is disconnected */
-  tSCO_STATE state;       /* The state of the SCO link    */
+  tSCO_STATE state;                   /* The state of the SCO link    */
 
   uint16_t hci_handle; /* HCI Handle                   */
 public:
@@ -297,9 +300,12 @@ void btm_sco_chk_pend_rolechange(uint16_t hci_handle);
 void btm_sco_disc_chk_pend_for_modechange(uint16_t hci_handle);
 
 /* Send a SCO packet */
-void btm_send_sco_packet(std::vector<uint8_t> data);
+void btm_send_sco_packet(const std::vector<uint8_t>& data);
 
 bool btm_peer_supports_esco_2m_phy(RawAddress remote_bda);
 bool btm_peer_supports_esco_3m_phy(RawAddress remote_bda);
 bool btm_peer_supports_esco_ev3(RawAddress remote_bda);
 void btm_sco_acl_removed(const RawAddress* bda);
+
+bool BTM_IsAgSwbSupported();
+void BTM_RegisterAgCallbacks(const tHFP_AG_CALLBACKS* callbacks);

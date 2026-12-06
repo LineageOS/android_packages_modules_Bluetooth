@@ -96,7 +96,7 @@ static const tA2DP_ENCODER_INTERFACE a2dp_encoder_interface_aptx = {
 // The result is stored in |p_result|. Returns A2DP_SUCCESS on success,
 // otherwise the corresponding A2DP error status code.
 static bool A2DP_BuildInfoAptx(uint8_t media_type, const tA2DP_APTX_CIE* p_ie, uint8_t* p_result) {
-  if (p_ie == NULL || p_result == NULL) {
+  if (p_ie == nullptr || p_result == nullptr) {
     return false;
   }
 
@@ -126,7 +126,7 @@ static tA2DP_STATUS A2DP_ParseInfoAptx(tA2DP_APTX_CIE* p_ie, const uint8_t* p_co
   uint8_t media_type;
   tA2DP_CODEC_TYPE codec_type;
 
-  if (p_ie == NULL || p_codec_info == NULL) {
+  if (p_ie == nullptr || p_codec_info == nullptr) {
     return AVDTP_UNSUPPORTED_CONFIGURATION;
   }
 
@@ -340,21 +340,10 @@ std::string A2DP_VendorCodecInfoStringAptx(const uint8_t* p_codec_info) {
 
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceAptx(const uint8_t* p_codec_info) {
   if (!A2DP_IsCodecValidAptx(p_codec_info)) {
-    return NULL;
+    return nullptr;
   }
 
   return &a2dp_encoder_interface_aptx;
-}
-
-bool A2DP_VendorAdjustCodecAptx(uint8_t* p_codec_info) {
-  tA2DP_APTX_CIE cfg_cie;
-
-  // Nothing to do: just verify the codec info is valid
-  if (A2DP_ParseInfoAptx(&cfg_cie, p_codec_info, true) != A2DP_SUCCESS) {
-    return false;
-  }
-
-  return true;
 }
 
 bool A2DP_VendorInitCodecConfigAptx(AvdtpSepConfig* p_cfg) {

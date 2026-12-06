@@ -2,34 +2,6 @@ package: "com.android.bluetooth.flags"
 container: "com.android.bt"
 
 flag {
-    name: "fix_started_module_race"
-    namespace: "bluetooth"
-    description: "Fix race in modifying and accessing started modules"
-    bug: "394488590"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "fix_unhandled_bqr_subevent"
-    namespace: "bluetooth"
-    description: "Fix Unhandled BQR subevent on bqr report"
-    bug: "397854116"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "enable_get_bond_status"
-    is_exported: true
-    namespace: "bluetooth"
-    description: "Enable getBondStatus API"
-    bug: "459659453"
-}
-
-flag {
     name: "bluetooth_quality_report_v8"
     namespace: "bluetooth"
     description: "Enhanced Bluetooth Framework Support for Accessing Bluetooth Quality Report v8 Information"
@@ -43,4 +15,28 @@ flag {
     description: "Add new local disconnect reason to ACL_DISCONNECTED Intent"
     is_exported: true
     bug: "470011145"
+}
+
+flag {
+    name: "powered_off_finding_callbacks"
+    namespace: "bluetooth"
+    description: "Gate the Powered Off Finding Callback APIs"
+    bug: "520554667"
+    is_exported: true
+}
+
+flag {
+    name: "add_remote_power_off_disconnect_reason"
+    namespace: "bluetooth"
+    description: "Add new remote power off disconnect reason to BluetoothStatusCodes"
+    # is_exported: true
+    bug: "520072444"
+}
+
+flag {
+    name: "add_carkit_rdi_metadata_api"
+    namespace: "bluetooth"
+    description: "Add new car-specific metadata keys to BluetoothDevice"
+    is_exported: true
+    bug: "517118370"
 }

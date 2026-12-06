@@ -28,6 +28,7 @@
 #include <bluetooth/types/bt_octets.h>
 #include <bluetooth/types/bt_transport.h>
 #include <bluetooth/types/hci_role.h>
+#include <hardware/bluetooth.h>
 
 #include <cstdint>
 #include <string>
@@ -46,6 +47,11 @@
 constexpr int MIN_KEY_SIZE = 7;
 constexpr int MIN_KEY_SIZE_DEFAULT = MIN_KEY_SIZE;
 constexpr int MAX_KEY_SIZE = 16;
+constexpr uint8_t BTM_TAK_MAX_RETRIES = 3;
+
+#define BTM_SEC_IS_SM4(sm) ((bool)(BTM_SM4_TRUE == ((sm) & BTM_SM4_TRUE)))
+#define BTM_SEC_IS_SM4_LEGACY(sm) ((bool)(BTM_SM4_KNOWN == ((sm) & BTM_SM4_TRUE)))
+#define BTM_SEC_IS_SM4_UNKNOWN(sm) ((bool)(BTM_SM4_UNKNOWN == ((sm) & BTM_SM4_TRUE)))
 
 /*******************************************************************************
  *
@@ -62,20 +68,9 @@ constexpr int MAX_KEY_SIZE = 16;
 bool btm_sec_register(const BtmAppReg& app_reg);
 
 bool btm_is_encrypted(const RawAddress& bd_addr, tBT_TRANSPORT transport);
+bool btm_is_tak_encrypted(const RawAddress& bd_addr);
 bool btm_is_link_key_authed(const RawAddress& bd_addr, tBT_TRANSPORT transport);
 bool btm_is_authenticated(const RawAddress& bd_addr, tBT_TRANSPORT transport);
-
-/*******************************************************************************
- *
- * Function         btm_set_pin_type
- *
- * Description      Set PIN type for the device.
- *
- * Returns          void
- *
- ******************************************************************************/
-// TODO : Remove when the flag local_pin_key_type is shipped
-void btm_set_pin_type(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len);
 
 /*******************************************************************************
  *
@@ -250,6 +245,10 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
 
 bool btm_sec_is_le_security_pending(const RawAddress& bd_addr);
 
+tBTM_STATUS btm_sec_execute_procedure(BtmDevice* p_device);
+bool btm_sec_upgrade_possible(const BtmDevice* p_device, bool outgoing);
+void btm_sec_check_upgrade(BtmDevice* p_device, bool outgoing);
+
 /*******************************************************************************
  *
  * Function         btm_confirm_req_reply
@@ -359,12 +358,6 @@ tBTM_STATUS btm_sec_report_bond_loss(const RawAddress& bd_addr, tBT_TRANSPORT tr
  ******************************************************************************/
 tBTM_STATUS btm_sec_l2cap_access_req(const RawAddress& bd_addr, uint16_t psm, bool is_originator,
                                      tBTM_SEC_CALLBACK* p_callback, void* p_ref_data);
-
-// Allow enforcing security by specific requirement (from shim layer).
-tBTM_STATUS btm_sec_l2cap_access_req_by_requirement(const RawAddress& bd_addr,
-                                                    uint16_t security_required, bool is_originator,
-                                                    tBTM_SEC_CALLBACK* p_callback,
-                                                    void* p_ref_data);
 
 /*******************************************************************************
  *
@@ -512,7 +505,7 @@ void btm_proc_sp_req_evt(tBTM_SP_EVT event, const RawAddress& bda, uint32_t valu
 
 /*******************************************************************************
  *
- * Function         btm_simple_pair_complete
+ * Function         btm_simple_pairing_complete
  *
  * Description      This function is called when simple pairing process is
  *                  complete
@@ -520,7 +513,7 @@ void btm_proc_sp_req_evt(tBTM_SP_EVT event, const RawAddress& bda, uint32_t valu
  * Returns          void
  *
  ******************************************************************************/
-void btm_simple_pair_complete(const RawAddress& bd_addr, uint8_t status);
+void btm_simple_pairing_complete(const RawAddress& bd_addr, uint8_t status);
 
 /*******************************************************************************
  *
@@ -568,7 +561,8 @@ void btm_sec_auth_complete(uint16_t handle, tHCI_STATUS status);
  *
  ******************************************************************************/
 void btm_sec_encryption_change_evt(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable,
-                                   uint8_t key_size);
+                                   uint8_t key_size, uint8_t mic_length, uint8_t key_sched_enabled,
+                                   uint8_t key_sched_debug_flag);
 
 /*******************************************************************************
  *
@@ -581,7 +575,8 @@ void btm_sec_encryption_change_evt(uint16_t handle, tHCI_STATUS status, uint8_t 
  *
  ******************************************************************************/
 void btm_sec_encrypt_change(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable,
-                            uint8_t key_size, bool from_key_refresh);
+                            uint8_t key_size, bool from_key_refresh, uint8_t mic_length,
+                            uint8_t key_sched_enabled, uint8_t key_sched_debug_flag);
 
 /*******************************************************************************
  *
@@ -633,10 +628,12 @@ void btm_sec_role_changed(tHCI_STATUS hci_status, const RawAddress& bd_addr, tHC
 
 /** This function is called when a new connection link key is generated */
 void btm_sec_link_key_notification(const RawAddress& p_bda, const Octet16& link_key,
-                                   uint8_t key_type);
+                                   uint8_t key_type, std::optional<PairingVariant> pairing_variant);
 
 /** This function is called for each encryption key refresh complete event */
-void btm_sec_encryption_key_refresh_complete(uint16_t handle, tHCI_STATUS status);
+void btm_sec_encryption_key_refresh_complete(uint16_t handle, tHCI_STATUS status,
+                                             uint8_t mic_length, uint8_t key_sched_enabled,
+                                             uint8_t key_sched_debug_flag);
 
 /*******************************************************************************
  *
@@ -734,14 +731,14 @@ bool btm_is_bond_lost(const RawAddress& bd_addr);
 
 /*******************************************************************************
  *
- * Function         btm_update_bond_lost
+ * Function         btm_reset_bond_loss_state
  *
  * Description      This function is called to set the bond lost status.
  *
  * Returns          void
  *
  ******************************************************************************/
-void btm_update_bond_lost(const RawAddress& bd_addr, bool bond_lost);
+void btm_reset_bond_loss_state(const RawAddress& bd_addr);
 
 /*******************************************************************************
  *
@@ -775,3 +772,26 @@ void btm_sec_hci_delete_stored_link_key(const RawAddress& bd_addr);
  *
  ******************************************************************************/
 uint8_t btm_sec_get_min_enc_key_size();
+
+/*******************************************************************************
+ *
+ * Function         btm_sec_process_pending_encrypt_requests
+ *
+ * Description      Process pending encryption requests for the given address.
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+void btm_sec_process_pending_enc_reqs(const RawAddress& bd_addr, tBT_TRANSPORT transport);
+
+/*******************************************************************************
+ *
+ * Function         btm_sec_check_pending_enc_req
+ *
+ * Description      This function is called to send pending encryption callback if waiting. Remove
+ * all the encryption requests for the given device and transport, and inform the callers. If the
+ * link is encrypted but the link key is not authenticated, retry the security procedure.
+ * Returns          void
+ *
+ ******************************************************************************/
+void btm_sec_check_pending_enc_req(BtmDevice* p_device, tBT_TRANSPORT transport, bool encrypted);

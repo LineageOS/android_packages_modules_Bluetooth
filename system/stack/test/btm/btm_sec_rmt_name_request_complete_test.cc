@@ -59,7 +59,7 @@ static tBTM_STATUS StaticPinCallback(const RawAddress&, const DEV_CLASS&, const 
 }
 
 static tBTM_STATUS StaticLinkKeyCallback(const RawAddress&, const BD_NAME&, const LinkKey&, uint8_t,
-                                         bool) {
+                                         std::optional<PairingVariant>) {
   return tBTM_STATUS::BTM_SUCCESS;
 }
 
@@ -76,6 +76,8 @@ static void StaticLeKeyCallback(uint8_t, tBTM_BLE_LOCAL_KEYS*) {}
 static tBTM_STATUS StaticSirkVerificationCallback(const RawAddress&) {
   return tBTM_STATUS::BTM_SUCCESS;
 }
+
+static void StaticTakCallback(const RawAddress&, TakState, tBTM_STATUS) {}
 
 TEST_F(BtmSecRmtNameRequestCompleteTest, NullAddress) {
   btm_sec_rmt_name_request_complete(nullptr, kBdName, HCI_SUCCESS);
@@ -132,6 +134,7 @@ TEST_F(BtmSecRmtNameRequestCompleteTest, WaitLocalPinState) {
           .le_callback = StaticLeCallback,
           .le_key_callback = StaticLeKeyCallback,
           .sirk_verification_callback = StaticSirkVerificationCallback,
+          .tak_callback = StaticTakCallback,
   };
   btm_sec_register(app_reg);
 

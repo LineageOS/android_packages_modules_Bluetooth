@@ -16,6 +16,7 @@
  */
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <stdio.h>
 
 #include <algorithm>
@@ -29,7 +30,6 @@
 #include <utility>
 #include <vector>
 
-#include "android_bluetooth_sysprop.h"
 #include "audio_hal_client/audio_hal_client.h"
 #include "audio_set_configurations_generated.h"
 #include "audio_set_scenarios_generated.h"
@@ -39,7 +39,6 @@
 #include "flatbuffers/vector.h"
 #include "le_audio/le_audio_types.h"
 #include "le_audio_set_configuration_provider.h"
-#include "osi/include/properties.h"
 #include "stack/include/btm_iso_api_types.h"
 
 using bluetooth::le_audio::types::AseConfiguration;
@@ -172,6 +171,14 @@ struct AudioSetConfigurationProviderJson {
     return nullptr;
   }
 
+  std::optional<types::LeAudioUpdateLatencySetting> GetUpdateLatencySetting(
+          const std::string& config_name) const {
+    if (configurations_.count(config_name)) {
+      return configurations_.at(config_name).latency_setting;
+    }
+    return std::nullopt;
+  }
+
 private:
   /* Codec configurations */
   std::map<std::string, const AudioSetConfiguration> configurations_;
@@ -184,7 +191,7 @@ private:
           const fbs::le_audio::CodecId* flat_codec_id,
           const flatbuffers::Vector<flatbuffers::Offset<fbs::le_audio::CodecSpecificConfiguration>>*
                   flat_codec_specific_params) {
-    CodecConfigSetting codec;
+    CodecConfigSetting codec = {};
 
     /* Cache the bluetooth::le_audio::types::CodecId type value */
     codec.id = types::LeAudioCodecId({
@@ -210,6 +217,13 @@ private:
 
     // Fill in the remaining params
     codec_config.channel_count_per_iso_stream = flat_subconfig->ase_channel_cnt();
+
+    // TODO(b/528221927): Move max_sdu_for_abr to QoS settings in the FlatBuffers schema.
+    if (flat_subconfig->max_sdu_for_abr()) {
+      for (auto sdu : *flat_subconfig->max_sdu_for_abr()) {
+        qos.max_sdu_for_abr.push_back(sdu);
+      }
+    }
 
     auto config = AseConfiguration(codec_config, qos);
 
@@ -253,7 +267,11 @@ private:
     }
 
     // Store each ASE configuration
-    for (auto i = flat_subconfig->ase_cnt(); i; --i) {
+    auto ase_cnt = flat_subconfig->ase_cnt();
+    if (ase_cnt > 0) {
+      for (auto i = 0; i < ase_cnt - 1; ++i) {
+        subconfigs.push_back(config);
+      }
       subconfigs.push_back(std::move(config));
     }
   }
@@ -272,6 +290,7 @@ private:
           const fbs::le_audio::AudioSetConfiguration* flat_cfg,
           std::vector<const fbs::le_audio::CodecConfiguration*>* codec_cfgs,
           std::vector<const fbs::le_audio::QosConfiguration*>* qos_cfgs,
+          std::vector<const fbs::le_audio::LeAudioUpdateLatencySetting*>* latency_settings_cfgs,
           types::CodecLocation location) {
     log::assert_that(flat_cfg != nullptr, "flat_cfg cannot be null");
     std::string codec_config_key = flat_cfg->codec_config_name()->str();
@@ -293,9 +312,8 @@ private:
       }
     }
 
-    log::info("Audio set config {}: codec config {}, qos_sink {}, qos_source {}",
-              flat_cfg->name()->c_str(), codec_config_key, qos_sink_key, qos_source_key);
-
+    log::verbose("Audio set config {}: codec config {}, qos_sink {}, qos_source {}",
+                 flat_cfg->name()->c_str(), codec_config_key, qos_sink_key, qos_source_key);
     const fbs::le_audio::QosConfiguration* qos_sink_cfg = nullptr;
     for (auto i = qos_cfgs->begin(); i != qos_cfgs->end(); ++i) {
       if ((*i)->name()->str() == qos_sink_key) {
@@ -342,7 +360,7 @@ private:
 
     uint8_t packing_type = bluetooth::hci::kIsoCigPackingSequential;
 
-    if (android::sysprop::bluetooth::LeAudio::iso_interleaved_packing_enabled().value_or(false)) {
+    if (android::sysprop::bluetooth::LeAudio::iso_interleaved_packing_enabled()) {
       log::info("Switching to default interleaved packing for CIG.");
       packing_type = bluetooth::hci::kIsoCigPackingInterleaved;
     }
@@ -361,10 +379,49 @@ private:
       }
     }
 
+    if (!subconfigs.sink.empty() && !subconfigs.source.empty()) {
+      const auto& sink_abr = subconfigs.sink[0].qos.max_sdu_for_abr;
+      const auto& source_abr = subconfigs.source[0].qos.max_sdu_for_abr;
+      if (!sink_abr.empty() && !source_abr.empty() && sink_abr.size() != source_abr.size()) {
+        log::error("Configuration '{}' has mismatching max_sdu_for_abr sizes for sink and source.",
+                   flat_cfg->name()->c_str());
+        return {};
+      }
+    }
+
+    std::optional<types::LeAudioUpdateLatencySetting> latency_setting;
+    if (flat_cfg->latency_setting_name()) {
+      std::string latency_setting_key = flat_cfg->latency_setting_name()->str();
+      const fbs::le_audio::LeAudioUpdateLatencySetting* latency_setting_flat = nullptr;
+      for (auto i = latency_settings_cfgs->begin(); i != latency_settings_cfgs->end(); ++i) {
+        if ((*i)->name()->str() == latency_setting_key) {
+          latency_setting_flat = *i;
+          break;
+        }
+      }
+
+      if (latency_setting_flat) {
+        types::LeAudioUpdateLatencySetting ls;
+        ls.default_suggested_latency_ms = latency_setting_flat->default_suggested_latency_ms();
+        if (latency_setting_flat->suggested_latency_rules()) {
+          for (auto const& rule : *latency_setting_flat->suggested_latency_rules()) {
+            ls.suggested_latency_rules.push_back({
+                    .suggested_latency_ms = (uint32_t)rule->suggested_latency_ms(),
+                    .config_change_condition_flags = rule->config_change_condition_bitmask(),
+            });
+          }
+        }
+        latency_setting = std::move(ls);
+      } else {
+        log::error("No latency setting matching key {} found", latency_setting_key);
+      }
+    }
+
     return {
             .name = flat_cfg->name()->c_str(),
             .packing = packing_type,
             .confs = std::move(subconfigs),
+            .latency_setting = std::move(latency_setting),
     };
   }
 
@@ -425,7 +482,7 @@ private:
       return false;
     }
 
-    log::debug(": Updating {} qos config entries.", flat_qos_configs->size());
+    log::verbose(": Updating {} qos config entries.", flat_qos_configs->size());
     std::vector<const fbs::le_audio::QosConfiguration*> qos_cfgs;
     for (auto const& flat_qos_cfg : *flat_qos_configs) {
       qos_cfgs.push_back(flat_qos_cfg);
@@ -436,10 +493,19 @@ private:
       return false;
     }
 
-    log::debug(": Updating {} codec config entries.", flat_codec_configs->size());
+    log::verbose(": Updating {} codec config entries.", flat_codec_configs->size());
     std::vector<const fbs::le_audio::CodecConfiguration*> codec_cfgs;
     for (auto const& flat_codec_cfg : *flat_codec_configs) {
       codec_cfgs.push_back(flat_codec_cfg);
+    }
+
+    auto flat_latency_settings = configurations_root->latency_settings();
+    std::vector<const fbs::le_audio::LeAudioUpdateLatencySetting*> latency_settings_cfgs;
+    if (flat_latency_settings != nullptr) {
+      log::debug(": Updating {} latency setting entries.", flat_latency_settings->size());
+      for (auto const& flat_latency_cfg : *flat_latency_settings) {
+        latency_settings_cfgs.push_back(flat_latency_cfg);
+      }
     }
 
     auto flat_configs = configurations_root->configurations();
@@ -447,10 +513,10 @@ private:
       return false;
     }
 
-    log::debug(": Updating {} config entries.", flat_configs->size());
+    log::verbose(": Updating {} config entries.", flat_configs->size());
     for (auto const& flat_cfg : *flat_configs) {
-      auto configuration =
-              AudioSetConfigurationFromFlat(flat_cfg, &codec_cfgs, &qos_cfgs, location);
+      auto configuration = AudioSetConfigurationFromFlat(flat_cfg, &codec_cfgs, &qos_cfgs,
+                                                         &latency_settings_cfgs, location);
       if (!configuration.confs.sink.empty() || !configuration.confs.source.empty()) {
         configurations_.insert({flat_cfg->name()->str(), configuration});
       }
@@ -479,7 +545,7 @@ private:
   }
 
   bool LoadScenariosFromFiles(const char* schema_file, const char* content_file) {
-    log::debug(": Loading scenarios from file: {}, {}", content_file, schema_file);
+    log::verbose(": Loading scenarios from file: {}, {}", content_file, schema_file);
     flatbuffers::Parser scenarios_parser_;
     std::string scenarios_schema_binary_content;
     bool ok = flatbuffers::LoadFile(schema_file, true, &scenarios_schema_binary_content);
@@ -519,12 +585,12 @@ private:
       return false;
     }
 
-    log::debug(": Updating {} scenarios.", flat_scenarios->size());
+    log::verbose(": Updating {} scenarios.", flat_scenarios->size());
     for (auto const& scenario : *flat_scenarios) {
-      log::debug("Scenario {} configs:", scenario->name()->c_str());
+      log::verbose("Scenario {} configs:", scenario->name()->c_str());
       auto configs = AudioSetConfigurationsFromFlatScenario(scenario);
       for (auto& config : configs) {
-        log::debug("\t\t Audio set config: {}", config->name);
+        log::verbose("\t\t Audio set config: {}", config->name);
       }
 
       auto [it_begin, it_end] = ScenarioToContextTypes(scenario->name()->c_str());
@@ -538,19 +604,19 @@ private:
   }
 
   bool LoadContent(
-          std::vector<std::pair<const char* /*schema*/, const char* /*content*/>> config_files,
-          std::vector<std::pair<const char* /*schema*/, const char* /*content*/>> scenario_files,
+          const std::vector<std::pair<const char* /*schema*/, const char* /*content*/>>& configs,
+          const std::vector<std::pair<const char* /*schema*/, const char* /*content*/>>& scenarios,
           types::CodecLocation location) {
-    for (auto [schema, content] : config_files) {
-      log::debug("Loading configs from files. Schema: {}, content: {}.", schema, content);
+    for (auto [schema, content] : configs) {
+      log::verbose("Loading configs from files. Schema: {}, content: {}.", schema, content);
       if (!LoadConfigurationsFromFiles(schema, content, location)) {
         log::error("Error loading configs. Schema: {}, content: {}.", schema, content);
         return false;
       }
     }
 
-    for (auto [schema, content] : scenario_files) {
-      log::debug("Loading scenarios from files. Schema: {}, content: {}.", schema, content);
+    for (auto [schema, content] : scenarios) {
+      log::verbose("Loading scenarios from files. Schema: {}, content: {}.", schema, content);
       if (!LoadScenariosFromFiles(schema, content)) {
         log::error("Error loading scenarios. Schema: {}, content: {}.", schema, content);
         return false;
@@ -651,6 +717,14 @@ bool AudioSetConfigurationProvider::CheckConfigurationIsDualBiDirSwb(
   }
 
   return (swb_direction_counter.sink > 1) && (swb_direction_counter.source > 1);
+}
+
+std::optional<types::LeAudioUpdateLatencySetting>
+AudioSetConfigurationProvider::GetUpdateLatencySetting(const std::string& config_name) const {
+  if (pimpl_->IsRunning()) {
+    return pimpl_->config_provider_impl_->GetUpdateLatencySetting(config_name);
+  }
+  return std::nullopt;
 }
 
 }  // namespace bluetooth::le_audio

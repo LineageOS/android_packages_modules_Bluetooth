@@ -9,6 +9,7 @@ android_app {
         "bluetooth_lint_rules",
     ],
     min_sdk_version: "36",
+    target_sdk_version: "36",
     srcs: ["src/**/*.kt"],
     manifest: "AndroidManifest.xml",
 
@@ -22,6 +23,12 @@ android_app {
         "androidx.core_core-ktx",
         "com.google.android.material_material",
     ],
+
+    // ScanningApp is a demo/QA debugging tool and does not need release-grade
+    // optimizations. Disabling optimization speeds up local build cycles.
+    optimize: {
+        enabled: false,
+    },
 
     platform_apis: true,
     lint: {

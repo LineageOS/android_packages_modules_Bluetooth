@@ -32,6 +32,7 @@ import static android.bluetooth.BluetoothProtoEnums.ENABLE_DISABLE_REASON_USER_S
 import static android.bluetooth.IBluetoothManager.ACTION_BLE_STATE_CHANGED;
 import static android.bluetooth.IBluetoothManager.ACTION_LOCAL_NAME_CHANGED;
 import static android.bluetooth.IBluetoothManager.ACTION_STATE_CHANGED;
+import static android.bluetooth.IBluetoothManager.EXTRA_LOCAL_HCI_INSTANCE_NAME;
 import static android.bluetooth.IBluetoothManager.EXTRA_LOCAL_NAME;
 import static android.bluetooth.IBluetoothManager.EXTRA_PREVIOUS_STATE;
 import static android.bluetooth.IBluetoothManager.EXTRA_STATE;
@@ -68,10 +69,10 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
+import android.os.UserManager;
 import android.provider.Settings;
 import android.sysprop.BluetoothProperties;
 
-import com.android.bluetooth.beta.flags.Flags;
 import com.android.bluetooth.util.Text;
 import com.android.bluetooth.util.TimeProvider;
 import com.android.internal.annotations.VisibleForTesting;
@@ -91,6 +92,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -113,7 +115,7 @@ public class BluetoothManagerService {
                     "bluetooth.hardware.degraded_performance_mode.enabled", false);
 
     @VisibleForTesting static final Duration TIMEOUT_BIND;
-    private static final Duration STATE_TIMEOUT;
+    static final Duration STATE_TIMEOUT;
     @VisibleForTesting static final Duration SERVICE_RESTART_DELAY = Duration.ofMillis(400);
     private static final Duration ADD_PROXY_DELAY = Duration.ofMillis(100);
 
@@ -149,12 +151,12 @@ public class BluetoothManagerService {
     private static final int BLUETOOTH_ON_AIRPLANE = 2;
 
     private final BleAppManager mBleAppManager;
-    private final ActiveLogs mActiveLogs;
+    private final ActivityHistory mHistory;
     private final BluetoothComponent mBluetoothComponent;
     private final TimeProvider mTimeProvider;
 
-    private final BluetoothAdapterState mState = new BluetoothAdapterState();
-    private final List<Long> mCrashTimestamps = new ArrayList<>();
+    final BluetoothAdapterState mState = new BluetoothAdapterState();
+    private final List<Instant> mCrashTimestamps = new ArrayList<>();
     private final RemoteCallbackList<IBluetoothManagerCallback> mCallbacks =
             new RemoteCallbackList<>();
     @VisibleForTesting final BluetoothHandler mHandler;
@@ -173,9 +175,9 @@ public class BluetoothManagerService {
     private Context mUserContext;
     private UserHandle mUser;
     private UserHandle mPendingUser; // Non null only when user switch is pending
+    private boolean mPostExecuteUserSwitch = false;
 
-    // used inside handler thread
-    private boolean mQuietEnable = false;
+    private Optional<Boolean> mQuietEnable = Optional.empty();
     private boolean mEnable = false;
     private boolean mShutdownInProgress = false;
 
@@ -184,7 +186,6 @@ public class BluetoothManagerService {
 
     // configuration from external IBinder call which is used to
     // synchronize with broadcast receiver.
-    private boolean mQuietEnableExternal = false;
     private boolean mEnableExternal = false;
 
     private int mRetryCounter = 0;
@@ -196,7 +197,7 @@ public class BluetoothManagerService {
             new IBluetoothCallback.Stub() {
                 @Override
                 public void onBluetoothStateChange(int prevState, int newState) {
-                    Log.d(
+                    Log.v(
                             TAG,
                             "IBluetoothCallback.onBluetoothStateChange:"
                                     + (" prevState=" + State.$.toString(prevState))
@@ -210,7 +211,7 @@ public class BluetoothManagerService {
                     if (!ADDR_PATTERN.matcher(address).matches()) {
                         throw new IllegalArgumentException("Invalid address");
                     }
-                    Log.d(
+                    Log.v(
                             TAG,
                             "IBluetoothCallback.onAdapterAddressChange: " + Log.address(address));
                     post(() -> storeAddress(address));
@@ -218,19 +219,19 @@ public class BluetoothManagerService {
 
                 @Override
                 public void onMediaProfileConnectionChange(boolean connected) {
-                    Log.d(TAG, "IBluetoothCallback.onMediaProfileConnectionChange: " + connected);
+                    Log.v(TAG, "IBluetoothCallback.onMediaProfileConnectionChange: " + connected);
                     post(() -> mAirplaneModeController.setIsMediaProfileConnected(connected));
                 }
 
                 @Override
                 public void onWatchConnectionChange(boolean connected) {
-                    Log.d(TAG, "IBluetoothCallback.onWatchConnectionChange: " + connected);
+                    Log.v(TAG, "IBluetoothCallback.onWatchConnectionChange: " + connected);
                     post(() -> mAirplaneModeController.setWatchConnectionState(connected));
                 }
 
                 @Override
                 public void setAdapterServiceBinder(IBinder binder) {
-                    Log.d(TAG, "IBluetoothCallback.setAdapterServiceBinder: " + binder);
+                    Log.v(TAG, "IBluetoothCallback.setAdapterServiceBinder: " + binder);
                     post(
                             () -> {
                                 if (mAdapter == null) {
@@ -267,7 +268,7 @@ public class BluetoothManagerService {
             return;
         }
         mName = name;
-        Log.v(TAG, "storeName(" + mName + "): Success");
+        Log.d(TAG, "storeName(" + mName + "): Success");
         Intent intent =
                 new Intent(ACTION_LOCAL_NAME_CHANGED)
                         .putExtra(EXTRA_LOCAL_NAME, name)
@@ -288,7 +289,7 @@ public class BluetoothManagerService {
             return;
         }
         mAddress = address;
-        Log.v(TAG, "storeAddress(" + Log.address(mAddress) + "): Success");
+        Log.d(TAG, "storeAddress(" + Log.address(mAddress) + "): Success");
     }
 
     boolean factoryReset(int count) {
@@ -301,6 +302,14 @@ public class BluetoothManagerService {
         } catch (RuntimeException e) {
             Log.e(TAG, "factoryReset: Failed to reset snoop log mode", e);
         }
+        String defaultName = validateLocalName(null);
+        if (!Objects.equals(defaultName, mName)) {
+            storeName(defaultName);
+        }
+        if (mAddress != null) {
+            storeAddress(null);
+        }
+        BluetoothDebug.setupBluetoothDebugOptions();
 
         if (count == 10 || mState.oneOf(State.OFF)) {
             Log.e(TAG, "factoryReset(" + count + "): Set property to retry when Bluetooth start");
@@ -318,7 +327,7 @@ public class BluetoothManagerService {
         BluetoothProperties.factory_reset(true);
 
         mBleAppManager.clearBleApps();
-        mActiveLogs.add(ENABLE_DISABLE_REASON_FACTORY_RESET, false);
+        mHistory.toggle(ENABLE_DISABLE_REASON_FACTORY_RESET, false);
         if (mState.oneOf(State.BLE_ON)) {
             bleOnToOff();
         } else {
@@ -334,7 +343,7 @@ public class BluetoothManagerService {
         } else if (mHandler.hasMessages(MESSAGE_RESTART_BLUETOOTH_SERVICE)
                 || isBinding()
                 || (token != ON_SWITCH_USER_TOKEN && mPendingUser != null)) {
-            Log.d(
+            Log.v(
                     TAG,
                     "Busy reason:"
                             + " RESTART_BLUETOOTH_SERVICE="
@@ -349,7 +358,7 @@ public class BluetoothManagerService {
 
     private void delayModeChangedIfNeeded(Object token, Runnable r, String modeChanged) {
         final Duration delay = estimateBusyTime(token);
-        Log.d(
+        Log.v(
                 TAG,
                 ("delayModeChangedIfNeeded(" + modeChanged + "):")
                         + (" state=" + mState)
@@ -403,15 +412,17 @@ public class BluetoothManagerService {
     }
 
     void onUserSwitching(UserHandle userHandle) {
-        if (Flags.systemServerDirectSwitch()) {
-            Log.d(TAG, "onUserSwitching(" + userHandle + ") -- Direct switch");
-            handleSwitchUser(userHandle);
-            return;
-        }
-        Log.d(TAG, "onUserSwitching(" + userHandle + ")");
-        mPendingUser = userHandle;
-        delayModeChangedIfNeeded(
-                ON_SWITCH_USER_TOKEN, () -> handleSwitchUser(mPendingUser), "onUserSwitching");
+        onUserSwitching(userHandle, false);
+    }
+
+    void onUserSwitching(UserHandle userHandle, boolean fromUserStopping) {
+        Log.d(
+                TAG,
+                "onUserSwitching("
+                        + userHandle
+                        + ") -- Direct switch, fromUserStopping="
+                        + fromUserStopping);
+        handleSwitchUser(userHandle, fromUserStopping);
     }
 
     private void forceToOffFromModeChange(int currentState, int reason) {
@@ -428,18 +439,19 @@ public class BluetoothManagerService {
 
         if (currentState == State.ON) {
             mEnable = false;
-            mActiveLogs.add(reason, false);
+            mHistory.toggle(reason, false);
             onToBleOn();
         } else if (currentState == State.BLE_ON) {
             mEnable = false;
             mEnableExternal = false;
-            mActiveLogs.add(reason, false);
+            mHistory.toggle(reason, false);
             bleOnToOff();
         } else if (currentState == State.BLE_TURNING_ON) {
             mEnable = false;
-            mActiveLogs.add(reason, false);
+            mHistory.toggle(reason, false);
             bleTurningOnToOff();
         }
+        mHandler.removeMessages(MESSAGE_RESTART_BLUETOOTH_SERVICE);
     }
 
     private void handleAirplaneModeChanged(boolean isAirplaneModeOn) {
@@ -465,7 +477,7 @@ public class BluetoothManagerService {
             forceToOffFromModeChange(currentState, ENABLE_DISABLE_REASON_AIRPLANE_MODE);
         } else if (mEnableExternal && currentState != State.ON && isPersistStateOn) {
             // isPersistStateOn is checked to prevent race with RESTORE_USER_SETTING
-            sendEnableMsg(mQuietEnableExternal, ENABLE_DISABLE_REASON_AIRPLANE_MODE);
+            sendEnableMsg(ENABLE_DISABLE_REASON_AIRPLANE_MODE);
         } else if (currentState != State.ON) {
             autoOnSetupTimer();
         }
@@ -477,7 +489,7 @@ public class BluetoothManagerService {
         boolean shouldBeOn = shouldBluetoothBeOn(isSatelliteModeOn);
 
         if (shouldBeOn && currentState != State.ON) {
-            sendEnableMsg(mQuietEnableExternal, ENABLE_DISABLE_REASON_SATELLITE_MODE);
+            sendEnableMsg(ENABLE_DISABLE_REASON_SATELLITE_MODE);
         } else if (!shouldBeOn && currentState != State.OFF) {
             forceToOffFromModeChange(currentState, ENABLE_DISABLE_REASON_SATELLITE_MODE);
         } else if (!isSatelliteModeOn && !shouldBeOn && currentState != State.ON) {
@@ -524,7 +536,7 @@ public class BluetoothManagerService {
                             final String newValue =
                                     intent.getStringExtra(Intent.EXTRA_SETTING_NEW_VALUE);
 
-                            Log.d(
+                            Log.i(
                                     TAG,
                                     "ACTION_SETTING_RESTORED with BLUETOOTH_ON"
                                             + (" prevValue=" + prevValue)
@@ -542,7 +554,7 @@ public class BluetoothManagerService {
                             }
                         }
                     } else if (action.equals(Intent.ACTION_SHUTDOWN)) {
-                        Log.i(TAG, "Device is shutting down.");
+                        Log.i(TAG, "Device is shutting down");
                         mShutdownInProgress = true;
                         mEnable = false;
                         mEnableExternal = false;
@@ -567,7 +579,7 @@ public class BluetoothManagerService {
         mHciInstanceName = requireNonNull(hciInstanceName);
         mBluetoothComponent = requireNonNull(bluetoothComponent);
         mTimeProvider = requireNonNull(timeProvider);
-        mActiveLogs = new ActiveLogs();
+        mHistory = new ActivityHistory();
 
         mHandler = new BluetoothHandler(mLooper);
         mBleAppManager = new BleAppManager(this::post, this::bleOnToOffIfNeeded);
@@ -626,7 +638,7 @@ public class BluetoothManagerService {
 
             mEnable = false;
             mEnableExternal = false;
-            mActiveLogs.add(ENABLE_DISABLE_REASON_DISALLOWED, false);
+            mHistory.toggle(ENABLE_DISABLE_REASON_DISALLOWED, false);
 
             if (mState.oneOf(State.BLE_ON)) {
                 bleOnToOff();
@@ -639,7 +651,8 @@ public class BluetoothManagerService {
                 autoOnSetupTimer();
             } else {
                 Log.i(TAG, "onRestrictionChange: Re-enabling Bluetooth for " + mUser);
-                sendEnableMsg(mQuietEnableExternal, ENABLE_DISABLE_REASON_DISALLOWED);
+                mEnableExternal = true;
+                sendEnableMsg(ENABLE_DISABLE_REASON_DISALLOWED);
             }
         }
         return Unit.INSTANCE;
@@ -647,11 +660,12 @@ public class BluetoothManagerService {
 
     @VisibleForTesting
     Unit onBleScanDisabled() {
+        mBleAppManager.clearBleApps();
+
         if (mState.oneOf(State.OFF, State.BLE_TURNING_OFF)) {
-            Log.d(TAG, "onBleScanDisabled: Nothing to do, Bluetooth is already off");
+            Log.v(TAG, "onBleScanDisabled: Nothing to do, Bluetooth is already off");
             return Unit.INSTANCE;
         }
-        mBleAppManager.clearBleApps();
 
         if (mState.oneOf(State.BLE_ON)) {
             Log.i(TAG, "onBleScanDisabled: Shutting down from BLE_ON");
@@ -670,22 +684,16 @@ public class BluetoothManagerService {
 
     /** Returns true if the Bluetooth saved state is "on" */
     private boolean isBluetoothPersistedStateOn() {
-        final int state = getBluetoothPersistedState();
-        Log.v(TAG, "isBluetoothPersistedStateOn: " + state);
-        return state != BLUETOOTH_OFF;
+        return getBluetoothPersistedState() != BLUETOOTH_OFF;
     }
 
     private boolean isBluetoothPersistedStateOnAirplane() {
-        final int state = getBluetoothPersistedState();
-        Log.v(TAG, "isBluetoothPersistedStateOnAirplane: " + state);
-        return state == BLUETOOTH_ON_AIRPLANE;
+        return getBluetoothPersistedState() == BLUETOOTH_ON_AIRPLANE;
     }
 
     /** Returns true if the Bluetooth saved state is BLUETOOTH_ON_BLUETOOTH */
     private boolean isBluetoothPersistedStateOnBluetooth() {
-        final int state = getBluetoothPersistedState();
-        Log.v(TAG, "isBluetoothPersistedStateOnBluetooth: " + state);
-        return state == BLUETOOTH_ON_BLUETOOTH;
+        return getBluetoothPersistedState() == BLUETOOTH_ON_BLUETOOTH;
     }
 
     private int getBluetoothPersistedState() {
@@ -777,10 +785,10 @@ public class BluetoothManagerService {
                 State.TURNING_ON,
                 State.TURNING_OFF,
                 State.BLE_TURNING_ON)) {
-            Log.i(TAG, "enableBle: nothing to do - already in state " + mState);
+            Log.d(TAG, "enableBle: nothing to do - already in state " + mState);
             return true;
         }
-        sendEnableMsg(false, ENABLE_DISABLE_REASON_APPLICATION_REQUEST, packageName, true);
+        sendEnableMsg(ENABLE_DISABLE_REASON_APPLICATION_REQUEST, packageName, true);
         return true;
     }
 
@@ -798,11 +806,11 @@ public class BluetoothManagerService {
 
     private Unit bleOnToOffIfNeeded(int reason, String packageName) {
         if (!mState.oneOf(State.BLE_ON)) {
-            Log.d(TAG, "bleOnToOffIfNeeded: nothing to do - current state is: " + mState);
+            Log.v(TAG, "bleOnToOffIfNeeded: nothing to do - current state is: " + mState);
             return Unit.INSTANCE;
         }
         mEnable = false;
-        mActiveLogs.add(reason, false, packageName, true);
+        mHistory.toggle(reason, false, packageName, true);
         bleOnToOff();
         return Unit.INSTANCE;
     }
@@ -849,7 +857,7 @@ public class BluetoothManagerService {
     }
 
     boolean enableNoAutoConnect(String packageName) {
-        Log.d(
+        Log.i(
                 TAG,
                 ("enableNoAutoConnect(" + packageName + "):")
                         + (" mAdapter=" + mAdapter)
@@ -871,14 +879,15 @@ public class BluetoothManagerService {
             return false;
         }
 
-        mQuietEnableExternal = true;
+        // Only set the quiet mode if there is not already a pending request that disabled it
+        mQuietEnable = mQuietEnable.or(() -> Optional.of(true));
         mEnableExternal = true;
-        sendEnableMsg(true, ENABLE_DISABLE_REASON_APPLICATION_REQUEST, packageName);
+        sendEnableMsg(ENABLE_DISABLE_REASON_APPLICATION_REQUEST, packageName);
         return true;
     }
 
     boolean enable(int reason, String packageName) {
-        Log.d(
+        Log.i(
                 TAG,
                 ("enable(" + packageName + "):")
                         + (" mAdapter=" + mAdapter)
@@ -900,15 +909,18 @@ public class BluetoothManagerService {
             return false;
         }
 
-        mQuietEnableExternal = false;
+        mQuietEnable = Optional.of(false);
         mEnableExternal = true;
-        mAirplaneModeController.notifyUserToggledBluetooth(true);
-        sendEnableMsg(false, reason, packageName);
+
+        if (AirplaneModeListener.isOn()) {
+            mAirplaneModeController.notifyUserToggledBluetooth(true);
+        }
+        sendEnableMsg(reason, packageName);
         return true;
     }
 
     boolean disable(String packageName, boolean persist) {
-        Log.d(
+        Log.i(
                 TAG,
                 ("disable(" + packageName + ", " + persist + "):")
                         + (" mAdapter=" + mAdapter)
@@ -917,11 +929,14 @@ public class BluetoothManagerService {
                         + (" isBinding=" + isBinding())
                         + (" mState=" + mState));
 
-        mAirplaneModeController.notifyUserToggledBluetooth(false);
+        if (AirplaneModeListener.isOn()) {
+            mAirplaneModeController.notifyUserToggledBluetooth(false);
+        }
 
         if (persist) {
             setBluetoothPersistedState(BLUETOOTH_OFF);
         }
+        mQuietEnable = Optional.empty();
         mEnableExternal = false;
         sendDisableMsg(ENABLE_DISABLE_REASON_APPLICATION_REQUEST, packageName);
         return true;
@@ -1015,6 +1030,7 @@ public class BluetoothManagerService {
         mAirplaneModeController =
                 new AirplaneModeController(
                         mUserContext,
+                        mBluetoothComponent,
                         mState,
                         this::onAirplaneModeChanged,
                         this::sendToggleNotification,
@@ -1025,6 +1041,7 @@ public class BluetoothManagerService {
                     new AutoOn(
                             mLooper,
                             mUserContext,
+                            mBluetoothComponent,
                             mUser,
                             mState,
                             this::enableFromAutoOn,
@@ -1048,26 +1065,22 @@ public class BluetoothManagerService {
             return;
         }
         Log.i(TAG, "handleOnBootPhase: enabling for " + mUser);
-        sendEnableMsg(mQuietEnableExternal, ENABLE_DISABLE_REASON_SYSTEM_BOOT);
+        sendEnableMsg(ENABLE_DISABLE_REASON_SYSTEM_BOOT);
     }
 
     /** Called when switching to a different foreground user. */
     @VisibleForTesting
     void handleSwitchUser(UserHandle nextUser) {
-        Log.d(TAG, "handleSwitchUser(" + nextUser + ")");
-        if (Flags.systemServerDirectSwitch()) {
-            if (mUser.equals(nextUser) && mState.oneOf(State.TURNING_ON)) {
-                // When shutting down, we must complete the switch in order to restart, else we skip
-                Log.d(TAG, "handleSwitchUser: nothing to do - fast switch on " + mUser);
-                mPendingUser = null;
-                return;
-            }
-        } else {
-            if (mUser.equals(mPendingUser)) {
-                Log.d(TAG, "handleSwitchUser: nothing to do - fast switch on " + mUser);
-                mPendingUser = null;
-                return;
-            }
+        handleSwitchUser(nextUser, false);
+    }
+
+    void handleSwitchUser(UserHandle nextUser, boolean fromUserStopping) {
+        Log.d(TAG, "handleSwitchUser(" + nextUser + "), fromUserStopping=" + fromUserStopping);
+        if (mUser.equals(nextUser) && mState.oneOf(State.TURNING_ON)) {
+            // When shutting down, we must complete the switch in order to restart, else we skip
+            Log.d(TAG, "handleSwitchUser: nothing to do - fast switch on " + mUser);
+            mPendingUser = null;
+            return;
         }
 
         if (mAutoOn != null) {
@@ -1076,12 +1089,20 @@ public class BluetoothManagerService {
             Log.d(TAG, "handleSwitchUser: stopping AutoOn for " + mUser);
         }
 
-        mSharingRestriction.stop();
+        if (mSharingRestriction != null) {
+            mSharingRestriction.stop();
+            mSharingRestriction = null;
+        }
 
         if (mState.oneOf(State.OFF)) {
-            executeUserSwitch(nextUser);
+            if (fromUserStopping) {
+                mPendingUser = nextUser;
+                post(() -> executeUserSwitch(nextUser));
+            } else {
+                executeUserSwitch(nextUser);
+            }
         } else {
-            prepareUserSwitch(nextUser);
+            prepareUserSwitch(nextUser, fromUserStopping);
         }
     }
 
@@ -1113,7 +1134,7 @@ public class BluetoothManagerService {
     }
 
     private void sendBluetoothServiceDownCallback() {
-        if (Flags.systemServerDirectSwitch() && isBinding()) {
+        if (isBinding()) {
             // No need to call onBluetoothServiceDown if the service was never up
             return;
         }
@@ -1150,7 +1171,7 @@ public class BluetoothManagerService {
         @Override
         public void onServiceConnected(ComponentName componentName, IBinder service) {
             String name = componentName.getClassName();
-            Log.d(TAG, "ServiceConnection.onServiceConnected(" + name + ", " + service + ")");
+            Log.i(TAG, "ServiceConnection.onServiceConnected(" + name + ", " + service + ")");
             if (!name.equals("com.android.bluetooth.btservice.AdapterService")) {
                 // Impossible to reach
                 Log.e(TAG, "Unknown service connected: " + name);
@@ -1212,9 +1233,8 @@ public class BluetoothManagerService {
                         break;
                     }
                     Log.d(TAG, "RESTORE_USER_SETTING_ON: enabling Bluetooth");
-                    mQuietEnableExternal = false;
                     mEnableExternal = true;
-                    sendEnableMsg(false, ENABLE_DISABLE_REASON_RESTORE_USER_SETTING);
+                    sendEnableMsg(ENABLE_DISABLE_REASON_RESTORE_USER_SETTING);
                 }
                 case MESSAGE_BLUETOOTH_SERVICE_CONNECTED -> {
                     IBinder service = (IBinder) msg.obj;
@@ -1240,7 +1260,7 @@ public class BluetoothManagerService {
                         Log.e(TAG, "Unable to register BluetoothCallback", e);
                     }
 
-                    propagateOffToBleOn(mHciInstanceName);
+                    propagateOffToBleOn();
                 }
                 case MESSAGE_BLUETOOTH_STATE_CHANGE -> {
                     int prevState = msg.arg1;
@@ -1255,29 +1275,12 @@ public class BluetoothManagerService {
                         break;
                     }
                     bluetoothStateChangeHandler(prevState, newState);
-                    // handle error state transition case from TURNING_ON to OFF
-                    // unbind and rebind bluetooth service and enable bluetooth
-                    if ((prevState == State.BLE_TURNING_ON) && (newState == State.OFF) && mEnable) {
-                        recoverBluetoothServiceFromError(false);
+                    if (prevState == State.TURNING_ON && newState == State.TURNING_OFF) {
+                        Log.e(TAG, "Unexpected transition from TURNING_ON to TURNING_OFF");
+                        addCrashLog();
+                        mHistory.toggle(ENABLE_DISABLE_REASON_CRASH, false);
                     }
-                    if ((prevState == State.TURNING_ON) && (newState == State.BLE_ON) && mEnable) {
-                        recoverBluetoothServiceFromError(true);
-                    }
-                    // If we tried to enable BT while BT was in the process of shutting down,
-                    // wait for the BT process to fully tear down and then force a restart here.
-                    if (prevState == State.BLE_TURNING_OFF && newState == State.OFF) {
-                        if (mHandler.hasMessages(0, ON_AIRPLANE_MODE_CHANGED_TOKEN)) {
-                            mHandler.removeCallbacksAndMessages(ON_AIRPLANE_MODE_CHANGED_TOKEN);
-                            Log.d(TAG, "Handling delayed airplane mode event");
-                            handleAirplaneModeChanged(mAirplaneModeController.isOnForUser());
-                        }
-                        // When performing FactoryReset, we currently depend on this to restart
-                        if (mEnable && !isBinding()) {
-                            Log.d(TAG, "Entering State.OFF but mEnable is true; restarting.");
-                            handleRestartMessage();
-                        }
-                    }
-                    if (newState == State.ON || newState == State.BLE_ON) {
+                    if (newState == State.ON || (newState == State.BLE_ON && !mEnable)) {
                         // bluetooth is working, reset the counter
                         if (mRetryCounter != 0) {
                             Log.i(TAG, "Bluetooth is recovered from error");
@@ -1293,12 +1296,8 @@ public class BluetoothManagerService {
                         break;
                     }
 
-                    // log the unexpected crash
                     addCrashLog();
-                    mActiveLogs.add(ENABLE_DISABLE_REASON_CRASH, false);
-                    if (mEnable) {
-                        prepareRestartMessage(false);
-                    }
+                    mHistory.toggle(ENABLE_DISABLE_REASON_CRASH, false);
 
                     sendBluetoothServiceDownCallback();
 
@@ -1321,11 +1320,13 @@ public class BluetoothManagerService {
                 case MESSAGE_TIMEOUT_BIND -> {
                     Log.e(TAG, "TIMEOUT_BIND: Impossible to bind to Bluetooth service");
                     mContext.unbindService(mConnection);
-                    bluetoothStateChangeHandler(State.BLE_TURNING_ON, State.OFF);
-                    mHandler.removeMessages(MESSAGE_BLUETOOTH_SERVICE_CONNECTED);
+                    addCrashLog();
+                    mHistory.toggle(ENABLE_DISABLE_REASON_CRASH, false);
                     if (mEnable) {
                         prepareRestartMessage(true);
                     }
+                    bluetoothStateChangeHandler(State.BLE_TURNING_ON, State.OFF);
+                    mHandler.removeMessages(MESSAGE_BLUETOOTH_SERVICE_CONNECTED);
                 }
 
                 default -> {} // Nothing to do
@@ -1337,13 +1338,31 @@ public class BluetoothManagerService {
         return mHandler.hasMessages(MESSAGE_TIMEOUT_BIND);
     }
 
-    private void prepareRestartMessage(boolean recoverFromTimeout) {
-        mEnable = false;
+    // return true if a crash was logged during the last minute
+    private boolean hasRecentCrash() {
+        if (mCrashTimestamps.isEmpty()) {
+            return false;
+        }
 
+        Instant lastCrashTime = mCrashTimestamps.get(mCrashTimestamps.size() - 1);
+        Instant oneMinuteAgo = Instant.now().minus(Duration.ofMinutes(1));
+
+        return oneMinuteAgo.isBefore(lastCrashTime);
+    }
+
+    private void prepareRestartMessage(boolean recoverFromTimeout) {
         mRetryCounter++;
         if (mRetryCounter > MAX_ERROR_RESTART_RETRIES) {
+            Log.e(TAG, "Reached maximum retry to restart Bluetooth! Clear internal state");
+            mBleAppManager.clearBleApps();
             resetAdapter();
-            Log.e(TAG, "Reached maximum retry to restart Bluetooth!");
+            return;
+        }
+
+        if (!recoverFromTimeout && mRetryCounter == 1 && !hasRecentCrash()) {
+            // Allows fast restart for normal scenario (factoryReset, fast toggle... aka non-crash)
+            Log.e(TAG, "Recovery #" + mRetryCounter + " scheduled immediately");
+            handleRestartMessage();
             return;
         }
 
@@ -1351,8 +1370,7 @@ public class BluetoothManagerService {
         if (mRetryCounter > MAX_ERROR_RESTART_RETRIES / 2) {
             // Last attempts should leave way more time
             delay = delay.multipliedBy(10);
-        }
-        if (recoverFromTimeout) {
+        } else if (recoverFromTimeout) {
             // Leave more time to recover when it come from a timeout, to not add load on an already
             // performance limited device.
             // This should also give enough time to terminate the Bluetooth process and make sure it
@@ -1366,60 +1384,60 @@ public class BluetoothManagerService {
 
     private void handleRestartMessage() {
         // Enable without persisting the setting as it doesn't change when Bluetooth restarts
-        mEnable = true;
-        mActiveLogs.add(ENABLE_DISABLE_REASON_RESTARTED, true);
-        handleEnable();
+        if (!mEnable && mBleAppManager.isBleAppPresent()) {
+            mHistory.toggle(ENABLE_DISABLE_REASON_RESTARTED, true, mBleAppManager.toString(), true);
+        } else if (mEnable) {
+            mHistory.toggle(ENABLE_DISABLE_REASON_RESTARTED, true);
+        } else {
+            Log.e(TAG, "handleRestartMessage but should be off. Discarding");
+            return;
+        }
+        bindToAdapterService();
     }
 
-    private void prepareUserSwitch(UserHandle nextUser) {
-        Log.d(TAG, "prepareUserSwitch(" + nextUser + "): during state:" + mState);
+    private void prepareUserSwitch(UserHandle nextUser, boolean fromUserStopping) {
+        Log.d(TAG, "prepareUserSwitch(" + nextUser + "), fromUserStopping=" + fromUserStopping);
+
+        mPostExecuteUserSwitch = fromUserStopping;
 
         mBleAppManager.clearBleApps(); // Clear registered LE apps to force shut-off
 
         mEnable = false;
         mEnableExternal = false;
 
-        mActiveLogs.add(ENABLE_DISABLE_REASON_USER_SWITCH, false);
-
-        if (Flags.systemServerDirectSwitch()) {
-            switch (mState.get()) {
-                case State.ON -> onToBleOn();
-                case State.BLE_ON -> bleOnToOff();
-                case State.BLE_TURNING_ON -> {
-                    bleTurningOnToOff();
-                    executeUserSwitch(nextUser);
-                    return;
-                }
-                default -> {} // Already turning OFF, or handled with mNextUser when reaching ON
-            }
-            mPendingUser = nextUser;
-            return;
-        }
+        mHistory.toggle(ENABLE_DISABLE_REASON_USER_SWITCH, false);
 
         switch (mState.get()) {
             case State.ON -> onToBleOn();
             case State.BLE_ON -> bleOnToOff();
-            case State.BLE_TURNING_ON -> bleTurningOnToOff();
-            default -> throw new IllegalStateException("From impossible state:" + mState);
+            case State.BLE_TURNING_ON -> {
+                bleTurningOnToOff();
+                if (fromUserStopping) {
+                    mPostExecuteUserSwitch = false;
+                    mPendingUser = nextUser;
+                    mHandler.post(() -> executeUserSwitch(nextUser));
+                } else {
+                    executeUserSwitch(nextUser);
+                }
+                return;
+            }
+            default -> {} // Already turning OFF, or handled with mNextUser when reaching ON
         }
+        mPendingUser = nextUser;
     }
 
     private void executeUserSwitch(UserHandle nextUser) {
-        if (Flags.systemServerDirectSwitch()) {
-            mUser = nextUser;
-            Log.i(TAG, "executeUserSwitch: Active user is " + mUser);
-            mQuietEnable = false;
-            mQuietEnableExternal = false;
-        } else {
-            mUser = mPendingUser;
-            mPendingUser = null;
-        }
+        mUser = nextUser;
+        mPendingUser = null;
+        Log.i(TAG, "executeUserSwitch: Active user is " + mUser);
+        mQuietEnable = Optional.empty();
 
         mUserContext = mContext.createContextAsUser(mUser, 0);
 
         mAirplaneModeController =
                 new AirplaneModeController(
                         mUserContext,
+                        mBluetoothComponent,
                         mState,
                         this::onAirplaneModeChanged,
                         this::sendToggleNotification,
@@ -1430,6 +1448,7 @@ public class BluetoothManagerService {
                     new AutoOn(
                             mLooper,
                             mUserContext,
+                            mBluetoothComponent,
                             mUser,
                             mState,
                             this::enableFromAutoOn,
@@ -1454,7 +1473,7 @@ public class BluetoothManagerService {
         }
         Log.i(TAG, "executeUserSwitch: enabling for " + mUser);
         mEnableExternal = true;
-        sendEnableMsg(false, ENABLE_DISABLE_REASON_USER_SWITCH);
+        sendEnableMsg(ENABLE_DISABLE_REASON_USER_SWITCH);
     }
 
     private boolean resetAdapter() {
@@ -1466,48 +1485,34 @@ public class BluetoothManagerService {
         return true;
     }
 
-    private void handleEnable() {
+    private void bindToAdapterService() {
+        requireNonNull(mUser, "There is no user to start for");
+
         if (mAdapter != null) {
-            Log.w(TAG, "handleEnable: Adapter already created");
+            Log.w(TAG, "bindToAdapterService: Adapter already created");
             return;
         } else if (isBinding()) {
-            Log.w(TAG, "handleEnable: Binding in progress");
+            Log.w(TAG, "bindToAdapterService: Binding in progress");
             return;
         }
 
         bluetoothStateChangeHandler(State.OFF, State.BLE_TURNING_ON);
-        RolePermissionListener.registerForUser(mLooper, mUserContext, mUser, this::onRoleGranted);
-    }
 
-    private Unit onRoleGranted() {
-        if (!(mEnableExternal || mBleAppManager.isBleAppPresent())) {
-            Log.w(TAG, "onRoleGranted: external=" + mEnableExternal + " ble=" + mBleAppManager);
-            bluetoothStateChangeHandler(State.BLE_TURNING_ON, State.OFF);
-        } else if (mAdapter != null) {
-            Log.w(TAG, "onRoleGranted: Adapter already created");
-        } else if (isBinding()) {
-            Log.w(TAG, "onRoleGranted: Binding in progress");
-        } else {
-            bindToAdapter();
-        }
-        return Unit.INSTANCE;
-    }
+        int bindFlags = Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT;
+        var intent =
+                new Intent(IAdapter.class.getName())
+                        .putExtra(EXTRA_LOCAL_NAME, mName)
+                        .putExtra(EXTRA_LOCAL_HCI_INSTANCE_NAME, mHciInstanceName)
+                        .setComponent(mBluetoothComponent.getComponentName());
 
-    private void bindToAdapter() {
-        requireNonNull(mUser, "There is no user to start for");
-        int flags = Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT;
-        Intent intent = new Intent(IAdapter.class.getName());
-        intent.putExtra(EXTRA_LOCAL_NAME, mName);
-        intent.setComponent(mBluetoothComponent.getComponentName());
-
-        Log.d(TAG, "Start binding to the Bluetooth service with intent=" + intent);
+        Log.d(TAG, "bindToAdapterService: Start binding with intent=" + intent);
         mLastBindingTime = Instant.now();
-        if (!mContext.bindServiceAsUser(intent, mConnection, flags, mUser)) {
-            Log.e(TAG, "Fail to bind intent=" + intent);
+        if (!mContext.bindServiceAsUser(intent, mConnection, bindFlags, mUser)) {
+            Log.e(TAG, "bindToAdapterService: Fail to bind intent=" + intent);
             mContext.unbindService(mConnection);
+            addCrashLog();
+            mHistory.toggle(ENABLE_DISABLE_REASON_START_ERROR, false);
             bluetoothStateChangeHandler(State.BLE_TURNING_ON, State.OFF);
-            mBleAppManager.clearBleApps();
-            mActiveLogs.add(ENABLE_DISABLE_REASON_START_ERROR, false);
             return;
         }
 
@@ -1516,14 +1521,14 @@ public class BluetoothManagerService {
         sendMessageDelayed(MESSAGE_TIMEOUT_BIND, delay);
     }
 
-    private void propagateOffToBleOn(String hciInstanceName) {
+    private void propagateOffToBleOn() {
         if (!mState.oneOf(State.BLE_TURNING_ON)) {
             Log.e(TAG, "propagateOffToBleOn: Impossible transition from " + mState);
             return;
         }
-        Log.d(TAG, "propagateOffToBleOn: Sending request hciInstanceName " + hciInstanceName);
+        Log.v(TAG, "propagateOffToBleOn: Sending request");
         try {
-            mAdapter.offToBleOn(mQuietEnable, hciInstanceName);
+            mAdapter.offToBleOn();
         } catch (RemoteException e) {
             Log.e(TAG, "Unable to call offToBleOn()", e);
         }
@@ -1534,7 +1539,7 @@ public class BluetoothManagerService {
             Log.e(TAG, "onToBleOn: Impossible transition from " + mState);
             return;
         }
-        Log.d(TAG, "onToBleOn: Sending request");
+        Log.v(TAG, "onToBleOn: Sending request");
         try {
             mAdapter.onToBleOn();
         } catch (RemoteException e) {
@@ -1548,9 +1553,9 @@ public class BluetoothManagerService {
             Log.e(TAG, "bleOnToOn: Impossible transition from " + mState);
             return;
         }
-        Log.d(TAG, "bleOnToOn: sending request");
+        Log.v(TAG, "bleOnToOn: sending request with mQuietEnable" + mQuietEnable);
         try {
-            mAdapter.bleOnToOn();
+            mAdapter.bleOnToOn(mQuietEnable.orElse(false));
         } catch (RemoteException e) {
             Log.e(TAG, "Unable to call bleOnToOn()", e);
         }
@@ -1562,7 +1567,7 @@ public class BluetoothManagerService {
             Log.e(TAG, "bleOnToOff: Impossible transition from " + mState);
             return;
         }
-        Log.d(TAG, "bleOnToOff: Sending request");
+        Log.v(TAG, "bleOnToOff: Sending request");
         try {
             mAdapter.bleOnToOff();
         } catch (RemoteException e) {
@@ -1575,24 +1580,16 @@ public class BluetoothManagerService {
         if (!mState.oneOf(State.BLE_TURNING_ON)) {
             throw new IllegalStateException("bleTurningOnToOff: Impossible from " + mState);
         }
-        Log.d(TAG, "bleTurningOnToOff: Sending request");
+        Log.v(TAG, "bleTurningOnToOff: Sending request");
         if (mAdapter == null) {
             // When Bluetooth was not yet bound, prevent binding to complete
             Log.d(TAG, "bleTurningOnToOff: Cancel binding");
             mContext.unbindService(mConnection);
-            if (!Flags.systemServerDirectSwitch()) {
-                mHandler.removeMessages(MESSAGE_BLUETOOTH_SERVICE_CONNECTED);
-            }
-        }
-        if (!Flags.systemServerDirectSwitch()) {
-            mHandler.removeMessages(MESSAGE_BLUETOOTH_STATE_CHANGE);
         }
         bluetoothStateChangeHandler(State.BLE_TURNING_ON, State.OFF);
-        if (Flags.systemServerDirectSwitch()) {
-            mHandler.removeMessages(MESSAGE_TIMEOUT_BIND);
-            mHandler.removeMessages(MESSAGE_BLUETOOTH_STATE_CHANGE);
-            mHandler.removeMessages(MESSAGE_BLUETOOTH_SERVICE_CONNECTED);
-        }
+        mHandler.removeMessages(MESSAGE_TIMEOUT_BIND);
+        mHandler.removeMessages(MESSAGE_BLUETOOTH_STATE_CHANGE);
+        mHandler.removeMessages(MESSAGE_BLUETOOTH_SERVICE_CONNECTED);
     }
 
     private void broadcastIntentStateChange(String action, int prevState, int newState) {
@@ -1608,7 +1605,11 @@ public class BluetoothManagerService {
                         .putExtra(EXTRA_PREVIOUS_STATE, prevState)
                         .putExtra(EXTRA_STATE, newState)
                         .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY_BEFORE_BOOT);
-        mContext.sendBroadcastAsUser(intent, mUser, null, getTempAllowlistBroadcastOptions());
+
+        var allowList = getTempAllowlistBroadcastOptions();
+        for (var userProfile : mUserContext.getSystemService(UserManager.class).getUserProfiles()) {
+            mUserContext.sendBroadcastAsUser(intent, userProfile, null, allowList);
+        }
     }
 
     private static boolean isBleState(int state) {
@@ -1638,6 +1639,7 @@ public class BluetoothManagerService {
         }
 
         mState.set(newState);
+        mHistory.stateChange(newState);
 
         broadcastIntentStateChange(ACTION_BLE_STATE_CHANGED, prevState, newState);
 
@@ -1680,16 +1682,9 @@ public class BluetoothManagerService {
         }
 
         if (mPendingUser != null) {
-            if (!Flags.systemServerDirectSwitch()) {
-                mHandler.removeCallbacksAndMessages(ON_SWITCH_USER_TOKEN);
-            }
             if (!mPendingUser.equals(mUser)) {
                 Log.d(TAG, header + "Resume user switch to " + mPendingUser);
-                if (Flags.systemServerDirectSwitch()) {
-                    onToBleOn();
-                } else {
-                    prepareUserSwitch(mPendingUser);
-                }
+                onToBleOn();
                 return;
             }
             Log.d(TAG, header + "Already on correct user. Discard user switch");
@@ -1702,27 +1697,35 @@ public class BluetoothManagerService {
     private void actionWhenBluetoothReachStateOff(int prevState) {
         String header = "actionWhenBluetoothReachStateOff(): ";
 
-        if (mPendingUser != null && Flags.systemServerDirectSwitch()) {
+        if (mPendingUser != null) {
             Log.d(TAG, header + "Resume user switch to " + mPendingUser);
             UserHandle nextUser = mPendingUser;
-            mPendingUser = null;
-            executeUserSwitch(nextUser);
-            return;
-        }
-        if (mPendingUser != null && !Flags.systemServerDirectSwitch()) {
-            Log.d(TAG, header + "Resume user switch to " + mPendingUser);
-            mHandler.removeCallbacksAndMessages(ON_SWITCH_USER_TOKEN);
-            // Once everything is done finish the user switch if present
-            executeUserSwitch(mPendingUser);
+            if (mPostExecuteUserSwitch) {
+                mPostExecuteUserSwitch = false;
+                post(() -> executeUserSwitch(nextUser));
+            } else {
+                executeUserSwitch(nextUser);
+            }
+            mHandler.removeMessages(MESSAGE_RESTART_BLUETOOTH_SERVICE);
             return;
         }
 
-        if (prevState != State.BLE_TURNING_OFF) {
-            Log.d(TAG, header + "Invalid previous state: " + State.$.toString(prevState));
-            return;
+        if (mHandler.hasMessages(0, ON_AIRPLANE_MODE_CHANGED_TOKEN)) {
+            mHandler.removeCallbacksAndMessages(ON_AIRPLANE_MODE_CHANGED_TOKEN);
+            Log.d(TAG, header + "Handling delayed airplane mode event");
+            handleAirplaneModeChanged(mAirplaneModeController.isOnForUser());
         }
         if (mHandler.hasMessages(MESSAGE_RESTART_BLUETOOTH_SERVICE)) {
             Log.d(TAG, header + "Skipped since a restart is already scheduled");
+            return;
+        }
+        if (mEnable) {
+            Log.d(TAG, header + "Entering State.OFF but mEnable is true. Preparing restart");
+            prepareRestartMessage(false);
+            return;
+        }
+        if (prevState != State.BLE_TURNING_OFF) {
+            Log.d(TAG, header + "Invalid previous state: " + State.$.toString(prevState));
             return;
         }
         if (!mBleAppManager.isBleAppPresent()) {
@@ -1735,8 +1738,7 @@ public class BluetoothManagerService {
             return;
         }
         Log.d(TAG, header + "Restarting to BLE_ON due to " + mBleAppManager);
-        sendEnableMsg(
-                false, ENABLE_DISABLE_REASON_APPLICATION_REQUEST, mContext.getPackageName(), true);
+        sendEnableMsg(ENABLE_DISABLE_REASON_APPLICATION_REQUEST, mContext.getPackageName(), true);
     }
 
     boolean waitForState(int... states) {
@@ -1749,7 +1751,7 @@ public class BluetoothManagerService {
     }
 
     private void sendDisableMsg(int reason, String packageName) {
-        mActiveLogs.add(reason, false, packageName, false);
+        mHistory.toggle(reason, false, packageName, false);
         mHandler.removeMessages(MESSAGE_RESTART_BLUETOOTH_SERVICE);
 
         mEnable = false;
@@ -1771,19 +1773,19 @@ public class BluetoothManagerService {
         }
     }
 
-    private void sendEnableMsg(boolean quietMode, int reason) {
-        sendEnableMsg(quietMode, reason, mContext.getPackageName());
+    private void sendEnableMsg(int reason) {
+        sendEnableMsg(reason, mContext.getPackageName());
     }
 
-    private void sendEnableMsg(boolean quietMode, int reason, String packageName) {
-        sendEnableMsg(quietMode, reason, packageName, false);
+    private void sendEnableMsg(int reason, String packageName) {
+        sendEnableMsg(reason, packageName, false);
     }
 
-    private void sendEnableMsg(boolean quietEnable, int reason, String packageName, boolean isBle) {
-        mActiveLogs.add(reason, true, packageName, isBle);
-        String logHeader = "sendEnableMsg(" + quietEnable + ", " + isBle + "): ";
+    private void sendEnableMsg(int reason, String packageName, boolean isBle) {
+        mHistory.toggle(reason, true, packageName, isBle);
+        String logHeader = "sendEnableMsg(" + isBle + "): ";
         if (mShutdownInProgress) {
-            Log.d(TAG, logHeader + "Skip Bluetooth Enable in device shutdown process");
+            Log.d(TAG, logHeader + "Skip due to shutdown process");
             return;
         }
 
@@ -1795,12 +1797,12 @@ public class BluetoothManagerService {
         }
 
         if (mState.oneOf(State.BLE_TURNING_ON, State.TURNING_ON, State.ON)) {
-            Log.i(TAG, logHeader + "Already enabled. Current state=" + mState);
+            Log.v(TAG, logHeader + "Already enabled. Current state=" + mState);
             return;
         }
 
         if (mState.oneOf(State.BLE_ON) && isBle) {
-            Log.i(TAG, logHeader + "Already in BLE_ON while being requested to go to BLE_ON");
+            Log.v(TAG, logHeader + "Already in BLE_ON while being requested to go to BLE_ON");
             return;
         }
 
@@ -1810,63 +1812,15 @@ public class BluetoothManagerService {
             return;
         }
 
-        mQuietEnable = quietEnable;
-        handleEnable();
+        bindToAdapterService();
     }
 
     private void addCrashLog() {
-        synchronized (mCrashTimestamps) {
-            if (mCrashTimestamps.size() == CRASH_LOG_MAX_SIZE) {
-                mCrashTimestamps.remove(0);
-            }
-            mCrashTimestamps.add(System.currentTimeMillis());
-            mCrashes++;
+        if (mCrashTimestamps.size() == CRASH_LOG_MAX_SIZE) {
+            mCrashTimestamps.remove(0);
         }
-    }
-
-    private void recoverBluetoothServiceFromError(boolean clearBle) {
-        Log.e(TAG, "recoverBluetoothServiceFromError");
-        boolean repeatAirplaneRunnable = false;
-
-        // 0 means we are matching unset `what` since we are using a token instead
-        if (mHandler.hasMessages(0, ON_AIRPLANE_MODE_CHANGED_TOKEN)) {
-            mHandler.removeCallbacksAndMessages(ON_AIRPLANE_MODE_CHANGED_TOKEN);
-            repeatAirplaneRunnable = true;
-        }
-
-        if (mAdapter != null) {
-            try {
-                mAdapter.unregisterCallback(mBluetoothCallback);
-            } catch (RemoteException e) {
-                Log.e(TAG, "Unable to unregister", e);
-            }
-        }
-
-        Log.d(TAG, "Force sleep 500 ms for recovering from error");
-        SystemClock.sleep(500);
-
-        // disable
-        mActiveLogs.add(ENABLE_DISABLE_REASON_START_ERROR, false);
-        onToBleOn();
-
-        waitForState(State.OFF);
-
-        sendBluetoothServiceDownCallback();
-
-        resetAdapter();
-
-        mHandler.removeMessages(MESSAGE_BLUETOOTH_STATE_CHANGE);
-        mState.set(State.OFF);
-
-        if (clearBle) {
-            mBleAppManager.clearBleApps();
-        }
-
-        prepareRestartMessage(false);
-
-        if (repeatAirplaneRunnable) {
-            onAirplaneModeChanged(mAirplaneModeController.isOnForUser());
-        }
+        mCrashTimestamps.add(Instant.now());
+        mCrashes++;
     }
 
     void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
@@ -1882,15 +1836,15 @@ public class BluetoothManagerService {
         }
 
         writer.println("");
-        mActiveLogs.dump(writer);
+        mHistory.dump(writer);
 
         writer.println("");
 
         writer.println("Bluetooth crashed " + mCrashes + " time" + (mCrashes == 1 ? "" : "s"));
-        if (mCrashes == CRASH_LOG_MAX_SIZE) {
-            writer.println("(last " + CRASH_LOG_MAX_SIZE + ")");
+        if (mCrashes >= CRASH_LOG_MAX_SIZE) {
+            writer.println("Only showing the last " + CRASH_LOG_MAX_SIZE);
         }
-        for (Long time : mCrashTimestamps) {
+        for (Instant time : mCrashTimestamps) {
             writer.println("  " + Log.timeToStringWithZone(time));
         }
 
@@ -1902,7 +1856,6 @@ public class BluetoothManagerService {
         writer.println("  mEnable:" + mEnable);
         writer.println("  mQuietEnable:" + mQuietEnable);
         writer.println("  mEnableExternal:" + mEnableExternal);
-        writer.println("  mQuietEnableExternal:" + mQuietEnableExternal);
 
         writer.println("");
 
@@ -1943,7 +1896,6 @@ public class BluetoothManagerService {
 
     private void autoOnSetupTimer() {
         if (mAutoOn == null) {
-            Log.v(TAG, "AutoOn is not supported in current config. Nothing to do");
             return;
         }
         mAutoOn.resetAutoOnTimer();

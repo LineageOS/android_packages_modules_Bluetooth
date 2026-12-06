@@ -31,11 +31,9 @@
 #include "bta_csis_api.h"
 #include "bta_gatt_queue_mock.h"
 #include "bta_le_audio_uuids.h"
-#include "btif/include/btif_profile_storage.h"
 #include "btm_api_mock.h"
 #include "csis_types.h"
-#include "gatt/database_builder.h"
-#include "hardware/bt_gatt_types.h"
+#include "stack/gatt/database_builder.h"
 #include "stack/gatt/gatt_int.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/bt_uuid16.h"
@@ -420,8 +418,6 @@ protected:
     reset_mock_function_count_map();
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
     com_android_bluetooth_flags_reset_flags();
-    set_com_android_bluetooth_flags_csis_quirk_for_single_device_with_sirk_all_zeros(true);
-    set_com_android_bluetooth_flags_leaudio_csis_handle_misconfigured_sets(true);
     bluetooth::manager::SetMockBtmInterface(&btm_interface);
     MockBtaDmApi::SetInstance(&dm_interface);
     gatt::SetMockBtaGattInterface(&gatt_interface);
@@ -470,11 +466,11 @@ protected:
             })));
 
     // default action for RegisterForNotifications function call
-    ON_CALL(gatt_interface, RegisterForNotifications(gatt_if, _, _))
+    ON_CALL(gatt_interface, RegisterForNotifications(app_id, _, _))
             .WillByDefault(Return(GATT_SUCCESS));
 
     // default action for DeregisterForNotifications function call
-    ON_CALL(gatt_interface, DeregisterForNotifications(gatt_if, _, _))
+    ON_CALL(gatt_interface, DeregisterForNotifications(app_id, _, _))
             .WillByDefault(Return(GATT_SUCCESS));
 
     // default action for WriteDescriptor function call
@@ -499,19 +495,15 @@ protected:
   }
 
   void TestAppRegister(void) {
-    BtaAppRegisterCallback app_register_callback;
-    EXPECT_CALL(gatt_interface, AppRegister(_, _, _, _))
-            .WillOnce(DoAll(SaveArg<1>(&gatt_callback),
-                            WithArg<2>([&](auto arg) { app_register_callback = std::move(arg); })));
-    CsisClient::Initialize(callbacks.get(), base::BindOnce(&btif_storage_load_bonded_csis_devices));
+    EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+            .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+    CsisClient::Initialize(callbacks.get());
     ASSERT_TRUE(gatt_callback);
-    ASSERT_TRUE(app_register_callback);
-    std::move(app_register_callback).Run(gatt_if, GATT_SUCCESS);
     ASSERT_TRUE(CsisClient::IsCsisClientRunning());
   }
 
   void TestAppUnregister(void) {
-    EXPECT_CALL(gatt_interface, AppDeregister(gatt_if));
+    EXPECT_CALL(gatt_interface, AppDeregister(app_id));
     CsisClient::CleanUp();
     ASSERT_FALSE(CsisClient::IsCsisClientRunning());
     gatt_callback = nullptr;
@@ -519,7 +511,7 @@ protected:
 
   void TestNoConnection(const RawAddress& address) {
     // by default indicate link as encrypted
-    EXPECT_CALL(gatt_interface, Open(gatt_if, address, _)).Times(0);
+    EXPECT_CALL(gatt_interface, Open(app_id, address, _)).Times(0);
     CsisClient::Get()->Connect(address);
     Mock::VerifyAndClearExpectations(&gatt_interface);
   }
@@ -528,9 +520,9 @@ protected:
                    bool opportunistic = false) {
     // by default indicate link as encrypted
     if (opportunistic) {
-      EXPECT_CALL(gatt_interface, Open(gatt_if, address, BTM_BLE_OPPORTUNISTIC));
+      EXPECT_CALL(gatt_interface, Open(app_id, address, BTM_BLE_OPPORTUNISTIC));
     } else {
-      EXPECT_CALL(gatt_interface, Open(gatt_if, address, BTM_BLE_DIRECT_CONNECTION));
+      EXPECT_CALL(gatt_interface, Open(app_id, address, BTM_BLE_DIRECT_CONNECTION));
     }
     CsisClient::Get()->Connect(address);
     Mock::VerifyAndClearExpectations(&gatt_interface);
@@ -553,8 +545,8 @@ protected:
     EXPECT_CALL(*callbacks, OnConnectionState(address, ConnectionState::CONNECTED)).Times(1);
     EXPECT_CALL(*callbacks, OnDeviceAvailable(address, _, _, _, _)).Times(AtLeast(1));
 
-    EXPECT_CALL(gatt_interface, Open(gatt_if, address, BTM_BLE_OPPORTUNISTIC))
-            .WillOnce(Invoke([this, conn_id](tGATT_IF /*client_if*/, const RawAddress& remote_bda,
+    EXPECT_CALL(gatt_interface, Open(app_id, address, BTM_BLE_OPPORTUNISTIC))
+            .WillOnce(Invoke([this, conn_id](AppId /*app_id*/, const RawAddress& remote_bda,
                                              tBTM_BLE_CONN_TYPE /*connection_type */) {
               InjectConnectedEvent(remote_bda, conn_id);
               GetSearchCompleteEvent(conn_id);
@@ -565,48 +557,21 @@ protected:
   }
 
   void InjectEncryptionEvent(const RawAddress& test_address, uint16_t conn_id) {
-    tBTA_GATTC_ENC_CMPL_CB event_data = {
-            .client_if = static_cast<tGATT_IF>(conn_id),
-            .remote_bda = test_address,
-    };
-
-    gatt_callback(BTA_GATTC_ENC_CMPL_CB_EVT, (tBTA_GATTC*)&event_data);
+    gatt_callback->p_enc_cmpl_cb(static_cast<AppId>(conn_id), test_address);
   }
 
   void InjectConnectedEvent(const RawAddress& address, uint16_t conn_id,
                             tGATT_STATUS status = GATT_SUCCESS) {
-    tBTA_GATTC_OPEN event_data = {
-            .status = status,
-            .conn_id = conn_id,
-            .client_if = gatt_if,
-            .remote_bda = address,
-            .transport = BT_TRANSPORT_LE,
-            .mtu = 240,
-    };
-
-    gatt_callback(BTA_GATTC_OPEN_EVT, (tBTA_GATTC*)&event_data);
+    gatt_callback->p_open_cb(conn_id, status, app_id, address, BT_TRANSPORT_LE);
   }
 
   void InjectDisconnectedEvent(const RawAddress& address, uint16_t conn_id,
                                tGATT_DISCONN_REASON reason = GATT_CONN_TERMINATE_PEER_USER) {
-    tBTA_GATTC_CLOSE event_data = {
-            .conn_id = conn_id,
-            .status = GATT_SUCCESS,
-            .client_if = gatt_if,
-            .remote_bda = address,
-            .reason = reason,
-    };
-
-    gatt_callback(BTA_GATTC_CLOSE_EVT, (tBTA_GATTC*)&event_data);
+    gatt_callback->p_close_cb(conn_id, GATT_SUCCESS, app_id, address, BT_TRANSPORT_LE, reason);
   }
 
   void GetSearchCompleteEvent(uint16_t conn_id) {
-    tBTA_GATTC_SEARCH_CMPL event_data = {
-            .conn_id = conn_id,
-            .status = GATT_SUCCESS,
-    };
-
-    gatt_callback(BTA_GATTC_SEARCH_CMPL_EVT, (tBTA_GATTC*)&event_data);
+    gatt_callback->p_search_cmpl_cb(conn_id, GATT_SUCCESS);
   }
 
   void TestReadCharacteristic(const RawAddress& address, uint16_t conn_id,
@@ -622,6 +587,27 @@ protected:
     }
 
     GetSearchCompleteEvent(conn_id);
+    TestAppUnregister();
+  }
+
+  void TestServiceSearchCompleteWithNullServices(const RawAddress& address, uint16_t conn_id) {
+    // 1. Setup minimal database (just to get passed connection logic)
+    SetSampleDatabaseCsis(conn_id, 1);
+    TestAppRegister();
+    TestConnect(address);
+    InjectConnectedEvent(address, conn_id);
+
+    // 2. Mock GetServices to return nullptr
+    // This simulates the condition that causes the crash
+    EXPECT_CALL(gatt_interface, GetServices(conn_id)).WillRepeatedly(Return(nullptr));
+
+    // 3. Expectation: The client should close the connection safely
+    EXPECT_CALL(gatt_interface, Close(conn_id)).Times(1);
+
+    // 4. Trigger the Service Search Complete Event
+    GetSearchCompleteEvent(conn_id);
+
+    Mock::VerifyAndClearExpectations(&gatt_interface);
     TestAppUnregister();
   }
 
@@ -656,19 +642,6 @@ protected:
     GetSearchCompleteEvent(1);
     Mock::VerifyAndClearExpectations(&gatt_interface);
   }
-
-  void GetDisconnectedEvent(const RawAddress& address, uint16_t conn_id) {
-    tBTA_GATTC_CLOSE event_data = {
-            .conn_id = conn_id,
-            .status = GATT_SUCCESS,
-            .client_if = gatt_if,
-            .remote_bda = address,
-            .reason = GATT_CONN_TERMINATE_PEER_USER,
-    };
-
-    gatt_callback(BTA_GATTC_CLOSE_EVT, (tBTA_GATTC*)&event_data);
-  }
-
   void SetSampleCapIncludedDatabaseCsis(uint16_t conn_id, uint8_t rank, uint8_t sirk_msb = 1) {
     set_sample_cap_included_database(conn_id, true, false, rank, sirk_msb);
   }
@@ -696,8 +669,8 @@ protected:
   gatt::MockBtaGattQueue gatt_queue;
   MockCsisLockCallback csis_lock_cb;
   NiceMock<MockSecurityClientInterface> mock_btm_security_;
-  tBTA_GATTC_CBACK* gatt_callback;
-  const uint8_t gatt_if = 0xff;
+  const tBTA_GATTC_CBACK* gatt_callback;
+  const uint8_t app_id = 0xff;
   std::map<uint16_t, std::list<gatt::Service>> services_map;
 
   const RawAddress test_address = GetTestAddress(0);
@@ -707,21 +680,27 @@ protected:
 TEST_F(CsisClientTest, test_get_uninitialized) { ASSERT_EQ(CsisClient::Get(), nullptr); }
 
 TEST_F(CsisClientTest, test_initialize) {
-  CsisClient::Initialize(callbacks.get(), base::DoNothing());
+  EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+          .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+  CsisClient::Initialize(callbacks.get());
   ASSERT_TRUE(CsisClient::IsCsisClientRunning());
   CsisClient::CleanUp();
 }
 
 TEST_F(CsisClientTest, test_initialize_twice) {
-  CsisClient::Initialize(callbacks.get(), base::DoNothing());
+  EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+          .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+  CsisClient::Initialize(callbacks.get());
   CsisClient* csis_p = CsisClient::Get();
-  CsisClient::Initialize(callbacks.get(), base::DoNothing());
+  CsisClient::Initialize(callbacks.get());
   ASSERT_EQ(csis_p, CsisClient::Get());
   CsisClient::CleanUp();
 }
 
 TEST_F(CsisClientTest, test_cleanup_initialized) {
-  CsisClient::Initialize(callbacks.get(), base::DoNothing());
+  EXPECT_CALL(gatt_interface, AppRegister(_, _, _))
+          .WillOnce(DoAll(SaveArg<1>(&gatt_callback), Return(app_id)));
+  CsisClient::Initialize(callbacks.get());
   CsisClient::CleanUp();
   ASSERT_FALSE(CsisClient::IsCsisClientRunning());
 }
@@ -748,8 +727,8 @@ TEST_F(CsisClientTest, test_verify_opportunistic_connect_active_after_connect_ti
   EXPECT_CALL(*callbacks, OnConnectionState(test_address, ConnectionState::DISCONNECTED)).Times(1);
   TestConnect(test_address, true, false);
 
-  EXPECT_CALL(gatt_interface, CancelOpen(gatt_if, test_address, _)).Times(0);
-  EXPECT_CALL(gatt_interface, Open(gatt_if, test_address, BTM_BLE_OPPORTUNISTIC)).Times(1);
+  EXPECT_CALL(gatt_interface, CancelOpen(app_id, test_address, _)).Times(0);
+  EXPECT_CALL(gatt_interface, Open(app_id, test_address, BTM_BLE_OPPORTUNISTIC)).Times(1);
 
   InjectConnectedEvent(test_address, 0, GATT_ERROR);
   Mock::VerifyAndClearExpectations(&gatt_interface);
@@ -853,6 +832,87 @@ TEST_F(CsisClientTest, test_connect_after_remove) {
   TestAppUnregister();
 }
 
+TEST_F(CsisClientTest, test_connect_disconnect_autoconnect) {
+  /* Scenario:
+   1. Connect CSIS
+   2. Disconnected by APP
+   3. Verify opportunistic connect is scheduled
+   */
+
+  TestAppRegister();
+  TestConnect(test_address);
+  InjectConnectedEvent(test_address, 1);
+
+  EXPECT_CALL(gatt_interface, Open(app_id, test_address, BTM_BLE_OPPORTUNISTIC));
+  InjectDisconnectedEvent(test_address, 1, GATT_CONN_TERMINATE_LOCAL_HOST);
+  Mock::VerifyAndClearExpectations(&gatt_interface);
+  TestAppUnregister();
+}
+
+TEST_F(CsisClientTest, test_connect_disconnect_no_autoconnect) {
+  /* If upper layer calls Disconnect(), we should not schedule opportunistic connect. */
+  TestAppRegister();
+  TestConnect(test_address);
+  InjectConnectedEvent(test_address, 1);
+
+  EXPECT_CALL(gatt_interface, Open(app_id, test_address, BTM_BLE_OPPORTUNISTIC)).Times(0);
+  TestDisconnect(test_address, 1);
+  InjectDisconnectedEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(&gatt_interface);
+  TestAppUnregister();
+}
+
+TEST_F(CsisClientTest, test_connect_failed_autoconnect) {
+  /* If connection failed and wasn't cancelled, we should schedule opportunistic connect. */
+  TestAppRegister();
+  TestConnect(test_address);
+  EXPECT_CALL(gatt_interface, Open(app_id, test_address, BTM_BLE_OPPORTUNISTIC));
+  InjectConnectedEvent(test_address, 1, GATT_ERROR);
+  Mock::VerifyAndClearExpectations(&gatt_interface);
+  TestAppUnregister();
+}
+
+TEST_F(CsisClientTest, test_connect_disconnect_connect_failed_no_autoconnect) {
+  /* If connection failed and was cancelled, we should not schedule opportunistic connect. */
+  TestAppRegister();
+  TestConnect(test_address);
+  InjectConnectedEvent(test_address, 1);
+
+  EXPECT_CALL(gatt_interface, Open(app_id, test_address, BTM_BLE_OPPORTUNISTIC)).Times(0);
+  TestDisconnect(test_address, 1);
+  InjectConnectedEvent(test_address, 1, GATT_ERROR);
+  InjectDisconnectedEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(&gatt_interface);
+  TestAppUnregister();
+}
+
+TEST_F(CsisClientTest, test_connect_disconnect_encryption_complete) {
+  /* Scenario:
+   1. Connect CSIS
+   2. Disconnected by APP
+   3. Inject Encryption complete event
+   4. Verify Java layer is not notified about connected device.
+   */
+  SetSampleDatabaseCsis(1, 1);
+  TestAppRegister();
+  EXPECT_CALL(*callbacks, OnConnectionState(test_address, ConnectionState::CONNECTED));
+  EXPECT_CALL(*callbacks, OnDeviceAvailable(test_address, _, _, _, _));
+  TestConnect(test_address);
+  InjectConnectedEvent(test_address, 1);
+  GetSearchCompleteEvent(1);
+  Mock::VerifyAndClearExpectations(callbacks.get());
+  Mock::VerifyAndClearExpectations(&gatt_interface);
+
+  EXPECT_CALL(gatt_interface, Open(app_id, test_address, BTM_BLE_OPPORTUNISTIC));
+  InjectDisconnectedEvent(test_address, 1, GATT_CONN_TERMINATE_LOCAL_HOST);
+  Mock::VerifyAndClearExpectations(&gatt_interface);
+
+  EXPECT_CALL(*callbacks, OnConnectionState(test_address, ConnectionState::CONNECTED)).Times(0);
+  InjectEncryptionEvent(test_address, 1);
+  Mock::VerifyAndClearExpectations(callbacks.get());
+  TestAppUnregister();
+}
+
 TEST_F(CsisClientTest, test_discovery_csis_found) {
   SetSampleDatabaseCsis(1, 1);
   TestAppRegister();
@@ -885,6 +945,10 @@ TEST_F(CsisClientTest, test_discovery_csis_broken) {
   GetSearchCompleteEvent(1);
   Mock::VerifyAndClearExpectations(callbacks.get());
   TestAppUnregister();
+}
+
+TEST_F(CsisClientTest, test_discovery_null_services) {
+  TestServiceSearchCompleteWithNullServices(test_address, 1);
 }
 
 TEST_F(CsisClientTest, test_ccc_reg_fail_handle_not_found) {
@@ -924,17 +988,10 @@ protected:
     CsisClientTest::TearDown();
   }
 
-  void GetNotificationEvent(uint16_t handle, std::vector<uint8_t>& value) {
-    tBTA_GATTC_NOTIFY event_data = {
-            .conn_id = conn_id,
-            .bda = test_address,
-            .handle = handle,
-            .len = (uint8_t)value.size(),
-            .is_notify = true,
-    };
-
-    std::copy(value.begin(), value.end(), event_data.value);
-    gatt_callback(BTA_GATTC_NOTIF_EVT, (tBTA_GATTC*)&event_data);
+  void SimulateNotification(uint16_t conn_id, const RawAddress& test_address, uint16_t handle,
+                            const std::vector<uint8_t>& value) {
+    gatt_callback->p_notif_cb(conn_id, test_address, handle, value.size(), value.data(), true, 0,
+                              false);
   }
 };
 
@@ -1640,9 +1697,7 @@ TEST_F(CsisMultiClientTest, test_discover_multiple_instances) {
 TEST_F(CsisClientTest, test_storage_calls) {
   SetSampleDatabaseCsis(1, 1);
 
-  ASSERT_EQ(0, get_func_call_count("btif_storage_load_bonded_csis_devices"));
   TestAppRegister();
-  ASSERT_EQ(1, get_func_call_count("btif_storage_load_bonded_csis_devices"));
 
   ASSERT_EQ(0, get_func_call_count("btif_storage_update_csis_info"));
   TestConnect(test_address);
@@ -1780,9 +1835,9 @@ TEST_F(CsisClientTest, test_database_out_of_sync) {
 TEST_F(CsisClientTest, test_bonding_failed) {
   uint16_t conn_id = 0x0001;
 
-  tBTA_DM_SEC_CBACK* p_ble_auth_cmpl_cb = nullptr;
+  tBTA_DM_SEC_CBACK ble_auth_cmpl_cb;
   EXPECT_CALL(dm_interface, BTA_DmBleAuthCmplCbRegister(_))
-          .WillOnce(DoAll(SaveArg<0>(&p_ble_auth_cmpl_cb)));
+          .WillOnce(DoAll(SaveArg<0>(&ble_auth_cmpl_cb)));
 
   SetSampleDatabaseCsis(conn_id, 1, 1);
   TestAppRegister();
@@ -1865,8 +1920,8 @@ TEST_F(CsisClientTest, test_bonding_failed) {
           .auth_cmpl.success = false,
           .auth_cmpl.bd_addr = test_address2,
   };
-  ASSERT_NE(p_ble_auth_cmpl_cb, nullptr);
-  p_ble_auth_cmpl_cb(BTA_DM_BLE_AUTH_CMPL_EVT, &data);
+  ASSERT_NE(ble_auth_cmpl_cb, nullptr);
+  ble_auth_cmpl_cb(BTA_DM_BLE_AUTH_CMPL_EVT, &data);
 
   // Assume the user restarts the scan, so the CSIS is notified again once the device is discovered
 

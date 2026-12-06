@@ -29,11 +29,10 @@
 using bluetooth::Uuid;
 using namespace bluetooth;
 
-static size_t calculate_database_info_size(
-        std::shared_ptr<std::list<tGATT_SRV_LIST_ELEM>> lst_ptr) {
+static size_t calculate_database_info_size(const std::list<tGATT_SRV_LIST_ELEM>& list_info) {
   size_t len = 0;
-  auto srv_it = lst_ptr->begin();
-  for (; srv_it != lst_ptr->end(); srv_it++) {
+  auto srv_it = list_info.begin();
+  for (; srv_it != list_info.end(); srv_it++) {
     auto attr_list = &srv_it->p_db->attr_list;
     auto attr_it = attr_list->begin();
     for (; attr_it != attr_list->end(); attr_it++) {
@@ -43,7 +42,11 @@ static size_t calculate_database_info_size(
         len += 4 + gatt_build_uuid_to_stream_len(attr_it->p_value->uuid);
       } else if (attr_it->uuid == Uuid::From16Bit(GATT_UUID_INCLUDE_SERVICE)) {
         // Included service declaration (Handle + Type + Value)
-        len += 8 + gatt_build_uuid_to_stream_len(attr_it->p_value->incl_handle.service_type);
+        len += 8;
+        if (attr_it->p_value->incl_handle.service_type.GetShortestRepresentationSize() ==
+            Uuid::kNumBytes16) {
+          len += Uuid::kNumBytes16;
+        }
       } else if (attr_it->uuid == Uuid::From16Bit(GATT_UUID_CHAR_DECLARE)) {
         // Characteristic declaration (Handle + Type + Value)
         len += 7 + gatt_build_uuid_to_stream_len((++attr_it)->uuid);
@@ -63,10 +66,9 @@ static size_t calculate_database_info_size(
   return len;
 }
 
-static void fill_database_info(std::shared_ptr<std::list<tGATT_SRV_LIST_ELEM>> lst_ptr,
-                               uint8_t* p_data) {
-  auto srv_it = lst_ptr->begin();
-  for (; srv_it != lst_ptr->end(); srv_it++) {
+static void fill_database_info(const std::list<tGATT_SRV_LIST_ELEM>& list_info, uint8_t* p_data) {
+  auto srv_it = list_info.begin();
+  for (; srv_it != list_info.end(); srv_it++) {
     auto attr_list = &srv_it->p_db->attr_list;
     auto attr_it = attr_list->begin();
     for (; attr_it != attr_list->end(); attr_it++) {
@@ -89,7 +91,10 @@ static void fill_database_info(std::shared_ptr<std::list<tGATT_SRV_LIST_ELEM>> l
         UINT16_TO_STREAM(p_data, attr_it->p_value->incl_handle.s_handle);
         UINT16_TO_STREAM(p_data, attr_it->p_value->incl_handle.e_handle);
 
-        gatt_build_uuid_to_stream(&p_data, attr_it->p_value->incl_handle.service_type);
+        if (attr_it->p_value->incl_handle.service_type.GetShortestRepresentationSize() ==
+            Uuid::kNumBytes16) {
+          gatt_build_uuid_to_stream(&p_data, attr_it->p_value->incl_handle.service_type);
+        }
       } else if (attr_it->uuid == Uuid::From16Bit(GATT_UUID_CHAR_DECLARE)) {
         // Characteristic declaration
         UINT16_TO_STREAM(p_data, attr_it->handle);
@@ -117,11 +122,11 @@ static void fill_database_info(std::shared_ptr<std::list<tGATT_SRV_LIST_ELEM>> l
   }
 }
 
-Octet16 gatts_calculate_database_hash(std::shared_ptr<std::list<tGATT_SRV_LIST_ELEM>> lst_ptr) {
-  int len = calculate_database_info_size(lst_ptr);
+Octet16 gatts_calculate_database_hash(const std::list<tGATT_SRV_LIST_ELEM>& list_info) {
+  int len = calculate_database_info_size(list_info);
 
   std::vector<uint8_t> serialized(len);
-  fill_database_info(lst_ptr, serialized.data());
+  fill_database_info(list_info, serialized.data());
 
   std::reverse(serialized.begin(), serialized.end());
   Octet16 db_hash = crypto_toolbox::aes_cmac(Octet16{0}, serialized.data(), serialized.size());

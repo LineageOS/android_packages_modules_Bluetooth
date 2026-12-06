@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <memory>
+#include <sstream>
 
 #include "bta/le_audio/ascs/ascs_types.h"
 #include "bta/le_audio/le_audio_types.h"
@@ -31,10 +32,17 @@
 
 namespace bluetooth::audio::le_audio {
 
+enum class BluetoothAudioStatus : uint8_t {
+  SUCCESS = 0,
+  PENDING,
+  FAILURE,
+};
+
 using endpoint_config_req = ::bluetooth::le_audio::ascs::AseCodecConfigurationReq;
 using endpoint_config_rsp =
         std::map<uint8_t,
-                 std::variant<::bluetooth::le_audio::ascs::AseStateCodecConfiguration,
+                 std::variant<std::pair<::bluetooth::le_audio::ascs::AseStateCodecConfiguration,
+                                        ::bluetooth::le_audio::ascs::DataPathConfiguration>,
                               std::pair<::bluetooth::le_audio::ascs::AseCtpResponseCode,
                                         ::bluetooth::le_audio::ascs::AseCtpResponseReason>>>;
 
@@ -44,9 +52,9 @@ using endpoint_config_rsp =
  */
 struct PeripheralStreamCallbacks {
   /// Callback for when the stream is requested to start.
-  std::function<void(void)> OnStartRequest;
+  std::function<BluetoothAudioStatus(void)> OnStartRequest;
   /// Callback for when the stream is requested to suspend.
-  std::function<void(void)> OnSuspendRequest;
+  std::function<BluetoothAudioStatus(void)> OnSuspendRequest;
   /**
    * Callback for playback metadata updates.
    * @param metadata The updated playback metadata.
@@ -66,8 +74,18 @@ struct AudioHalCapability {
   uint16_t vendor_codec_id;
   /** Codec-specific capabilities (e.g., supported sampling frequencies). */
   std::vector<uint8_t> codec_spec_caps;
+  /** Vendor codec-specific capabilities (opaque data). */
+  std::vector<uint8_t> vendor_codec_spec_caps;
   /** Codec-specific metadata. */
   std::vector<uint8_t> metadata;
+  std::string toString() const {
+    std::stringstream ss;
+    ss << "coding_format: " << static_cast<int>(coding_format)
+       << ", vendor_company_id: " << vendor_company_id << ", vendor_codec_id: " << vendor_codec_id
+       << ", codec_spec_caps size: " << codec_spec_caps.size()
+       << ", metadata size: " << metadata.size();
+    return ss.str();
+  }
 };
 
 /**

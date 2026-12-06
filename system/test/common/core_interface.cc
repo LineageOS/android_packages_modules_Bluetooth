@@ -18,12 +18,11 @@
 
 #include "btif/include/btif_common.h"
 #include "btif/include/core_callbacks.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 
 namespace {
 
 static bluetooth::core::EventCallbacks eventCallbacks = {
-        .invoke_adapter_state_changed_cb = invoke_adapter_state_changed_cb,
         .invoke_adapter_properties_cb = invoke_adapter_properties_cb,
         .invoke_remote_device_properties_cb = invoke_remote_device_properties_cb,
         .invoke_device_found_cb = invoke_device_found_cb,
@@ -39,14 +38,13 @@ static bluetooth::core::EventCallbacks eventCallbacks = {
         .invoke_le_test_mode_cb = invoke_le_test_mode_cb,
         .invoke_energy_info_cb = invoke_energy_info_cb,
         .invoke_link_quality_report_cb = invoke_link_quality_report_cb,
-        .invoke_key_missing_cb = invoke_key_missing_cb,
+        .invoke_bond_loss_cb = invoke_bond_loss_cb,
         .invoke_encryption_change_cb = invoke_encryption_change_cb};
 
 // This interface lets us query for configuration properties of the stack that
 // could change at runtime
 struct MockConfigInterface : public bluetooth::core::ConfigInterface {
   virtual bool isA2DPOffloadEnabled() { return false; }
-  virtual bool isAndroidTVDevice() { return false; }
   virtual bool isRestrictedMode() { return false; }
 };
 

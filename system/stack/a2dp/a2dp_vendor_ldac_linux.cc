@@ -20,22 +20,23 @@
 
 bool A2DP_IsCodecValidLdac(const uint8_t* p_codec_info) { return false; }
 
-bool A2DP_VendorUsesRtpHeaderLdac(bool content_protection_enabled,
-                                  const uint8_t* p_codec_info) {
+bool A2DP_VendorUsesRtpHeaderLdac(bool content_protection_enabled, const uint8_t* p_codec_info) {
   return false;
 }
 
-bool A2DP_VendorCodecTypeEqualsLdac(const uint8_t* p_codec_info_a,
-                                    const uint8_t* p_codec_info_b) {
+bool A2DP_VendorCodecTypeEqualsLdac(const uint8_t* p_codec_info_a, const uint8_t* p_codec_info_b) {
   return false;
 }
 
-bool A2DP_VendorCodecEqualsLdac(const uint8_t* p_codec_info_a,
-                                const uint8_t* p_codec_info_b) {
+bool A2DP_VendorCodecEqualsLdac(const uint8_t* p_codec_info_a, const uint8_t* p_codec_info_b) {
   return false;
 }
 
 int A2DP_VendorGetTrackSampleRateLdac(const uint8_t* p_codec_info) { return -1; }
+
+A2dpBitrateRange A2DP_VendorGetBitRateRangeLdac(int64_t codec_specific_1, int sample_rate_hz) {
+  return {-1, -1};
+}
 
 int A2DP_VendorGetTrackBitsPerSampleLdac(const uint8_t* p_codec_info) { return -1; }
 
@@ -62,8 +63,6 @@ std::string A2DP_VendorCodecInfoStringLdac(const uint8_t* p_codec_info) {
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceLdac(const uint8_t* p_codec_info) {
   return nullptr;
 }
-
-bool A2DP_VendorAdjustCodecLdac(uint8_t* p_codec_info) { return false; }
 
 bool A2DP_VendorInitCodecConfigLdac(AvdtpSepConfig* p_cfg) { return false; }
 

@@ -18,17 +18,18 @@ package com.android.server.bluetooth
 
 import android.app.ActivityManager
 import android.bluetooth.IBluetoothManagerCallback
+import android.bluetooth.State
 import android.content.Context
 import android.os.IBinder
 import android.os.Looper
 import android.os.UserHandle
 import androidx.annotation.VisibleForTesting
-import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.util.TimeProvider
 import com.android.server.bluetooth.airplane.initialize as initializeAirplaneMode
 import com.android.server.bluetooth.satellite.initialize as initializeSatelliteMode
 import java.io.FileDescriptor
 import java.io.PrintWriter
+import kotlin.time.toKotlinDuration
 import kotlinx.coroutines.runBlocking
 
 private const val TAG = "BluetoothSupervisorLegacy"
@@ -41,7 +42,7 @@ class BluetoothSupervisorLegacy(
         BluetoothManagerService(
             context,
             looper,
-            BluetoothHciInstance().getInstance(),
+            HciRegistry().getInstance(),
             bluetoothComponent,
             TimeProvider.systemClock,
         ),
@@ -55,7 +56,6 @@ class BluetoothSupervisorLegacy(
     init {
         initializeAirplaneMode(looper, context.contentResolver, this::onAirplaneModeChanged)
         initializeSatelliteMode(looper, context.contentResolver, this::onSatelliteModeChanged)
-        Log.i(TAG, "Created BluetoothSupervisorLegacy")
     }
 
     override fun onRestrictionChange() {
@@ -66,7 +66,7 @@ class BluetoothSupervisorLegacy(
     fun onAirplaneModeChanged(isAirplaneModeOn: Boolean) {
         enforceCorrectThread()
         if (!initialized) {
-            Log.i(TAG, "onAirplaneModeChanged before initialization - skipping")
+            Log.w(TAG, "onAirplaneModeChanged before initialization - skipping")
             return
         }
         bms.airplaneModeController.onAirplaneModeChanged(isAirplaneModeOn)
@@ -75,7 +75,7 @@ class BluetoothSupervisorLegacy(
     fun onSatelliteModeChanged(isSatelliteModeOn: Boolean) {
         enforceCorrectThread()
         if (!initialized) {
-            Log.i(TAG, "onSatelliteModeChanged before initialization - skipping")
+            Log.w(TAG, "onSatelliteModeChanged before initialization - skipping")
             return
         }
         bms.onSatelliteModeChanged(isSatelliteModeOn)
@@ -92,7 +92,7 @@ class BluetoothSupervisorLegacy(
     override suspend fun onUserStarting(userHandle: UserHandle) {
         enforceCorrectThread()
         if (initialized) {
-            Log.i(TAG, "onUserStarting($userHandle) but already initialized")
+            Log.d(TAG, "onUserStarting($userHandle) but already initialized")
             return
         }
         currentUser = userHandle
@@ -101,16 +101,18 @@ class BluetoothSupervisorLegacy(
     }
 
     override suspend fun onUserSwitching(userHandle: UserHandle) {
+        onUserSwitchingInternal(userHandle, false)
+    }
+
+    private suspend fun onUserSwitchingInternal(userHandle: UserHandle, fromUserStopping: Boolean) {
         enforceCorrectThread()
         check(initialized) { "Initialize did not happen" }
-        if (Flags.switchWhenCurrentUserStop()) {
-            if (userHandle == currentUser) {
-                Log.i(TAG, "onUserSwitching($userHandle): Nothing to do.")
-                return
-            }
+        if (userHandle == currentUser) {
+            Log.d(TAG, "onUserSwitching($userHandle): Nothing to do.")
+            return
         }
         currentUser = userHandle
-        bms.onUserSwitching(userHandle)
+        bms.onUserSwitching(userHandle, fromUserStopping)
     }
 
     @VisibleForTesting // Because of BluetoothManagerServiceTest
@@ -131,9 +133,16 @@ class BluetoothSupervisorLegacy(
         if (foregroundUser == userHandle) {
             throw IllegalStateException("onUserStopping($userHandle): No remaining user")
         }
+        val wasOff = bms.mState.oneOf(State.OFF)
         Log.wtf(TAG, "onUserStopping: Called while being the Bluetooth current user !")
         Log.e(TAG, "onUserStopping: Fallback to onUserSwitching $userHandle => $foregroundUser")
-        onUserSwitching(foregroundUser)
+        onUserSwitchingInternal(foregroundUser, !wasOff)
+        if (!wasOff) {
+            Log.w(TAG, "onUserStopping: Waiting for Bluetooth to turn OFF")
+            val timeout = BluetoothManagerService.STATE_TIMEOUT.toKotlinDuration()
+            val success = bms.mState.waitForState(timeout, State.OFF)
+            Log.w(TAG, "onUserStopping: Waiting for Bluetooth to turn OFF: success=$success")
+        }
     }
 
     private fun enforceCorrectThread() {

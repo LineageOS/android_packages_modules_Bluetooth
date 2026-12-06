@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <random>
 
 #include "ag/bta_ag_at.h"
 #include "bta/ag/bta_ag_int.h"
@@ -46,9 +47,10 @@
 #ifdef __ANDROID__
 #endif
 
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
 #include <bluetooth/types/address.h>
 
-#include "btif/include/btif_config.h"
 #include "device/include/device_iot_config.h"
 #include "device/include/interop_config.h"
 #include "stack/include/bt_uuid16.h"
@@ -56,7 +58,6 @@
 #include "stack/include/l2cap_interface.h"
 #include "stack/include/port_api.h"
 #include "stack/include/sdp_api.h"
-#include "storage/config_keys.h"
 
 using namespace bluetooth;
 using namespace bluetooth::legacy::stack::sdp;
@@ -212,11 +213,9 @@ void bta_ag_start_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
   p_scb->peer_addr = data.api_open.bd_addr;
   p_scb->open_services = p_scb->reg_services;
 
-  /* Check if RFCOMM has any incoming connection to avoid collision. */
+  // Check for incoming connection. If there is a collision, stop our outgoing attempt and trigger
+  // a retry timer.
   if (PORT_IsCollisionDetected(p_scb->peer_addr)) {
-    /* Let the incoming connection go through.                           */
-    /* Issue collision for this scb for now.                             */
-    /* We will decide what to do when we find incoming connection later. */
     bta_ag_collision_cback(BTA_SYS_CONN_OPEN, BTA_ID_AG, 0, p_scb->peer_addr);
     return;
   }
@@ -368,14 +367,12 @@ void bta_ag_rfc_fail(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& /* data */) {
   log::info("reset p_scb with index={}", bta_ag_scb_to_idx(p_scb));
   RawAddress peer_addr = p_scb->peer_addr;
 
-
   for (uint8_t i = 0; i < BTA_AG_NUM_IDX; i++) {
     if (p_scb->serv_handle[i] != 0) {
-      log::info("SCB idx {}: Removing server on serv_handle[{}] = {}",
-                bta_ag_scb_to_idx(p_scb), i, p_scb->serv_handle[i]);
+      log::info("SCB idx {}: Removing server on serv_handle[{}] = {}", bta_ag_scb_to_idx(p_scb), i,
+                p_scb->serv_handle[i]);
       if (RFCOMM_RemoveServer(p_scb->serv_handle[i]) != PORT_SUCCESS) {
-        log::warn("RFCOMM_RemoveServer failed for handle {}",
-                  p_scb->serv_handle[i]);
+        log::warn("RFCOMM_RemoveServer failed for handle {}", p_scb->serv_handle[i]);
       }
       p_scb->serv_handle[i] = 0;
     }
@@ -497,11 +494,16 @@ void bta_ag_rfc_close(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& /* data */) {
 
     /* else close port and deallocate scb */
   } else {
-    if (RFCOMM_RemoveServer(p_scb->conn_handle) != PORT_SUCCESS) {
-      log::warn("Unable to remove RFCOMM server peer:{} handle:{}", p_scb->peer_addr,
-                p_scb->conn_handle);
+    if (com_android_bluetooth_flags_bta_ag_rfc_cleanup_on_dealloc()) {
+      bta_ag_del_records(p_scb);
+      bta_ag_close_servers(p_scb, p_scb->reg_services);
+    } else {
+      if (RFCOMM_RemoveServer(p_scb->conn_handle) != PORT_SUCCESS) {
+        log::warn("Unable to remove RFCOMM server peer:{} handle:{}", p_scb->peer_addr,
+                  p_scb->conn_handle);
+      }
     }
-      /* reset sco state */
+    /* reset sco state */
     bta_ag_sco_reset(p_scb);
     bta_ag_scb_dealloc(p_scb);
   }
@@ -592,15 +594,15 @@ void bta_ag_rfc_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
  ******************************************************************************/
 static void bta_ag_setup_and_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
   bluetooth::metrics::LogRfcommNativeConnectionCompleteEvent(
-      p_scb->peer_addr, bluetooth::metrics::EventType::RFCOMM_HFP_AG_CONNECTION, false, 0);
+          p_scb->peer_addr, bluetooth::metrics::EventType::RFCOMM_HFP_AG_CONNECTION, false, 0);
 
   uint16_t hfp_version = 0;
   p_scb->conn_handle = 0;
 
   /* determine connected service from port handle */
   for (uint8_t i = 0; i < BTA_AG_NUM_IDX; i++) {
-    log::verbose("i = {} serv_handle = {} port_handle = {}", i,
-                 p_scb->serv_handle[i], data.rfc.port_handle);
+    log::verbose("i = {} serv_handle = {} port_handle = {}", i, p_scb->serv_handle[i],
+                 data.rfc.port_handle);
 
     if (p_scb->serv_handle[i] == data.rfc.port_handle) {
       p_scb->conn_service = i;
@@ -652,16 +654,15 @@ static void bta_ag_rfc_collision_timer_cback(void* data) {
 
   // 1. Basic Safety
   if (!p_scb || !p_scb->in_use) {
-      log::warn("Collision timer expired but SCB {} is invalid.", scb_idx);
-      return;
+    log::warn("Collision timer expired but SCB {} is invalid.", scb_idx);
+    return;
   }
 
   // 2. Shutdown Protection (Fix for Stress Test Hang)
   // If the stack is shutting down, we must NOT try to open a connection.
   if (p_scb->state != BTA_AG_OPEN_ST && p_scb->state != BTA_AG_OPENING_ST) {
-      log::warn("Collision timer expired but state is {}, aborting.",
-                 bta_ag_state_str(p_scb->state));
-      return;
+    log::warn("Collision timer expired but state is {}, aborting.", bta_ag_state_str(p_scb->state));
+    return;
   }
 
   // 3. Check Incoming Connection Health
@@ -670,9 +671,9 @@ static void bta_ag_rfc_collision_timer_cback(void* data) {
   int port_status = PORT_CheckConnection(incoming_handle, &temp_addr, nullptr);
 
   if (port_status != PORT_SUCCESS) {
-      log::info("Collision timer expired. Incoming handle {} is invalid. Keeping Outgoing.",
-                 incoming_handle);
-      return;
+    log::info("Collision timer expired. Incoming handle {} is invalid. Keeping Outgoing.",
+              incoming_handle);
+    return;
   }
 
   // 4. Find the OUTGOING connection (the one we might close)
@@ -684,23 +685,22 @@ static void bta_ag_rfc_collision_timer_cback(void* data) {
   // bta_ag_idx_by_bdaddr will find US (p_scb/Channel 4) because we are the only one left.
   // We must NOT close ourselves!
   if (ag_scb == p_scb) {
-      log::info("Collision timer expired. Outgoing connection is already gone");
-      ag_scb = nullptr;
+    log::info("Collision timer expired. Outgoing connection is already gone");
+    ag_scb = nullptr;
   }
 
   // 5. Collision Resolution: We Lose.
   // Only close if we found a DISTINCT valid Outgoing connection.
   if (ag_scb && ag_scb->in_use && ag_scb->conn_handle > 0 && p_scb->in_use) {
-      log::info("Collision timer expired. Yielding. Closing outgoing handle {}",
-                 ag_scb->conn_handle);
+    log::info("Collision timer expired. Yielding. Closing outgoing handle {}", ag_scb->conn_handle);
 
-      bluetooth::metrics::LogBluetoothEvent(
-          p_scb->peer_addr, bluetooth::metrics::EventType::RFCOMM_HFP_AG_CONNECTION,
-          bluetooth::metrics::State::COLLISION_DETECTED_ACCEPT_INCOMING, 0);
+    bluetooth::metrics::LogBluetoothEvent(
+            p_scb->peer_addr, bluetooth::metrics::EventType::RFCOMM_HFP_AG_CONNECTION,
+            bluetooth::metrics::State::COLLISION_DETECTED_ACCEPT_INCOMING, 0);
 
-      if (RFCOMM_RemoveConnection(ag_scb->conn_handle) != PORT_SUCCESS) {
-          log::warn("RFCOMM_RemoveConnection failed for handle {}", ag_scb->conn_handle);
-      }
+    if (RFCOMM_RemoveConnection(ag_scb->conn_handle) != PORT_SUCCESS) {
+      log::warn("RFCOMM_RemoveConnection failed for handle {}", ag_scb->conn_handle);
+    }
   }
 
   // 6. Finalize the Incoming Connection
@@ -753,7 +753,10 @@ void bta_ag_rfc_acp_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
 
       if (ag_scb.conn_handle > 0) {
         if (com_android_bluetooth_flags_hfp_ag_rfc_race_condition_random_timer()) {
-          uint64_t delay_ms = rand() % BTA_AG_COLLISION_JITTER_MS + BTA_AG_COLLISION_MIN_DELAY_MS;
+          thread_local std::mt19937 generator(std::random_device{}());
+          std::uniform_int_distribution<uint64_t> distribution(0, BTA_AG_COLLISION_JITTER_MS - 1);
+          uint64_t delay_ms = distribution(generator) + BTA_AG_COLLISION_MIN_DELAY_MS;
+
           log::info("Starting random collision resolution timer: {}ms", delay_ms);
 
           p_scb->peer_addr = dev_addr;
@@ -762,8 +765,8 @@ void bta_ag_rfc_acp_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
           // We use p_scb (Incoming) for the timer so it survives if ag_scb (Outgoing) dies.
           uintptr_t cookie = ((uintptr_t)bta_ag_scb_to_idx(p_scb) << 16) | data.rfc.port_handle;
 
-          alarm_set_on_mloop(p_scb->collision_timer, delay_ms,
-                               bta_ag_rfc_collision_timer_cback, (void*)cookie);
+          alarm_set_on_mloop(p_scb->collision_timer, delay_ms, bta_ag_rfc_collision_timer_cback,
+                             (void*)cookie);
 
           // Return immediately. We ignore the incoming connection for now.
           // ag_scb continues to manage the Outgoing connection.
@@ -814,8 +817,8 @@ void bta_ag_rfc_acp_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
 
     size_t version_value_size = sizeof(hfp_version);
     bool get_version =
-        btif_config_get_bin(p_scb->peer_addr.ToString(), BTIF_STORAGE_KEY_HFP_VERSION,
-                            (uint8_t*)&hfp_version, &version_value_size);
+            btif_config_get_bin(p_scb->peer_addr.ToString(), BTIF_STORAGE_KEY_HFP_VERSION,
+                                (uint8_t*)&hfp_version, &version_value_size);
 
     if (p_scb->conn_service == BTA_AG_HFP && get_version) {
       DEVICE_IOT_CONFIG_ADDR_SET_HEX_IF_GREATER(p_scb->peer_addr, IOT_CONF_KEY_HFP_VERSION,
@@ -945,6 +948,12 @@ void bta_ag_post_sco_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
  ******************************************************************************/
 void bta_ag_post_sco_close(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
   switch (p_scb->post_sco) {
+    case BTA_AG_POST_SCO_RING:
+      log::warn("SCO failed to open for in-band ring, falling back to out-of-band");
+      bta_ag_send_ring(p_scb, data);
+      p_scb->post_sco = BTA_AG_POST_SCO_NONE;
+      break;
+
     case BTA_AG_POST_SCO_CLOSE_RFC:
       bta_ag_rfc_do_close(p_scb, data);
       p_scb->post_sco = BTA_AG_POST_SCO_NONE;
@@ -994,7 +1003,25 @@ void bta_ag_post_sco_close(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& data) {
 
 /*******************************************************************************
  *
+ * Function         bta_ag_silence_ringer
+ *
+ * Description      Silence the ringer for the given SCB.
+ *
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+void bta_ag_silence_ringer(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& /* data */) {
+  if (p_scb->ring_timer != nullptr) {
+    alarm_cancel(p_scb->ring_timer);
+    log::info("Silencing out-of-band ring signal for {}", p_scb->peer_addr.ToString());
+  }
+}
+
+/*******************************************************************************
+ *
  * Function         bta_ag_svc_conn_open
+ *
  *
  * Description      Service level connection opened
  *
@@ -1010,6 +1037,7 @@ void bta_ag_svc_conn_open(tBTA_AG_SCB* p_scb, const tBTA_AG_DATA& /* data */) {
     p_scb->svc_conn = true;
 
     /* Clear AT+BIA mask from previous SLC if any. */
+
     p_scb->bia_masked_out = 0;
 
     alarm_cancel(p_scb->ring_timer);

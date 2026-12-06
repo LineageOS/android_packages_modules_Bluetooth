@@ -28,6 +28,7 @@
 
 #include <base/functional/bind.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <hardware/bluetooth.h>
 #include <hardware/bt_rc.h>
@@ -50,7 +51,6 @@
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
 #include "osi/include/list.h"
-#include "osi/include/properties.h"
 #include "stack/include/avrc_api.h"
 #include "stack/include/avrc_defs.h"
 #include "stack/include/bt_hdr.h"
@@ -59,8 +59,8 @@
 using namespace bluetooth;
 
 static void initialize_device(btif_rc_device_cb_t* p_dev);
-static void send_reject_response(uint8_t rc_handle, uint8_t label, uint8_t pdu, uint8_t status,
-                                 uint8_t opcode);
+static void send_reject_response(uint8_t rc_handle, uint8_t label, uint8_t pdu, tAVRC_STS status,
+                                 tAVRC_OP opcode);
 static void init_all_transactions(btif_rc_device_cb_t* p_dev);
 static BtStatus get_transaction(btif_rc_device_cb_t* p_dev, rc_transaction_context_t& context,
                                 rc_transaction_t** ptransaction);
@@ -99,7 +99,7 @@ static BtStatus get_player_app_setting_attr_text_cmd(uint8_t* attrs, uint8_t num
                                                      btif_rc_device_cb_t* p_dev);
 static BtStatus get_player_app_setting_value_text_cmd(uint8_t* vals, uint8_t num_vals,
                                                       btif_rc_device_cb_t* p_dev);
-static BtStatus register_notification_cmd(uint8_t event_id, uint32_t event_value,
+static BtStatus register_notification_cmd(tAVRC_EVT event_id, uint32_t event_value,
                                           btif_rc_device_cb_t* p_dev);
 static BtStatus get_metadata_attribute_cmd(uint8_t num_attribute, const uint32_t* p_attr_ids,
                                            btif_rc_device_cb_t* p_dev);
@@ -119,7 +119,7 @@ static void get_folder_item_type_player(const tAVRC_ITEM* avrc_item,
                                         btrc_folder_items_t* btrc_item);
 static BtStatus get_folder_items_cmd(const RawAddress& bd_addr, uint8_t scope, uint32_t start_item,
                                      uint32_t end_item);
-static std::string dump_peer_features(const uint16_t feats);
+static std::string dump_peer_features(tBTA_AV_FEAT feats);
 
 #define CTRL_HAL_CBACK(P_CBACK, ...)                                          \
   do {                                                                        \
@@ -139,7 +139,7 @@ constexpr btrc_connection_state_t kBrowseIsConnected = BTRC_CONNECTION_STATE_CON
 constexpr btrc_connection_state_t kBrowseIsDisconnected = BTRC_CONNECTION_STATE_DISCONNECTED;
 
 static rc_cb_t btif_rc_cb;
-static btrc_ctrl_callbacks_t* bt_rc_ctrl_callbacks = NULL;
+static btrc_ctrl_callbacks_t* bt_rc_ctrl_callbacks = nullptr;
 
 // List of desired media attribute keys to request by default
 static const uint32_t media_attr_list[] = {
@@ -166,20 +166,17 @@ static const uint8_t media_attr_list_no_cover_art_size =
  *  Externs
  *****************************************************************************/
 
-void btif_rc_get_addr_by_handle(uint8_t handle, RawAddress& rc_addr) {
+RawAddress btif_rc_get_addr_by_handle(uint8_t handle) {
   log::verbose("handle: 0x{:x}", handle);
   for (int idx = 0; idx < BTIF_RC_NUM_CONN; idx++) {
     if ((btif_rc_cb.rc_multi_cb[idx].rc_state != BTRC_CONNECTION_STATE_DISCONNECTED) &&
         (btif_rc_cb.rc_multi_cb[idx].rc_handle == handle)) {
       log::verbose("btif_rc_cb.rc_multi_cb[idx].rc_handle: 0x{:x}",
                    btif_rc_cb.rc_multi_cb[idx].rc_handle);
-      rc_addr = btif_rc_cb.rc_multi_cb[idx].rc_addr;
-      return;
+      return btif_rc_cb.rc_multi_cb[idx].bd_addr;
     }
   }
-  log::error("returning NULL");
-  rc_addr = RawAddress::kEmpty;
-  return;
+  return RawAddress::kEmpty;
 }
 
 /*****************************************************************************
@@ -191,20 +188,20 @@ static btif_rc_device_cb_t* alloc_device() {
       return &btif_rc_cb.rc_multi_cb[idx];
     }
   }
-  return NULL;
+  return nullptr;
 }
 
 static void dealloc_device(btif_rc_device_cb_t* p_dev) {
   CHECK(p_dev != nullptr);
+  p_dev->bd_addr = RawAddress::kEmpty;
   p_dev->rc_handle = 0;
-  p_dev->rc_features = 0;
+  p_dev->rc_features = BTA_AV_FEAT_NONE;
   p_dev->rc_state = BTRC_CONNECTION_STATE_DISCONNECTED;
   p_dev->br_state = BTRC_CONNECTION_STATE_DISCONNECTED;
-  p_dev->rc_addr = RawAddress::kEmpty;
   p_dev->rc_volume = MAX_VOLUME;
   p_dev->rc_vol_label = MAX_LABEL;
-  p_dev->peer_ct_features = 0;
-  p_dev->peer_tg_features = 0;
+  p_dev->peer_ct_features = BTA_AV_FEAT_NONE;
+  p_dev->peer_tg_features = BTA_AV_FEAT_NONE;
   p_dev->launch_cmd_pending = 0;
 }
 
@@ -234,10 +231,10 @@ static btif_rc_device_cb_t* get_connected_device(int index) {
   log::verbose("index: {}", index);
   if (index >= BTIF_RC_NUM_CONN) {
     log::error("can't support more than {} connections", BTIF_RC_NUM_CONN);
-    return NULL;
+    return nullptr;
   }
   if (btif_rc_cb.rc_multi_cb[index].rc_state != BTRC_CONNECTION_STATE_CONNECTED) {
-    return NULL;
+    return nullptr;
   }
   return &btif_rc_cb.rc_multi_cb[index];
 }
@@ -247,12 +244,12 @@ static btif_rc_device_cb_t* btif_rc_get_device_by_bda(const RawAddress& bd_addr)
 
   for (int idx = 0; idx < BTIF_RC_NUM_CONN; idx++) {
     if ((btif_rc_cb.rc_multi_cb[idx].rc_state != BTRC_CONNECTION_STATE_DISCONNECTED) &&
-        btif_rc_cb.rc_multi_cb[idx].rc_addr == bd_addr) {
+        btif_rc_cb.rc_multi_cb[idx].bd_addr == bd_addr) {
       return &btif_rc_cb.rc_multi_cb[idx];
     }
   }
-  log::error("device not found, returning NULL!");
-  return NULL;
+  log::error("device not found, returning nullptr!");
+  return nullptr;
 }
 
 static btif_rc_device_cb_t* btif_rc_get_device_by_handle(uint8_t handle) {
@@ -265,8 +262,8 @@ static btif_rc_device_cb_t* btif_rc_get_device_by_handle(uint8_t handle) {
       return &btif_rc_cb.rc_multi_cb[idx];
     }
   }
-  log::error("returning NULL");
-  return NULL;
+  log::error("returning nullptr");
+  return nullptr;
 }
 
 static const uint32_t* get_requested_attributes_list(btif_rc_device_cb_t* p_dev) {
@@ -288,12 +285,10 @@ static void handle_rc_ctrl_features_all(btif_rc_device_cb_t* p_dev) {
 
   int rc_features = 0;
 
-  log::verbose(
-          "peer_tg_features: 0x{:x}, rc_features_processed={}, connected={}, "
-          "peer_is_src:{}",
-          p_dev->peer_tg_features, p_dev->rc_features_processed,
-          btif_av_is_connected_addr(p_dev->rc_addr, A2dpType::kSink),
-          btif_av_peer_is_source(p_dev->rc_addr));
+  log::verbose("peer_tg_features: {}, rc_features_processed={}, connected={}, peer_is_src:{}",
+               p_dev->peer_tg_features, p_dev->rc_features_processed,
+               btif_av_is_connected_addr(p_dev->bd_addr, A2dpType::kSink),
+               btif_av_peer_is_source(p_dev->bd_addr));
 
   if ((p_dev->peer_tg_features & BTA_AV_FEAT_ADV_CTRL) &&
       (p_dev->peer_tg_features & BTA_AV_FEAT_RCCT)) {
@@ -311,8 +306,8 @@ static void handle_rc_ctrl_features_all(btif_rc_device_cb_t* p_dev) {
     p_dev->rc_features_processed = true;
   }
 
-  if (btif_av_is_connected_addr(p_dev->rc_addr, A2dpType::kSink)) {
-    if (btif_av_peer_is_source(p_dev->rc_addr)) {
+  if (btif_av_is_connected_addr(p_dev->bd_addr, A2dpType::kSink)) {
+    if (btif_av_peer_is_source(p_dev->bd_addr)) {
       p_dev->rc_features = p_dev->peer_tg_features;
       if ((p_dev->peer_tg_features & BTA_AV_FEAT_METADATA) &&
           (p_dev->peer_tg_features & BTA_AV_FEAT_VENDOR)) {
@@ -320,7 +315,7 @@ static void handle_rc_ctrl_features_all(btif_rc_device_cb_t* p_dev) {
       }
     }
   } else {
-    log::verbose("{} is not connected, pending", p_dev->rc_addr);
+    log::verbose("{} is not connected, pending", p_dev->bd_addr);
     p_dev->launch_cmd_pending |= (RC_PENDING_ACT_GET_CAP | RC_PENDING_ACT_REG_VOL);
   }
 
@@ -335,7 +330,7 @@ static void handle_rc_ctrl_features_all(btif_rc_device_cb_t* p_dev) {
   }
 
   log::verbose("Update rc features to CTRL: {}", rc_features);
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->getrcfeatures_cb, p_dev->rc_addr, rc_features);
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->getrcfeatures_cb, p_dev->bd_addr, rc_features);
 }
 
 static void handle_rc_ctrl_features(btif_rc_device_cb_t* p_dev) {
@@ -381,19 +376,19 @@ static void handle_rc_ctrl_features(btif_rc_device_cb_t* p_dev) {
   }
 
   log::verbose("Update rc features to CTRL: {}", rc_features);
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->getrcfeatures_cb, p_dev->rc_addr, rc_features);
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->getrcfeatures_cb, p_dev->bd_addr, rc_features);
 }
+
 void btif_rc_check_pending_cmd(const RawAddress& peer_address) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(peer_address);
   if (p_dev == nullptr) {
-    log::error("p_dev NULL for addr: {}", peer_address);
+    log::error("p_dev nullptr for addr: {}", peer_address);
     return;
   }
 
-  log::verbose(
-          "launch_cmd_pending={}, rc_state={}, peer_ct_features=0x{:x}, peer_tg_features=0x{:x}",
-          p_dev->launch_cmd_pending, p_dev->rc_state, p_dev->peer_ct_features,
-          p_dev->peer_tg_features);
+  log::verbose("launch_cmd_pending={}, rc_state={}, peer_ct_features={}, peer_tg_features={}",
+               p_dev->launch_cmd_pending, p_dev->rc_state, p_dev->peer_ct_features,
+               p_dev->peer_tg_features);
 
   uint8_t pending_cmds = p_dev->launch_cmd_pending;
   p_dev->launch_cmd_pending = 0;
@@ -422,7 +417,7 @@ void btif_rc_check_pending_cmd(const RawAddress& peer_address) {
 static void handle_rc_ctrl_psm(btif_rc_device_cb_t* p_dev) {
   uint16_t cover_art_psm = p_dev->rc_cover_art_psm;
   log::verbose("Update rc cover art psm to CTRL: {}", cover_art_psm);
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->get_cover_art_psm_cb, p_dev->rc_addr, cover_art_psm);
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->get_cover_art_psm_cb, p_dev->bd_addr, cover_art_psm);
 }
 
 /***************************************************************************
@@ -436,8 +431,7 @@ static void handle_rc_ctrl_psm(btif_rc_device_cb_t* p_dev) {
 static void handle_rc_browse_connect(tBTA_AV_RC_BROWSE_OPEN* p_rc_br_open) {
   log::verbose("rc_handle {} status {}", p_rc_br_open->rc_handle, p_rc_br_open->status);
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(p_rc_br_open->rc_handle);
-
-  if (!p_dev) {
+  if (p_dev == nullptr) {
     log::error("p_dev is null");
     return;
   }
@@ -448,15 +442,15 @@ static void handle_rc_browse_connect(tBTA_AV_RC_BROWSE_OPEN* p_rc_br_open) {
   if (p_rc_br_open->status == BTA_AV_SUCCESS) {
     p_dev->br_state = BTRC_CONNECTION_STATE_CONNECTED;
     if (btif_av_src_sink_coexist_enabled()) {
-      if (btif_av_peer_is_connected_source(p_dev->rc_addr)) {
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->rc_addr, kRcIsConnected,
+      if (btif_av_peer_is_connected_source(p_dev->bd_addr)) {
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->bd_addr, kRcIsConnected,
                        kBrowseIsConnected);
       } else {
         p_dev->launch_cmd_pending |= RC_PENDING_ACT_REPORT_CONN;
         log::verbose("pending rc browse connection event");
       }
     } else {
-      CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->rc_addr, kRcIsConnected,
+      CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->bd_addr, kRcIsConnected,
                      kBrowseIsConnected);
     }
   }
@@ -474,12 +468,12 @@ static void handle_rc_connect(tBTA_AV_RC_OPEN* p_rc_open) {
   log::info("handle_rc_connect(handle={}, addr={})", p_rc_open->rc_handle, p_rc_open->peer_addr);
 
   btif_rc_device_cb_t* p_dev = alloc_device();
-  if (p_dev == NULL) {
-    log::error("p_dev is NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev is nullptr");
     return;
   }
 
-  if (!(p_rc_open->status == BTA_AV_SUCCESS)) {
+  if (p_rc_open->status != BTA_AV_SUCCESS) {
     log::error("Connect failed with error code: {}", p_rc_open->status);
     dealloc_device(p_dev);
     BTA_AvCloseRc(p_rc_open->rc_handle);
@@ -490,13 +484,13 @@ static void handle_rc_connect(tBTA_AV_RC_OPEN* p_rc_open) {
   if (p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED) {
     log::error("Got RC OPEN in connected state, Connected RC: {} and Current RC: {}",
                p_dev->rc_handle, p_rc_open->rc_handle);
-    if (p_dev->rc_handle != p_rc_open->rc_handle && p_dev->rc_addr != p_rc_open->peer_addr) {
+    if (p_dev->rc_handle != p_rc_open->rc_handle && p_dev->bd_addr != p_rc_open->peer_addr) {
       log::verbose("Got RC connected for some other handle");
       BTA_AvCloseRc(p_rc_open->rc_handle);
       return;
     }
   }
-  p_dev->rc_addr = p_rc_open->peer_addr;
+  p_dev->bd_addr = p_rc_open->peer_addr;
   p_dev->rc_features = p_rc_open->peer_features;
   p_dev->peer_ct_features = p_rc_open->peer_ct_features;
   p_dev->peer_tg_features = p_rc_open->peer_tg_features;
@@ -505,8 +499,8 @@ static void handle_rc_connect(tBTA_AV_RC_OPEN* p_rc_open) {
   p_dev->rc_volume = MAX_VOLUME;
 
   log::verbose(
-          "handle_rc_connect in features={:#x}, out features={:#x}, "
-          "ct_feature={:#x}, tg_feature={:#x}, cover art psm={:#x}",
+          "handle_rc_connect in features={}, out features={}, "
+          "ct_feature={}, tg_feature={}, cover art psm={:#x}",
           p_rc_open->peer_features, p_dev->rc_features, p_dev->peer_ct_features,
           p_dev->peer_tg_features, p_dev->rc_cover_art_psm);
 
@@ -515,12 +509,12 @@ static void handle_rc_connect(tBTA_AV_RC_OPEN* p_rc_open) {
 
   p_dev->rc_playing_uid = RC_INVALID_TRACK_ID;
 
-  if (btif_av_src_sink_coexist_enabled() && !btif_av_peer_is_connected_source(p_dev->rc_addr)) {
+  if (btif_av_src_sink_coexist_enabled() && !btif_av_peer_is_connected_source(p_dev->bd_addr)) {
     p_dev->launch_cmd_pending |= RC_PENDING_ACT_REPORT_CONN;
     log::verbose("pending rc connection event");
     return;
   }
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->rc_addr, kRcIsConnected,
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->bd_addr, kRcIsConnected,
                  kBrowseIsDisconnected);
 
   /* report connection state if remote device is AVRCP target */
@@ -539,23 +533,22 @@ static void handle_rc_connect(tBTA_AV_RC_OPEN* p_rc_open) {
  *
  ***************************************************************************/
 static void handle_rc_disconnect(tBTA_AV_RC_CLOSE* p_rc_close) {
-  btif_rc_device_cb_t* p_dev = NULL;
   log::info("handle_rc_disconnect(handle={}, addr={})", p_rc_close->rc_handle,
-               p_rc_close->peer_addr);
+            p_rc_close->peer_addr);
 
-  p_dev = btif_rc_get_device_by_handle(p_rc_close->rc_handle);
-  if (p_dev == NULL) {
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(p_rc_close->rc_handle);
+  if (p_dev == nullptr) {
     log::error("Got disconnect from invalid rc handle");
     return;
   }
 
-  if (p_rc_close->rc_handle != p_dev->rc_handle && p_dev->rc_addr != p_rc_close->peer_addr) {
+  if (p_rc_close->rc_handle != p_dev->rc_handle && p_dev->bd_addr != p_rc_close->peer_addr) {
     log::error("Got disconnect of unknown device");
     return;
   }
 
   /* Report connection state if device is AVRCP target */
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->rc_addr, kRcIsDisconnected,
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->connection_state_cb, p_dev->bd_addr, kRcIsDisconnected,
                  kBrowseIsDisconnected);
 
   // We'll re-initialize the device state back to what it looked like before
@@ -567,16 +560,14 @@ static void handle_rc_disconnect(tBTA_AV_RC_CLOSE* p_rc_close) {
 /***************************************************************************
  *  Function       handle_rc_passthrough_rsp
  *
- *  - Argument:    tBTA_AV_REMOTE_RSP passthrough command response
+ *  - Argument:    tBTA_AV_PASS_THRU_RSP passthrough command response
  *
  *  - Description: Remote control passthrough response handler
  *
  ***************************************************************************/
-static void handle_rc_passthrough_rsp(tBTA_AV_REMOTE_RSP* p_remote_rsp) {
-  btif_rc_device_cb_t* p_dev = NULL;
-
-  p_dev = btif_rc_get_device_by_handle(p_remote_rsp->rc_handle);
-  if (p_dev == NULL) {
+static void handle_rc_passthrough_rsp(tBTA_AV_PASS_THRU_RSP* p_pass_thru_rsp) {
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(p_pass_thru_rsp->rc_handle);
+  if (p_dev == nullptr) {
     log::error("passthrough response for Invalid rc handle");
     return;
   }
@@ -586,36 +577,35 @@ static void handle_rc_passthrough_rsp(tBTA_AV_REMOTE_RSP* p_remote_rsp) {
     return;
   }
 
-  const char* status = (p_remote_rsp->key_state == 1) ? "released" : "pressed";
-  log::verbose("rc_id: {} state: {}", p_remote_rsp->rc_id, status);
+  const char* status = (p_pass_thru_rsp->key_state == 1) ? "released" : "pressed";
+  log::verbose("rc_id: {} state: {}", p_pass_thru_rsp->rc_id, status);
 
-  release_transaction(p_dev, p_remote_rsp->label);
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->passthrough_rsp_cb, p_dev->rc_addr, p_remote_rsp->rc_id,
-                 p_remote_rsp->key_state);
+  release_transaction(p_dev, p_pass_thru_rsp->label);
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->passthrough_rsp_cb, p_dev->bd_addr, p_pass_thru_rsp->rc_id,
+                 p_pass_thru_rsp->key_state);
 }
 
 /***************************************************************************
  *  Function       handle_rc_vendorunique_rsp
  *
- *  - Argument:    tBTA_AV_REMOTE_RSP  command response
+ *  - Argument:    tBTA_AV_PASS_THRU_RSP  command response
  *
  *  - Description: Remote control vendor unique response handler
  *
  ***************************************************************************/
-static void handle_rc_vendorunique_rsp(tBTA_AV_REMOTE_RSP* p_remote_rsp) {
-  btif_rc_device_cb_t* p_dev = NULL;
+static void handle_rc_vendorunique_rsp(tBTA_AV_PASS_THRU_RSP* p_pass_thru_rsp) {
   const char* status;
   uint8_t vendor_id = 0;
 
-  p_dev = btif_rc_get_device_by_handle(p_remote_rsp->rc_handle);
-  if (p_dev == NULL) {
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(p_pass_thru_rsp->rc_handle);
+  if (p_dev == nullptr) {
     log::error("Got vendorunique rsp from invalid rc handle");
     return;
   }
 
   if (p_dev->rc_features & BTA_AV_FEAT_RCTG) {
     int key_state;
-    if (p_remote_rsp->key_state == AVRC_STATE_RELEASE) {
+    if (p_pass_thru_rsp->key_state == AVRC_STATE_RELEASE) {
       status = "released";
       key_state = 1;
     } else {
@@ -623,15 +613,15 @@ static void handle_rc_vendorunique_rsp(tBTA_AV_REMOTE_RSP* p_remote_rsp) {
       key_state = 0;
     }
 
-    if (p_remote_rsp->len > 0 && p_remote_rsp->p_data != NULL) {
-      if (p_remote_rsp->len >= AVRC_PASS_THRU_GROUP_LEN) {
-        vendor_id = p_remote_rsp->p_data[AVRC_PASS_THRU_GROUP_LEN - 1];
+    if (p_pass_thru_rsp->len > 0 && p_pass_thru_rsp->p_data != nullptr) {
+      if (p_pass_thru_rsp->len >= AVRC_PASS_THRU_GROUP_LEN) {
+        vendor_id = p_pass_thru_rsp->p_data[AVRC_PASS_THRU_GROUP_LEN - 1];
       }
-      osi_free_and_reset((void**)&p_remote_rsp->p_data);
+      osi_free_and_reset((void**)&p_pass_thru_rsp->p_data);
     }
     log::verbose("vendor_id: {} status: {}", vendor_id, status);
 
-    release_transaction(p_dev, p_remote_rsp->label);
+    release_transaction(p_dev, p_pass_thru_rsp->label);
     CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->groupnavigation_rsp_cb, vendor_id, key_state);
   } else {
     log::error("Remote does not support AVRCP TG role");
@@ -646,53 +636,51 @@ static void handle_rc_vendorunique_rsp(tBTA_AV_REMOTE_RSP* p_remote_rsp) {
  **
  ***************************************************************************/
 void btif_rc_handler(tBTA_AV_EVT event, tBTA_AV* p_data) {
-  log::verbose("event: {}", dump_rc_event(event));
-  btif_rc_device_cb_t* p_dev = NULL;
+  log::verbose("event: {}", event);
   switch (event) {
-    case BTA_AV_RC_OPEN_EVT: {
-      log::verbose("Peer_features: 0x{:x} Cover Art PSM: 0x{:x}", p_data->rc_open.peer_features,
+    case tBTA_AV_EVT::RC_OPEN: {
+      log::verbose("Peer_features: {} Cover Art PSM: 0x{:x}", p_data->rc_open.peer_features,
                    p_data->rc_open.cover_art_psm);
       handle_rc_connect(&(p_data->rc_open));
     } break;
 
-    case BTA_AV_RC_BROWSE_OPEN_EVT: {
+    case tBTA_AV_EVT::RC_BROWSE_OPEN: {
       /* tell the UL that we have connection to browse channel and that
        * browse commands can be directed accordingly. */
       handle_rc_browse_connect(&p_data->rc_browse_open);
     } break;
 
-    case BTA_AV_RC_CLOSE_EVT: {
+    case tBTA_AV_EVT::RC_CLOSE: {
       handle_rc_disconnect(&(p_data->rc_close));
     } break;
 
-    case BTA_AV_RC_BROWSE_CLOSE_EVT: {
-      log::verbose("BTA_AV_RC_BROWSE_CLOSE_EVT");
+    case tBTA_AV_EVT::RC_BROWSE_CLOSE: {
     } break;
 
-    case BTA_AV_REMOTE_CMD_EVT: {
+    case tBTA_AV_EVT::PASS_THRU_CMD: {
       log::error("AVRCP TG role not up, drop passthrough commands");
     } break;
 
-    case BTA_AV_REMOTE_RSP_EVT: {
-      log::verbose("RSP: rc_id: 0x{:x} key_state: {}", p_data->remote_rsp.rc_id,
-                   p_data->remote_rsp.key_state);
+    case tBTA_AV_EVT::PASS_THRU_RSP: {
+      log::verbose("RSP: rc_id: 0x{:x} key_state: {}", p_data->pass_thru_rsp.rc_id,
+                   p_data->pass_thru_rsp.key_state);
 
-      if (p_data->remote_rsp.rc_id == AVRC_ID_VENDOR) {
-        handle_rc_vendorunique_rsp(&p_data->remote_rsp);
+      if (p_data->pass_thru_rsp.rc_id == AVRC_ID_VENDOR) {
+        handle_rc_vendorunique_rsp(&p_data->pass_thru_rsp);
       } else {
-        handle_rc_passthrough_rsp(&p_data->remote_rsp);
+        handle_rc_passthrough_rsp(&p_data->pass_thru_rsp);
       }
     } break;
 
-    case BTA_AV_RC_FEAT_EVT: {
-      log::verbose("Peer_features: {:x}", p_data->rc_feat.peer_features);
-      p_dev = btif_rc_get_device_by_handle(p_data->rc_feat.rc_handle);
-      if (p_dev == NULL) {
+    case tBTA_AV_EVT::RC_FEAT: {
+      log::verbose("Peer_features: {}", p_data->rc_feat.peer_features);
+      btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(p_data->rc_feat.rc_handle);
+      if (p_dev == nullptr) {
         log::error("RC Feature event for Invalid rc handle");
         break;
       }
-      log::verbose("peer_ct_features:0x{:x}, peer_tg_features=0x{:x}",
-                   p_data->rc_feat.peer_ct_features, p_data->rc_feat.peer_tg_features);
+      log::verbose("peer_ct_features:{}, peer_tg_features={}", p_data->rc_feat.peer_ct_features,
+                   p_data->rc_feat.peer_tg_features);
       if (btif_av_src_sink_coexist_enabled() &&
           (p_dev->peer_ct_features == p_data->rc_feat.peer_ct_features) &&
           (p_dev->peer_tg_features == p_data->rc_feat.peer_tg_features)) {
@@ -704,35 +692,37 @@ void btif_rc_handler(tBTA_AV_EVT event, tBTA_AV* p_data) {
       p_dev->peer_tg_features = p_data->rc_feat.peer_tg_features;
       p_dev->rc_features = p_data->rc_feat.peer_features;
 
-      if ((p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED) && (bt_rc_ctrl_callbacks != NULL)) {
+      if ((p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED) &&
+          (bt_rc_ctrl_callbacks != nullptr)) {
         handle_rc_ctrl_features(p_dev);
       }
     } break;
 
-    case BTA_AV_RC_PSM_EVT: {
+    case tBTA_AV_EVT::RC_PSM: {
       log::verbose("Peer cover art PSM: {:x}", p_data->rc_cover_art_psm.cover_art_psm);
-      p_dev = btif_rc_get_device_by_handle(p_data->rc_cover_art_psm.rc_handle);
-      if (p_dev == NULL) {
+      btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(p_data->rc_cover_art_psm.rc_handle);
+      if (p_dev == nullptr) {
         log::error("RC PSM event for Invalid rc handle");
         break;
       }
 
       p_dev->rc_cover_art_psm = p_data->rc_cover_art_psm.cover_art_psm;
-      if ((p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED) && (bt_rc_ctrl_callbacks != NULL)) {
+      if ((p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED) &&
+          (bt_rc_ctrl_callbacks != nullptr)) {
         handle_rc_ctrl_psm(p_dev);
       }
     } break;
 
-    case BTA_AV_META_MSG_EVT: {
-      if (bt_rc_ctrl_callbacks != NULL) {
+    case tBTA_AV_EVT::META_MSG: {
+      if (bt_rc_ctrl_callbacks != nullptr) {
         /* This is case of Sink + CT + TG(for abs vol)) */
-        log::verbose("BTA_AV_META_MSG_EVT code:{} label:{} opcode {} ctype {}",
+        log::verbose("tBTA_AV_EVT::META_MSG code:{} label:{} opcode {} ctype {}",
                      p_data->meta_msg.code, p_data->meta_msg.label,
                      p_data->meta_msg.p_msg->hdr.opcode, p_data->meta_msg.p_msg->hdr.ctype);
         log::verbose("company_id:0x{:x} len:{} handle:{}", p_data->meta_msg.company_id,
                      p_data->meta_msg.len, p_data->meta_msg.rc_handle);
         switch (p_data->meta_msg.p_msg->hdr.opcode) {
-          case AVRC_OP_VENDOR:
+          case tAVRC_OP::VENDOR:
             if ((p_data->meta_msg.code >= AVRC_RSP_NOT_IMPL) &&
                 (p_data->meta_msg.code <= AVRC_RSP_INTERIM)) {
               /* Its a response */
@@ -743,12 +733,14 @@ void btif_rc_handler(tBTA_AV_EVT event, tBTA_AV* p_data) {
             }
             break;
 
-          case AVRC_OP_BROWSE:
+          case tAVRC_OP::BROWSE:
             if (p_data->meta_msg.p_msg->hdr.ctype == AVRC_CMD) {
               handle_avk_rc_metamsg_cmd(&(p_data->meta_msg));
             } else if (p_data->meta_msg.p_msg->hdr.ctype == AVRC_RSP) {
               handle_avk_rc_metamsg_rsp(&(p_data->meta_msg));
             }
+            break;
+          default:
             break;
         }
       } else {
@@ -757,15 +749,15 @@ void btif_rc_handler(tBTA_AV_EVT event, tBTA_AV* p_data) {
     } break;
 
     default:
-      log::verbose("Unhandled RC event : 0x{:x}", event);
+      log::verbose("Unhandled RC event : {}", event);
   }
 }
 
 bool btif_rc_is_connected_peer(const RawAddress& peer_addr) {
   for (int idx = 0; idx < BTIF_RC_NUM_CONN; idx++) {
     btif_rc_device_cb_t* p_dev = get_connected_device(idx);
-    if (p_dev != NULL && p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED &&
-        peer_addr == p_dev->rc_addr) {
+    if (p_dev != nullptr && p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED &&
+        peer_addr == p_dev->bd_addr) {
       return true;
     }
   }
@@ -780,36 +772,35 @@ bool btif_rc_is_connected_peer(const RawAddress& peer_addr) {
  **
  ***************************************************************************/
 uint8_t btif_rc_get_connected_peer_handle(const RawAddress& peer_addr) {
-  btif_rc_device_cb_t* p_dev = NULL;
-  p_dev = btif_rc_get_device_by_bda(peer_addr);
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(peer_addr);
 
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return BTRC_HANDLE_NONE;
   }
   return p_dev->rc_handle;
 }
 
 /* Generic reject response */
-static void send_reject_response(uint8_t rc_handle, uint8_t label, uint8_t pdu, uint8_t status,
-                                 uint8_t opcode) {
+static void send_reject_response(uint8_t rc_handle, uint8_t label, uint8_t pdu, tAVRC_STS status,
+                                 tAVRC_OP opcode) {
   uint8_t ctype = AVRC_RSP_REJ;
   tAVRC_RESPONSE avrc_rsp;
-  BT_HDR* p_msg = NULL;
+  BT_HDR* p_msg = nullptr;
   memset(&avrc_rsp, 0, sizeof(tAVRC_RESPONSE));
 
   avrc_rsp.rsp.opcode = opcode;
   avrc_rsp.rsp.pdu = pdu;
   avrc_rsp.rsp.status = status;
 
-  status = AVRC_BldResponse(rc_handle, &avrc_rsp, &p_msg);
+  tAVRC_STS bld_status = AVRC_BldResponse(rc_handle, &avrc_rsp, &p_msg);
 
-  if (status != AVRC_STS_NO_ERROR) {
-    log::error("status not AVRC_STS_NO_ERROR");
+  if (bld_status != AVRC_STS_NO_ERROR) {
+    log::error("bld_status not AVRC_STS_NO_ERROR");
     return;
   }
 
-  log::verbose("Sending error notification to handle: {}. pdu: {},status: 0x{:02x}", rc_handle,
+  log::verbose("Sending error notification to handle: {}. pdu: {},status: {}", rc_handle,
                dump_rc_pdu(pdu), status);
   BTA_AvMetaRsp(rc_handle, label, ctype, p_msg);
 }
@@ -828,12 +819,12 @@ static void btif_rc_ctrl_upstreams_rsp_cmd(uint8_t event, tAVRC_COMMAND* pavrc_c
   log::verbose("pdu: {}: handle: 0x{:x}", dump_rc_pdu(pavrc_cmd->pdu), p_dev->rc_handle);
   switch (event) {
     case AVRC_PDU_SET_ABSOLUTE_VOLUME:
-      CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->setabsvol_cmd_cb, p_dev->rc_addr,
+      CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->setabsvol_cmd_cb, p_dev->bd_addr,
                      pavrc_cmd->volume.volume, label);
       break;
     case AVRC_PDU_REGISTER_NOTIFICATION:
       if (pavrc_cmd->reg_notif.event_id == AVRC_EVT_VOLUME_CHANGE) {
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->registernotification_absvol_cb, p_dev->rc_addr, label);
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->registernotification_absvol_cb, p_dev->bd_addr, label);
       }
       break;
   }
@@ -869,8 +860,8 @@ static BtStatus init_ctrl(btrc_ctrl_callbacks_t* callbacks) {
 }
 
 static void rc_ctrl_procedure_complete(btif_rc_device_cb_t* p_dev) {
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
@@ -893,10 +884,10 @@ static void rc_ctrl_procedure_complete(btif_rc_device_cb_t* p_dev) {
  *
  **************************************************************************/
 static bool iterate_supported_event_list_for_interim_rsp(void* data, void* cb_data) {
-  uint8_t* p_event_id;
+  const tAVRC_EVT* p_event_id;
   btif_rc_supported_event_t* p_event = (btif_rc_supported_event_t*)data;
 
-  p_event_id = (uint8_t*)cb_data;
+  p_event_id = (const tAVRC_EVT*)cb_data;
 
   if (p_event->event_id == *p_event_id) {
     p_event->status = eINTERIM;
@@ -915,16 +906,16 @@ static bool iterate_supported_event_list_for_interim_rsp(void* data, void* cb_da
  * Returns          None
  *
  **************************************************************************/
-static void rc_notification_interim_timeout(btif_rc_device_cb_t* p_dev, uint8_t event_id) {
+static void rc_notification_interim_timeout(btif_rc_device_cb_t* p_dev, tAVRC_EVT event_id) {
   /* Device disconnections clear the event list but can't free the timer */
-  if (p_dev == NULL || p_dev->rc_supported_event_list == NULL) {
+  if (p_dev == nullptr || p_dev->rc_supported_event_list == nullptr) {
     log::warn("timeout for null device or event list");
     return;
   }
 
   // Remove the timed out event from the supported events list
   list_node_t* node = list_begin(p_dev->rc_supported_event_list);
-  while (node != NULL) {
+  while (node != nullptr) {
     btif_rc_supported_event_t* p_event = (btif_rc_supported_event_t*)list_node(node);
     if (p_event != nullptr && p_event->event_id == event_id) {
       list_remove(p_dev->rc_supported_event_list, p_event);
@@ -937,11 +928,11 @@ static void rc_notification_interim_timeout(btif_rc_device_cb_t* p_dev, uint8_t 
    * check if there are any pending for registration
    */
   node = list_begin(p_dev->rc_supported_event_list);
-  while (node != NULL) {
+  while (node != nullptr) {
     btif_rc_supported_event_t* p_event;
 
     p_event = (btif_rc_supported_event_t*)list_node(node);
-    if ((p_event != NULL) && (p_event->status == eNOT_REGISTERED)) {
+    if ((p_event != nullptr) && (p_event->status == eNOT_REGISTERED)) {
       register_for_event_notification(p_event, p_dev);
       break;
     }
@@ -967,8 +958,8 @@ static void register_for_event_notification(btif_rc_supported_event_t* p_event,
   // interval is only valid for AVRC_EVT_PLAY_POS_CHANGED
   uint32_t interval_in_seconds = 0;
   if (p_event->event_id == AVRC_EVT_PLAY_POS_CHANGED) {
-    interval_in_seconds = osi_property_get_int32(PLAY_POS_UPDATE_INTERVAL_PROPERTY,
-                                                 DEFAULT_PLAY_POS_UPDATE_INTERVAL_SEC);
+    interval_in_seconds = bluetooth::os::GetSystemPropertyUint32(
+            PLAY_POS_UPDATE_INTERVAL_PROPERTY, DEFAULT_PLAY_POS_UPDATE_INTERVAL_SEC);
   }
   BtStatus status = register_notification_cmd(p_event->event_id, interval_in_seconds, p_dev);
   if (!status) {
@@ -994,10 +985,10 @@ static void register_for_event_notification(btif_rc_supported_event_t* p_event,
  **************************************************************************/
 static BtStatus build_and_send_vendor_cmd(tAVRC_COMMAND* avrc_cmd, tBTA_AV_CODE cmd_code,
                                           btif_rc_device_cb_t* p_dev) {
-  rc_transaction_t* p_transaction = NULL;
-  rc_transaction_context_t context = {.rc_addr = p_dev->rc_addr,
+  rc_transaction_t* p_transaction = nullptr;
+  rc_transaction_context_t context = {.bd_addr = p_dev->bd_addr,
                                       .label = MAX_LABEL,
-                                      .opcode = AVRC_OP_VENDOR,
+                                      .opcode = tAVRC_OP::VENDOR,
                                       .command = {.vendor = {avrc_cmd->pdu, AVRC_EVT_INVALID}}};
 
   // Set the event ID in the context if this is a notification registration
@@ -1006,16 +997,16 @@ static BtStatus build_and_send_vendor_cmd(tAVRC_COMMAND* avrc_cmd, tBTA_AV_CODE 
   }
 
   BtStatus tran_status = get_transaction(p_dev, context, &p_transaction);
-  if (!tran_status || p_transaction == NULL) {
+  if (!tran_status || p_transaction == nullptr) {
     log::error("failed to get label, pdu_id={}, status={}", dump_rc_pdu(avrc_cmd->pdu),
                tran_status);
     return BtifStatus(FAIL);
   }
 
-  BT_HDR* p_msg = NULL;
+  BT_HDR* p_msg = nullptr;
   tAVRC_STS status = AVRC_BldCommand(avrc_cmd, &p_msg);
   BtStatus ret = BtifStatus(static_cast<BtifStatusCode>(status));
-  if (status == AVRC_STS_NO_ERROR && p_msg != NULL) {
+  if (status == AVRC_STS_NO_ERROR && p_msg != nullptr) {
     uint8_t* data_start = (uint8_t*)(p_msg + 1) + p_msg->offset;
     log::verbose("{} msgreq being sent out with label: {}", dump_rc_pdu(avrc_cmd->pdu),
                  p_transaction->label);
@@ -1044,20 +1035,20 @@ static BtStatus build_and_send_vendor_cmd(tAVRC_COMMAND* avrc_cmd, tBTA_AV_CODE 
  *
  **************************************************************************/
 static BtStatus build_and_send_browsing_cmd(tAVRC_COMMAND* avrc_cmd, btif_rc_device_cb_t* p_dev) {
-  rc_transaction_t* p_transaction = NULL;
-  rc_transaction_context_t context = {.rc_addr = p_dev->rc_addr,
+  rc_transaction_t* p_transaction = nullptr;
+  rc_transaction_context_t context = {.bd_addr = p_dev->bd_addr,
                                       .label = MAX_LABEL,
-                                      .opcode = AVRC_OP_BROWSE,
+                                      .opcode = tAVRC_OP::BROWSE,
                                       .command = {.browse = {avrc_cmd->pdu}}};
 
   BtStatus tran_status = get_transaction(p_dev, context, &p_transaction);
-  if (!tran_status || p_transaction == NULL) {
+  if (!tran_status || p_transaction == nullptr) {
     log::error("failed to get label, pdu_id={}, status={}", dump_rc_pdu(avrc_cmd->pdu),
                tran_status);
     return BtifStatus(FAIL);
   }
 
-  BT_HDR* p_msg = NULL;
+  BT_HDR* p_msg = nullptr;
   tAVRC_STS status = AVRC_BldCommand(avrc_cmd, &p_msg);
   if (status != AVRC_STS_NO_ERROR) {
     log::error("failed to build command status {}", status);
@@ -1084,6 +1075,10 @@ static BtStatus build_and_send_browsing_cmd(tAVRC_COMMAND* avrc_cmd, btif_rc_dev
 static void handle_get_capability_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_GET_CAPS_RSP* p_rsp) {
   int xx = 0;
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
+    return;
+  }
 
   /* Todo: Do we need to retry on command timeout */
   if (p_rsp->status != AVRC_STS_NO_ERROR) {
@@ -1096,20 +1091,27 @@ static void handle_get_capability_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_GE
 
     /* Todo: Check if list can be active when we hit here */
     p_dev->rc_supported_event_list = list_new(osi_free);
+    if (p_dev->rc_supported_event_list == nullptr) {
+      log::error("rc_supported_event_list nullptr");
+      return;
+    }
     for (xx = 0; xx < p_rsp->count; xx++) {
       /* Skip registering for Play position change notification */
       if ((p_rsp->param.event_id[xx] == AVRC_EVT_PLAY_STATUS_CHANGE) ||
           (p_rsp->param.event_id[xx] == AVRC_EVT_TRACK_CHANGE) ||
           (p_rsp->param.event_id[xx] == AVRC_EVT_PLAY_POS_CHANGED) ||
           (p_rsp->param.event_id[xx] == AVRC_EVT_APP_SETTING_CHANGE) ||
-          (p_rsp->param.event_id[xx] == AVRC_EVT_NOW_PLAYING_CHANGE) ||
-          (p_rsp->param.event_id[xx] == AVRC_EVT_ADDR_PLAYER_CHANGE) ||
-          (p_rsp->param.event_id[xx] == AVRC_EVT_UIDS_CHANGE) ||
-          (p_rsp->param.event_id[xx] == AVRC_EVT_AVAL_PLAYERS_CHANGE)) {
+          (avrcp_controller_browsing_enabled() &&
+           ((p_rsp->param.event_id[xx] == AVRC_EVT_NOW_PLAYING_CHANGE) ||
+            (p_rsp->param.event_id[xx] == AVRC_EVT_ADDR_PLAYER_CHANGE) ||
+            (p_rsp->param.event_id[xx] == AVRC_EVT_UIDS_CHANGE) ||
+            (p_rsp->param.event_id[xx] == AVRC_EVT_AVAL_PLAYERS_CHANGE)))) {
         p_event = (btif_rc_supported_event_t*)osi_malloc(sizeof(btif_rc_supported_event_t));
-        p_event->event_id = p_rsp->param.event_id[xx];
-        p_event->status = eNOT_REGISTERED;
-        list_append(p_dev->rc_supported_event_list, p_event);
+        if (p_event != nullptr) {
+          p_event->event_id = p_rsp->param.event_id[xx];
+          p_event->status = eNOT_REGISTERED;
+          list_append(p_dev->rc_supported_event_list, p_event);
+        }
       }
     }
 
@@ -1122,7 +1124,7 @@ static void handle_get_capability_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_GE
     }
 
     p_event = (btif_rc_supported_event_t*)list_front(p_dev->rc_supported_event_list);
-    if (p_event != NULL) {
+    if (p_event != nullptr) {
       register_for_event_notification(p_event, p_dev);
     }
   } else if (p_rsp->capability_id == AVRC_CAP_COMPANY_ID) {
@@ -1165,9 +1167,8 @@ static bool rc_is_track_id_valid(tAVRC_UID uid) {
  **************************************************************************/
 static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_NOTIF_RSP* p_rsp) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
@@ -1180,14 +1181,14 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
   const uint8_t attr_list_size = get_requested_attributes_list_size(p_dev);
 
   if (pmeta_msg->code == AVRC_RSP_INTERIM) {
-    btif_rc_supported_event_t* p_event;
+    btif_rc_supported_event_t* p_event = nullptr;
     list_node_t* node;
 
-    log::verbose("Interim response: 0x{:2X}", p_rsp->event_id);
+    log::verbose("Interim response: {}", p_rsp->event_id);
     switch (p_rsp->event_id) {
       case AVRC_EVT_PLAY_STATUS_CHANGE:
         get_play_status_cmd(p_dev);
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_status_changed_cb, p_dev->rc_addr,
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_status_changed_cb, p_dev->bd_addr,
                        (btrc_play_status_t)p_rsp->param.play_status);
         break;
 
@@ -1206,21 +1207,21 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
         break;
 
       case AVRC_EVT_NOW_PLAYING_CHANGE:
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->now_playing_contents_changed_cb, p_dev->rc_addr);
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->now_playing_contents_changed_cb, p_dev->bd_addr);
         break;
 
       case AVRC_EVT_AVAL_PLAYERS_CHANGE:
         log::verbose("AVRC_EVT_AVAL_PLAYERS_CHANGE");
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->available_player_changed_cb, p_dev->rc_addr);
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->available_player_changed_cb, p_dev->bd_addr);
         break;
 
       case AVRC_EVT_ADDR_PLAYER_CHANGE:
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->addressed_player_changed_cb, p_dev->rc_addr,
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->addressed_player_changed_cb, p_dev->bd_addr,
                        p_rsp->param.addr_player.player_id);
         break;
 
       case AVRC_EVT_PLAY_POS_CHANGED:
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_position_changed_cb, p_dev->rc_addr, 0,
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_position_changed_cb, p_dev->bd_addr, 0,
                        p_rsp->param.play_pos);
 
         break;
@@ -1232,26 +1233,28 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
       case AVRC_EVT_BATTERY_STATUS_CHANGE:
       case AVRC_EVT_SYSTEM_STATUS_CHANGE:
       default:
-        log::error("Unhandled interim response: 0x{:2X}", p_rsp->event_id);
+        log::error("Unhandled interim response: {}", p_rsp->event_id);
         return;
     }
 
-    list_foreach(p_dev->rc_supported_event_list, iterate_supported_event_list_for_interim_rsp,
-                 &p_rsp->event_id);
+    if (p_dev->rc_supported_event_list != nullptr) {
+      list_foreach(p_dev->rc_supported_event_list, iterate_supported_event_list_for_interim_rsp,
+                   &p_rsp->event_id);
 
-    node = list_begin(p_dev->rc_supported_event_list);
+      node = list_begin(p_dev->rc_supported_event_list);
 
-    while (node != NULL) {
-      p_event = (btif_rc_supported_event_t*)list_node(node);
-      if ((p_event != NULL) && (p_event->status == eNOT_REGISTERED)) {
-        register_for_event_notification(p_event, p_dev);
-        break;
+      while (node != nullptr) {
+        p_event = (btif_rc_supported_event_t*)list_node(node);
+        if ((p_event != nullptr) && (p_event->status == eNOT_REGISTERED)) {
+          register_for_event_notification(p_event, p_dev);
+          break;
+        }
+        node = list_next(node);
+        p_event = nullptr;
       }
-      node = list_next(node);
-      p_event = NULL;
     }
     /* Registered for all events, we can request application settings */
-    if (p_event == NULL && !p_dev->rc_app_settings.query_started) {
+    if (p_event == nullptr && !p_dev->rc_app_settings.query_started) {
       /* we need to do this only if remote TG supports
        * player application settings
        */
@@ -1267,18 +1270,20 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
     btif_rc_supported_event_t* p_event;
     list_node_t* node;
 
-    log::verbose("Notification completed: 0x{:2X}", p_rsp->event_id);
+    log::verbose("Notification completed: {}", p_rsp->event_id);
 
-    node = list_begin(p_dev->rc_supported_event_list);
+    if (p_dev->rc_supported_event_list != nullptr) {
+      node = list_begin(p_dev->rc_supported_event_list);
 
-    while (node != NULL) {
-      p_event = (btif_rc_supported_event_t*)list_node(node);
-      if (p_event != NULL && p_event->event_id == p_rsp->event_id) {
-        p_event->status = eNOT_REGISTERED;
-        register_for_event_notification(p_event, p_dev);
-        break;
+      while (node != nullptr) {
+        p_event = (btif_rc_supported_event_t*)list_node(node);
+        if (p_event != nullptr && p_event->event_id == p_rsp->event_id) {
+          p_event->status = eNOT_REGISTERED;
+          register_for_event_notification(p_event, p_dev);
+          break;
+        }
+        node = list_next(node);
       }
-      node = list_next(node);
     }
 
     switch (p_rsp->event_id) {
@@ -1286,7 +1291,7 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
         /* Start timer to get play status periodically
          * if the play state is playing.
          */
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_status_changed_cb, p_dev->rc_addr,
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_status_changed_cb, p_dev->bd_addr,
                        (btrc_play_status_t)p_rsp->param.play_status);
 
         break;
@@ -1310,7 +1315,7 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
           app_settings.attr_ids[xx] = p_rsp->param.player_setting.attr_id[xx];
           app_settings.attr_values[xx] = p_rsp->param.player_setting.attr_value[xx];
         }
-        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_changed_cb, p_dev->rc_addr,
+        CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_changed_cb, p_dev->bd_addr,
                        app_settings);
       } break;
 
@@ -1335,7 +1340,7 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
       case AVRC_EVT_BATTERY_STATUS_CHANGE:
       case AVRC_EVT_SYSTEM_STATUS_CHANGE:
       default:
-        log::error("Unhandled completion response: 0x{:2X}", p_rsp->event_id);
+        log::error("Unhandled completion response: {}", p_rsp->event_id);
         return;
     }
   }
@@ -1353,8 +1358,7 @@ static void handle_notification_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_REG_
 static void handle_app_attr_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_LIST_APP_ATTR_RSP* p_rsp) {
   uint8_t xx;
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-
-  if (p_dev == NULL || p_rsp->status != AVRC_STS_NO_ERROR) {
+  if (p_dev == nullptr || p_rsp->status != AVRC_STS_NO_ERROR) {
     log::error("Error getting Player application settings: 0x{:2X}", p_rsp->status);
     rc_ctrl_procedure_complete(p_dev);
     return;
@@ -1404,7 +1408,7 @@ static void handle_app_val_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_LIST_APP_
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
 
   /* Todo: Do we need to retry on command timeout */
-  if (p_dev == NULL || p_rsp->status != AVRC_STS_NO_ERROR) {
+  if (p_dev == nullptr || p_rsp->status != AVRC_STS_NO_ERROR) {
     log::error("Error fetching attribute values: 0x{:02X}", p_rsp->status);
     return;
   }
@@ -1431,7 +1435,7 @@ static void handle_app_val_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_LIST_APP_
         attrs[xx] = p_app_settings->attrs[xx].attr_id;
       }
       get_player_app_setting_cmd(p_app_settings->num_attrs, attrs, p_dev);
-      CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+      CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->bd_addr,
                      p_app_settings->num_attrs, p_app_settings->attrs);
     }
   } else if (p_app_settings->ext_attr_index < p_app_settings->num_ext_attrs) {
@@ -1469,15 +1473,15 @@ static void handle_app_cur_val_response(tBTA_AV_META_MSG* pmeta_msg,
                                         tAVRC_GET_CUR_APP_VALUE_RSP* p_rsp) {
   btrc_player_settings_t app_settings;
   uint16_t xx;
-  btif_rc_device_cb_t* p_dev = NULL;
 
   /* Todo: Do we need to retry on command timeout */
   if (p_rsp->status != AVRC_STS_NO_ERROR) {
     log::error("Error fetching current settings: 0x{:02X}", p_rsp->status);
     return;
   }
-  p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-  if (p_dev == NULL) {
+
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
     log::error("Error in getting Device Address");
     osi_free_and_reset((void**)&p_rsp->p_vals);
     return;
@@ -1489,12 +1493,17 @@ static void handle_app_cur_val_response(tBTA_AV_META_MSG* pmeta_msg,
     app_settings.num_attr = BTRC_MAX_APP_SETTINGS;
   }
 
+  if (app_settings.num_attr > 0 && p_rsp->p_vals == nullptr) {
+    log::error("p_rsp->p_vals nullptr");
+    return;
+  }
+
   for (xx = 0; xx < app_settings.num_attr; xx++) {
     app_settings.attr_ids[xx] = p_rsp->p_vals[xx].attr_id;
     app_settings.attr_values[xx] = p_rsp->p_vals[xx].attr_val;
   }
 
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_changed_cb, p_dev->rc_addr,
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_changed_cb, p_dev->bd_addr,
                  app_settings);
   /* Application settings are fetched only once for initial values
    * initiate anything that follows after RC procedure.
@@ -1520,10 +1529,10 @@ static void handle_app_attr_txt_response(tBTA_AV_META_MSG* pmeta_msg,
   uint8_t xx;
   uint8_t vals[AVRC_MAX_APP_ATTR_SIZE];
   btif_rc_player_app_settings_t* p_app_settings;
-  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
 
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
@@ -1548,10 +1557,15 @@ static void handle_app_attr_txt_response(tBTA_AV_META_MSG* pmeta_msg,
       attrs[xx] = p_app_settings->attrs[xx].attr_id;
     }
 
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->bd_addr,
                    p_app_settings->num_attrs, p_app_settings->attrs);
     get_player_app_setting_cmd(xx, attrs, p_dev);
 
+    return;
+  }
+
+  if (p_rsp->num_attr > 0 && p_rsp->p_attrs == nullptr) {
+    log::error("p_rsp->p_attrs nullptr");
     return;
   }
 
@@ -1589,10 +1603,10 @@ static void handle_app_attr_val_txt_response(tBTA_AV_META_MSG* pmeta_msg,
   uint8_t vals[AVRC_MAX_APP_ATTR_SIZE];
   uint8_t attrs[AVRC_MAX_APP_ATTR_SIZE];
   btif_rc_player_app_settings_t* p_app_settings;
-  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
 
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
@@ -1624,7 +1638,7 @@ static void handle_app_attr_val_txt_response(tBTA_AV_META_MSG* pmeta_msg,
     for (xx = 0; xx < p_app_settings->num_attrs; xx++) {
       attrs[xx] = p_app_settings->attrs[xx].attr_id;
     }
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->bd_addr,
                    p_app_settings->num_attrs, p_app_settings->attrs);
 
     get_player_app_setting_cmd(xx, attrs, p_dev);
@@ -1633,6 +1647,11 @@ static void handle_app_attr_val_txt_response(tBTA_AV_META_MSG* pmeta_msg,
 
   if (p_app_settings->ext_val_index >= AVRC_MAX_APP_ATTR_SIZE) {
     log::error("ext_val_index is 0x{:02x}, overflow!", p_app_settings->ext_val_index);
+    return;
+  }
+
+  if (p_rsp->num_attr > 0 && p_rsp->p_attrs == nullptr) {
+    log::error("p_rsp->p_attrs nullptr");
     return;
   }
 
@@ -1666,7 +1685,7 @@ static void handle_app_attr_val_txt_response(tBTA_AV_META_MSG* pmeta_msg,
     for (x = 0; x < p_app_settings->num_ext_attrs; x++) {
       attrs[xx + x] = p_app_settings->ext_attrs[x].attr_id;
     }
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->rc_addr,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->playerapplicationsetting_cb, p_dev->bd_addr,
                    p_app_settings->num_attrs, p_app_settings->attrs);
     get_player_app_setting_cmd(xx + x, attrs, p_dev);
 
@@ -1709,20 +1728,20 @@ static void cleanup_app_attr_val_txt_response(btif_rc_player_app_settings_t* p_a
  **************************************************************************/
 static void handle_set_app_attr_val_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_RSP* /*p_rsp*/) {
   uint8_t accepted = 0;
-  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
 
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
-  /* For timeout pmeta_msg will be NULL, else we need to
+  /* For timeout pmeta_msg will be nullptr, else we need to
    * check if this is accepted by TG
    */
   if (pmeta_msg && (pmeta_msg->code == AVRC_RSP_ACCEPT)) {
     accepted = 1;
   }
-  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->setplayerappsetting_rsp_cb, p_dev->rc_addr, accepted);
+  CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->setplayerappsetting_rsp_cb, p_dev->bd_addr, accepted);
 }
 
 /***************************************************************************
@@ -1737,13 +1756,25 @@ static void handle_set_app_attr_val_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_
 static void handle_get_metadata_attr_response(tBTA_AV_META_MSG* pmeta_msg,
                                               tAVRC_GET_ATTRS_RSP* p_rsp) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
+    return;
+  }
 
   if (p_rsp->status == AVRC_STS_NO_ERROR) {
     size_t buf_size = p_rsp->num_attrs * sizeof(btrc_element_attr_val_t);
-    btrc_element_attr_val_t* p_attr = (btrc_element_attr_val_t*)osi_calloc(buf_size);
+    btrc_element_attr_val_t* p_attr = nullptr;
+    if (buf_size > 0) {
+      p_attr = (btrc_element_attr_val_t*)osi_calloc(buf_size);
+      if (p_attr == nullptr) {
+        log::error("p_attr nullptr");
+        return;
+      }
+    }
 
-    if (p_dev == NULL) {
-      log::error("p_dev NULL");
+    if (p_rsp->num_attrs > 0 && p_rsp->p_attrs == nullptr) {
+      log::error("p_rsp->p_attrs nullptr");
+      osi_free_and_reset((void**)&p_attr);
       return;
     }
 
@@ -1757,10 +1788,10 @@ static void handle_get_metadata_attr_response(tBTA_AV_META_MSG* pmeta_msg,
     }
     osi_free_and_reset((void**)&p_rsp->p_attrs);
 
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->track_changed_cb, p_dev->rc_addr, p_rsp->num_attrs,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->track_changed_cb, p_dev->bd_addr, p_rsp->num_attrs,
                    p_attr);
     do_in_jni_thread(base::BindOnce(osi_free, p_attr));
-  } else if (p_rsp->status == BTIF_RC_STS_TIMEOUT) {
+  } else if (p_rsp->status == AVRC_STS_TIMEOUT) {
     /* Retry for timeout case, this covers error handling
      * for continuation failure also.
      */
@@ -1784,16 +1815,15 @@ static void handle_get_metadata_attr_response(tBTA_AV_META_MSG* pmeta_msg,
 static void handle_get_playstatus_response(tBTA_AV_META_MSG* pmeta_msg,
                                            tAVRC_GET_PLAY_STATUS_RSP* p_rsp) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
   if (p_rsp->status == AVRC_STS_NO_ERROR) {
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_status_changed_cb, p_dev->rc_addr,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_status_changed_cb, p_dev->bd_addr,
                    (btrc_play_status_t)p_rsp->play_status);
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_position_changed_cb, p_dev->rc_addr, p_rsp->song_len,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->play_position_changed_cb, p_dev->bd_addr, p_rsp->song_len,
                    p_rsp->song_pos);
   } else {
     log::error("Error in get play status procedure: {}", p_rsp->status);
@@ -1811,14 +1841,13 @@ static void handle_get_playstatus_response(tBTA_AV_META_MSG* pmeta_msg,
  **************************************************************************/
 static void handle_set_addressed_player_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_RSP* p_rsp) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
   if (p_rsp->status == AVRC_STS_NO_ERROR) {
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->set_addressed_player_cb, p_dev->rc_addr, p_rsp->status);
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->set_addressed_player_cb, p_dev->bd_addr, p_rsp->status);
   } else {
     log::error("Error in get play status procedure {}", p_rsp->status);
   }
@@ -1835,15 +1864,35 @@ static void handle_set_addressed_player_response(tBTA_AV_META_MSG* pmeta_msg, tA
  **************************************************************************/
 static void handle_get_folder_items_response(tBTA_AV_META_MSG* pmeta_msg,
                                              tAVRC_GET_ITEMS_RSP* p_rsp) {
+  static_assert(static_cast<int>(AVRC_STS_NO_ERROR) == static_cast<int>(BTRC_STS_NO_ERROR));
+  static_assert(static_cast<int>(AVRC_STS_INTERNAL_ERR) == static_cast<int>(BTRC_STS_INTERNAL_ERR));
+
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
+    return;
+  }
 
   if (p_rsp->status == AVRC_STS_NO_ERROR) {
     /* Convert the internal folder listing into a response that can
      * be passed onto JNI via HAL_CBACK
      */
     uint8_t item_count = p_rsp->item_count;
-    btrc_folder_items_t* btrc_items =
-            (btrc_folder_items_t*)osi_malloc(sizeof(btrc_folder_items_t) * item_count);
+    btrc_folder_items_t* btrc_items = nullptr;
+    if (item_count > 0) {
+      btrc_items = (btrc_folder_items_t*)osi_calloc(sizeof(btrc_folder_items_t) * item_count);
+      if (btrc_items == nullptr) {
+        log::error("btrc_items nullptr");
+        return;
+      }
+    }
+
+    if (item_count > 0 && p_rsp->p_item_list == nullptr) {
+      log::error("p_rsp->p_item_list nullptr");
+      osi_free_and_reset((void**)&btrc_items);
+      return;
+    }
+
     for (uint8_t i = 0; i < item_count; i++) {
       const tAVRC_ITEM* avrc_item = &(p_rsp->p_item_list[i]);
       btrc_folder_items_t* btrc_item = &(btrc_items[i]);
@@ -1855,6 +1904,16 @@ static void handle_get_folder_items_response(tBTA_AV_META_MSG* pmeta_msg,
           btrc_item->media.num_attrs = avrc_item->u.media.attr_count;
           btrc_item->media.p_attrs = (btrc_element_attr_val_t*)osi_malloc(
                   btrc_item->media.num_attrs * sizeof(btrc_element_attr_val_t));
+          if (btrc_item->media.p_attrs == nullptr) {
+            log::error("btrc_item->media.p_attrs nullptr");
+            // Need to cleanup previously allocated items?
+            // cleanup_btrc_folder_items handles partial p_attrs if it's initialized to nullptr
+            // but we need to ensure btrc_item->item_type is set for cleanup to work or just handle
+            // it here.
+            btrc_item->item_type = BTRC_ITEM_MEDIA;  // set it so cleanup works
+            cleanup_btrc_folder_items(btrc_items, i + 1);
+            return;
+          }
           get_folder_item_type_media(avrc_item, btrc_item);
           break;
 
@@ -1873,7 +1932,7 @@ static void handle_get_folder_items_response(tBTA_AV_META_MSG* pmeta_msg,
       }
     }
 
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->get_folder_items_cb, p_dev->rc_addr, BTRC_STS_NO_ERROR,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->get_folder_items_cb, p_dev->bd_addr, BTRC_STS_NO_ERROR,
                    /* We want to make the ownership explicit in native */
                    btrc_items, item_count);
 
@@ -1891,8 +1950,8 @@ static void handle_get_folder_items_response(tBTA_AV_META_MSG* pmeta_msg,
     log::verbose("get_folder_items_cb sent to JNI thread");
   } else {
     log::error("Error {}", p_rsp->status);
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->get_folder_items_cb, p_dev->rc_addr,
-                   (btrc_status_t)p_rsp->status, nullptr, 0);
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->get_folder_items_cb, p_dev->bd_addr,
+                   static_cast<btrc_status_t>(p_rsp->status), nullptr, 0);
   }
 }
 /***************************************************************************
@@ -1955,12 +2014,18 @@ static void get_folder_item_type_media(const tAVRC_ITEM* avrc_item,
   /* Copy the name */
   log::verbose("max len {} str len {}", BTRC_MAX_ATTR_STR_LEN, avrc_item_media->name.str_len);
   memset(btrc_item_media->name, 0, BTRC_MAX_ATTR_STR_LEN * sizeof(uint8_t));
-  memcpy(btrc_item_media->name, avrc_item_media->name.p_str,
-         sizeof(uint8_t) * (avrc_item_media->name.str_len));
+  if (avrc_item_media->name.str_len > 0 && avrc_item_media->name.p_str != nullptr) {
+    memcpy(btrc_item_media->name, avrc_item_media->name.p_str,
+           sizeof(uint8_t) * (avrc_item_media->name.str_len));
+  }
 
   /* Extract each attribute */
   for (int i = 0; i < avrc_item_media->attr_count; i++) {
     btrc_element_attr_val_t* btrc_attr_pair = &(btrc_item_media->p_attrs[i]);
+    if (avrc_item_media->p_attr_list == nullptr) {
+      log::error("avrc_item_media->p_attr_list nullptr");
+      break;
+    }
     tAVRC_ATTR_ENTRY* avrc_attr_pair = &(avrc_item_media->p_attr_list[i]);
 
     log::verbose("media attr id 0x{:x}", avrc_attr_pair->attr_id);
@@ -1996,7 +2061,9 @@ static void get_folder_item_type_media(const tAVRC_ITEM* avrc_item,
     }
 
     memset(btrc_attr_pair->text, 0, BTRC_MAX_ATTR_STR_LEN * sizeof(uint8_t));
-    memcpy(btrc_attr_pair->text, avrc_attr_pair->name.p_str, avrc_attr_pair->name.str_len);
+    if (avrc_attr_pair->name.str_len > 0 && avrc_attr_pair->name.p_str != nullptr) {
+      memcpy(btrc_attr_pair->text, avrc_attr_pair->name.p_str, avrc_attr_pair->name.str_len);
+    }
   }
 }
 
@@ -2049,8 +2116,10 @@ static void get_folder_item_type_folder(const tAVRC_ITEM* avrc_item,
   /* Copy name */
   log::verbose("max len {} str len {}", BTRC_MAX_ATTR_STR_LEN, avrc_item_folder->name.str_len);
   memset(btrc_item_folder->name, 0, BTRC_MAX_ATTR_STR_LEN * sizeof(uint8_t));
-  memcpy(btrc_item_folder->name, avrc_item_folder->name.p_str,
-         avrc_item_folder->name.str_len * sizeof(uint8_t));
+  if (avrc_item_folder->name.str_len > 0 && avrc_item_folder->name.p_str != nullptr) {
+    memcpy(btrc_item_folder->name, avrc_item_folder->name.p_str,
+           avrc_item_folder->name.str_len * sizeof(uint8_t));
+  }
 
   /* Copy charset */
   btrc_item_folder->charset_id = avrc_item_folder->name.charset_id;
@@ -2082,7 +2151,9 @@ static void get_folder_item_type_player(const tAVRC_ITEM* avrc_item,
   memcpy(btrc_item_player->features, avrc_item_player->features, BTRC_FEATURE_BIT_MASK_SIZE);
 
   memset(btrc_item_player->name, 0, BTRC_MAX_ATTR_STR_LEN * sizeof(uint8_t));
-  memcpy(btrc_item_player->name, avrc_item_player->name.p_str, avrc_item_player->name.str_len);
+  if (avrc_item_player->name.str_len > 0 && avrc_item_player->name.p_str != nullptr) {
+    memcpy(btrc_item_player->name, avrc_item_player->name.p_str, avrc_item_player->name.str_len);
+  }
 }
 
 /***************************************************************************
@@ -2096,14 +2167,13 @@ static void get_folder_item_type_player(const tAVRC_ITEM* avrc_item,
  **************************************************************************/
 static void handle_change_path_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_CHG_PATH_RSP* p_rsp) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-
-  if (p_dev == NULL) {
+  if (p_dev == nullptr) {
     log::error("Invalid rc handle");
     return;
   }
 
   if (p_rsp->status == AVRC_STS_NO_ERROR) {
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->change_folder_path_cb, p_dev->rc_addr, p_rsp->num_items);
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->change_folder_path_cb, p_dev->bd_addr, p_rsp->num_items);
   } else {
     log::error("error in handle_change_path_response {}", p_rsp->status);
   }
@@ -2121,14 +2191,13 @@ static void handle_change_path_response(tBTA_AV_META_MSG* pmeta_msg, tAVRC_CHG_P
 static void handle_set_browsed_player_response(tBTA_AV_META_MSG* pmeta_msg,
                                                tAVRC_SET_BR_PLAYER_RSP* p_rsp) {
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-
-  if (p_dev == NULL) {
+  if (p_dev == nullptr) {
     log::error("Invalid rc handle");
     return;
   }
 
   if (p_rsp->status == AVRC_STS_NO_ERROR) {
-    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->set_browsed_player_cb, p_dev->rc_addr, p_rsp->num_items,
+    CTRL_HAL_CBACK(bt_rc_ctrl_callbacks->set_browsed_player_cb, p_dev->bd_addr, p_rsp->num_items,
                    p_rsp->folder_depth);
   } else {
     log::error("error {}", p_rsp->status);
@@ -2147,12 +2216,12 @@ static void clear_cmd_timeout(btif_rc_device_cb_t* p_dev, uint8_t label) {
   rc_transaction_t* p_txn;
 
   p_txn = get_transaction_by_lbl(p_dev, label);
-  if (p_txn == NULL) {
+  if (p_txn == nullptr) {
     log::error("Error in transaction label lookup");
     return;
   }
 
-  if (p_txn->timer != NULL) {
+  if (p_txn->timer != nullptr) {
     // Free also calls alarm_cancel() in its implementation
     alarm_free(p_txn->timer);
   }
@@ -2173,14 +2242,17 @@ static void handle_avk_rc_metamsg_rsp(tBTA_AV_META_MSG* pmeta_msg) {
   uint8_t scratch_buf[512] = {0};  // this variable is unused
   uint16_t buf_len;
   tAVRC_STS status;
-  btif_rc_device_cb_t* p_dev = NULL;
 
   log::verbose("opcode: {} rsp_code: {}", pmeta_msg->p_msg->hdr.opcode, pmeta_msg->code);
 
-  p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
+    return;
+  }
   status = AVRC_Ctrl_ParsResponse(pmeta_msg->p_msg, &avrc_response, scratch_buf, &buf_len);
-  if ((AVRC_OP_VENDOR == pmeta_msg->p_msg->hdr.opcode) && (pmeta_msg->code >= AVRC_RSP_NOT_IMPL) &&
-      (pmeta_msg->code <= AVRC_RSP_INTERIM)) {
+  if ((tAVRC_OP::VENDOR == pmeta_msg->p_msg->hdr.opcode) &&
+      (pmeta_msg->code >= AVRC_RSP_NOT_IMPL) && (pmeta_msg->code <= AVRC_RSP_INTERIM)) {
     log::verbose("parse status {} pdu = {} rsp_status = {}", status, avrc_response.pdu,
                  pmeta_msg->p_msg->vendor.hdr.ctype);
 
@@ -2234,8 +2306,8 @@ static void handle_avk_rc_metamsg_rsp(tBTA_AV_META_MSG* pmeta_msg) {
         handle_set_addressed_player_response(pmeta_msg, &avrc_response.rsp);
         break;
     }
-  } else if (AVRC_OP_BROWSE == pmeta_msg->p_msg->hdr.opcode) {
-    log::verbose("AVRC_OP_BROWSE pdu {}", avrc_response.pdu);
+  } else if (tAVRC_OP::BROWSE == pmeta_msg->p_msg->hdr.opcode) {
+    log::verbose("tAVRC_OP::BROWSE pdu {}", avrc_response.pdu);
     /* check what kind of command it is for browsing */
     switch (avrc_response.pdu) {
       case AVRC_PDU_GET_FOLDER_ITEMS:
@@ -2273,12 +2345,10 @@ static void handle_avk_rc_metamsg_rsp(tBTA_AV_META_MSG* pmeta_msg) {
  **************************************************************************/
 static void handle_avk_rc_metamsg_cmd(tBTA_AV_META_MSG* pmeta_msg) {
   tAVRC_COMMAND avrc_cmd = {0};
-  tAVRC_STS status = BT_STATUS_UNSUPPORTED;
-  btif_rc_device_cb_t* p_dev = NULL;
 
   log::verbose("opcode: {} rsp_code: {}", pmeta_msg->p_msg->hdr.opcode, pmeta_msg->code);
-  status = AVRC_Ctrl_ParsCommand(pmeta_msg->p_msg, &avrc_cmd);
-  if ((AVRC_OP_VENDOR == pmeta_msg->p_msg->hdr.opcode) && (pmeta_msg->code <= AVRC_CMD_GEN_INQ)) {
+  tAVRC_STS status = AVRC_Ctrl_ParsCommand(pmeta_msg->p_msg, &avrc_cmd);
+  if ((tAVRC_OP::VENDOR == pmeta_msg->p_msg->hdr.opcode) && (pmeta_msg->code <= AVRC_CMD_GEN_INQ)) {
     log::verbose("Received vendor command.code {}, PDU {} label {}", pmeta_msg->code, avrc_cmd.pdu,
                  pmeta_msg->label);
 
@@ -2296,8 +2366,8 @@ static void handle_avk_rc_metamsg_cmd(tBTA_AV_META_MSG* pmeta_msg) {
       send_reject_response(pmeta_msg->rc_handle, pmeta_msg->label, avrc_cmd.pdu, status,
                            pmeta_msg->p_msg->hdr.opcode);
     } else {
-      p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
-      if (p_dev == NULL) {
+      btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_handle(pmeta_msg->rc_handle);
+      if (p_dev == nullptr) {
         log::error("avk rc meta msg cmd for Invalid rc handle");
         return;
       }
@@ -2328,12 +2398,12 @@ static void handle_avk_rc_metamsg_cmd(tBTA_AV_META_MSG* pmeta_msg) {
  *
  **************************************************************************/
 static void reset_device(btif_rc_device_cb_t& dev) {
+  dev.bd_addr = RawAddress::kEmpty;
   dev.rc_handle = {};
   dev.rc_features = {};
   dev.rc_cover_art_psm = {};
   dev.rc_state = BTRC_CONNECTION_STATE_DISCONNECTED;
   dev.br_state = BTRC_CONNECTION_STATE_DISCONNECTED;
-  dev.rc_addr = RawAddress::kEmpty;
   if (dev.rc_supported_event_list != nullptr) {
     list_free(dev.rc_supported_event_list);
     dev.rc_supported_event_list = nullptr;
@@ -2390,7 +2460,7 @@ static BtStatus getcapabilities_cmd(uint8_t cap_id, btif_rc_device_cb_t* p_dev) 
   CHECK_RC_CONNECTED(p_dev);
 
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.get_caps.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.get_caps.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.get_caps.capability_id = cap_id;
   avrc_cmd.get_caps.pdu = AVRC_PDU_GET_CAPABILITIES;
   avrc_cmd.get_caps.status = AVRC_STS_NO_ERROR;
@@ -2412,7 +2482,7 @@ static BtStatus list_player_app_setting_attrib_cmd(btif_rc_device_cb_t* p_dev) {
   CHECK_RC_CONNECTED(p_dev);
 
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.list_app_attr.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.list_app_attr.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.list_app_attr.pdu = AVRC_PDU_LIST_PLAYER_APP_ATTR;
   avrc_cmd.list_app_attr.status = AVRC_STS_NO_ERROR;
 
@@ -2434,7 +2504,7 @@ static BtStatus list_player_app_setting_value_cmd(uint8_t attrib_id, btif_rc_dev
 
   tAVRC_COMMAND avrc_cmd = {0};
   avrc_cmd.list_app_values.attr_id = attrib_id;
-  avrc_cmd.list_app_values.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.list_app_values.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.list_app_values.pdu = AVRC_PDU_LIST_PLAYER_APP_VALUES;
   avrc_cmd.list_app_values.status = AVRC_STS_NO_ERROR;
 
@@ -2456,7 +2526,7 @@ static BtStatus get_player_app_setting_cmd(uint8_t num_attrib, uint8_t* attrib_i
   CHECK_RC_CONNECTED(p_dev);
 
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.get_cur_app_val.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.get_cur_app_val.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.get_cur_app_val.status = AVRC_STS_NO_ERROR;
   avrc_cmd.get_cur_app_val.num_attr = num_attrib;
   avrc_cmd.get_cur_app_val.pdu = AVRC_PDU_GET_CUR_PLAYER_APP_VALUE;
@@ -2481,8 +2551,8 @@ static BtStatus get_player_app_setting_cmd(uint8_t num_attrib, uint8_t* attrib_i
 static BtStatus get_current_metadata_cmd(const RawAddress& bd_addr) {
   log::verbose("");
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(bd_addr);
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return BtifStatus(DEVICE_NOT_FOUND);
   }
   const uint32_t* attr_list = get_requested_attributes_list(p_dev);
@@ -2735,12 +2805,18 @@ static BtStatus change_player_app_setting(const RawAddress& bd_addr, uint8_t num
   CHECK_RC_CONNECTED(p_dev);
 
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.set_app_val.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.set_app_val.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.set_app_val.status = AVRC_STS_NO_ERROR;
   avrc_cmd.set_app_val.num_val = num_attrib;
   avrc_cmd.set_app_val.pdu = AVRC_PDU_SET_PLAYER_APP_VALUE;
-  avrc_cmd.set_app_val.p_vals =
-          (tAVRC_APP_SETTING*)osi_malloc(sizeof(tAVRC_APP_SETTING) * num_attrib);
+  if (num_attrib > 0) {
+    avrc_cmd.set_app_val.p_vals =
+            (tAVRC_APP_SETTING*)osi_malloc(sizeof(tAVRC_APP_SETTING) * num_attrib);
+    if (avrc_cmd.set_app_val.p_vals == nullptr) {
+      log::error("avrc_cmd.set_app_val.p_vals nullptr");
+      return BtifStatus(FAIL);
+    }
+  }
   for (int count = 0; count < num_attrib; count++) {
     avrc_cmd.set_app_val.p_vals[count].attr_id = attrib_ids[count];
     avrc_cmd.set_app_val.p_vals[count].attr_val = attrib_vals[count];
@@ -2769,7 +2845,7 @@ static BtStatus play_item_cmd(const RawAddress& bd_addr, uint8_t scope, uint8_t*
 
   tAVRC_COMMAND avrc_cmd = {0};
   avrc_cmd.pdu = AVRC_PDU_PLAY_ITEM;
-  avrc_cmd.play_item.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.play_item.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.play_item.status = AVRC_STS_NO_ERROR;
   avrc_cmd.play_item.scope = scope;
   memcpy(avrc_cmd.play_item.uid, uid, AVRC_UID_SIZE);
@@ -2794,7 +2870,7 @@ static BtStatus get_player_app_setting_attr_text_cmd(uint8_t* attrs, uint8_t num
 
   tAVRC_COMMAND avrc_cmd = {0};
   avrc_cmd.pdu = AVRC_PDU_GET_PLAYER_APP_ATTR_TEXT;
-  avrc_cmd.get_app_attr_txt.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.get_app_attr_txt.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.get_app_attr_txt.num_attr = num_attrs;
 
   for (int count = 0; count < num_attrs; count++) {
@@ -2820,7 +2896,7 @@ static BtStatus get_player_app_setting_value_text_cmd(uint8_t* vals, uint8_t num
 
   tAVRC_COMMAND avrc_cmd = {0};
   avrc_cmd.pdu = AVRC_PDU_GET_PLAYER_APP_VALUE_TEXT;
-  avrc_cmd.get_app_val_txt.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.get_app_val_txt.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.get_app_val_txt.num_val = num_vals;
 
   for (int count = 0; count < num_vals; count++) {
@@ -2839,13 +2915,13 @@ static BtStatus get_player_app_setting_value_text_cmd(uint8_t* vals, uint8_t num
  * Returns          void
  *
  **************************************************************************/
-static BtStatus register_notification_cmd(uint8_t event_id, uint32_t event_value,
+static BtStatus register_notification_cmd(tAVRC_EVT event_id, uint32_t event_value,
                                           btif_rc_device_cb_t* p_dev) {
   log::verbose("event_id: {} event_value {}", event_id, event_value);
   CHECK_RC_CONNECTED(p_dev);
 
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.reg_notif.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.reg_notif.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.reg_notif.status = AVRC_STS_NO_ERROR;
   avrc_cmd.reg_notif.event_id = event_id;
   avrc_cmd.reg_notif.pdu = AVRC_PDU_REGISTER_NOTIFICATION;
@@ -2894,7 +2970,7 @@ static BtStatus get_element_attribute_cmd(uint8_t num_attribute, const uint32_t*
   log::verbose("num_attribute: {} attribute_id: {}", num_attribute, p_attr_ids[0]);
   CHECK_RC_CONNECTED(p_dev);
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.get_elem_attrs.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.get_elem_attrs.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.get_elem_attrs.status = AVRC_STS_NO_ERROR;
   avrc_cmd.get_elem_attrs.num_attr = num_attribute;
   avrc_cmd.get_elem_attrs.pdu = AVRC_PDU_GET_ELEMENT_ATTR;
@@ -2919,7 +2995,7 @@ static BtStatus get_play_status_cmd(btif_rc_device_cb_t* p_dev) {
   CHECK_RC_CONNECTED(p_dev);
 
   tAVRC_COMMAND avrc_cmd = {0};
-  avrc_cmd.get_play_status.opcode = AVRC_OP_VENDOR;
+  avrc_cmd.get_play_status.opcode = tAVRC_OP::VENDOR;
   avrc_cmd.get_play_status.pdu = AVRC_PDU_GET_PLAY_STATUS;
   avrc_cmd.get_play_status.status = AVRC_STS_NO_ERROR;
 
@@ -2935,27 +3011,37 @@ static BtStatus get_play_status_cmd(btif_rc_device_cb_t* p_dev) {
  * Returns          void
  *
  **************************************************************************/
-static BtStatus set_volume_rsp(const RawAddress& bd_addr, uint8_t abs_vol, uint8_t label) {
+static BtStatus set_volume_rsp(const RawAddress& bd_addr, bool accept, uint8_t abs_vol,
+                               uint8_t label) {
   tAVRC_RESPONSE avrc_rsp;
-  BT_HDR* p_msg = NULL;
+  BT_HDR* p_msg = nullptr;
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(bd_addr);
 
   CHECK_RC_CONNECTED(p_dev);
 
   log::verbose("abs_vol: {}", abs_vol);
 
-  avrc_rsp.volume.opcode = AVRC_OP_VENDOR;
+  avrc_rsp.volume.opcode = tAVRC_OP::VENDOR;
   avrc_rsp.volume.pdu = AVRC_PDU_SET_ABSOLUTE_VOLUME;
-  avrc_rsp.volume.status = AVRC_STS_NO_ERROR;
-  avrc_rsp.volume.volume = abs_vol;
+  if (accept) {
+    avrc_rsp.volume.status = AVRC_STS_NO_ERROR;
+    avrc_rsp.volume.volume = abs_vol;
+  } else {
+    log::error("Not configured to support absolute volume. Responding Not Implemented to label: {}",
+               label);
+    // #AVRC_BldResponse will take this status and enter #avrc_bld_rejected_rsp
+    avrc_rsp.rsp.status = AVRC_STS_BAD_CMD;
+    // abs_vol ignored in this case
+  }
 
   tAVRC_STS status = AVRC_BldResponse(p_dev->rc_handle, &avrc_rsp, &p_msg);
   BtStatus ret = BtifStatus(static_cast<BtifStatusCode>(status));
   if (status == AVRC_STS_NO_ERROR) {
     uint8_t* data_start = (uint8_t*)(p_msg + 1) + p_msg->offset;
     log::verbose("msgreq being sent out with label: {}", p_dev->rc_vol_label);
-    if (p_msg != NULL) {
-      BTA_AvVendorRsp(p_dev->rc_handle, label, AVRC_RSP_ACCEPT, data_start, p_msg->len, 0);
+    if (p_msg != nullptr) {
+      BTA_AvVendorRsp(p_dev->rc_handle, label, accept ? AVRC_RSP_ACCEPT : AVRC_RSP_NOT_IMPL,
+                      data_start, p_msg->len, 0);
       ret = BtifStatus();
     }
   } else {
@@ -2967,7 +3053,7 @@ static BtStatus set_volume_rsp(const RawAddress& bd_addr, uint8_t abs_vol, uint8
 
 /***************************************************************************
  *
- * Function         send_register_abs_vol_rsp
+ * Function         volume_change_notification_rsp
  *
  * Description      Rsp for Notification of Absolute Volume
  *
@@ -2978,28 +3064,46 @@ static BtStatus volume_change_notification_rsp(const RawAddress& bd_addr,
                                                btrc_notification_type_t rsp_type, uint8_t abs_vol,
                                                uint8_t label) {
   tAVRC_RESPONSE avrc_rsp;
-  BT_HDR* p_msg = NULL;
+  BT_HDR* p_msg = nullptr;
   log::verbose("rsp_type: {} abs_vol: {}", rsp_type, abs_vol);
 
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(bd_addr);
 
   CHECK_RC_CONNECTED(p_dev);
 
-  avrc_rsp.reg_notif.opcode = AVRC_OP_VENDOR;
+  avrc_rsp.reg_notif.opcode = tAVRC_OP::VENDOR;
   avrc_rsp.reg_notif.pdu = AVRC_PDU_REGISTER_NOTIFICATION;
-  avrc_rsp.reg_notif.status = AVRC_STS_NO_ERROR;
-  avrc_rsp.reg_notif.param.volume = abs_vol;
-  avrc_rsp.reg_notif.event_id = AVRC_EVT_VOLUME_CHANGE;
+  if (rsp_type != BTRC_NOTIFICATION_TYPE_NOT_IMPLEMENTED) {
+    // BTRC_NOTIFICATION_TYPE_INTERIM and BTRC_NOTIFICATION_TYPE_CHANGED
+    avrc_rsp.reg_notif.status = AVRC_STS_NO_ERROR;
+    avrc_rsp.reg_notif.param.volume = abs_vol;
+    avrc_rsp.reg_notif.event_id = AVRC_EVT_VOLUME_CHANGE;
+  } else {
+    log::error("Not configured to support absolute volume. Responding Not Implemented to label: {}",
+               label);
+    // #AVRC_BldResponse will take this status and enter #avrc_bld_rejected_rsp
+    avrc_rsp.rsp.status = AVRC_STS_BAD_CMD;
+    // abs_vol ignored in this case
+  }
 
   tAVRC_STS status = AVRC_BldResponse(p_dev->rc_handle, &avrc_rsp, &p_msg);
   BtStatus ret = BtifStatus(static_cast<BtifStatusCode>(status));
   if (status == AVRC_STS_NO_ERROR) {
     log::verbose("msgreq being sent out with label: {}", label);
     uint8_t* data_start = (uint8_t*)(p_msg + 1) + p_msg->offset;
-    BTA_AvVendorRsp(
-            p_dev->rc_handle, label,
-            (rsp_type == BTRC_NOTIFICATION_TYPE_INTERIM) ? AVRC_RSP_INTERIM : AVRC_RSP_CHANGED,
-            data_start, p_msg->len, 0);
+    tBTA_AV_CODE rsp_code;
+    switch (rsp_type) {
+      case BTRC_NOTIFICATION_TYPE_INTERIM:
+        rsp_code = AVRC_RSP_INTERIM;
+        break;
+      case BTRC_NOTIFICATION_TYPE_CHANGED:
+        rsp_code = AVRC_RSP_CHANGED;
+        break;
+      case BTRC_NOTIFICATION_TYPE_NOT_IMPLEMENTED:
+        rsp_code = AVRC_RSP_NOT_IMPL;
+        break;
+    }
+    BTA_AvVendorRsp(p_dev->rc_handle, label, rsp_code, data_start, p_msg->len, 0);
     ret = BtifStatus();
   } else {
     log::error("failed to build command. status: 0x{:02x}", status);
@@ -3021,7 +3125,7 @@ static BtStatus volume_change_notification_rsp(const RawAddress& bd_addr,
 static BtStatus send_groupnavigation_cmd(const RawAddress& bd_addr, uint8_t key_code,
                                          uint8_t key_state) {
   BtStatus status = BtifStatus(UNSUPPORTED);
-  rc_transaction_t* p_transaction = NULL;
+  rc_transaction_t* p_transaction = nullptr;
   log::verbose("key-code: {}, key-state: {}", key_code, key_state);
   btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(bd_addr);
 
@@ -3029,19 +3133,19 @@ static BtStatus send_groupnavigation_cmd(const RawAddress& bd_addr, uint8_t key_
 
   if (p_dev->rc_features & BTA_AV_FEAT_RCTG) {
     rc_transaction_context_t context = {
-            .rc_addr = p_dev->rc_addr,
+            .bd_addr = p_dev->bd_addr,
             .label = MAX_LABEL,
-            .opcode = AVRC_OP_PASS_THRU,
+            .opcode = tAVRC_OP::PASS_THRU,
             .command = {.passthru = {AVRC_ID_VENDOR, key_state, key_code}}};
     BtStatus tran_status = get_transaction(p_dev, context, &p_transaction);
-    if (tran_status && (NULL != p_transaction)) {
+    if (tran_status && (nullptr != p_transaction)) {
       uint8_t buffer[AVRC_PASS_THRU_GROUP_LEN] = {0};
       uint8_t* start = buffer;
       UINT24_TO_BE_STREAM(start, AVRC_CO_METADATA);
       *(start)++ = 0;
       UINT8_TO_BE_STREAM(start, key_code);
-      BTA_AvRemoteVendorUniqueCmd(p_dev->rc_handle, p_transaction->label, (tBTA_AV_STATE)key_state,
-                                  buffer, AVRC_PASS_THRU_GROUP_LEN);
+      BTA_AvPassThruVendorUniqueCmd(p_dev->rc_handle, p_transaction->label,
+                                    (tBTA_AV_STATE)key_state, buffer, AVRC_PASS_THRU_GROUP_LEN);
       status = BtifStatus();
       start_transaction_timer(p_dev, p_transaction->label, BTIF_RC_TIMEOUT_MS);
       log::verbose("Send command, key-code={}, key-state={}, label={}", key_code, key_state,
@@ -3070,24 +3174,23 @@ static BtStatus send_groupnavigation_cmd(const RawAddress& bd_addr, uint8_t key_
 static BtStatus send_passthrough_cmd(const RawAddress& bd_addr, uint8_t key_code,
                                      uint8_t key_state) {
   BtStatus status = BtifStatus(UNSUPPORTED);
-  btif_rc_device_cb_t* p_dev = NULL;
   log::error("calling btif_rc_get_device_by_bda");
-  p_dev = btif_rc_get_device_by_bda(bd_addr);
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(bd_addr);
 
   CHECK_RC_CONNECTED(p_dev);
 
-  rc_transaction_t* p_transaction = NULL;
+  rc_transaction_t* p_transaction = nullptr;
   log::verbose("key-code: {}, key-state: {}", key_code, key_state);
   if (p_dev->rc_features & BTA_AV_FEAT_RCTG) {
     rc_transaction_context_t context = {
-            .rc_addr = p_dev->rc_addr,
+            .bd_addr = p_dev->bd_addr,
             .label = MAX_LABEL,
-            .opcode = AVRC_OP_PASS_THRU,
+            .opcode = tAVRC_OP::PASS_THRU,
             .command = {.passthru = {AVRC_ID_VENDOR, key_state, key_code}}};
     BtStatus tran_status = get_transaction(p_dev, context, &p_transaction);
-    if (tran_status && NULL != p_transaction) {
-      BTA_AvRemoteCmd(p_dev->rc_handle, p_transaction->label, (tBTA_AV_RC)key_code,
-                      (tBTA_AV_STATE)key_state);
+    if (tran_status && nullptr != p_transaction) {
+      BTA_AvPassThruCmd(p_dev->rc_handle, p_transaction->label, (tBTA_AV_RC)key_code,
+                        (tBTA_AV_STATE)key_state);
       status = BtifStatus();
       start_transaction_timer(p_dev, p_transaction->label, BTIF_RC_TIMEOUT_MS);
       log::verbose("Send command, key-code={}, key-state={}, label={}", key_code, key_state,
@@ -3149,9 +3252,9 @@ static void initialize_transaction(btif_rc_device_cb_t* p_dev, uint8_t lbl) {
   rc_transaction_set_t* transaction_set = &(p_dev->transaction_set);
   std::unique_lock<std::recursive_mutex> lock(transaction_set->label_lock);
   if (lbl < MAX_TRANSACTIONS_PER_SESSION) {
-    log::verbose("initialize transaction, dev={}, label={}", p_dev->rc_addr, lbl);
+    log::verbose("initialize transaction, dev={}, label={}", p_dev->bd_addr, lbl);
     if (alarm_is_scheduled(transaction_set->transaction[lbl].timer)) {
-      log::warn("clearing pending timer event, dev={}, label={}", p_dev->rc_addr, lbl);
+      log::warn("clearing pending timer event, dev={}, label={}", p_dev->bd_addr, lbl);
       clear_cmd_timeout(p_dev, lbl);
     }
     transaction_set->transaction[lbl] = {
@@ -3159,9 +3262,9 @@ static void initialize_transaction(btif_rc_device_cb_t* p_dev, uint8_t lbl) {
             .label = lbl,
             .context =
                     {
-                            .rc_addr = RawAddress::kEmpty,
+                            .bd_addr = RawAddress::kEmpty,
                             .label = MAX_LABEL,
-                            .opcode = AVRC_OP_INVALID,
+                            .opcode = tAVRC_OP::INVALID,
                             .command = {},
                     },
             .timer = nullptr,
@@ -3200,14 +3303,14 @@ rc_transaction_t* get_transaction_by_lbl(btif_rc_device_cb_t* p_dev, uint8_t lbl
     return nullptr;
   }
 
-  rc_transaction_t* transaction = NULL;
+  rc_transaction_t* transaction = nullptr;
   rc_transaction_set_t* transaction_set = &(p_dev->transaction_set);
   std::unique_lock<std::recursive_mutex> lock(transaction_set->label_lock);
 
   /* Determine if this is a valid label */
   if (lbl < MAX_TRANSACTIONS_PER_SESSION) {
     if (!transaction_set->transaction[lbl].in_use) {
-      transaction = NULL;
+      transaction = nullptr;
     } else {
       transaction = &(transaction_set->transaction[lbl]);
     }
@@ -3225,7 +3328,7 @@ rc_transaction_t* get_transaction_by_lbl(btif_rc_device_cb_t* p_dev, uint8_t lbl
  ******************************************************************************/
 static BtStatus get_transaction(btif_rc_device_cb_t* p_dev, rc_transaction_context_t& context,
                                 rc_transaction_t** ptransaction) {
-  if (p_dev == NULL) {
+  if (p_dev == nullptr) {
     return BtifStatus(PARM_INVALID);
   }
   rc_transaction_set_t* transaction_set = &(p_dev->transaction_set);
@@ -3238,12 +3341,12 @@ static BtStatus get_transaction(btif_rc_device_cb_t* p_dev, rc_transaction_conte
       transaction_set->transaction[i].context = context;
       transaction_set->transaction[i].in_use = true;
       *ptransaction = &(transaction_set->transaction[i]);
-      log::verbose("Assigned transaction, dev={}, transaction={}", p_dev->rc_addr,
+      log::verbose("Assigned transaction, dev={}, transaction={}", p_dev->bd_addr,
                    dump_transaction(*ptransaction));
       return BtifStatus();
     }
   }
-  log::error("p_dev={}, failed to find free transaction", p_dev->rc_addr);
+  log::error("p_dev={}, failed to find free transaction", p_dev->bd_addr);
   return BtifStatus(NOMEM);
 }
 
@@ -3269,7 +3372,7 @@ static void start_transaction_timer(btif_rc_device_cb_t* p_dev, uint8_t label,
     log::warn("Restarting timer that's already scheduled");
   }
 
-  std::string alarm_label = std::format("btif_rc.{}.{}", p_dev->rc_addr, transaction->label);
+  std::string alarm_label = std::format("btif_rc.{}.{}", p_dev->bd_addr, transaction->label);
   alarm_free(transaction->timer);
   transaction->timer = alarm_new(alarm_label.c_str());
   alarm_set_on_mloop(transaction->timer, timeout_ms, btif_rc_transaction_timer_timeout,
@@ -3295,11 +3398,11 @@ void release_transaction(btif_rc_device_cb_t* p_dev, uint8_t lbl) {
   rc_transaction_t* transaction = get_transaction_by_lbl(p_dev, lbl);
 
   /* If the transaction is in use... */
-  if (transaction != NULL) {
-    log::verbose("Released transaction, dev={}, label={}", p_dev->rc_addr, lbl);
+  if (transaction != nullptr) {
+    log::verbose("Released transaction, dev={}, label={}", p_dev->bd_addr, lbl);
     initialize_transaction(p_dev, lbl);
   } else {
-    log::warn("Failed to release transaction, could not find dev={}, label={}", p_dev->rc_addr,
+    log::warn("Failed to release transaction, could not find dev={}, label={}", p_dev->bd_addr,
               lbl);
   }
 }
@@ -3320,21 +3423,23 @@ static std::string dump_transaction(const rc_transaction_t* const transaction) {
 
   rc_transaction_context_t context = transaction->context;
   ss << " context=(";
-  uint8_t opcode_id = context.opcode;
+  tAVRC_OP opcode_id = context.opcode;
   ss << "opcode=" << dump_rc_opcode(opcode_id);
   switch (opcode_id) {
-    case AVRC_OP_VENDOR:
+    case tAVRC_OP::VENDOR:
       ss << " pdu_id=" << dump_rc_pdu(context.command.vendor.pdu_id);
       if (context.command.vendor.pdu_id == AVRC_PDU_REGISTER_NOTIFICATION) {
         ss << " event_id=" << dump_rc_notification_event_id(context.command.vendor.event_id);
       }
       break;
-    case AVRC_OP_BROWSE:
+    case tAVRC_OP::BROWSE:
       ss << " pdu_id=" << dump_rc_pdu(context.command.browse.pdu_id);
       break;
-    case AVRC_OP_PASS_THRU:
+    case tAVRC_OP::PASS_THRU:
       ss << " rc_id=" << static_cast<int>(context.command.passthru.rc_id);
       ss << " key_state=" << static_cast<int>(context.command.passthru.key_state);
+      break;
+    default:
       break;
   }
   ss << ")";
@@ -3359,15 +3464,15 @@ static std::string dump_transaction(const rc_transaction_t* const transaction) {
  **************************************************************************/
 static void vendor_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label,
                                        rc_vendor_context_t* p_context) {
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
   tAVRC_RESPONSE avrc_response = {0};
   tBTA_AV_META_MSG meta_msg = {.rc_handle = p_dev->rc_handle};
 
-  log::warn("timeout, addr={}, label={}, pdu_id={}, event_id={}", p_dev->rc_addr, label,
+  log::warn("timeout, addr={}, label={}, pdu_id={}, event_id={}", p_dev->bd_addr, label,
             dump_rc_pdu(p_context->pdu_id), dump_rc_notification_event_id(p_context->event_id));
 
   switch (p_context->pdu_id) {
@@ -3376,47 +3481,47 @@ static void vendor_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label
       break;
 
     case AVRC_PDU_GET_CAPABILITIES:
-      avrc_response.get_caps.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_caps.status = AVRC_STS_TIMEOUT;
       handle_get_capability_response(&meta_msg, &avrc_response.get_caps);
       break;
 
     case AVRC_PDU_LIST_PLAYER_APP_ATTR:
-      avrc_response.list_app_attr.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.list_app_attr.status = AVRC_STS_TIMEOUT;
       handle_app_attr_response(&meta_msg, &avrc_response.list_app_attr);
       break;
 
     case AVRC_PDU_LIST_PLAYER_APP_VALUES:
-      avrc_response.list_app_values.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.list_app_values.status = AVRC_STS_TIMEOUT;
       handle_app_val_response(&meta_msg, &avrc_response.list_app_values);
       break;
 
     case AVRC_PDU_GET_CUR_PLAYER_APP_VALUE:
-      avrc_response.get_cur_app_val.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_cur_app_val.status = AVRC_STS_TIMEOUT;
       handle_app_cur_val_response(&meta_msg, &avrc_response.get_cur_app_val);
       break;
 
     case AVRC_PDU_GET_PLAYER_APP_ATTR_TEXT:
-      avrc_response.get_app_attr_txt.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_app_attr_txt.status = AVRC_STS_TIMEOUT;
       handle_app_attr_txt_response(&meta_msg, &avrc_response.get_app_attr_txt);
       break;
 
     case AVRC_PDU_GET_PLAYER_APP_VALUE_TEXT:
-      avrc_response.get_app_val_txt.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_app_val_txt.status = AVRC_STS_TIMEOUT;
       handle_app_attr_txt_response(&meta_msg, &avrc_response.get_app_val_txt);
       break;
 
     case AVRC_PDU_GET_ELEMENT_ATTR:
-      avrc_response.get_attrs.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_attrs.status = AVRC_STS_TIMEOUT;
       handle_get_metadata_attr_response(&meta_msg, &avrc_response.get_attrs);
       break;
 
     case AVRC_PDU_GET_PLAY_STATUS:
-      avrc_response.get_play_status.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_play_status.status = AVRC_STS_TIMEOUT;
       handle_get_playstatus_response(&meta_msg, &avrc_response.get_play_status);
       break;
 
     case AVRC_PDU_SET_PLAYER_APP_VALUE:
-      avrc_response.set_app_val.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.set_app_val.status = AVRC_STS_TIMEOUT;
       handle_set_app_attr_val_response(&meta_msg, &avrc_response.set_app_val);
       break;
 
@@ -3440,8 +3545,8 @@ static void vendor_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label
  **************************************************************************/
 static void browse_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label,
                                        rc_browse_context_t* p_context) {
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
@@ -3456,24 +3561,24 @@ static void browse_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label
           .p_msg = nullptr,
   };
 
-  log::warn("timeout, addr={}, label={}, pdu_id={}", p_dev->rc_addr, label,
+  log::warn("timeout, addr={}, label={}, pdu_id={}", p_dev->bd_addr, label,
             dump_rc_pdu(p_context->pdu_id));
 
   switch (p_context->pdu_id) {
     case AVRC_PDU_GET_FOLDER_ITEMS:
-      avrc_response.get_items.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_items.status = AVRC_STS_TIMEOUT;
       handle_get_folder_items_response(&meta_msg, &avrc_response.get_items);
       break;
     case AVRC_PDU_CHANGE_PATH:
-      avrc_response.chg_path.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.chg_path.status = AVRC_STS_TIMEOUT;
       handle_change_path_response(&meta_msg, &avrc_response.chg_path);
       break;
     case AVRC_PDU_SET_BROWSED_PLAYER:
-      avrc_response.br_player.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.br_player.status = AVRC_STS_TIMEOUT;
       handle_set_browsed_player_response(&meta_msg, &avrc_response.br_player);
       break;
     case AVRC_PDU_GET_ITEM_ATTRIBUTES:
-      avrc_response.get_attrs.status = BTIF_RC_STS_TIMEOUT;
+      avrc_response.get_attrs.status = AVRC_STS_TIMEOUT;
       handle_get_metadata_attr_response(&meta_msg, &avrc_response.get_attrs);
       break;
     default:
@@ -3492,12 +3597,12 @@ static void browse_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label
  **************************************************************************/
 static void passthru_cmd_timeout_handler(btif_rc_device_cb_t* p_dev, uint8_t label,
                                          rc_passthru_context_t* p_context) {
-  if (p_dev == NULL) {
-    log::error("p_dev NULL");
+  if (p_dev == nullptr) {
+    log::error("p_dev nullptr");
     return;
   }
 
-  log::warn("timeout, addr={}, label={}, rc_id={}, key_state={}", p_dev->rc_addr, label,
+  log::warn("timeout, addr={}, label={}, rc_id={}, key_state={}", p_dev->bd_addr, label,
             p_context->rc_id, p_context->key_state);
 
   // Other requests are wrapped in a tAVRC_RESPONSE response object, but these
@@ -3522,21 +3627,21 @@ static void btif_rc_transaction_timeout_handler(uint16_t /* event */, char* data
     return;
   }
 
-  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(p_context->rc_addr);
-  if (p_dev == NULL) {
+  btif_rc_device_cb_t* p_dev = btif_rc_get_device_by_bda(p_context->bd_addr);
+  if (p_dev == nullptr) {
     log::error("p_dev is null");
     return;
   }
 
   uint8_t label = p_context->label;
   switch (p_context->opcode) {
-    case AVRC_OP_VENDOR:
+    case tAVRC_OP::VENDOR:
       vendor_cmd_timeout_handler(p_dev, label, &(p_context->command.vendor));
       break;
-    case AVRC_OP_BROWSE:
+    case tAVRC_OP::BROWSE:
       browse_cmd_timeout_handler(p_dev, label, &(p_context->command.browse));
       break;
-    case AVRC_OP_PASS_THRU:
+    case tAVRC_OP::PASS_THRU:
       passthru_cmd_timeout_handler(p_dev, label, &(p_context->command.passthru));
       break;
     default:
@@ -3560,7 +3665,7 @@ static void btif_rc_transaction_timer_timeout(void* data) {
   rc_transaction_context_t* p_data = (rc_transaction_context_t*)data;
 
   btif_transfer_context(btif_rc_transaction_timeout_handler, 0, (char*)p_data,
-                        sizeof(rc_transaction_context_t), NULL);
+                        sizeof(rc_transaction_context_t), nullptr);
 }
 
 /***************************************************************************
@@ -3571,10 +3676,10 @@ static void btif_rc_transaction_timer_timeout(void* data) {
  *
  * Returns        String of peer features info
  ******************************************************************************/
-static std::string dump_peer_features(const uint16_t feats) {
+static std::string dump_peer_features(tBTA_AV_FEAT feats) {
   std::stringstream ss;
 
-  if (feats == 0) {
+  if (feats == BTA_AV_FEAT_NONE) {
     ss << "        EMPTY" << "\n";
   }
   if (feats & BTA_AV_FEAT_RCTG) {
@@ -3642,7 +3747,7 @@ void btif_debug_rc_dump(int fd) {
   for (int i = 0; i < BTIF_RC_NUM_CONN; ++i) {
     btif_rc_device_cb_t* p_dev = &btif_rc_cb.rc_multi_cb[i];
     if (p_dev->rc_state != BTRC_CONNECTION_STATE_DISCONNECTED) {
-      dprintf(fd, "    %s:\n", p_dev->rc_addr.ToRedactedStringForLogging().c_str());
+      dprintf(fd, "    %s:\n", p_dev->bd_addr.ToRedactedStringForLogging().c_str());
 
       dprintf(fd, "      Control: %s\n",
               (p_dev->rc_state == BTRC_CONNECTION_STATE_CONNECTED) ? "connected" : "disconnected");

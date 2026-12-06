@@ -26,47 +26,48 @@ import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTING;
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetRemoteDevice;
-import static com.android.bluetooth.TestUtils.mockSystemPropertyGet;
-import static com.android.bluetooth.btservice.PhonePolicy.BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
-import android.bluetooth.BluetoothCsipSetCoordinator;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
-import android.bluetooth.BluetoothUuid;
 import android.bluetooth.State;
-import android.content.pm.ApplicationInfo;
-import android.os.ParcelUuid;
 import android.os.SystemProperties;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.TestLooper;
-import com.android.bluetooth.Utils;
+import com.android.bluetooth.Util;
 import com.android.bluetooth.a2dp.A2dpService;
+import com.android.bluetooth.bas.BatteryService;
+import com.android.bluetooth.bass_client.BassClientService;
+import com.android.bluetooth.ccp.CcpClientService;
 import com.android.bluetooth.csip.CsipSetCoordinatorService;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.hap.HapClientService;
 import com.android.bluetooth.hearingaid.HearingAidService;
 import com.android.bluetooth.hfp.HeadsetService;
+import com.android.bluetooth.hid.HidHostService;
 import com.android.bluetooth.le_audio.LeAudioService;
 import com.android.bluetooth.mcp.McpClientService;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.pan.PanService;
+import com.android.bluetooth.sap.SapService;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.bluetooth.vc.VolumeControlService;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
 import org.junit.After;
@@ -78,33 +79,37 @@ import org.junit.runner.RunWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /** Test cases for {@link PhonePolicy}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
-public class PhonePolicyTest {
+@RunWith(BluetoothTestRunner.class)
+public class PhonePolicyTest extends BaseRealStorageManagerTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     @Rule
     public final StaticMockitoRule mMockitoRule =
             new StaticMockitoRule(SystemProperties.class, McpClientService.class);
 
-    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final TemporaryFolder mTempFolder = new TemporaryFolder();
 
-    @Mock private AdapterService mAdapterService;
     @Mock private HeadsetService mHeadsetService;
     @Mock private A2dpService mA2dpService;
     @Mock private LeAudioService mLeAudioService;
     @Mock private CsipSetCoordinatorService mCsipSetCoordinatorService;
     @Mock private HearingAidService mHearingAidService;
-    @Mock private ApplicationInfo mMockApplicationInfo;
     @Mock private HapClientService mHapClientService;
     @Mock private McpClientService mMcpClientService;
+    @Mock private SapService mSapService;
+    @Mock private HidHostService mHidHostService;
+    @Mock private VolumeControlService mVolumeControlService;
+    @Mock private PanService mPanService;
+    @Mock private BassClientService mBassClientService;
+    @Mock private BatteryService mBatteryService;
+    @Mock private CcpClientService mCcpClientService;
 
     private static final int MAX_CONNECTED_AUDIO_DEVICES = 5;
 
@@ -113,47 +118,66 @@ public class PhonePolicyTest {
     private final BluetoothDevice mDevice3 = getTestDevice(2);
     private final BluetoothDevice mDevice4 = getTestDevice(3);
 
-    private PhonePolicy mPhonePolicy;
-    private BluetoothStorageManager mStorage;
-    private boolean mOriginalDualModeState;
     private TestLooper mLooper;
-
-    private List<BluetoothDevice> mLeAudioAllowedConnectionPolicyList;
+    private boolean mOriginalDualModeState;
+    private PhonePolicy mPhonePolicy;
 
     @Before
     public void setUp() throws Exception {
-        mLeAudioAllowedConnectionPolicyList = new ArrayList<>();
         mLooper = new TestLooper();
 
-        // Stub A2DP and HFP
+        // Stub profile connects
+        doReturn(true).when(mHidHostService).connect(any());
         doReturn(true).when(mHeadsetService).connect(any());
         doReturn(true).when(mA2dpService).connect(any());
-
-        doReturn(mMockApplicationInfo).when(mAdapterService).getApplicationInfo();
-        doReturn(mTempFolder.getRoot()).when(mAdapterService).getFilesDir();
-        doAnswer(it -> new File(mTempFolder.getRoot(), it.getArgument(0)))
-                .when(mAdapterService)
-                .getDatabasePath(anyString());
+        doReturn(true).when(mCsipSetCoordinatorService).connect(any());
+        doReturn(true).when(mVolumeControlService).connect(any());
+        doReturn(true).when(mPanService).connect(any());
+        doReturn(true).when(mLeAudioService).connect(any());
+        doReturn(true).when(mHearingAidService).connect(any());
+        doReturn(true).when(mHapClientService).connect(any());
+        doReturn(true).when(mBassClientService).connect(any());
+        doReturn(true).when(mBatteryService).connect(any());
+        doReturn(true).when(mMcpClientService).connect(any());
+        doReturn(true).when(mCcpClientService).connect(any());
 
         doReturn(Collections.emptySet()).when(mAdapterService).getBondedDevices();
         doReturn(mAdapterService).when(mAdapterService).createDeviceProtectedStorageContext();
         doReturn(State.ON).when(mAdapterService).getState();
         doReturn(MAX_CONNECTED_AUDIO_DEVICES).when(mAdapterService).getMaxConnectedAudioDevices();
-        doReturn(Optional.of(mA2dpService)).when(mAdapterService).getA2dpService();
-        doReturn(Optional.of(mCsipSetCoordinatorService))
-                .when(mAdapterService)
-                .getCsipSetCoordinatorService();
-        doReturn(Optional.of(mHeadsetService)).when(mAdapterService).getHeadsetService();
-        doReturn(Optional.of(mHearingAidService)).when(mAdapterService).getHearingAidService();
-        doReturn(Optional.of(mHapClientService)).when(mAdapterService).getHapClientService();
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
-        doReturn(Optional.of(mMcpClientService)).when(mAdapterService).getMcpClientService();
+        mockProfiles(
+                mAdapterService,
+                mA2dpService,
+                mBassClientService,
+                mBatteryService,
+                mCcpClientService,
+                mCsipSetCoordinatorService,
+                mHapClientService,
+                mHeadsetService,
+                mHearingAidService,
+                mHidHostService,
+                mLeAudioService,
+                mMcpClientService,
+                mPanService,
+                mSapService,
+                mVolumeControlService);
 
         // Most common default
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mHidHostService).getConnectionPolicy(any());
         doReturn(CONNECTION_POLICY_UNKNOWN).when(mHeadsetService).getConnectionPolicy(any());
         doReturn(CONNECTION_POLICY_UNKNOWN).when(mA2dpService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN)
+                .when(mCsipSetCoordinatorService)
+                .getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mVolumeControlService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mPanService).getConnectionPolicy(any());
         doReturn(CONNECTION_POLICY_UNKNOWN).when(mLeAudioService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mHearingAidService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mHapClientService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mBassClientService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mBatteryService).getConnectionPolicy(any());
         doReturn(CONNECTION_POLICY_UNKNOWN).when(mMcpClientService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_UNKNOWN).when(mCcpClientService).getConnectionPolicy(any());
         ExtendedMockito.doReturn(true).when(() -> McpClientService.isEnabled());
         doReturn(STATE_DISCONNECTED).when(mA2dpService).getConnectionState(any());
         doReturn(STATE_DISCONNECTED).when(mHeadsetService).getConnectionState(any());
@@ -162,515 +186,13 @@ public class PhonePolicyTest {
 
         mockGetRemoteDevice(mAdapterService, mDevice1, mDevice2, mDevice3, mDevice4);
 
-        mStorage = spy(new BluetoothStorageManager(mAdapterService));
-
         mPhonePolicy = new PhonePolicy(mAdapterService, mLooper.getLooper(), mStorage);
-        mOriginalDualModeState = Utils.isDualModeAudioEnabled();
+        mOriginalDualModeState = Util.isDualModeAudioEnabled();
     }
 
     @After
     public void tearDown() throws Exception {
-        Utils.setDualModeAudioStateForTesting(mOriginalDualModeState);
-    }
-
-    int getLeAudioConnectionPolicy(BluetoothDevice dev) {
-        if (!mLeAudioAllowedConnectionPolicyList.contains(dev)) {
-            return CONNECTION_POLICY_UNKNOWN;
-        }
-        return CONNECTION_POLICY_ALLOWED;
-    }
-
-    boolean setLeAudioAllowedConnectionPolicy(BluetoothDevice dev) {
-        mLeAudioAllowedConnectionPolicyList.add(dev);
-        return true;
-    }
-
-    /**
-     * Test that when new UUIDs are refreshed for a device then we set the priorities for various
-     * profiles accurately. The following profiles should have ON priorities: A2DP, HFP, HID and PAN
-     */
-    @Test
-    public void testProcessInitProfilePriorities() {
-        mPhonePolicy.mAutoConnectProfilesSupported = false;
-
-        ParcelUuid[] uuids = {BluetoothUuid.HFP, BluetoothUuid.A2DP_SINK};
-        mPhonePolicy.onUuidsDiscovered(mDevice1, uuids);
-
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.HEADSET, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.A2DP, CONNECTION_POLICY_ALLOWED);
-    }
-
-    @Test
-    public void testProcessInitProfilePriorities_McpClient() {
-        mPhonePolicy.mAutoConnectProfilesSupported = true;
-
-        ParcelUuid[] uuids = {BluetoothUuid.GENERIC_MEDIA_CONTROL};
-        mPhonePolicy.onUuidsDiscovered(mDevice1, uuids);
-
-        verify(mMcpClientService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-    }
-
-    private void processInitProfilePriorities_LeAudioOnlyHelper(
-            int csipGroupId, int groupSize, boolean dualMode, boolean ashaDevice) {
-        Utils.setDualModeAudioStateForTesting(false);
-        mPhonePolicy.mLeAudioEnabledByDefault = true;
-        mPhonePolicy.mAutoConnectProfilesSupported = true;
-        mockSystemPropertyGet(BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY, false);
-
-        int testedDeviceType = BluetoothDevice.DEVICE_TYPE_LE;
-        if (dualMode) {
-            /* If CSIP mode, use DUAL type only for single device */
-            testedDeviceType = BluetoothDevice.DEVICE_TYPE_DUAL;
-        }
-
-        List<BluetoothDevice> allConnectedDevices = new ArrayList<>();
-        for (int i = 0; i < groupSize; i++) {
-            BluetoothDevice device = getTestDevice(i);
-            allConnectedDevices.add(device);
-        }
-
-        doReturn(csipGroupId).when(mCsipSetCoordinatorService).getGroupId(any(), any());
-        doReturn(groupSize).when(mCsipSetCoordinatorService).getDesiredGroupSize(csipGroupId);
-
-        /* Build list of test UUIDs */
-        int numOfServices = 1;
-        if (groupSize > 1) {
-            numOfServices++;
-        }
-        if (ashaDevice) {
-            numOfServices++;
-        }
-        ParcelUuid[] uuids = new ParcelUuid[numOfServices];
-        int iter = 0;
-        uuids[iter++] = BluetoothUuid.LE_AUDIO;
-        if (groupSize > 1) {
-            uuids[iter++] = BluetoothUuid.COORDINATED_SET;
-        }
-        if (ashaDevice) {
-            uuids[iter++] = BluetoothUuid.HEARING_AID;
-        }
-
-        doReturn(uuids).when(mAdapterService).getRemoteUuids(any());
-        doReturn(true)
-                .when(mAdapterService)
-                .isProfileSupported(any(), eq(BluetoothProfile.LE_AUDIO));
-        doReturn(ashaDevice)
-                .when(mAdapterService)
-                .isProfileSupported(any(), eq(BluetoothProfile.HEARING_AID));
-
-        List<BluetoothDevice> connectedDevices = new ArrayList<>();
-        doReturn(connectedDevices)
-                .when(mCsipSetCoordinatorService)
-                .getGroupDevicesOrdered(csipGroupId);
-
-        for (BluetoothDevice dev : allConnectedDevices) {
-            doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(dev);
-            doAnswer(
-                            invocation -> {
-                                return setLeAudioAllowedConnectionPolicy(dev);
-                            })
-                    .when(mLeAudioService)
-                    .setConnectionPolicy(dev, CONNECTION_POLICY_ALLOWED);
-            doAnswer(
-                            invocation -> {
-                                return getLeAudioConnectionPolicy(dev);
-                            })
-                    .when(mLeAudioService)
-                    .getConnectionPolicy(dev);
-
-            /* First device is always LE only second depends on dualMode */
-            if (groupSize == 1 || connectedDevices.size() >= 1) {
-                doReturn(testedDeviceType).when(mAdapterService).getRemoteType(dev);
-            } else {
-                doReturn(BluetoothDevice.DEVICE_TYPE_LE).when(mAdapterService).getRemoteType(dev);
-            }
-
-            mPhonePolicy.onUuidsDiscovered(dev, uuids);
-            if (groupSize > 1) {
-                connectedDevices.add(dev);
-                // Simulate CSIP connection
-                mPhonePolicy.profileConnectionStateChanged(
-                        BluetoothProfile.CSIP_SET_COORDINATOR,
-                        dev,
-                        STATE_DISCONNECTED,
-                        STATE_CONNECTED);
-                mLooper.dispatchAll();
-            }
-        }
-    }
-
-    @Test
-    public void testConnectLeAudioOnlyDevices_BandedHeadphones() {
-        // Single device, no CSIP
-        processInitProfilePriorities_LeAudioOnlyHelper(
-                BluetoothCsipSetCoordinator.GROUP_ID_INVALID, 1, false, false);
-        verify(mLeAudioService)
-                .setConnectionPolicy(any(BluetoothDevice.class), eq(CONNECTION_POLICY_ALLOWED));
-    }
-
-    @Test
-    public void testConnectLeAudioOnlyDevices_CsipSet() {
-        // CSIP Le Audio only devices
-        processInitProfilePriorities_LeAudioOnlyHelper(1, 2, false, false);
-        verify(mLeAudioService, times(2))
-                .setConnectionPolicy(any(BluetoothDevice.class), eq(CONNECTION_POLICY_ALLOWED));
-    }
-
-    @Test
-    public void testConnectLeAudioOnlyDevices_DualModeCsipSet() {
-        // CSIP Dual mode devices
-        processInitProfilePriorities_LeAudioOnlyHelper(1, 2, true, false);
-        verify(mLeAudioService, never())
-                .setConnectionPolicy(any(BluetoothDevice.class), eq(CONNECTION_POLICY_ALLOWED));
-    }
-
-    @Test
-    public void testConnectLeAudioOnlyDevices_AshaAndCsipSet() {
-        // CSIP Dual mode devices
-        processInitProfilePriorities_LeAudioOnlyHelper(1, 2, false, true);
-        verify(mLeAudioService, never())
-                .setConnectionPolicy(any(BluetoothDevice.class), eq(CONNECTION_POLICY_ALLOWED));
-    }
-
-    @Test
-    public void testProcessInitProfilePriorities_WithAutoConnect() {
-        mPhonePolicy.mAutoConnectProfilesSupported = true;
-
-        // Inject an event for UUIDs updated for a remote device with only HFP enabled
-        ParcelUuid[] uuids = new ParcelUuid[2];
-        uuids[0] = BluetoothUuid.HFP;
-        uuids[1] = BluetoothUuid.A2DP_SINK;
-        mPhonePolicy.onUuidsDiscovered(mDevice1, uuids);
-
-        // Check auto connect
-        verify(mA2dpService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mHeadsetService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-    }
-
-    @Test
-    public void testProcessInitProfilePriorities_LeAudioDisabledByDefault() {
-        doReturn(true).when(mAdapterService).isLeAudioAllowed(mDevice1);
-
-        // Auto connect to LE audio, HFP, A2DP
-        processInitProfilePriorities_LeAudioHelper(true, true, false, false);
-        verify(mLeAudioService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mA2dpService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mHeadsetService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-
-        // Does not auto connect and allow HFP and A2DP to be connected
-        processInitProfilePriorities_LeAudioHelper(true, false, false, false);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.LE_AUDIO, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.A2DP, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.HEADSET, CONNECTION_POLICY_ALLOWED);
-
-        // Auto connect to HFP and A2DP but disallow LE Audio
-        processInitProfilePriorities_LeAudioHelper(false, true, false, false);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.LE_AUDIO, CONNECTION_POLICY_FORBIDDEN);
-        verify(mA2dpService, times(2)).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mHeadsetService, times(2)).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-
-        // Does not auto connect and disallow LE Audio to be connected
-        processInitProfilePriorities_LeAudioHelper(false, false, false, false);
-        verify(mAdapterService, times(2))
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.LE_AUDIO, CONNECTION_POLICY_FORBIDDEN);
-        verify(mAdapterService, times(2))
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.A2DP, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService, times(2))
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.HEADSET, CONNECTION_POLICY_ALLOWED);
-    }
-
-    @Test
-    public void testProcessInitProfilePriorities_LeAudioEnabledByDefault() {
-        doReturn(true).when(mAdapterService).isLeAudioAllowed(mDevice1);
-
-        // Auto connect to LE audio, HFP, A2DP
-        processInitProfilePriorities_LeAudioHelper(true, true, true, false);
-        verify(mLeAudioService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mA2dpService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mHeadsetService).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-
-        // Does not auto connect and allow HFP and A2DP to be connected
-        processInitProfilePriorities_LeAudioHelper(true, false, true, false);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.LE_AUDIO, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.A2DP, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.HEADSET, CONNECTION_POLICY_ALLOWED);
-
-        // Auto connect to LE audio but disallow HFP and A2DP
-        processInitProfilePriorities_LeAudioHelper(false, true, true, false);
-        verify(mLeAudioService, times(2)).setConnectionPolicy(mDevice1, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.HEADSET, CONNECTION_POLICY_FORBIDDEN);
-        verify(mAdapterService)
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.A2DP, CONNECTION_POLICY_FORBIDDEN);
-
-        // Does not auto connect and disallow HFP and A2DP to be connected
-        processInitProfilePriorities_LeAudioHelper(false, false, true, false);
-        verify(mAdapterService, times(2))
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.LE_AUDIO, CONNECTION_POLICY_ALLOWED);
-        verify(mAdapterService, times(2))
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.HEADSET, CONNECTION_POLICY_FORBIDDEN);
-        verify(mAdapterService, times(2))
-                .setProfileConnectionPolicy(
-                        mDevice1, BluetoothProfile.A2DP, CONNECTION_POLICY_FORBIDDEN);
-    }
-
-    private void processInitProfilePriorities_LeAudioHelper(
-            boolean dualModeEnabled,
-            boolean autoConnect,
-            boolean leAudioEnabledByDefault,
-            boolean bypassLeAudioAllowlist) {
-        Utils.setDualModeAudioStateForTesting(dualModeEnabled);
-        mPhonePolicy.mLeAudioEnabledByDefault = leAudioEnabledByDefault;
-        mPhonePolicy.mAutoConnectProfilesSupported = autoConnect;
-        mockSystemPropertyGet(BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY, bypassLeAudioAllowlist);
-
-        // Inject an event for UUIDs updated for a remote device with only HFP enabled
-        ParcelUuid[] uuids = new ParcelUuid[3];
-        uuids[0] = BluetoothUuid.HFP;
-        uuids[1] = BluetoothUuid.A2DP_SINK;
-        uuids[2] = BluetoothUuid.LE_AUDIO;
-        mPhonePolicy.onUuidsDiscovered(mDevice1, uuids);
-    }
-
-    /* In this test we want to check following scenario
-     * 1. First Le Audio set member bonds/connect and user switch LeAudio toggle
-     * 2. Second device connects later, and LeAudio shall be enabled automatically
-     */
-    @Test
-    public void testLateConnectOfLeAudioEnabled_DualModeBud() {
-        Utils.setDualModeAudioStateForTesting(false);
-        mPhonePolicy.mLeAudioEnabledByDefault = true;
-        mPhonePolicy.mAutoConnectProfilesSupported = true;
-
-        mockSystemPropertyGet(BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY, true);
-
-        int csipGroupId = 1;
-        int groupSize = 2;
-
-        List<BluetoothDevice> connectedDevices = new ArrayList<>();
-        doReturn(groupSize).when(mCsipSetCoordinatorService).getDesiredGroupSize(csipGroupId);
-        doReturn(csipGroupId).when(mCsipSetCoordinatorService).getGroupId(any(), any());
-        doReturn(csipGroupId).when(mLeAudioService).getGroupId(any());
-        doReturn(connectedDevices)
-                .when(mCsipSetCoordinatorService)
-                .getGroupDevicesOrdered(csipGroupId);
-
-        // Connect first set member
-        connectedDevices.add(mDevice1);
-
-        /* Build list of test UUIDs */
-        ParcelUuid[] uuids = new ParcelUuid[4];
-        uuids[0] = BluetoothUuid.LE_AUDIO;
-        uuids[1] = BluetoothUuid.COORDINATED_SET;
-        uuids[2] = BluetoothUuid.A2DP_SINK;
-        uuids[3] = BluetoothUuid.HFP;
-
-        // Prepare common handlers
-        doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(any());
-        doReturn(CONNECTION_POLICY_ALLOWED).when(mA2dpService).getConnectionPolicy(any());
-
-        doAnswer(
-                        invocation -> {
-                            return setLeAudioAllowedConnectionPolicy(invocation.getArgument(0));
-                        })
-                .when(mLeAudioService)
-                .setConnectionPolicy(any(BluetoothDevice.class), eq(CONNECTION_POLICY_ALLOWED));
-        doAnswer(
-                        invocation -> {
-                            return getLeAudioConnectionPolicy(invocation.getArgument(0));
-                        })
-                .when(mLeAudioService)
-                .getConnectionPolicy(any(BluetoothDevice.class));
-        doReturn(connectedDevices).when(mLeAudioService).getGroupDevices(csipGroupId);
-
-        doReturn(uuids).when(mAdapterService).getRemoteUuids(any(BluetoothDevice.class));
-        doReturn(false)
-                .when(mAdapterService)
-                .isProfileSupported(any(BluetoothDevice.class), eq(BluetoothProfile.HEARING_AID));
-        doReturn(true)
-                .when(mAdapterService)
-                .isProfileSupported(any(BluetoothDevice.class), eq(BluetoothProfile.LE_AUDIO));
-
-        /* Always DualMode for test purpose */
-        doReturn(BluetoothDevice.DEVICE_TYPE_DUAL)
-                .when(mAdapterService)
-                .getRemoteType(any(BluetoothDevice.class));
-
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
-
-        // Inject first devices
-        mPhonePolicy.onUuidsDiscovered(mDevice1, uuids);
-        mPhonePolicy.profileConnectionStateChanged(
-                BluetoothProfile.CSIP_SET_COORDINATOR,
-                mDevice1,
-                STATE_DISCONNECTED,
-                STATE_CONNECTED);
-        mLooper.dispatchAll();
-
-        // Verify connection policy is set properly
-        verify(mLeAudioService).setConnectionPolicy(eq(mDevice1), eq(CONNECTION_POLICY_ALLOWED));
-
-        mPhonePolicy.profileActiveDeviceChanged(BluetoothProfile.LE_AUDIO, mDevice1);
-        mLooper.dispatchAll();
-
-        verify(mA2dpService).setConnectionPolicy(eq(mDevice1), eq(CONNECTION_POLICY_FORBIDDEN));
-        verify(mHeadsetService).setConnectionPolicy(eq(mDevice1), eq(CONNECTION_POLICY_FORBIDDEN));
-
-        mockSystemPropertyGet(BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY, false);
-
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice2);
-
-        // Now connect second device and make sure
-        // Connect first set member
-        connectedDevices.add(mDevice2);
-
-        // Inject second set member connection
-        mPhonePolicy.onUuidsDiscovered(mDevice2, uuids);
-        mPhonePolicy.profileConnectionStateChanged(
-                BluetoothProfile.CSIP_SET_COORDINATOR,
-                mDevice2,
-                STATE_DISCONNECTED,
-                STATE_CONNECTED);
-        mLooper.dispatchAll();
-
-        // Verify connection policy is set properly
-        verify(mLeAudioService).setConnectionPolicy(eq(mDevice2), eq(CONNECTION_POLICY_ALLOWED));
-
-        mPhonePolicy.profileActiveDeviceChanged(BluetoothProfile.LE_AUDIO, mDevice2);
-        mLooper.dispatchAll();
-
-        verify(mA2dpService).setConnectionPolicy(eq(mDevice2), eq(CONNECTION_POLICY_FORBIDDEN));
-        verify(mHeadsetService).setConnectionPolicy(eq(mDevice2), eq(CONNECTION_POLICY_FORBIDDEN));
-    }
-
-    @Test
-    public void testLateConnectOfLeAudioEnabled_AshaAndLeAudioBud() {
-        Utils.setDualModeAudioStateForTesting(false);
-        mPhonePolicy.mLeAudioEnabledByDefault = true;
-        mPhonePolicy.mAutoConnectProfilesSupported = true;
-
-        mockSystemPropertyGet(BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY, true);
-
-        int csipGroupId = 1;
-        int groupSize = 2;
-
-        List<BluetoothDevice> connectedDevices = new ArrayList<>();
-        doReturn(groupSize).when(mCsipSetCoordinatorService).getDesiredGroupSize(csipGroupId);
-        doReturn(csipGroupId).when(mCsipSetCoordinatorService).getGroupId(any(), any());
-        doReturn(csipGroupId).when(mLeAudioService).getGroupId(any());
-        doReturn(connectedDevices)
-                .when(mCsipSetCoordinatorService)
-                .getGroupDevicesOrdered(csipGroupId);
-
-        // Connect first set member
-        connectedDevices.add(mDevice1);
-
-        /* Build list of test UUIDs */
-        ParcelUuid[] uuids = new ParcelUuid[4];
-        uuids[0] = BluetoothUuid.LE_AUDIO;
-        uuids[1] = BluetoothUuid.COORDINATED_SET;
-        uuids[2] = BluetoothUuid.HEARING_AID;
-        uuids[3] = BluetoothUuid.HAS;
-
-        // Prepare common handlers
-        doReturn(CONNECTION_POLICY_ALLOWED).when(mHearingAidService).getConnectionPolicy(any());
-
-        doAnswer(
-                        invocation -> {
-                            return setLeAudioAllowedConnectionPolicy(invocation.getArgument(0));
-                        })
-                .when(mLeAudioService)
-                .setConnectionPolicy(any(BluetoothDevice.class), eq(CONNECTION_POLICY_ALLOWED));
-        doAnswer(
-                        invocation -> {
-                            return getLeAudioConnectionPolicy(invocation.getArgument(0));
-                        })
-                .when(mLeAudioService)
-                .getConnectionPolicy(any(BluetoothDevice.class));
-        doReturn(connectedDevices).when(mLeAudioService).getGroupDevices(csipGroupId);
-
-        doReturn(uuids).when(mAdapterService).getRemoteUuids(any(BluetoothDevice.class));
-        doReturn(false)
-                .when(mAdapterService)
-                .isProfileSupported(any(BluetoothDevice.class), eq(BluetoothProfile.HEARING_AID));
-        doReturn(true)
-                .when(mAdapterService)
-                .isProfileSupported(any(BluetoothDevice.class), eq(BluetoothProfile.LE_AUDIO));
-
-        /* Always DualMode for test purpose */
-        doReturn(BluetoothDevice.DEVICE_TYPE_LE)
-                .when(mAdapterService)
-                .getRemoteType(any(BluetoothDevice.class));
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
-
-        // Inject first devices
-        mPhonePolicy.onUuidsDiscovered(mDevice1, uuids);
-        mPhonePolicy.profileConnectionStateChanged(
-                BluetoothProfile.CSIP_SET_COORDINATOR,
-                mDevice1,
-                STATE_DISCONNECTED,
-                STATE_CONNECTED);
-        mLooper.dispatchAll();
-
-        // Verify connection policy is set properly
-        verify(mLeAudioService).setConnectionPolicy(eq(mDevice1), eq(CONNECTION_POLICY_ALLOWED));
-
-        mPhonePolicy.profileActiveDeviceChanged(BluetoothProfile.LE_AUDIO, mDevice1);
-        mLooper.dispatchAll();
-
-        verify(mHearingAidService)
-                .setConnectionPolicy(eq(mDevice1), eq(CONNECTION_POLICY_FORBIDDEN));
-
-        mockSystemPropertyGet(BYPASS_LE_AUDIO_ALLOWLIST_PROPERTY, false);
-
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice2);
-
-        // Now connect second device and make sure
-        // Connect first set member
-        connectedDevices.add(mDevice2);
-
-        // Inject second set member connection
-        mPhonePolicy.onUuidsDiscovered(mDevice2, uuids);
-        mPhonePolicy.profileConnectionStateChanged(
-                BluetoothProfile.CSIP_SET_COORDINATOR,
-                mDevice2,
-                STATE_DISCONNECTED,
-                STATE_CONNECTED);
-        mLooper.dispatchAll();
-
-        // Verify connection policy is set properly
-        verify(mLeAudioService).setConnectionPolicy(eq(mDevice2), eq(CONNECTION_POLICY_ALLOWED));
-
-        mPhonePolicy.profileActiveDeviceChanged(BluetoothProfile.LE_AUDIO, mDevice2);
-        mLooper.dispatchAll();
-
-        verify(mHearingAidService)
-                .setConnectionPolicy(eq(mDevice2), eq(CONNECTION_POLICY_FORBIDDEN));
+        Util.setDualModeAudioStateForTesting(mOriginalDualModeState);
     }
 
     /**
@@ -697,6 +219,26 @@ public class PhonePolicyTest {
         // Check that we got a request to connect over HFP and A2DP
         verify(mA2dpService).connect(eq(mDevice1));
         verify(mHeadsetService).connect(eq(mDevice1));
+    }
+
+    /**
+     * Test that when the adapter is turned ON with quiet mode enabled, then the stack does not
+     * autoconnect compatible devices.
+     */
+    @Test
+    public void testAdapterOnAutoConnect_inQuietMode() {
+        doReturn(true).when(mAdapterService).isQuietModeEnabled();
+
+        doReturn(mDevice1).when(mStorage).getMostRecentlyActiveA2dpDevice();
+        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
+
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(any());
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mA2dpService).getConnectionPolicy(any());
+
+        mPhonePolicy.onBluetoothStateChange(State.OFF, State.ON);
+
+        verify(mA2dpService, never()).connect(eq(mDevice1));
+        verify(mHeadsetService, never()).connect(eq(mDevice1));
     }
 
     /** Test that when an active device is disconnected, we will not auto connect it */
@@ -846,6 +388,64 @@ public class PhonePolicyTest {
     }
 
     /**
+     * Test that if a profile is not connected while we are waiting to connect other profiles, we
+     * try to connect it when the timer expires.
+     */
+    @Test
+    @EnableFlags(Flags.FLAG_A2DP_SELF_RECONNECTION_LOOP)
+    public void testNoReconnectOnProfileDisconnect() {
+        // Setup: bonded device, both A2DP and HFP allowed
+        doReturn(Set.of(mDevice1)).when(mAdapterService).getBondedDevices();
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mA2dpService).getConnectionPolicy(mDevice1);
+
+        // 1. HFP connects
+        doReturn(List.of(mDevice1)).when(mHeadsetService).getConnectedDevices();
+        doReturn(BluetoothDevice.CONNECTION_STATE_CONNECTED)
+                .when(mAdapterService)
+                .getConnectionState(mDevice1);
+        doReturn(STATE_CONNECTED).when(mHeadsetService).getConnectionState(mDevice1);
+        doReturn(STATE_DISCONNECTED).when(mA2dpService).getConnectionState(mDevice1);
+
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.HEADSET, mDevice1, STATE_DISCONNECTED, STATE_CONNECTED);
+        mLooper.dispatchAll();
+
+        // 2. A2DP does not start connection while the timer is running
+
+        // 3. Fast forward and run the scheduled task
+        mLooper.moveTimeForward(PhonePolicy.CONNECT_OTHER_PROFILES_TIMEOUT.toMillis());
+        mLooper.dispatchAll();
+
+        // 4. Verify that A2DP.connect() was called
+        verify(mA2dpService).connect(eq(mDevice1));
+
+        // 5. A2DP disconnecting -> connecting
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.A2DP, mDevice1, STATE_DISCONNECTING, STATE_CONNECTING);
+        mLooper.dispatchAll();
+
+        // 6. A2DP connecting -> connected
+        doReturn(STATE_CONNECTED).when(mA2dpService).getConnectionState(mDevice1);
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.A2DP, mDevice1, STATE_CONNECTING, STATE_CONNECTED);
+        mLooper.dispatchAll();
+
+        // 7. A2DP connected -> disconnected
+        doReturn(STATE_DISCONNECTED).when(mA2dpService).getConnectionState(mDevice1);
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.A2DP, mDevice1, STATE_CONNECTED, STATE_DISCONNECTED);
+        mLooper.dispatchAll();
+
+        // 8. Fast forward and run the scheduled task again
+        mLooper.moveTimeForward(PhonePolicy.CONNECT_OTHER_PROFILES_TIMEOUT.toMillis());
+        mLooper.dispatchAll();
+
+        // 9. Verify that A2DP.connect() was still only called ONCE (from the first timeout)
+        verify(mA2dpService).connect(eq(mDevice1));
+    }
+
+    /**
      * Test that we will try to re-connect to a profile on a device next time if a previous attempt
      * failed partially. This will make sure the connection mechanism still works at next try while
      * the previous attempt is some profiles connected on a device but some not.
@@ -877,7 +477,7 @@ public class PhonePolicyTest {
         updateProfileConnectionStateHelper(
                 mDevice1, BluetoothProfile.A2DP, STATE_CONNECTING, STATE_DISCONNECTED);
 
-        // Verify no one changes the priority of the failed profile
+        // Verify no one changes the connection policy of the failed profile
         mInOrder.verify(mA2dpService, never()).setConnectionPolicy(eq(mDevice1), anyInt());
 
         // Send a connection success event for one profile again without disconnecting all profiles
@@ -909,6 +509,7 @@ public class PhonePolicyTest {
      */
     @Test
     public void testAutoConnectHfpOnly() {
+        doReturn(Set.of(mDevice1)).when(mAdapterService).getBondedDevices();
         mStorage.onDeviceConnected(mDevice1, BluetoothProfile.HEADSET);
         doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(eq(mDevice1));
 
@@ -920,7 +521,8 @@ public class PhonePolicyTest {
 
     @Test
     public void autoConnect_whenMultiHfp_startConnection() {
-        List<BluetoothDevice> devices = List.of(mDevice1, mDevice2, mDevice3);
+        Set<BluetoothDevice> devices = Set.of(mDevice1, mDevice2, mDevice3);
+        doReturn(devices).when(mAdapterService).getBondedDevices();
         for (BluetoothDevice device : devices) {
             mStorage.onDeviceConnected(device, BluetoothProfile.HEADSET);
             doReturn(CONNECTION_POLICY_ALLOWED)
@@ -937,14 +539,42 @@ public class PhonePolicyTest {
     }
 
     @Test
-    public void autoConnect_whenMultiHfpAndDisconnection_startConnection() {
-        BluetoothDevice deviceToDisconnect = mDevice1;
-        mStorage.onDeviceConnected(deviceToDisconnect, BluetoothProfile.HEADSET);
-        doReturn(CONNECTION_POLICY_ALLOWED)
-                .when(mHeadsetService)
-                .getConnectionPolicy(eq(deviceToDisconnect));
+    @EnableFlags(Flags.FLAG_LEAUDIO_CHANGE_AUTOCONNECT_POLICY)
+    public void testAutoConnectLeAudioOnly() {
+        doReturn(Set.of(mDevice1)).when(mAdapterService).getBondedDevices();
+        mStorage.onDeviceConnected(mDevice1, BluetoothProfile.LE_AUDIO);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mLeAudioService).getConnectionPolicy(eq(mDevice1));
 
-        List<BluetoothDevice> devices = List.of(mDevice2, mDevice3, mDevice4);
+        mPhonePolicy.autoConnect();
+
+        // Check that we got a request to connect over LE_AUDIO for each device
+        verify(mLeAudioService).connect(eq(mDevice1));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_LEAUDIO_CHANGE_AUTOCONNECT_POLICY)
+    public void autoConnect_whenMultiLeAudio_startConnection() {
+        Set<BluetoothDevice> devices = Set.of(mDevice1, mDevice2, mDevice3);
+        doReturn(devices).when(mAdapterService).getBondedDevices();
+        for (BluetoothDevice device : devices) {
+            mStorage.onDeviceConnected(device, BluetoothProfile.LE_AUDIO);
+            doReturn(CONNECTION_POLICY_ALLOWED)
+                    .when(mLeAudioService)
+                    .getConnectionPolicy(eq(device));
+        }
+
+        mPhonePolicy.autoConnect();
+
+        // Check that we got a request to connect over LE_AUDIO for each device
+        for (BluetoothDevice device : devices) {
+            verify(mLeAudioService).connect(eq(device));
+        }
+    }
+
+    @Test
+    public void autoConnect_whenMultiHfpAndDisconnection_startConnection() {
+        Set<BluetoothDevice> devices = Set.of(mDevice1, mDevice2, mDevice3, mDevice4);
+        doReturn(devices).when(mAdapterService).getBondedDevices();
         for (BluetoothDevice device : devices) {
             mStorage.onDeviceConnected(device, BluetoothProfile.HEADSET);
             doReturn(CONNECTION_POLICY_ALLOWED)
@@ -952,16 +582,19 @@ public class PhonePolicyTest {
                     .getConnectionPolicy(eq(device));
         }
 
-        mStorage.onDeviceDisconnected(deviceToDisconnect, BluetoothProfile.HEADSET);
+        mStorage.onDeviceDisconnected(mDevice1, BluetoothProfile.HEADSET);
 
         mPhonePolicy.autoConnect();
 
         // Check that we got a request to connect over HFP for each device
         for (BluetoothDevice device : devices) {
+            if (device.equals(mDevice1)) {
+                continue; // This device was disconnected before the auto-connection
+            }
             verify(mHeadsetService).connect(eq(device));
         }
         // Except for the device that was manually disconnected
-        verify(mHeadsetService, never()).connect(eq(deviceToDisconnect));
+        verify(mHeadsetService, never()).connect(eq(mDevice1));
     }
 
     /**
@@ -1243,14 +876,6 @@ public class PhonePolicyTest {
         verify(mA2dpService).connect(eq(mDevice2));
     }
 
-    @Test
-    public void discoversUuids_whenNullUuids_policyIsNotChanged() {
-        mPhonePolicy.onUuidsDiscovered(mDevice1, null);
-
-        verify(mHeadsetService, never()).setConnectionPolicy(any(), anyInt());
-        verify(mA2dpService, never()).setConnectionPolicy(any(), anyInt());
-    }
-
     private void updateProfileConnectionStateHelper(
             BluetoothDevice device, int profileId, int prevState, int nextState) {
         switch (profileId) {
@@ -1266,58 +891,160 @@ public class PhonePolicyTest {
         mLooper.dispatchAll();
     }
 
-    private void setupCsipGroup(BluetoothDevice leader, List<BluetoothDevice> members) {
-        int csipGroupId = 1;
-        // Mock getGroupId to return a test group ID for the leader device
-        doReturn(csipGroupId)
+    @Test
+    @EnableFlags(Flags.FLAG_DISCONNECT_SAP_ON_OTHER_DEVICE_CONNECTION)
+    public void testDisconnectSapOnOtherDeviceConnection_differentDevice_hfp() {
+        // Device 1 is connected via SAP
+        doReturn(List.of(mDevice1)).when(mSapService).getConnectedDevices();
+
+        // Device 2 connects HFP
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.HEADSET, mDevice2, STATE_DISCONNECTED, STATE_CONNECTED);
+        mLooper.dispatchAll();
+
+        // Verify SAP is disconnected on Device 1
+        verify(mSapService).disconnect(mDevice1);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_DISCONNECT_SAP_ON_OTHER_DEVICE_CONNECTION)
+    public void testDisconnectSapOnOtherDeviceConnection_sameDeviceNotDisconnected_hfp() {
+        // Device 1 is connected via SAP
+        doReturn(List.of(mDevice1)).when(mSapService).getConnectedDevices();
+
+        // Device 1 connects HFP
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.HEADSET, mDevice1, STATE_DISCONNECTED, STATE_CONNECTED);
+        mLooper.dispatchAll();
+
+        // Verify SAP is NOT disconnected on Device 1
+        verify(mSapService, never()).disconnect(any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_DISCONNECT_SAP_ON_OTHER_DEVICE_CONNECTION)
+    public void testDisconnectSapOnOtherDeviceConnection_differentDevice_leaudio() {
+        // Device 1 is connected via SAP
+        doReturn(List.of(mDevice1)).when(mSapService).getConnectedDevices();
+
+        // Device 2 connects LE_AUDIO
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.LE_AUDIO, mDevice2, STATE_DISCONNECTED, STATE_CONNECTED);
+        mLooper.dispatchAll();
+
+        // Verify SAP is disconnected on Device 1
+        verify(mSapService).disconnect(mDevice1);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_DISCONNECT_SAP_ON_OTHER_DEVICE_CONNECTION)
+    public void testDisconnectSapOnOtherDeviceConnection_sameDeviceNotDisconnected_leaudio() {
+        // Device 1 is connected via SAP
+        doReturn(List.of(mDevice1)).when(mSapService).getConnectedDevices();
+
+        // Device 1 connects LE_AUDIO
+        mPhonePolicy.profileConnectionStateChanged(
+                BluetoothProfile.LE_AUDIO, mDevice1, STATE_DISCONNECTED, STATE_CONNECTED);
+        mLooper.dispatchAll();
+
+        // Verify SAP is NOT disconnected on Device 1
+        verify(mSapService, never()).disconnect(any());
+    }
+
+    @Test
+    public void autoConnectAllowedProfiles_whenDisabled_doesNotConnect() {
+        mPhonePolicy.mAutoConnectProfilesEnabled = false;
+        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mA2dpService).getConnectionPolicy(mDevice1);
+
+        mPhonePolicy.autoConnectAllowedProfiles(mDevice1);
+
+        verify(mHeadsetService, never()).connect(mDevice1);
+        verify(mA2dpService, never()).connect(mDevice1);
+    }
+
+    @Test
+    public void autoConnectAllowedProfiles_whenUnbonded_doesNotConnect() {
+        mPhonePolicy.mAutoConnectProfilesEnabled = true;
+        doReturn(BluetoothDevice.BOND_NONE).when(mAdapterService).getBondState(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mA2dpService).getConnectionPolicy(mDevice1);
+
+        mPhonePolicy.autoConnectAllowedProfiles(mDevice1);
+
+        verify(mHeadsetService, never()).connect(mDevice1);
+        verify(mA2dpService, never()).connect(mDevice1);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_HAP_ON_MAIN_LOOPER)
+    public void autoConnectAllowedProfiles_whenEnabled_connectsAllowedProfilesInOrder() {
+        mPhonePolicy.mAutoConnectProfilesEnabled = true;
+        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
+
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHidHostService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHeadsetService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mA2dpService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED)
                 .when(mCsipSetCoordinatorService)
-                .getGroupId(eq(leader), eq(BluetoothUuid.CAP));
+                .getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED)
+                .when(mVolumeControlService)
+                .getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mPanService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mLeAudioService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_FORBIDDEN)
+                .when(mHearingAidService)
+                .getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHapClientService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mBassClientService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mBatteryService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mMcpClientService).getConnectionPolicy(mDevice1);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mCcpClientService).getConnectionPolicy(mDevice1);
 
-        // Mock getGroupDevicesOrdered to return the member list for the test group ID
-        doReturn(members).when(mCsipSetCoordinatorService).getGroupDevicesOrdered(eq(csipGroupId));
+        mPhonePolicy.autoConnectAllowedProfiles(mDevice1);
+
+        InOrder inOrder =
+                inOrder(
+                        mHidHostService,
+                        mHeadsetService,
+                        mA2dpService,
+                        mCsipSetCoordinatorService,
+                        mVolumeControlService,
+                        mPanService,
+                        mLeAudioService,
+                        mHearingAidService,
+                        mHapClientService,
+                        mBassClientService,
+                        mBatteryService,
+                        mMcpClientService,
+                        mCcpClientService);
+
+        inOrder.verify(mHidHostService).connect(mDevice1);
+        inOrder.verify(mHeadsetService).connect(mDevice1);
+        inOrder.verify(mA2dpService).connect(mDevice1);
+        inOrder.verify(mCsipSetCoordinatorService).connect(mDevice1);
+        inOrder.verify(mVolumeControlService).connect(mDevice1);
+        inOrder.verify(mPanService).connect(mDevice1);
+        inOrder.verify(mLeAudioService).connect(mDevice1);
+        inOrder.verify(mHearingAidService, never()).connect(mDevice1);
+        inOrder.verify(mHapClientService).syncPost(any());
+        inOrder.verify(mBassClientService).connect(mDevice1);
+        inOrder.verify(mBatteryService).connect(mDevice1);
+        inOrder.verify(mMcpClientService).connect(mDevice1);
+        inOrder.verify(mCcpClientService).connect(mDevice1);
     }
 
     @Test
-    public void handleConnectionPolicyAfterCsipConnect_leOnlyMemberRemoved_policyForbidden() {
-        // Test Case: LE Audio only member removed from CSIP set
-
-        // 2. Setup CSIP group with device1 and device2
-        setupCsipGroup(mDevice1, List.of(mDevice1, mDevice2));
-
-        // 3. Initial bond states: Both bonded
+    @DisableFlags(Flags.FLAG_HAP_ON_MAIN_LOOPER)
+    public void autoConnectAllowedProfiles_whenHapNotOnMainLooper_usesSyncPost() {
+        mPhonePolicy.mAutoConnectProfilesEnabled = true;
         doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice2);
+        doReturn(CONNECTION_POLICY_ALLOWED).when(mHapClientService).getConnectionPolicy(mDevice1);
 
-        // 4. Simulate device2 removal (unbonded)
-        doReturn(BluetoothDevice.BOND_NONE).when(mAdapterService).getBondState(mDevice2);
+        mPhonePolicy.autoConnectAllowedProfiles(mDevice1);
 
-        // 5. Trigger the method under test, simulating a reconnect of device1
-        mPhonePolicy.handleConnectionPolicyAfterCsipConnect(mDevice1);
-
-        // 6. Verify device2's connection policies and alias
-        verify(mLeAudioService, never()).setConnectionPolicy(eq(mDevice2), anyInt());
-    }
-
-    @Test
-    public void handleConnectionPolicyAfterCsipConnect_dualModeMemberRemoved_noPolicyChange() {
-        // Test Case: Dual mode member removed from CSIP set
-
-        // 2. Setup CSIP group
-        setupCsipGroup(mDevice1, List.of(mDevice1, mDevice2));
-
-        // 3. Initial bond states: Both bonded
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice1);
-        doReturn(BluetoothDevice.BOND_BONDED).when(mAdapterService).getBondState(mDevice2);
-
-        // 4. Simulate device2 removal (unbonded)
-        doReturn(BluetoothDevice.BOND_NONE).when(mAdapterService).getBondState(mDevice2);
-
-        // 5. Trigger the method under test
-        mPhonePolicy.handleConnectionPolicyAfterCsipConnect(mDevice1);
-
-        // 6. Verify device2's policies - NO changes expected
-        verify(mA2dpService, never()).setConnectionPolicy(eq(mDevice2), anyInt());
-        verify(mHeadsetService, never()).setConnectionPolicy(eq(mDevice2), anyInt());
-        verify(mLeAudioService, never()).setConnectionPolicy(eq(mDevice2), anyInt());
+        verify(mHapClientService).connect(mDevice1);
     }
 }

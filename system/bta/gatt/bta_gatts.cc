@@ -71,8 +71,27 @@ static void bta_gatts_nv_save_cback(bool /*is_add*/, tGATTS_HNDL_RANGE* /*p_hndl
  * Returns          none.
  *
  ******************************************************************************/
-static bool bta_gatts_nv_srv_chg_cback(tGATTS_SRV_CHG_CMD /*cmd*/, tGATTS_SRV_CHG_REQ* /*p_req*/,
-                                       tGATTS_SRV_CHG_RSP* /*p_rsp*/) {
+#include "bta_gatts_co.h"
+
+static bool bta_gatts_nv_srv_chg_cback(tGATTS_SRV_CHG_CMD cmd, tGATTS_SRV_CHG_REQ* p_req,
+                                       tGATTS_SRV_CHG_RSP* p_rsp) {
+  if (!com_android_bluetooth_flags_gatt_service_changed_cccd_persistence()) {
+    return false;
+  }
+
+  switch (cmd) {
+    case GATTS_SRV_CHG_CMD_ADD_CLIENT:
+    case GATTS_SRV_CHG_CMD_UPDATE_CLIENT:
+      bta_gatts_co_srv_chg_update_client(p_req->srv_chg);
+      return true;
+    case GATTS_SRV_CHG_CMD_REMOVE_CLIENT:
+      bta_gatts_co_srv_chg_remove_client(p_req->srv_chg.bda);
+      return true;
+    case GATTS_SRV_CHG_CMD_READ_NUM_CLIENTS:
+      return bta_gatts_co_srv_chg_read_num_clients(&p_rsp->num_clients);
+    case GATTS_SRV_CHG_CMD_READ_CLIENT:
+      return bta_gatts_co_srv_chg_read_client(p_req->client_read_index, &p_rsp->srv_chg);
+  }
   return false;
 }
 
@@ -92,11 +111,13 @@ static void bta_gatts_enable() {
 }
 
 void BTA_GATTS_InitBonded(void) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
   log::info("");
   gatt_load_bonded();
 }
 
 void BTA_GATTS_Disable(void) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
   if (!bta_sys_is_register(BTA_ID_GATTS)) {
     log::warn("GATTS Module not enabled/already disabled");
     return;
@@ -110,62 +131,47 @@ void BTA_GATTS_Disable(void) {
   bta_sys_deregister(BTA_ID_GATTS);
 }
 
-tGATT_IF BTA_GATTS_AppRegister(const bluetooth::Uuid& app_uuid, const stack::tGATT_CBACK* p_cback,
-                               bool eatt_support) {
+AppId BTA_GATTS_AppRegister(const std::string& name, const stack::AppCallbacks* p_cback,
+                            bool eatt_support) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
   if (!bta_gatts_enabled) {
     bta_gatts_enable();
   }
 
-  tGATT_IF gatt_if = stack::appRegister(app_uuid, "GattServer", p_cback, eatt_support);
-  if (gatt_if) {
-    do_in_main_thread(base::BindOnce(&stack::appStartIf, gatt_if));
-  }
-  return gatt_if;
+  return stack::appRegister(name, p_cback, eatt_support);
 }
 
-void BTA_GATTS_AppDeregister(tGATT_IF gatt_if) { stack::appDeregister(gatt_if); }
-
-tGATT_STATUS BTA_GATTS_AddService(tGATT_IF server_if, std::vector<btgatt_db_element_t>* service) {
-  return GATTS_AddService(server_if, service->data(), service->size());
+void BTA_GATTS_AppDeregister(AppId app_id) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
+  stack::appDeregister(app_id);
 }
 
-bool BTA_GATTS_DeleteService(tGATT_IF gatt_if, uint16_t service_id) {
-  std::optional<Uuid> svc_uuid = GATTS_LookupServiceUuidByStartHandle(service_id);
-  if (!svc_uuid) {
-    log::error("can't delete service - no service {} found", service_id);
-    return false;
-  }
+tGATT_STATUS BTA_GATTS_AddService(AppId app_id, std::vector<btgatt_db_element_t>* service) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
+  return GATTS_AddService(app_id, service->data(), service->size());
+}
 
-  return GATTS_DeleteService(gatt_if, &(svc_uuid.value()), service_id);
+bool BTA_GATTS_DeleteService(AppId app_id, uint16_t service_id, bool is_teardown) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
+  return GATTS_DeleteService(app_id, service_id, is_teardown);
 }
 
 void BTA_GATTS_SendRsp(uint16_t conn_id, uint32_t trans_id, tGATT_STATUS status,
                        std::unique_ptr<tGATTS_RSP> rsp) {
-  if (GATTS_SendRsp(conn_id, trans_id, status, rsp.get()) != GATT_SUCCESS) {
-    log::error("Sending response failed");
-  }
+  CRASH_IF_NOT_ON_MAIN_THREAD();
+  std::ignore = GATTS_SendRsp(conn_id, trans_id, status, rsp.get());
 }
 
 tGATT_STATUS BTA_GATTS_HandleValueIndication(uint16_t conn_id, uint16_t attr_id,
-                                             std::vector<uint8_t> value, bool need_confirm) {
-  if (value.size() > GATT_MAX_ATTR_LEN) {
-    log::error("data to indicate is too long");
-    return GATT_ERROR;
-  }
+                                             std::vector<uint8_t> value) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
+  return GATTS_HandleValueIndication(conn_id, attr_id, value.size(), value.data());
+}
 
-  tGATT_IF gatt_if;
-  RawAddress remote_bda;
-  tBT_TRANSPORT transport;
-  if (!GATT_GetConnectionInfor(conn_id, &gatt_if, remote_bda, &transport)) {
-    log::error("Unknown connection_id=0x{:x} fail sending notification", conn_id);
-    return GATT_ERROR;
-  }
-
-  if (need_confirm) {
-    return GATTS_HandleValueIndication(conn_id, attr_id, value.size(), value.data());
-  } else {
-    return GATTS_HandleValueNotification(conn_id, attr_id, value.size(), value.data());
-  }
+tGATT_STATUS BTA_GATTS_HandleValueNotification(uint16_t conn_id, uint16_t attr_id,
+                                               std::vector<uint8_t> value) {
+  CRASH_IF_NOT_ON_MAIN_THREAD();
+  return GATTS_HandleValueNotification(conn_id, attr_id, value.size(), value.data());
 }
 
 static void notify_pm_br_gatt_conn_open(const RawAddress& bda) {

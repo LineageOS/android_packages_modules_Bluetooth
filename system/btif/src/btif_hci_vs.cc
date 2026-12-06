@@ -41,7 +41,7 @@ static std::unique_ptr<BluetoothHciVendorSpecificInterface> hciVendorSpecificInt
 
 static void CommandStatusOrCompleteCallback(BluetoothHciVendorSpecificCallbacks* callbacks,
                                             Cookie cookie,
-                                            CommandStatusOrCompleteView status_or_complete) {
+                                            const CommandStatusOrCompleteView& status_or_complete) {
   if (std::holds_alternative<CommandStatusView>(status_or_complete)) {
     auto view = std::get<CommandStatusView>(status_or_complete);
     auto ocf = static_cast<uint16_t>(view.GetCommandOpCode()) & 0x3ff;
@@ -59,7 +59,7 @@ static void CommandStatusOrCompleteCallback(BluetoothHciVendorSpecificCallbacks*
 }
 
 static void EventCallback(BluetoothHciVendorSpecificCallbacks* callbacks,
-                          VendorSpecificEventView view) {
+                          const VendorSpecificEventView& view) {
   const uint8_t aosp_reserved_codes_range[] = {0x52, 0x60};
   auto code = static_cast<uint8_t>(view.GetSubeventCode());
   if (code >= aosp_reserved_codes_range[0] && code < aosp_reserved_codes_range[1]) {
@@ -73,6 +73,7 @@ static void EventCallback(BluetoothHciVendorSpecificCallbacks* callbacks,
 
 class BluetoothHciVendorSpecificInterfaceImpl
     : public bluetooth::hci_vs::BluetoothHciVendorSpecificInterface {
+public:
   ~BluetoothHciVendorSpecificInterfaceImpl() override = default;
 
   void init(BluetoothHciVendorSpecificCallbacks* callbacks) override {
@@ -83,16 +84,14 @@ class BluetoothHciVendorSpecificInterfaceImpl
     shim::GetHciLayer()->RegisterDefaultVendorSpecificEventHandler(
             get_main()->Bind(EventCallback, callbacks_));
 
-    if (com_android_bluetooth_flags_report_vendor_events_from_acl()) {
-      auto* controller = shim::GetController();
-      auto vendor_capabilities = controller->GetVendorCapabilities();
-      if (vendor_capabilities.vendor_connection_handle_min_ > 0) {
-        shim::GetHciLayer()->SetVendorAclHandleRange(
-                vendor_capabilities.vendor_connection_handle_min_,
-                vendor_capabilities.vendor_connection_handle_max_);
-        shim::GetHciLayer()->RegisterVendorSpecificAclHandler(get_jni()->Bind(
-                &BluetoothHciVendorSpecificCallbacks::onAclEvent, base::Unretained(callbacks_)));
-      }
+    auto* controller = shim::GetController();
+    auto vendor_capabilities = controller->GetVendorCapabilities();
+    if (vendor_capabilities.vendor_connection_handle_min_ > 0) {
+      shim::GetHciLayer()->SetVendorAclHandleRange(
+              vendor_capabilities.vendor_connection_handle_min_,
+              vendor_capabilities.vendor_connection_handle_max_);
+      shim::GetHciLayer()->RegisterVendorSpecificAclHandler(get_jni()->Bind(
+              &BluetoothHciVendorSpecificCallbacks::onAclEvent, base::Unretained(callbacks_)));
     }
   }
 
@@ -113,7 +112,7 @@ class BluetoothHciVendorSpecificInterfaceImpl
     shim::GetHciLayer()->EnqueueCommand(
             hci::CommandBuilder::Create(
                     op_code, std::make_unique<packet::RawBuilder>(std::move(parameters))),
-            get_main()->BindOnce(CommandStatusOrCompleteCallback, callbacks_, std::move(cookie)));
+            get_main()->BindOnce(CommandStatusOrCompleteCallback, callbacks_, cookie));
   }
 
 private:

@@ -27,7 +27,6 @@
 #include <hardware/bt_common_types.h>
 
 #include <cstdint>
-#include <vector>
 
 #include "stack/include/bt_device_type.h"
 #include "stack/include/btm_status.h"
@@ -58,19 +57,10 @@ typedef enum : uint8_t {
   BTM_BLE_SCAN_RSP_EVT = 0x04,
 } tBTM_BLE_EVT;
 
-typedef uint32_t tBTM_BLE_REF_VALUE;
-
 #define BTM_BLE_SCAN_MODE_PASS 0
 #define BTM_BLE_SCAN_MODE_ACTI 1
 #define BTM_BLE_SCAN_MODE_NONE 0xff
 typedef uint8_t tBLE_SCAN_MODE;
-
-#define BTM_BLE_BATCH_SCAN_MODE_DISABLE 0
-#define BTM_BLE_BATCH_SCAN_MODE_PASS 1
-#define BTM_BLE_BATCH_SCAN_MODE_ACTI 2
-#define BTM_BLE_BATCH_SCAN_MODE_PASS_ACTI 3
-
-typedef uint8_t tBTM_BLE_BATCH_SCAN_MODE;
 
 /* advertising channel map */
 #define BTM_BLE_ADV_CHNL_37 (0x01 << 0)
@@ -148,7 +138,7 @@ typedef uint8_t tBTM_BLE_SFP;
 #define BTM_BLE_SCAN_FAST_WIN 48 /* 30 ms = 48 *0.625 */
 #endif
 
-/* default scan paramter used in reduced power cycle (background scanning) */
+/* default scan parameters used in reduced power cycle (background scanning) */
 #ifndef BTM_BLE_SCAN_SLOW_INT_1
 #define BTM_BLE_SCAN_SLOW_INT_1 2048 /* 1.28 s   = 2048 *0.625 */
 #endif
@@ -156,7 +146,7 @@ typedef uint8_t tBTM_BLE_SFP;
 #define BTM_BLE_SCAN_SLOW_WIN_1 48 /* 30 ms = 48 *0.625 */
 #endif
 
-/* default scan paramter used in reduced power cycle (background scanning) */
+/* default scan parameters used in reduced power cycle (background scanning) */
 #ifndef BTM_BLE_SCAN_SLOW_INT_2
 #define BTM_BLE_SCAN_SLOW_INT_2 4096 /* 2.56 s   = 4096 *0.625 */
 #endif
@@ -265,29 +255,25 @@ typedef uint8_t BLE_SIGNATURE[BTM_BLE_AUTH_SIGN_LEN]; /* Device address */
 #define BTM_BLE_APPEARANCE_CYCLING_POWER BLE_APPEARANCE_CYCLING_POWER
 #define BTM_BLE_APPEARANCE_CYCLING_SPEED_CADENCE BLE_APPEARANCE_CYCLING_SPEED_CADENCE
 #define BTM_BLE_APPEARANCE_GENERIC_WEARABLE_AUDIO_DEVICE \
-                BLE_APPEARANCE_GENERIC_WEARABLE_AUDIO_DEVICE
-#define BTM_BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_EARBUD \
-                BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_EARBUD
+  BLE_APPEARANCE_GENERIC_WEARABLE_AUDIO_DEVICE
+#define BTM_BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_EARBUD BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_EARBUD
 #define BTM_BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_HEADSET \
-                BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_HEADSET
+  BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_HEADSET
 #define BTM_BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_HEADPHONES \
-                BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_HEADPHONES
+  BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_HEADPHONES
 #define BTM_BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_NECK_BAND \
-                BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_NECK_BAND
+  BLE_APPEARANCE_WEARABLE_AUDIO_DEVICE_NECK_BAND
 #define BTM_BLE_APPEARANCE_GENERIC_PULSE_OXIMETER BLE_APPEARANCE_GENERIC_PULSE_OXIMETER
 #define BTM_BLE_APPEARANCE_PULSE_OXIMETER_FINGERTIP BLE_APPEARANCE_PULSE_OXIMETER_FINGERTIP
 #define BTM_BLE_APPEARANCE_PULSE_OXIMETER_WRIST BLE_APPEARANCE_PULSE_OXIMETER_WRIST
 #define BTM_BLE_APPEARANCE_GENERIC_WEIGHT BLE_APPEARANCE_GENERIC_WEIGHT
-#define BTM_BLE_APPEARANCE_GENERIC_OUTDOOR_SPORTS \
-                BLE_APPEARANCE_GENERIC_OUTDOOR_SPORTS
-#define BTM_BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION \
-                BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION
+#define BTM_BLE_APPEARANCE_GENERIC_OUTDOOR_SPORTS BLE_APPEARANCE_GENERIC_OUTDOOR_SPORTS
+#define BTM_BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION
 #define BTM_BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_AND_NAV \
-                BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_AND_NAV
-#define BTM_BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD \
-                BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD
+  BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_AND_NAV
+#define BTM_BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD
 #define BTM_BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD_AND_NAV \
-                BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD_AND_NAV
+  BLE_APPEARANCE_OUTDOOR_SPORTS_LOCATION_POD_AND_NAV
 
 /* ADV data flag bit definition used for BTM_BLE_AD_TYPE_FLAG */
 #define BTM_BLE_LIMIT_DISC_FLAG (0x01 << 0)
@@ -313,6 +299,11 @@ typedef uint8_t BLE_SIGNATURE[BTM_BLE_AUTH_SIGN_LEN]; /* Device address */
     should include in a single Link Layer Data Channel PDU. */
 #define BTM_BLE_DATA_SIZE_MAX 0x00fb
 #define BTM_BLE_DATA_SIZE_MIN 0x001b
+#define BTM_HDT_DATA_SIZE_MAX 0x1fef
+#define BTM_HDT_DATA_SIZE_MIN 0x001b
+
+#define BTM_BLE_ALL_GFSK_PHYS 0x00
+#define BTM_BLE_HDT_PHY 0x01
 
 /*  Preferred maximum number of microseconds that the local Controller
     should use to transmit a single Link Layer Data Channel PDU. */
@@ -360,13 +351,13 @@ typedef void(tBTM_BLE_ADV_DATA_CMPL_CBACK)(tBTM_STATUS status);
 #endif
 
 typedef uint16_t tCONN_ID;
-typedef uint8_t tGATT_IF;
+typedef uint8_t AppId;
 typedef uint8_t tTCB_IDX;
 
 /* connection manager doesn't generate its own IDs. Instead, all GATT clients
- * use their gatt_if to identify against connection manager. When stack tries to
+ * use their app_id to identify against connection manager. When stack tries to
  * create l2cap connection, it will use this fixed ID. */
-inline constexpr tGATT_IF CONN_MGR_ID_L2CAP = static_cast<tGATT_IF>(0xf9);
+inline constexpr AppId CONN_MGR_ID_L2CAP = static_cast<AppId>(0xf9);
 
 typedef enum : uint8_t {
   BTM_BLE_DIRECT_CONNECTION = 0x00,
@@ -374,38 +365,6 @@ typedef enum : uint8_t {
   BTM_BLE_BKG_CONNECT_TARGETED_ANNOUNCEMENTS = 0x02,
   BTM_BLE_OPPORTUNISTIC = 0x03,
 } tBTM_BLE_CONN_TYPE;
-
-typedef void(tBTM_BLE_SCAN_THRESHOLD_CBACK)(tBTM_BLE_REF_VALUE ref_value);
-
-#ifndef BTM_BLE_BATCH_SCAN_MAX
-#define BTM_BLE_BATCH_SCAN_MAX 5
-#endif
-
-#ifndef BTM_BLE_BATCH_REP_MAIN_Q_SIZE
-#define BTM_BLE_BATCH_REP_MAIN_Q_SIZE 2
-#endif
-
-typedef enum {
-  BTM_BLE_SCAN_INVALID_STATE = 0,
-  BTM_BLE_SCAN_ENABLE_CALLED = 1,
-  BTM_BLE_SCAN_ENABLED_STATE = 2,
-  BTM_BLE_SCAN_DISABLE_CALLED = 3,
-  BTM_BLE_SCAN_DISABLED_STATE = 4
-} tBTM_BLE_BATCH_SCAN_STATE;
-
-enum { BTM_BLE_DISCARD_OLD_ITEMS, BTM_BLE_DISCARD_LOWER_RSSI_ITEMS };
-typedef uint8_t tBTM_BLE_DISCARD_RULE;
-
-typedef struct {
-  tBTM_BLE_BATCH_SCAN_STATE cur_state;
-  tBTM_BLE_BATCH_SCAN_MODE scan_mode;
-  uint32_t scan_interval;
-  uint32_t scan_window;
-  tBLE_ADDR_TYPE addr_type;
-  tBTM_BLE_DISCARD_RULE discard_rule;
-  tBTM_BLE_SCAN_THRESHOLD_CBACK* p_thres_cback;
-  tBTM_BLE_REF_VALUE ref_value;
-} tBTM_BLE_BATCH_SCAN_CB;
 
 /* filter selection bit index  */
 #define BTM_BLE_PF_ADDR_FILTER 0
@@ -489,15 +448,6 @@ typedef struct {
 #define ADV_INFO_PRESENT 0x00
 #define NO_ADV_INFO_PRESENT 0x01
 
-typedef btgatt_track_adv_info_t tBTM_BLE_TRACK_ADV_DATA;
-
-typedef void(tBTM_BLE_TRACK_ADV_CBACK)(tBTM_BLE_TRACK_ADV_DATA* p_track_adv_data);
-
-typedef struct {
-  tBTM_BLE_REF_VALUE ref_value;
-  tBTM_BLE_TRACK_ADV_CBACK* p_track_cback;
-} tBTM_BLE_ADV_TRACK_CB;
-
 typedef uint32_t tBTM_BLE_TX_TIME_MS;
 typedef uint32_t tBTM_BLE_RX_TIME_MS;
 typedef uint32_t tBTM_BLE_IDLE_TIME_MS;
@@ -530,5 +480,26 @@ struct formatter<tBTM_BLE_CONN_TYPE> : enum_formatter<tBTM_BLE_CONN_TYPE> {};
 template <>
 struct formatter<DevInfo> : string_formatter<DevInfo, &DeviceInfoText> {};
 }  // namespace std
+
+constexpr int8_t BTM_BLE_PATH_LOSS_THRESHOLD_NO_FILTERING = 127;
+constexpr int8_t BTM_BLE_RSSI_THRESHOLD_NO_FILTERING = 127;
+
+struct ProximityThresholds {
+  int8_t pathloss;
+  int8_t rssi;
+
+  static constexpr ProximityThresholds NoFiltering() {
+    return {BTM_BLE_PATH_LOSS_THRESHOLD_NO_FILTERING, BTM_BLE_RSSI_THRESHOLD_NO_FILTERING};
+  }
+
+  bool operator==(const ProximityThresholds& other) const {
+    return pathloss == other.pathloss && rssi == other.rssi;
+  }
+  bool operator!=(const ProximityThresholds& other) const { return !(*this == other); }
+  bool IsFiltering() const {
+    return pathloss != BTM_BLE_PATH_LOSS_THRESHOLD_NO_FILTERING ||
+           rssi != BTM_BLE_RSSI_THRESHOLD_NO_FILTERING;
+  }
+};
 
 #endif  // BTM_BLE_API_TYPES_H

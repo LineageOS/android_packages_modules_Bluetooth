@@ -18,7 +18,6 @@
 
 #include <base/functional/bind.h>
 #include <base/location.h>
-#include <base/threading/platform_thread.h>
 #include <bluetooth/log.h>
 #include <com_android_bluetooth_flags.h>
 
@@ -34,7 +33,6 @@
 #define BT_EVT_BTIF 0xA000
 #define BT_EVT_CONTEXT_SWITCH_EVT (0x0001 | BT_EVT_BTIF)
 
-using base::PlatformThread;
 using namespace bluetooth;
 
 static bluetooth::common::MessageLoopThread jni_thread("bt_jni_thread");
@@ -113,14 +111,9 @@ BtStatus do_in_jni_thread(base::OnceClosure task) {
   return BtifStatus(SUCCESS);
 }
 
-bool is_on_jni_thread() {
-  if (com_android_bluetooth_flags_replace_message_loop_thread_with_gd_handler()) {
-    return jni_thread.IsRunningOnSameThread();
-  }
-  return jni_thread.GetThreadId() == PlatformThread::CurrentId();
-}
+bool is_on_jni_thread() { return jni_thread.IsRunningOnSameThread(); }
 
-static void do_post_on_bt_jni(BtJniClosure closure) { closure(); }
+static void do_post_on_bt_jni(const BtJniClosure& closure) { closure(); }
 
 void post_on_bt_jni(BtJniClosure closure) {
   log::assert_that(do_in_jni_thread(base::BindOnce(do_post_on_bt_jni, std::move(closure))),

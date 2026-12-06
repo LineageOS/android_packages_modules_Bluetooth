@@ -44,8 +44,8 @@ cc_library_static {
         "libbluetooth_gd_os",
         "libbluetooth_hci_pdl",
         "libbluetooth_log",
+        "libbluetooth_sysprop",
         "libbluetooth_types",
-        "libcom.android.sysprop.bluetooth.wrapped",
     ],
 }
 
@@ -79,12 +79,12 @@ cc_test {
     },
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "libcrypto",
         "liblog",
     ],
     static_libs: [
         "bluetooth_flags_c_lib_for_test",
+        "libbase",
         "libbluetooth_crypto_toolbox",
         "libbluetooth_gd_os",
         "libbluetooth_hci_pdl",
@@ -122,16 +122,16 @@ cc_test {
     ],
     shared_libs: [
         "libaconfig_storage_read_api_cc",
-        "libbase",
         "liblog",
     ],
     static_libs: [
         "bluetooth_flags_c_lib_for_test",
+        "libbase",
         "libbluetooth_gd_os",
         "libbluetooth_log",
+        "libbluetooth_sysprop_mock",
         "libbt-common",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libgmock",
         "libosi",
@@ -153,17 +153,17 @@ cc_benchmark {
         "benchmark/thread_performance_benchmark.cc",
     ],
     shared_libs: [
-        "libbase",
         "liblog",
     ],
     static_libs: [
         "bluetooth_flags_c_lib_for_test",
         "libaconfig_storage_read_api_cc",
+        "libbase",
         "libbluetooth_gd_os",
         "libbluetooth_log",
+        "libbluetooth_sysprop_mock",
         "libbt-common",
         "libchrome",
-        "libcom.android.sysprop.bluetooth.wrapped",
         "libevent",
         "libosi",
     ],

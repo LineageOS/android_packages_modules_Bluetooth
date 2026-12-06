@@ -63,10 +63,10 @@ private const val TAG = "GetUuidsFromLeAdvertisingDataTest"
 /** Test cases for getting BLE UUIDs from [BluetoothDevice.ACTION_FOUND]. */
 @RunWith(TestParameterInjector::class)
 class GetUuidsFromLeAdvertisingDataTest {
-    @get:Rule val mockitoRule = MockitoJUnit.rule()
-    @get:Rule(order = 0) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
-    @get:Rule(order = 1) val permissionRule = AdoptShellPermissionsRule()
-    @get:Rule(order = 2) val bumble = PandoraDevice()
+    @get:Rule(order = 0) val mockitoRule = MockitoJUnit.rule()
+    @get:Rule(order = 1) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
+    @get:Rule(order = 2) val permissionRule = AdoptShellPermissionsRule()
+    @get:Rule(order = 3) val bumble = PandoraDevice()
 
     @Mock private lateinit var receiver: BroadcastReceiver
 
@@ -266,6 +266,14 @@ class GetUuidsFromLeAdvertisingDataTest {
     fun createLeBondAndVerify(usePublicAddress: Boolean) {
         val device = if (usePublicAddress) bumble.remoteDevice else randomAddressBumbleDevice
 
+        // Create bond over LE transport - setup observer before advertising
+        val pairingEventStreamObserver = StreamObserverSpliterator<Void, PairingEvent>()
+        val pairingEventAnswerObserver =
+            bumble
+                .security()
+                .withDeadlineAfter(BOND_INTENT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
+                .onPairing(pairingEventStreamObserver)
+
         val request =
             AdvertiseRequest.newBuilder()
                 .setLegacy(true)
@@ -277,13 +285,6 @@ class GetUuidsFromLeAdvertisingDataTest {
         val responseObserver = StreamObserverSpliterator<AdvertiseRequest, AdvertiseResponse>()
         bumble.host().advertise(request, responseObserver)
 
-        // Create bond over LE transport
-        val pairingEventStreamObserver = StreamObserverSpliterator<Void, PairingEvent>()
-        val pairingEventAnswerObserver =
-            bumble
-                .security()
-                .withDeadlineAfter(BOND_INTENT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)
-                .onPairing(pairingEventStreamObserver)
         assertThat(device.createBond(BluetoothDevice.TRANSPORT_LE)).isTrue()
 
         verifyIntentReceived(

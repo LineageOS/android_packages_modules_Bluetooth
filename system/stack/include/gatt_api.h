@@ -25,7 +25,6 @@
 
 #include <cstdint>
 #include <future>
-#include <list>
 #include <string>
 
 #include "btm_ble_api.h"
@@ -183,14 +182,6 @@ typedef enum : uint8_t {
   /* 0x1E = 30 + 1 = 31*/
   GATT_OP_CODE_MAX = (GATT_HANDLE_MULTI_VALUE_NOTIF + 1),
 } tGATT_OP_CODE;
-
-typedef enum : uint8_t {
-  MTU_EXCHANGE_DEVICE_DISCONNECTED = 0x00,
-  MTU_EXCHANGE_NOT_ALLOWED,
-  MTU_EXCHANGE_NOT_DONE_YET,
-  MTU_EXCHANGE_IN_PROGRESS,
-  MTU_EXCHANGE_ALREADY_DONE,
-} tGATTC_TryMtuRequestResult;
 
 inline std::string gatt_op_code_text(const tGATT_OP_CODE& op_code) {
   switch (op_code) {
@@ -476,22 +467,25 @@ typedef uint16_t tGATT_SVR_CHAR_CONFIG;
 
 /* authentication requirement
  */
-#define GATT_AUTH_REQ_NONE 0
-#define GATT_AUTH_REQ_NO_MITM 1 /* unauthenticated encryption */
-#define GATT_AUTH_REQ_MITM 2    /* authenticated encryption */
-#define GATT_AUTH_REQ_SIGNED_NO_MITM 3
-#define GATT_AUTH_REQ_SIGNED_MITM 4
-typedef uint8_t tGATT_AUTH_REQ;
+enum class tGATT_AUTH_REQ : uint8_t {
+  NONE = 0,
+  NO_MITM = 1, /* unauthenticated encryption */
+  MITM = 2,    /* authenticated encryption */
+  SIGNED_NO_MITM = 3,
+  SIGNED_MITM = 4,
+};
 
 /* Attribute Value structure
  */
 typedef struct {
   tCONN_ID conn_id;
-  uint16_t handle;                  /* attribute handle */
-  uint16_t offset;                  /* attribute value offset, if no offset is needed for the
-                                       command, ignore it */
-  uint16_t len;                     /* length of attribute value */
-  tGATT_AUTH_REQ auth_req;          /*  authentication request */
+  uint16_t handle;         /* attribute handle */
+  uint16_t offset;         /* attribute value offset, if no offset is needed for the
+                              command, ignore it */
+  uint16_t len;            /* length of attribute value */
+  tGATT_AUTH_REQ auth_req; /*  authentication request */
+  bool maybe_truncated;    /* true if notification/indication value filled packet, and maybe
+                              truncated */
   uint8_t value[GATT_MAX_ATTR_LEN]; /* the actual attribute value */
 } tGATT_VALUE;
 
@@ -585,7 +579,6 @@ typedef uint8_t tGATT_WRITE_TYPE;
  */
 typedef union {
   tGATT_VALUE att_value;
-  uint16_t mtu;
   uint16_t handle;
   uint16_t cid;
 } tGATT_CL_COMPLETE;
@@ -593,7 +586,6 @@ typedef union {
 /* GATT client operation type, used in client callback function
  */
 typedef enum : uint8_t {
-  GATTC_OPTYPE_NONE = 0,
   GATTC_OPTYPE_DISCOVERY = 1,
   GATTC_OPTYPE_READ = 2,
   GATTC_OPTYPE_WRITE = 3,
@@ -673,7 +665,7 @@ typedef enum : uint8_t {
 /*****************  Start Handle Management Definitions   *********************/
 
 typedef struct {
-  bluetooth::Uuid app_uuid128;
+  AppId app_id;
   bluetooth::Uuid svc_uuid;
   uint16_t s_handle;
   uint16_t e_handle;
@@ -683,14 +675,15 @@ typedef struct {
 #define GATTS_SRV_CHG_CMD_ADD_CLIENT 1
 #define GATTS_SRV_CHG_CMD_UPDATE_CLIENT 2
 #define GATTS_SRV_CHG_CMD_REMOVE_CLIENT 3
-#define GATTS_SRV_CHG_CMD_READ_NUM_CLENTS 4
-#define GATTS_SRV_CHG_CMD_READ_CLENT 5
+#define GATTS_SRV_CHG_CMD_READ_NUM_CLIENTS 4
+#define GATTS_SRV_CHG_CMD_READ_CLIENT 5
 typedef uint8_t tGATTS_SRV_CHG_CMD;
 
 typedef struct {
   RawAddress bda;
   bool srv_changed;
   uint16_t start_handle;
+  uint16_t cccd_value;
 } tGATTS_SRV_CHG;
 
 typedef union {
@@ -750,7 +743,7 @@ typedef struct {
  *                  event BTA_GATTS_ADD_SRVC_EVT is called to report status
  *                  and handles to the profile.
  *
- * Parameters       server_if: server interface.
+ * Parameters       app_id: server interface.
  *                  service: pointer array describing service.
  *                  count: number of elements in service array.
  *
@@ -759,8 +752,7 @@ typedef struct {
  *                  on error error status is returned.
  *
  ******************************************************************************/
-[[nodiscard]] tGATT_STATUS GATTS_AddService(tGATT_IF gatt_if, btgatt_db_element_t* service,
-                                            int count);
+[[nodiscard]] tGATT_STATUS GATTS_AddService(AppId app_id, btgatt_db_element_t* service, int count);
 
 /*******************************************************************************
  *
@@ -768,16 +760,14 @@ typedef struct {
  *
  * Description      This function is called to delete a service.
  *
- * Parameter        gatt_if       : application interface
- *                  p_svc_uuid    : service UUID
+ * Parameter        app_id       : application interface
  *                  svc_inst      : instance of the service inside the
  *                                  application
  *
  * Returns          true if operation succeed, else false
  *
  ******************************************************************************/
-[[nodiscard]] bool GATTS_DeleteService(tGATT_IF gatt_if, bluetooth::Uuid* p_svc_uuid,
-                                       uint16_t svc_inst);
+[[nodiscard]] bool GATTS_DeleteService(AppId app_id, uint16_t svc_inst, bool is_teardown);
 
 /*******************************************************************************
  *
@@ -888,6 +878,7 @@ std::optional<bluetooth::Uuid> GATTS_LookupServiceUuidByStartHandle(uint16_t sta
 /* GATT Profile Client Functions */
 /******************************************************************************/
 
+uint16_t GATT_GetMtu(const RawAddress& bda, tBT_TRANSPORT transport);
 /*******************************************************************************
  *
  * Function         GATTC_ConfigureMTU
@@ -901,57 +892,12 @@ std::optional<bluetooth::Uuid> GATTS_LookupServiceUuidByStartHandle(uint16_t sta
  * Returns          GATT_SUCCESS if command started successfully.
  *
  ******************************************************************************/
-[[nodiscard]] tGATT_STATUS GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu);
+void GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu);
 
-/*******************************************************************************
- * Function         GATTC_UpdateUserAttMtuIfNeeded
- *
- * Description      This function to be called when user requested MTU after
- *                  MTU Exchange has been already done. This will update data
- *                  length in the controller.
- *
- * Parameters        remote_bda : peer device address. (input)
- *                   transport  : physical transport of the GATT connection
- *                                 (BR/EDR or LE) (input)
- *                   user_mtu: user request mtu
- *
- ******************************************************************************/
-void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT transport,
-                                    uint16_t user_mtu);
+// Notify the MTU value to app if different than GATT_DEF_BLE_MTU_SIZE.
+// If MTU == GATT_DEF_BLE_MTU_SIZE, subscribes this app to be notified when MTU is changed in future
+void GATTC_SendMtuChangedTo(uint16_t conn_id);
 
-/******************************************************************************
- *
- * Function         GATTC_TryMtuRequest
- *
- * Description      This function shall be called before calling
- *                  GATTC_ConfigureMTU in order to check if operation is
- *                  available to do.
- *
- * Parameters        remote_bda : peer device address. (input)
- *                   transport  : physical transport of the GATT connection
- *                                 (BR/EDR or LE) (input)
- *                   conn_id    : connection id  (input)
- *                   current_mtu: current mtu on the link (output)
- *
- * Returns          tGATTC_TryMtuRequestResult:
- *                  - MTU_EXCHANGE_NOT_DONE_YET: There was no MTU Exchange
- *                      procedure on the link. User can call GATTC_ConfigureMTU
- *                      now.
- *                  - MTU_EXCHANGE_NOT_ALLOWED : Not allowed for BR/EDR or if
- *                      link does not exist
- *                  - MTU_EXCHANGE_ALREADY_DONE: MTU Exchange is done. MTU
- *                      should be taken from current_mtu
- *                  - MTU_EXCHANGE_IN_PROGRESS : Other use is doing MTU
- *                      Exchange. Conn_id is stored for result.
- *
- ******************************************************************************/
-[[nodiscard]] tGATTC_TryMtuRequestResult GATTC_TryMtuRequest(const RawAddress& remote_bda,
-                                                             tBT_TRANSPORT transport,
-                                                             tCONN_ID conn_id,
-                                                             uint16_t* current_mtu);
-
-[[nodiscard]] std::list<tCONN_ID> GATTC_GetAndRemoveListOfConnIdsWaitingForMtuRequest(
-        const RawAddress& remote_bda);
 /*******************************************************************************
  *
  * Function         GATTC_Discover
@@ -1046,7 +992,7 @@ void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT 
  * Description      This function initiate a connection to a remote device on
  *                  GATT channel.
  *
- * Parameters       gatt_if: application interface
+ * Parameters       app_id: application interface
  *                  bd_addr: peer device address
  *                  addr_type: peer device address type
  *                  connection_type: connection type
@@ -1056,7 +1002,7 @@ void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT 
  * Returns          true if connection started; else false
  *
  ******************************************************************************/
-[[nodiscard]] bool GATT_BR_Connect(tGATT_IF gatt_if, const RawAddress& bd_addr);
+[[nodiscard]] bool GATT_BR_Connect(AppId app_id, const RawAddress& bd_addr);
 
 /*******************************************************************************
  *
@@ -1079,7 +1025,7 @@ void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT 
  *                  application interface
  *
  * Parameters        conn_id: connection id  (input)
- *                   p_gatt_if: application interface (output)
+ *                   p_app_id: application interface (output)
  *                   bd_addr: peer device address. (output)
  *                   transport : physical transport of the GATT connection
  *                                (BR/EDR or LE)
@@ -1087,8 +1033,8 @@ void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT 
  * Returns          true the logical link information is found for conn_id
  *
  ******************************************************************************/
-[[nodiscard]] bool GATT_GetConnectionInfor(tCONN_ID conn_id, tGATT_IF* p_gatt_if,
-                                           RawAddress& bd_addr, tBT_TRANSPORT* p_transport);
+[[nodiscard]] bool GATT_GetConnectionInfor(tCONN_ID conn_id, AppId* p_app_id, RawAddress& bd_addr,
+                                           tBT_TRANSPORT* p_transport);
 
 /*******************************************************************************
  *
@@ -1097,7 +1043,7 @@ void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT 
  * Description      Find the conn_id if the logical link for a BD address
  *                  and application interface is connected
  *
- * Parameters        gatt_if: application interface (input)
+ * Parameters        app_id: application interface (input)
  *                   bd_addr: peer device address. (input)
  *                   p_conn_id: connection id  (output)
  *                   transport :  physical transport of the GATT connection
@@ -1106,7 +1052,7 @@ void GATTC_UpdateUserAttMtuIfNeeded(const RawAddress& remote_bda, tBT_TRANSPORT 
  * Returns          true the logical link is connected
  *
  ******************************************************************************/
-[[nodiscard]] bool GATT_GetConnIdIfConnected(tGATT_IF gatt_if, const RawAddress& bd_addr,
+[[nodiscard]] bool GATT_GetConnIdIfConnected(AppId app_id, const RawAddress& bd_addr,
                                              tCONN_ID* p_conn_id, tBT_TRANSPORT transport);
 
 /*******************************************************************************

@@ -22,6 +22,7 @@ import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTED;
 
 import static java.util.Objects.requireNonNull;
 
+import android.annotation.NonNull;
 import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
@@ -51,7 +52,6 @@ import android.util.SparseArray;
 
 import com.android.bluetooth.R;
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.profile.ConnectableProfile;
 import com.android.internal.annotations.VisibleForTesting;
@@ -370,7 +370,7 @@ public class BluetoothMapService extends ConnectableProfile {
                     Intent intent = new Intent(BluetoothDevice.ACTION_CONNECTION_ACCESS_CANCEL);
                     intent.setPackage(
                             SystemProperties.get(
-                                    Utils.PAIRING_UI_PROPERTY,
+                                    Util.PAIRING_UI_PROPERTY,
                                     getString(R.string.pairing_ui_package)));
                     intent.putExtra(BluetoothDevice.EXTRA_DEVICE, mRemoteDevice);
                     intent.putExtra(
@@ -496,6 +496,10 @@ public class BluetoothMapService extends ConnectableProfile {
         Log.d(TAG, "Map state " + mState + " -> " + state);
         int prevState = mState;
         mState = state;
+        // This can happen when state changed after service is closed.
+        if (mRemoteDevice == null) {
+            return;
+        }
         getAdapterService()
                 .updateProfileConnectionAdapterProperties(
                         mRemoteDevice, getProfileId(), mState, prevState);
@@ -757,7 +761,8 @@ public class BluetoothMapService extends ConnectableProfile {
      * @param masInst a reference to the calling MAS instance.
      * @return true if the connection was accepted, false otherwise
      */
-    public boolean onConnect(BluetoothDevice remoteDevice, BluetoothMapMasInstance masInst) {
+    public boolean onConnect(
+            @NonNull BluetoothDevice remoteDevice, @NonNull BluetoothMapMasInstance masInst) {
         boolean sendIntent = false;
         boolean cancelConnection = false;
 
@@ -793,7 +798,7 @@ public class BluetoothMapService extends ConnectableProfile {
             Intent intent = new Intent(BluetoothDevice.ACTION_CONNECTION_ACCESS_REQUEST);
             intent.setPackage(
                     SystemProperties.get(
-                            Utils.PAIRING_UI_PROPERTY, getString(R.string.pairing_ui_package)));
+                            Util.PAIRING_UI_PROPERTY, getString(R.string.pairing_ui_package)));
             intent.putExtra(
                     BluetoothDevice.EXTRA_ACCESS_REQUEST_TYPE,
                     BluetoothDevice.REQUEST_TYPE_MESSAGE_ACCESS);

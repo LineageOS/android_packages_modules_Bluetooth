@@ -28,14 +28,15 @@ import java.io.Closeable
 @kotlinx.coroutines.ExperimentalCoroutinesApi
 class Server(context: Context) {
 
-    private val TAG = "PandoraServer"
-    private val GRPC_PORT = 8999
-
-    private var grpcServer: GrpcServer
-    private var services: List<BindableService>
+    private val grpcServer: GrpcServer
+    private val services: List<BindableService>
 
     init {
-        val bluetoothAdapter = context.getSystemService(BluetoothManager::class.java)!!.adapter
+        val bluetoothManager =
+            requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+                "BluetoothManager service not available"
+            }
+        val bluetoothAdapter = bluetoothManager.adapter
 
         val security = Security(context)
 
@@ -54,12 +55,12 @@ class Server(context: Context) {
                 Rfcomm(context),
                 SecurityStorage(context),
                 Os(context),
+                Telecom(context),
             ) +
                 mapOf(
                         BluetoothProfile.A2DP to ::A2dp,
                         BluetoothProfile.A2DP_SINK to ::A2dpSink,
                         BluetoothProfile.HAP_CLIENT to ::Hap,
-                        BluetoothProfile.HEARING_AID to ::Asha,
                         BluetoothProfile.AVRCP to ::Avrcp,
                         BluetoothProfile.AVRCP_CONTROLLER to ::AvrcpController,
                         BluetoothProfile.GATT to ::Gatt,
@@ -75,7 +76,7 @@ class Server(context: Context) {
                         BluetoothProfile.VOLUME_CONTROL to ::Vcp,
                     )
                     .filter { bluetoothAdapter.isEnabled }
-                    .filter { bluetoothAdapter.getSupportedProfiles().contains(it.key) == true }
+                    .filter { it.key in bluetoothAdapter.supportedProfiles }
                     .map { it.value(context) }
 
         val grpcServerBuilder = NettyServerBuilder.forPort(GRPC_PORT)
@@ -89,11 +90,16 @@ class Server(context: Context) {
         Log.d(TAG, "Pandora Server started at $GRPC_PORT")
     }
 
-    fun shutdown() = grpcServer.shutdown()
+    fun shutdown(): GrpcServer = grpcServer.shutdown()
 
-    fun shutdownNow() = grpcServer.shutdownNow()
+    fun shutdownNow(): GrpcServer = grpcServer.shutdownNow()
 
     fun awaitTermination() = grpcServer.awaitTermination()
 
-    fun deinit() = services.forEach { if (it is Closeable) it.close() }
+    fun deinit() = services.filterIsInstance<Closeable>().forEach { it.close() }
+
+    private companion object {
+        const val TAG = "PandoraServer"
+        const val GRPC_PORT = 8999
+    }
 }

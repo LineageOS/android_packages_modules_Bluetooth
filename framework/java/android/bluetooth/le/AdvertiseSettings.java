@@ -16,7 +16,6 @@
 
 package android.bluetooth.le;
 
-import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.RequiresNoPermission;
 import android.annotation.SystemApi;
@@ -136,7 +135,6 @@ public final class AdvertiseSettings implements Parcelable {
     /**
      * @return the own address type for advertising
      */
-    @Hide
     @SystemApi
     @RequiresNoPermission
     public @AddressTypeStatus int getOwnAddressType() {
@@ -169,7 +167,7 @@ public final class AdvertiseSettings implements Parcelable {
     }
 
     public static final @NonNull Parcelable.Creator<AdvertiseSettings> CREATOR =
-            new Creator<AdvertiseSettings>() {
+            new Creator<>() {
                 @Override
                 public AdvertiseSettings[] newArray(int size) {
                     return new AdvertiseSettings[size];
@@ -281,7 +279,6 @@ public final class AdvertiseSettings implements Parcelable {
          *
          * @throws IllegalArgumentException If the {@code ownAddressType} is invalid
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull Builder setOwnAddressType(@AddressTypeStatus int ownAddressType) {

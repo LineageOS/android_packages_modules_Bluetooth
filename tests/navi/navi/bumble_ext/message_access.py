@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -621,8 +621,10 @@ class MnsSdpInfo:
 class MnsServerSession(obex.ServerSession):
     """MAP Message Notification Service (MNS) server session."""
 
-    connected = asyncio.Event()
-    notifications = asyncio.Queue[bytes]()
+    def __init__(self, bearer: obex.Bearer):
+        super().__init__(bearer)
+        self.connected = asyncio.Event()
+        self.notifications = asyncio.Queue[bytes]()
 
     @override
     def _on_connect(self, request: obex.ConnectRequest) -> None:

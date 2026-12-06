@@ -55,7 +55,10 @@ import pandora.HostProto.OwnAddressType
 
 /** DCK GATT Tests */
 @RunWith(TestParameterInjector::class)
-class DckGattTest() {
+class DckGattTest {
+    @get:Rule(order = 0) val permissionRule = AdoptShellPermissionsRule()
+    @get:Rule(order = 1) val bumble = PandoraDevice()
+    @get:Rule(order = 2) val enableBluetoothRule = EnableBluetoothRule(false, true)
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
@@ -66,12 +69,6 @@ class DckGattTest() {
         mock<BluetoothGattCallback> {
             on { onConnectionStateChange(gattCaptor.capture(), any(), any()) } doAnswer {}
         }
-
-    @get:Rule(order = 0) val permissionRule = AdoptShellPermissionsRule()
-
-    @get:Rule(order = 1) val bumble = PandoraDevice()
-
-    @get:Rule(order = 2) val enableBluetoothRule = EnableBluetoothRule(false, true)
 
     @Before
     fun setUp() {
@@ -96,6 +93,7 @@ class DckGattTest() {
                     BluetoothDevice.ADDRESS_TYPE_RANDOM,
                 )
             val gatt = device.connectGatt(context, false, gattCallbackMock)
+            assertThat(gatt).isNotNull()
             verify(gattCallbackMock, timeout(TIMEOUT))
                 .onConnectionStateChange(
                     eq(gatt),
@@ -186,11 +184,12 @@ class DckGattTest() {
 
         // 5. Connect to the Bumble device and expect a successful connection callback.
         val bumbleGatt = bumbleDevice.connectGatt(context, false, gattCallback)
+        assertThat(bumbleGatt).isNotNull()
         verify(gattCallback, timeout(TIMEOUT))
             .onConnectionStateChange(any(), eq(BluetoothGatt.GATT_SUCCESS), eq(STATE_CONNECTED))
 
         // 6. Discover GATT services offered by Bumble and expect successful service discovery.
-        bumbleGatt.discoverServices()
+        bumbleGatt!!.discoverServices()
         verify(gattCallback, timeout(DISCOVERY_TIMEOUT))
             .onServicesDiscovered(any(), eq(BluetoothGatt.GATT_SUCCESS))
 
@@ -244,6 +243,7 @@ class DckGattTest() {
         // Verify successful GATT connection
         val device = scanResult.device
         val gatt = device.connectGatt(context, false, gattCallbackMock)
+        assertThat(gatt).isNotNull()
         verify(gattCallbackMock, timeout(TIMEOUT))
             .onConnectionStateChange(eq(gatt), eq(BluetoothGatt.GATT_SUCCESS), eq(STATE_CONNECTED))
 
@@ -286,6 +286,7 @@ class DckGattTest() {
         // Verify successful GATT connection
         val device = scanResult.device
         val gatt = device.connectGatt(context, false, gattCallbackMock)
+        assertThat(gatt).isNotNull()
         verify(gattCallbackMock, timeout(TIMEOUT))
             .onConnectionStateChange(eq(gatt), eq(BluetoothGatt.GATT_SUCCESS), eq(STATE_CONNECTED))
     }

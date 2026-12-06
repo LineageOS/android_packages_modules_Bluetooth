@@ -26,18 +26,20 @@
 #include "stack/btm/btm_dev.h"
 #include "stack/btm/btm_sec.h"
 #include "stack/btm/btm_security.h"
-#include "stack/include/security_client_callbacks.h"
+#include "stack/btm/btm_service_access.h"
 
 using namespace bluetooth;
 
 class SecurityClientInterfaceImpl : public SecurityClientInterface {
 public:
-  void BTM_Sec_Init() const override { BtmSecurity::Get().Init(); }
+  void BTM_Sec_Init() const override {
+    BtmSecurity::Get().Init();
+    BtmServiceAccess::Get().Init();
+  }
 
-  void BTM_Sec_Free() const override { BtmSecurity::Get().Free(); }
-
-  void BTM_SetPinType(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len) const override {
-    btm_set_pin_type(pin_type, pin_code, pin_code_len);
+  void BTM_Sec_Free() const override {
+    BtmSecurity::Get().Free();
+    BtmServiceAccess::Get().Free();
   }
 
   tBTM_LINK_KEY_TYPE BTM_SecGetDeviceLinkKeyType(const RawAddress& bd_addr) const override {
@@ -98,6 +100,9 @@ public:
   }
   bool BTM_IsEncrypted(const RawAddress& bd_addr, tBT_TRANSPORT transport) const override {
     return btm_is_encrypted(bd_addr, transport);
+  }
+  bool BTM_IsTakEncrypted(const RawAddress& bd_addr) const override {
+    return btm_is_tak_encrypted(bd_addr);
   }
   bool BTM_SecIsLeSecurityPending(const RawAddress& bd_addr) const override {
     return btm_sec_is_le_security_pending(bd_addr);
@@ -228,9 +233,10 @@ public:
                                   Octet16* p_stk) const override {
     return btm_ble_start_encrypt(bda, use_stk, p_stk);
   }
-  tBTM_STATUS BTM_BleStartSecCheck(const RawAddress& bd_addr, uint16_t psm, bool outgoing,
+  tBTM_STATUS BTM_LeL2capAccessReq(const RawAddress& bd_addr, uint16_t psm, bool outgoing,
                                    tBTM_SEC_CALLBACK* p_callback, void* p_ref_data) const override {
-    return btm_ble_start_sec_check(bd_addr, psm, outgoing, p_callback, p_ref_data);
+    return BtmServiceAccess::Get().L2capAccessReq(bd_addr, psm, outgoing, BT_TRANSPORT_LE,
+                                                  p_callback, p_ref_data);
   }
   bool BTM_GetLocalDiv(const RawAddress& bd_addr, uint16_t* p_div) const override {
     return btm_get_local_div(bd_addr, p_div);
@@ -246,6 +252,10 @@ public:
     btm_ble_update_sec_key_size(bd_addr, enc_key_size);
   }
   void BTM_BleResetId(void) const override { btm_ble_reset_id(); }
+
+  void BTM_BleStartTak(const RawAddress& bd_addr, const Tak& key) const override {
+    btm_ble_start_tak(bd_addr, key);
+  }
 };
 
 static SecurityClientInterfaceImpl security;

@@ -19,15 +19,22 @@ package android.bluetooth.le;
 import static android.Manifest.permission.BLUETOOTH_PRIVILEGED;
 import static android.Manifest.permission.BLUETOOTH_SCAN;
 import static android.Manifest.permission.UPDATE_DEVICE_STATS;
+import static android.bluetooth.BluetoothUtils.executeFromBinder;
+import static android.bluetooth.BluetoothUtils.logRemoteException;
+import static android.bluetooth.le.ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED;
+import static android.bluetooth.le.ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY;
 
 import static java.util.Objects.requireNonNull;
+import static java.util.Objects.requireNonNullElse;
+import static java.util.Objects.requireNonNullElseGet;
 
+import android.annotation.FlaggedApi;
 import android.annotation.Hide;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.RemovedFromApi;
 import android.annotation.RequiresNoPermission;
 import android.annotation.RequiresPermission;
-import android.annotation.SuppressLint;
 import android.annotation.SystemApi;
 import android.app.PendingIntent;
 import android.bluetooth.Attributable;
@@ -44,10 +51,12 @@ import android.os.RemoteException;
 import android.os.WorkSource;
 import android.util.Log;
 
-import java.util.ArrayList;
-import java.util.HashMap;
+import com.android.bluetooth.flags.Flags;
+
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * This class provides methods to perform scan related operations for Bluetooth LE devices. An
@@ -86,10 +95,11 @@ public final class BluetoothLeScanner {
      */
     public static final String EXTRA_CALLBACK_TYPE = "android.bluetooth.le.extra.CALLBACK_TYPE";
 
+    private final Map<ScanCallback, CallbackWrapper> mScanClients = new ConcurrentHashMap<>();
+
     private final BluetoothAdapter mAdapter;
     private final AttributionSource mSource;
     private final Handler mHandler;
-    private final Map<ScanCallback, BleScanCallbackWrapper> mLeScanClients;
 
     /** Use {@link BluetoothAdapter#getBluetoothLeScanner()} instead. */
     @Hide
@@ -97,7 +107,13 @@ public final class BluetoothLeScanner {
         mAdapter = requireNonNull(bluetoothAdapter);
         mSource = mAdapter.getAttributionSource();
         mHandler = new Handler(Looper.getMainLooper());
-        mLeScanClients = new HashMap<>();
+    }
+
+    /** Cleans up scan clients. Should be called when bluetooth is down. */
+    @Hide
+    @RequiresNoPermission
+    public void cleanup() {
+        mScanClients.clear();
     }
 
     /**
@@ -119,13 +135,14 @@ public final class BluetoothLeScanner {
      * @param callback Callback used to deliver scan results.
      * @throws IllegalArgumentException If {@code callback} is null.
      */
+    @FlaggedApi(Flags.FLAG_ENFORCE_NON_NULL_WORKSOURCE)
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothScanPermission
     @RequiresBluetoothLocationPermission
     @RequiresPermission(
             allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN},
             conditional = true)
-    public void startScan(final ScanCallback callback) {
+    public void startScan(@NonNull final ScanCallback callback) {
         startScan(null, new ScanSettings.Builder().build(), callback);
     }
 
@@ -160,6 +177,7 @@ public final class BluetoothLeScanner {
      * @param callback Callback used to deliver scan results.
      * @throws IllegalArgumentException If {@code settings} or {@code callback} is null.
      */
+    @FlaggedApi(Flags.FLAG_ENFORCE_NON_NULL_WORKSOURCE)
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothScanPermission
     @RequiresBluetoothLocationPermission
@@ -167,8 +185,46 @@ public final class BluetoothLeScanner {
             allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN},
             conditional = true)
     public void startScan(
-            List<ScanFilter> filters, ScanSettings settings, final ScanCallback callback) {
-        doStartScan(filters, settings, /* workSource */ null, callback, /* callbackIntent= */ null);
+            @Nullable final List<ScanFilter> filters,
+            @NonNull final ScanSettings settings,
+            @NonNull final ScanCallback callback) {
+        if (callback == null) {
+            throw new IllegalArgumentException("Callback is null");
+        }
+        if (settings == null) {
+            throw new IllegalArgumentException("Settings is null");
+        }
+        IBluetoothScan scan = mAdapter.getBluetoothScan();
+        if (scan == null) {
+            Log.w(TAG, "startScan(): Scanner is not available");
+            postCallbackError(callback, ScanCallback.SCAN_FAILED_INTERNAL_ERROR);
+            return;
+        }
+        if (!Flags.checkScanHardwareResourcesAvailabilityInBinder()
+                && !isHardwareResourcesAvailableForScan(settings)) {
+            postCallbackError(callback, ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES);
+            return;
+        }
+
+        final List<ScanFilter> finalFilters = requireNonNullElse(filters, Collections.emptyList());
+
+        var wrapper = new CallbackWrapper(callback);
+        var existingWrapper = mScanClients.putIfAbsent(callback, wrapper);
+        if (existingWrapper != null) {
+            postCallbackError(callback, ScanCallback.SCAN_FAILED_ALREADY_STARTED);
+            return;
+        }
+        int registrationError;
+        try {
+            registrationError = scan.startScan(mSource, wrapper, finalFilters, settings);
+        } catch (RemoteException e) {
+            logRemoteException(TAG, e);
+            registrationError = ScanCallback.SCAN_FAILED_INTERNAL_ERROR;
+        }
+        if (registrationError != ScanCallback.NO_ERROR) {
+            mScanClients.remove(callback);
+            postCallbackError(callback, registrationError);
+        }
     }
 
     /**
@@ -214,15 +270,34 @@ public final class BluetoothLeScanner {
             allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN},
             conditional = true)
     public int startScan(
-            @Nullable List<ScanFilter> filters,
-            @Nullable ScanSettings settings,
-            @NonNull PendingIntent callbackIntent) {
-        return doStartScan(
-                filters,
-                settings != null ? settings : new ScanSettings.Builder().build(),
-                /* workSource */ null,
-                /* callback */ null,
-                callbackIntent);
+            @Nullable final List<ScanFilter> filters,
+            @Nullable final ScanSettings settings,
+            @NonNull final PendingIntent callbackIntent) {
+        if (callbackIntent == null) {
+            throw new IllegalArgumentException("Callback is null");
+        }
+        IBluetoothScan scan = mAdapter.getBluetoothScan();
+        if (scan == null) {
+            Log.w(TAG, "startScan(): Scanner is not available");
+            return ScanCallback.SCAN_FAILED_INTERNAL_ERROR;
+        }
+
+        final ScanSettings finalSettings =
+                requireNonNullElseGet(settings, () -> new ScanSettings.Builder().build());
+        final List<ScanFilter> finalFilters = requireNonNullElse(filters, Collections.emptyList());
+
+        if (!Flags.checkScanHardwareResourcesAvailabilityInBinder()
+                && !isHardwareResourcesAvailableForScan(finalSettings)) {
+            return ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES;
+        }
+
+        try {
+            return scan.startScanPendingIntent(
+                    mSource, callbackIntent, finalFilters, finalSettings);
+        } catch (RemoteException e) {
+            logRemoteException(TAG, e);
+            return ScanCallback.SCAN_FAILED_INTERNAL_ERROR;
+        }
     }
 
     /**
@@ -230,26 +305,24 @@ public final class BluetoothLeScanner {
      * specify on behalf of which application(s) the work is being done.
      *
      * <p>This method requires the calling app to have the {@link
-     * android.Manifest.permission#BLUETOOTH_SCAN} permission. Additionally, an app must have the
-     * {@link android.Manifest.permission#BLUETOOTH_PRIVILEGED} if it is used for BLE scan only mode
-     * (when the adapter state is not {@link BluetoothAdapter#STATE_ON}).
+     * android.Manifest.permission#BLUETOOTH_SCAN} permission and the {@link
+     * android.Manifest.permission#BLUETOOTH_PRIVILEGED} permission.
      *
      * <p>This method also requires the {@link android.Manifest.permission#UPDATE_DEVICE_STATS}
-     * permission if the {@code workSource} is not null.
+     * permission.
      *
      * @param workSource {@link WorkSource} identifying the application(s) for which to blame for
      *     the scan.
      * @param callback Callback used to deliver scan results.
      */
-    @Hide
+    @FlaggedApi(Flags.FLAG_ENFORCE_NON_NULL_WORKSOURCE)
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothScanPermission
     @RequiresBluetoothLocationPermission
-    @RequiresPermission(
-            allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN, UPDATE_DEVICE_STATS},
-            conditional = true)
-    public void startScanFromSource(final WorkSource workSource, final ScanCallback callback) {
+    @RequiresPermission(allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN, UPDATE_DEVICE_STATS})
+    public void startScanFromSource(
+            @NonNull final WorkSource workSource, @NonNull final ScanCallback callback) {
         startScanFromSource(null, new ScanSettings.Builder().build(), workSource, callback);
     }
 
@@ -258,22 +331,11 @@ public final class BluetoothLeScanner {
      * allows the caller to specify on behalf of which application(s) the work is being done.
      *
      * <p>This method requires the calling app to have the {@link
-     * android.Manifest.permission#BLUETOOTH_SCAN} permission. Additionally, an app must have the
-     * {@link android.Manifest.permission#BLUETOOTH_PRIVILEGED} if any of the following is true:
-     *
-     * <ul>
-     *   <li>it is used for BLE scan only mode (when the adapter state is not {@link
-     *       BluetoothAdapter#STATE_ON}).
-     *   <li>the {@link ScanSettings} uses {@link ScanSettings#SCAN_MODE_AMBIENT_DISCOVERY}.
-     *   <li>the {@link ScanSettings} uses batched scanning ({@link
-     *       ScanSettings#getReportDelayMillis()} > 0) with {@link
-     *       ScanSettings#SCAN_RESULT_TYPE_ABBREVIATED}.
-     *   <li>a {@link ScanFilter} has a device address set, and either the address type is not
-     *       {@link BluetoothDevice#ADDRESS_TYPE_PUBLIC} or the IRK is not null.
-     * </ul>
+     * android.Manifest.permission#BLUETOOTH_SCAN} permission and the {@link
+     * android.Manifest.permission#BLUETOOTH_PRIVILEGED} permission.
      *
      * <p>This method also requires the {@link android.Manifest.permission#UPDATE_DEVICE_STATS}
-     * permission if the {@code workSource} is not null.
+     * permission.
      *
      * @param filters {@link ScanFilter}s for finding exact BLE devices.
      * @param settings Settings for the scan.
@@ -281,84 +343,59 @@ public final class BluetoothLeScanner {
      *     the scan.
      * @param callback Callback used to deliver scan results.
      */
-    @Hide
+    @FlaggedApi(Flags.FLAG_ENFORCE_NON_NULL_WORKSOURCE)
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothScanPermission
     @RequiresBluetoothLocationPermission
-    @RequiresPermission(
-            allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN, UPDATE_DEVICE_STATS},
-            conditional = true)
+    @RequiresPermission(allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN, UPDATE_DEVICE_STATS})
     public void startScanFromSource(
-            List<ScanFilter> filters,
-            ScanSettings settings,
-            final WorkSource workSource,
-            final ScanCallback callback) {
-        doStartScan(filters, settings, workSource, callback, /* callbackIntent= */ null);
-    }
-
-    @RequiresPermission(
-            allOf = {BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN},
-            conditional = true)
-    private int doStartScan(
-            @Nullable List<ScanFilter> filters,
-            ScanSettings settings,
-            @Nullable final WorkSource workSource,
-            @Nullable final ScanCallback callback,
-            @Nullable final PendingIntent callbackIntent) {
-        if (callback == null && callbackIntent == null) {
-            throw new IllegalArgumentException("callback is null");
+            @Nullable final List<ScanFilter> filters,
+            @NonNull final ScanSettings settings,
+            @NonNull final WorkSource workSource,
+            @NonNull final ScanCallback callback) {
+        if (callback == null) {
+            throw new IllegalArgumentException("Callback is null");
         }
         if (settings == null) {
-            throw new IllegalArgumentException("settings is null");
+            throw new IllegalArgumentException("Settings is null");
         }
-        if (!BluetoothLeUtils.checkAdapterStateOn(mAdapter)) {
-            Log.w(TAG, "doStartScan(): BLE is not available");
-            return postCallbackErrorOrReturn(callback, ScanCallback.SCAN_FAILED_INTERNAL_ERROR);
+        if (Flags.enforceNonNullWorksource() && workSource == null) {
+            throw new IllegalArgumentException("WorkSource is null");
         }
-        synchronized (mLeScanClients) {
-            if (callback != null && mLeScanClients.containsKey(callback)) {
-                return postCallbackErrorOrReturn(
-                        callback, ScanCallback.SCAN_FAILED_ALREADY_STARTED);
-            }
-            IBluetoothScan scan = mAdapter.getBluetoothScan();
-            if (scan == null) {
-                return postCallbackErrorOrReturn(callback, ScanCallback.SCAN_FAILED_INTERNAL_ERROR);
-            }
-            if (!isSettingsConfigAllowedForScan(settings)) {
-                return postCallbackErrorOrReturn(
-                        callback, ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED);
-            }
-            if (!isHardwareResourcesAvailableForScan(settings)) {
-                return postCallbackErrorOrReturn(
-                        callback, ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES);
-            }
-            if (!isSettingsAndFilterComboAllowed(settings, filters)) {
-                return postCallbackErrorOrReturn(
-                        callback, ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED);
-            }
-            if (!mAdapter.isOffloadedScanBatchingSupported()
-                    && settings.getReportDelayMillis() > 0) {
-                Log.w(TAG, "Batch scan requested but not supported");
-                return postCallbackErrorOrReturn(
-                        callback, ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED);
-            }
-            // If no filters are provided, initialize an empty list to simplify downstream logic
-            if (filters == null) {
-                filters = new ArrayList<>();
-            }
-            if (callback != null) {
-                new BleScanCallbackWrapper(scan, filters, settings, workSource, callback)
-                        .registerAndStartScan();
-            } else {
-                try {
-                    scan.registerPiAndStartScan(callbackIntent, settings, filters, mSource);
-                } catch (RemoteException e) {
-                    return ScanCallback.SCAN_FAILED_INTERNAL_ERROR;
-                }
-            }
+        IBluetoothScan scan = mAdapter.getBluetoothScan();
+        if (scan == null) {
+            Log.w(TAG, "startScanFromSource(): Scanner is not available");
+            postCallbackError(callback, ScanCallback.SCAN_FAILED_INTERNAL_ERROR);
+            return;
         }
-        return ScanCallback.NO_ERROR;
+        if (!Flags.checkScanHardwareResourcesAvailabilityInBinder()
+                && !isHardwareResourcesAvailableForScan(settings)) {
+            postCallbackError(callback, ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES);
+            return;
+        }
+
+        final List<ScanFilter> finalFilters = requireNonNullElse(filters, Collections.emptyList());
+
+        var wrapper = new CallbackWrapper(callback);
+        var existingWrapper = mScanClients.putIfAbsent(callback, wrapper);
+        if (existingWrapper != null) {
+            postCallbackError(callback, ScanCallback.SCAN_FAILED_ALREADY_STARTED);
+            return;
+        }
+        int registrationError;
+        try {
+            registrationError =
+                    scan.startScanFromWorkSource(
+                            mSource, wrapper, finalFilters, settings, workSource);
+        } catch (RemoteException e) {
+            logRemoteException(TAG, e);
+            registrationError = ScanCallback.SCAN_FAILED_INTERNAL_ERROR;
+        }
+        if (registrationError != ScanCallback.NO_ERROR) {
+            mScanClients.remove(callback);
+            postCallbackError(callback, registrationError);
+        }
     }
 
     /** Stops an ongoing Bluetooth LE scan. */
@@ -366,17 +403,20 @@ public final class BluetoothLeScanner {
     @RequiresBluetoothScanPermission
     @RequiresPermission(BLUETOOTH_SCAN)
     public void stopScan(ScanCallback callback) {
-        if (!BluetoothLeUtils.checkAdapterStateOn(mAdapter)) {
+        CallbackWrapper wrapper = mScanClients.remove(callback);
+        if (wrapper == null) {
+            Log.d(TAG, "could not find callback wrapper");
+            return;
+        }
+        IBluetoothScan scan = mAdapter.getBluetoothScan();
+        if (scan == null) {
             Log.w(TAG, "stopScan(callback): BLE is not available");
             return;
         }
-        synchronized (mLeScanClients) {
-            BleScanCallbackWrapper wrapper = mLeScanClients.remove(callback);
-            if (wrapper == null) {
-                Log.d(TAG, "could not find callback wrapper");
-                return;
-            }
-            wrapper.stopLeScan();
+        try {
+            scan.stopScan(wrapper, mSource);
+        } catch (RemoteException e) {
+            logRemoteException(TAG, e);
         }
     }
 
@@ -392,19 +432,15 @@ public final class BluetoothLeScanner {
     @RequiresBluetoothScanPermission
     @RequiresPermission(BLUETOOTH_SCAN)
     public void stopScan(PendingIntent callbackIntent) {
-        if (!BluetoothLeUtils.checkAdapterStateOn(mAdapter)) {
+        IBluetoothScan scan = mAdapter.getBluetoothScan();
+        if (scan == null) {
             Log.w(TAG, "stopScan(callbackIntent): BLE is not available");
             return;
         }
         try {
-            IBluetoothScan scan = mAdapter.getBluetoothScan();
-            if (scan == null) {
-                Log.w(TAG, "stopScan called after bluetooth has been turned off");
-                return;
-            }
             scan.stopScanForIntent(callbackIntent, mSource);
         } catch (RemoteException e) {
-            Log.e(TAG, "Failed to stop scan", e);
+            logRemoteException(TAG, e);
         }
     }
 
@@ -420,170 +456,55 @@ public final class BluetoothLeScanner {
     @RequiresBluetoothScanPermission
     @RequiresPermission(BLUETOOTH_SCAN)
     public void flushPendingScanResults(ScanCallback callback) {
-        if (!BluetoothLeUtils.checkAdapterStateOn(mAdapter)) {
-            Log.w(TAG, "flushPendingScanResults(): BLE is not available");
-            return;
-        }
         if (callback == null) {
             throw new IllegalArgumentException("callback cannot be null!");
         }
-        synchronized (mLeScanClients) {
-            BleScanCallbackWrapper wrapper = mLeScanClients.get(callback);
-            if (wrapper == null) {
-                return;
-            }
-            wrapper.flushPendingBatchResults();
+        CallbackWrapper wrapper = mScanClients.get(callback);
+        if (wrapper == null) {
+            return;
+        }
+        IBluetoothScan scan = mAdapter.getBluetoothScan();
+        if (scan == null) {
+            Log.w(TAG, "flushPendingScanResults(): BLE is not available");
+            return;
+        }
+        try {
+            scan.flushPendingBatchResults(wrapper, mSource);
+        } catch (RemoteException e) {
+            logRemoteException(TAG, e);
         }
     }
 
-    /**
-     * Start truncated scan.
-     *
-     * @removed this is not used anywhere
-     */
-    @Hide
-    @Deprecated
-    @SystemApi
-    @RequiresBluetoothScanPermission
-    @RequiresPermission(BLUETOOTH_SCAN)
-    public void startTruncatedScan(
-            List<TruncatedFilter> truncatedFilters,
-            ScanSettings settings,
-            final ScanCallback callback) {
-        Log.wtf(TAG, "startTruncatedScan is deprecated and not supported; Will be removed soon");
-    }
-
-    /** Cleans up scan clients. Should be called when bluetooth is down. */
-    @Hide
-    @RequiresNoPermission
-    public void cleanup() {
-        mLeScanClients.clear();
-    }
-
-    /** Bluetooth Scan interface callbacks */
-    private final class BleScanCallbackWrapper extends IScannerCallback.Stub {
-        @NonNull private final IBluetoothScan mScan;
-        @NonNull private final List<ScanFilter> mFilters;
-        @NonNull private final ScanSettings mSettings;
-        @Nullable private final WorkSource mWorkSource;
+    /** Scan interface callbacks */
+    private final class CallbackWrapper extends IScannerCallback.Stub {
         @NonNull private final ScanCallback mCallback;
 
-        // 0: not registered
-        // > 0: registered and scan started
-        private int mScannerId;
-
-        BleScanCallbackWrapper(
-                @NonNull IBluetoothScan bluetoothScan,
-                @NonNull List<ScanFilter> filters,
-                @NonNull ScanSettings settings,
-                @Nullable WorkSource workSource,
-                @NonNull ScanCallback scanCallback) {
-            mScan = bluetoothScan;
-            mFilters = filters;
-            mSettings = settings;
-            mWorkSource = workSource;
+        CallbackWrapper(@NonNull ScanCallback scanCallback) {
             mCallback = scanCallback;
-            mScannerId = 0;
         }
 
-        // The permission {@link android.Manifest.permission#UPDATE_DEVICE_STATS} is required by
-        // IBluetoothScan#registerAndStartScan only when `mWorkSource` is non-null. The @SystemApi
-        // methods that provide a WorkSource, such as `startScanFromSource()`, are already annotated
-        // with this permission. This suppression avoids propagating the conditional requirement to
-        // Public API methods that do not use a WorkSource.
-        @SuppressLint("IncorrectRequiresPermissionPropagation")
-        @RequiresPermission(BLUETOOTH_SCAN)
-        void registerAndStartScan() {
-            synchronized (this) {
-                try {
-                    mScan.registerAndStartScan(this, mSettings, mFilters, mWorkSource, mSource);
-                    mLeScanClients.put(mCallback, this);
-                } catch (RemoteException e) {
-                    Log.e(TAG, "registerAndStartScan(): Exception", e);
-                    postCallbackError(mCallback, ScanCallback.SCAN_FAILED_INTERNAL_ERROR);
-                }
-            }
+        private void executeIfRegistered(Runnable runnable) {
+            executeFromBinder(
+                    mHandler::post,
+                    () -> {
+                        if (mScanClients.containsKey(mCallback)) {
+                            runnable.run();
+                        }
+                    });
         }
 
-        @RequiresPermission(BLUETOOTH_SCAN)
-        void stopLeScan() {
-            synchronized (this) {
-                if (mScannerId <= 0) {
-                    Log.e(TAG, "stopLeScan(): Error state, mScannerId=" + mScannerId);
-                    return;
-                }
-                try {
-                    mScan.stopScan(mScannerId, mSource);
-                    mScan.unregisterScanner(mScannerId, mSource);
-                } catch (RemoteException e) {
-                    Log.e(TAG, "stopLeScan(): Failed to stop scan and unregister", e);
-                }
-                mScannerId = -1;
-            }
-        }
-
-        @RequiresPermission(BLUETOOTH_SCAN)
-        void flushPendingBatchResults() {
-            synchronized (this) {
-                if (mScannerId <= 0) {
-                    Log.e(TAG, "flushPendingBatchResults(): Error state, mScannerId=" + mScannerId);
-                    return;
-                }
-                try {
-                    mScan.flushPendingBatchResults(mScannerId, mSource);
-                } catch (RemoteException e) {
-                    Log.e(TAG, "flushPendingBatchResults(): Failed to get pending scan results", e);
-                }
-            }
-        }
-
-        /** Application interface registered - app is ready to go */
-        @Override
-        public void onScannerRegistered(int status, int scannerId) {
-            String header =
-                    "onScannerRegistered(status=" + status + ", scannerId=" + scannerId + "): ";
-            Log.d(TAG, header + "mScannerId=" + mScannerId);
-            synchronized (this) {
-                if (status == ScanCallback.NO_ERROR) {
-                    mScannerId = scannerId;
-                } else {
-                    // If scanning too frequently, don't report anything to the app.
-                    if (status == ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY) {
-                        Log.e(TAG, header + "Failed. App is scanning too frequently");
-                    } else {
-                        postCallbackError(
-                                mCallback,
-                                ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED);
-                    }
-                    mLeScanClients.remove(mCallback);
-                }
-            }
-        }
-
-        /** Callback reporting an LE scan result. */
-        @Hide
         @Override
         public void onScanResult(final ScanResult scanResult) {
             Attributable.setAttributionSource(scanResult, mSource);
             if (VDBG) {
                 Log.d(TAG, "onScanResult(): " + scanResult.toString());
-            } else if (Log.isLoggable(TAG, Log.DEBUG)) {
-                Log.d(TAG, "onScanResult(): mScannerId=" + mScannerId);
+            } else if (Log.isLoggable(TAG, Log.VERBOSE)) {
+                Log.v(TAG, "onScanResult()");
             }
-
-            // Check null in case the scan has been stopped
-            synchronized (this) {
-                if (mScannerId <= 0) {
-                    if (Log.isLoggable(TAG, Log.DEBUG)) {
-                        Log.d(TAG, "onScanResult(): Ignoring result as scan stopped");
-                    }
-                    return;
-                }
-            }
-            mHandler.post(
+            executeIfRegistered(
                     () -> {
-                        if (Log.isLoggable(TAG, Log.DEBUG)) {
-                            Log.d(TAG, "onScanResult(): Handler run");
+                        if (Log.isLoggable(TAG, Log.VERBOSE)) {
+                            Log.v(TAG, "onScanResult(): Handler run");
                         }
                         mCallback.onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, scanResult);
                     });
@@ -592,7 +513,7 @@ public final class BluetoothLeScanner {
         @Override
         public void onBatchScanResults(final List<ScanResult> results) {
             Attributable.setAttributionSource(results, mSource);
-            mHandler.post(() -> mCallback.onBatchScanResults(results));
+            executeIfRegistered(() -> mCallback.onBatchScanResults(results));
         }
 
         @Override
@@ -602,79 +523,38 @@ public final class BluetoothLeScanner {
                 Log.d(TAG, "onFoundOrLost(): onFound=" + onFound + " " + scanResult.toString());
             }
 
-            // Check null in case the scan has been stopped
-            synchronized (this) {
-                if (mScannerId <= 0) {
-                    return;
-                }
-            }
             int callbackType =
                     onFound
                             ? ScanSettings.CALLBACK_TYPE_FIRST_MATCH
                             : ScanSettings.CALLBACK_TYPE_MATCH_LOST;
-            mHandler.post(() -> mCallback.onScanResult(callbackType, scanResult));
+            executeIfRegistered(() -> mCallback.onScanResult(callbackType, scanResult));
         }
 
         @Override
-        public void onScanManagerErrorCallback(final int errorCode) {
-            if (VDBG) {
-                Log.d(TAG, "onScanManagerErrorCallback(): errorCode=" + errorCode);
-            }
-            synchronized (this) {
-                if (mScannerId <= 0) {
-                    return;
-                }
-            }
-            postCallbackError(mCallback, errorCode);
-        }
-    }
+        public void onError(@ScanCallback.ScanFailed int error) {
+            executeIfRegistered(
+                    () -> {
+                        if (error == SCAN_FAILED_SCANNING_TOO_FREQUENTLY
+                                || error == SCAN_FAILED_APPLICATION_REGISTRATION_FAILED) {
+                            Log.e(TAG, "onError(): Unregistering the app");
+                            mScanClients.remove(mCallback);
+                        } else if (VDBG) {
+                            Log.d(TAG, "onError(" + error + ")");
+                        }
 
-    private int postCallbackErrorOrReturn(final ScanCallback callback, final int errorCode) {
-        if (callback == null) {
-            return errorCode;
-        } else {
-            postCallbackError(callback, errorCode);
-            return ScanCallback.NO_ERROR;
+                        // If scanning too frequently, don't report anything to the app.
+                        if (error != SCAN_FAILED_SCANNING_TOO_FREQUENTLY) {
+                            mCallback.onScanFailed(error);
+                        }
+                    });
         }
     }
 
     private void postCallbackError(final ScanCallback callback, final int errorCode) {
-        mHandler.post(() -> callback.onScanFailed(errorCode));
+        executeFromBinder(mHandler::post, () -> callback.onScanFailed(errorCode));
     }
 
-    private boolean isSettingsConfigAllowedForScan(ScanSettings settings) {
-        if (mAdapter.isOffloadedFilteringSupported()) {
-            return true;
-        }
-        final int callbackType = settings.getCallbackType();
-        // Only support regular scan if no offloaded filter support.
-        if (callbackType == ScanSettings.CALLBACK_TYPE_ALL_MATCHES
-                && settings.getReportDelayMillis() == 0) {
-            return true;
-        }
-        return false;
-    }
-
-    private static boolean isSettingsAndFilterComboAllowed(
-            ScanSettings settings, List<ScanFilter> filterList) {
-        final int callbackType = settings.getCallbackType();
-        // If onlost/onfound is requested, a non-empty filter is expected
-        if ((callbackType
-                        & (ScanSettings.CALLBACK_TYPE_FIRST_MATCH
-                                | ScanSettings.CALLBACK_TYPE_MATCH_LOST))
-                != 0) {
-            if (filterList == null) {
-                return false;
-            }
-            for (ScanFilter filter : filterList) {
-                if (filter.isAllFieldsEmpty()) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    }
-
+    // TODO(b/497584056): Delete on check_scan_hardware_resources_availability_in_binder cleanup
     @RequiresPermission(BLUETOOTH_SCAN)
     private boolean isHardwareResourcesAvailableForScan(ScanSettings settings) {
         final int callbackType = settings.getCallbackType();
@@ -685,5 +565,16 @@ public final class BluetoothLeScanner {
                     && mAdapter.isHardwareTrackingFiltersAvailable());
         }
         return true;
+    }
+
+    /** Start truncated scan. */
+    @RemovedFromApi
+    @Hide
+    @Deprecated
+    @SystemApi
+    @RequiresBluetoothScanPermission
+    @RequiresPermission(BLUETOOTH_SCAN)
+    public void startTruncatedScan(List<TruncatedFilter> a, ScanSettings b, final ScanCallback c) {
+        Log.wtf(TAG, "startTruncatedScan is deprecated and not supported; Will be removed soon");
     }
 }

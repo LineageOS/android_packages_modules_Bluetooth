@@ -95,7 +95,22 @@ enum : uint16_t {
   BTM_SEC_OUT_MITM = 0x2000,
   /* enforce a minimum of 16 digit for sec mode 2 */
   BTM_SEC_IN_MIN_16_DIGIT_PIN = 0x4000,
+
+  /* Authentication required */
+  BTM_SEC_AUTHENTICATE = (BTM_SEC_IN_AUTHENTICATE | BTM_SEC_OUT_AUTHENTICATE),
+  /* Encryption required */
+  BTM_SEC_ENCRYPT = (BTM_SEC_IN_ENCRYPT | BTM_SEC_OUT_ENCRYPT),
 };
+
+// Security flags for service records
+#define BTM_SEC_OUT_FLAGS (BTM_SEC_OUT_AUTHENTICATE | BTM_SEC_OUT_ENCRYPT)
+#define BTM_SEC_IN_FLAGS (BTM_SEC_IN_AUTHENTICATE | BTM_SEC_IN_ENCRYPT)
+
+#define BTM_SEC_OUT_LEVEL4_FLAGS \
+  (BTM_SEC_OUT_AUTHENTICATE | BTM_SEC_OUT_ENCRYPT | BTM_SEC_OUT_MITM | BTM_SEC_MODE4_LEVEL4)
+
+#define BTM_SEC_IN_LEVEL4_FLAGS \
+  (BTM_SEC_IN_AUTHENTICATE | BTM_SEC_IN_ENCRYPT | BTM_SEC_IN_MITM | BTM_SEC_MODE4_LEVEL4)
 
 /* Security Flags [bit mask] (BTM_GetSecurityFlags)
  */
@@ -141,7 +156,6 @@ inline std::string linkkey_type_text(const int linkkey_type) {
 }
 
 /* "easy" requirements for LK derived from LTK */
-#define BTM_LTK_DERIVED_LKEY_OFFSET 0x20
 #define BTM_LKEY_TYPE_IGNORE               \
   0xff /* used when event is response from \
           hci return link keys request */
@@ -158,12 +172,8 @@ typedef uint8_t tBTM_LINK_KEY_TYPE;
 #define BTM_SEC_SERVICE_HEADSET_AG 12
 #define BTM_SEC_SERVICE_AG_HANDSFREE 29
 #define BTM_SEC_SERVICE_RFC_MUX 42
-#define BTM_SEC_SERVICE_HEARING_AID_LEFT 54
-#define BTM_SEC_SERVICE_HEARING_AID_RIGHT 55
-#define BTM_SEC_SERVICE_EATT 56
-
 /* Update these as services are added */
-#define BTM_SEC_SERVICE_FIRST_EMPTY 57
+#define BTM_SEC_SERVICE_FIRST_EMPTY 54
 
 #ifndef BTM_SEC_MAX_SERVICES
 #define BTM_SEC_MAX_SERVICES 75
@@ -321,6 +331,7 @@ typedef struct {
   RawAddress bd_addr;  /* peer address */
   DEV_CLASS dev_class; /* peer CoD */
   BD_NAME bd_name;     /* peer device name */
+  PairingAlgorithm pairing_algorithm;
 } tBTM_SP_RMT_OOB;
 
 typedef union {
@@ -457,25 +468,13 @@ typedef struct {
   bool smp_over_br;
 } tBTM_LE_COMPLT;
 
-enum tBTM_BOND_TYPE : uint8_t {
-  BOND_TYPE_UNKNOWN = 0,
-  BOND_TYPE_PERSISTENT = 1,
-  BOND_TYPE_TEMPORARY = 2
-};
-
-inline std::string bond_type_text(const tBTM_BOND_TYPE& bond_type) {
-  switch (bond_type) {
-    CASE_RETURN_TEXT(BOND_TYPE_UNKNOWN);
-    CASE_RETURN_TEXT(BOND_TYPE_PERSISTENT);
-    CASE_RETURN_TEXT(BOND_TYPE_TEMPORARY);
-    default:
-      return std::format("UNKNOWN[{}]", static_cast<uint8_t>(bond_type));
-  }
-}
+/* data type for tBTM_LE_ENCRYPT_REQ_CMPLT */
+typedef struct {
+  tSMP_STATUS reason;
+  uint8_t sec_level;
+} tBTM_LE_ENCRYPT_REQ_CMPLT;
 
 namespace std {
 template <>
 struct formatter<tBTM_BLE_SEC_ACT> : enum_formatter<tBTM_BLE_SEC_ACT> {};
-template <>
-struct formatter<tBTM_BOND_TYPE> : enum_formatter<tBTM_BOND_TYPE> {};
 }  // namespace std

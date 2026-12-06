@@ -16,11 +16,11 @@
 
 #include "bta/le_audio/gmap_server.h"
 
-#include <android_bluetooth_sysprop.h>
 #include <base/functional/bind.h>
 #include <base/functional/callback.h>
 #include <base/strings/string_number_conversions.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/bt_transport.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
@@ -37,7 +37,6 @@
 #include "bta_gatt_queue.h"
 #include "hardware/bt_common_types.h"
 #include "include/hardware/bt_gmap.h"
-#include "osi/include/properties.h"
 #include "stack/include/gatt_api.h"
 
 using bluetooth::Uuid;
@@ -58,7 +57,7 @@ std::bitset<8> GmapServer::UGG_feature_ =
         static_cast<uint8_t>(bluetooth::gmap::UGGFeatureBitMask::MultisinkFeatureSupport);
 
 bool GmapServer::IsGmapServerEnabled() {
-  bool system_prop = osi_property_get_bool("bluetooth.profile.gmap.enabled", false);
+  bool system_prop = bluetooth::os::GetSystemPropertyBool("bluetooth.profile.gmap.enabled", false);
   bool is_gmap_supported_in_software_datapath =
           android::sysprop::bluetooth::LeAudio::is_software_datapath_supported_test().value_or(
                   false);
@@ -67,8 +66,7 @@ bool GmapServer::IsGmapServerEnabled() {
           system_prop && (is_gmap_supported_in_software_datapath || is_offloader_support_gmap_);
   log::info(
           "GmapServerEnabled={}, system_prop={}, "
-          "is_gmap_supported_in_software_datapath={}, "
-          "offloader_support={}",
+          "is_gmap_supported_in_software_datapath={}, offloader_support={}",
           result, system_prop, is_gmap_supported_in_software_datapath,
           GmapServer::is_offloader_support_gmap_);
   return result;
@@ -115,18 +113,17 @@ void GmapServer::Initialize(std::bitset<8> UGG_feature) {
           .write_characteristic_cb = tGATT_REQ_CBACK::do_nothing,
           .write_descriptor_cb = tGATT_REQ_CBACK::do_nothing,
           .exec_write_cb = tGATT_REQ_CBACK::do_nothing,
-          .mtu_changed_cb = tGATT_REQ_CBACK::do_nothing,
           .conf_cb = tGATT_REQ_CBACK::do_nothing,
   };
 
-  static const stack::tGATT_CBACK gmap_ops = {
+  static const stack::AppCallbacks gmap_ops = {
           .p_req_cb = &gmap_req_cb,
   };
 
-  server_if_ = BTA_GATTS_AppRegister(kGamingAudioServiceUuid, &gmap_ops, false);
-  log::info("server_if: {}", server_if_);
+  server_if_ = BTA_GATTS_AppRegister("GmapServer", &gmap_ops, false);
+  log::info("app_id: {}", server_if_);
 
-  if (server_if_ == stack::GATT_IF_INVALID) {
+  if (server_if_ == stack::APP_ID_INVALID) {
     log::warn("Register Server fail");
     return;
   }
@@ -147,7 +144,7 @@ void GmapServer::Initialize(std::bitset<8> UGG_feature) {
           }};
   log::info("add service");
   auto status = BTA_GATTS_AddService(server_if_, &service);
-  log::info("status: {}, server_if: {}", gatt_status_text(status), server_if_);
+  log::info("status: {}, app_id: {}", gatt_status_text(status), server_if_);
   for (const auto& el : service) {
     uint16_t attribute_handle = el.attribute_handle;
     Uuid uuid = el.uuid;

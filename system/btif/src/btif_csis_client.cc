@@ -48,14 +48,18 @@ std::atomic_bool initialized = false;
 
 class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
                                                public CsisClientCallbacks {
+public:
   ~CsipSetCoordinatorServiceInterfaceImpl() override = default;
 
   void Init(CsisClientCallbacks* callbacks) override {
     this->callbacks_ = callbacks;
 
-    do_in_main_thread(
-            BindOnce(&CsisClient::Initialize, this,
-                     jni_thread_wrapper(base::BindOnce(&btif_storage_load_bonded_csis_devices))));
+    do_in_main_thread(BindOnce(
+            [](CsisClientCallbacks* thiz) {
+              CsisClient::Initialize(thiz);
+              do_in_jni_thread(base::BindOnce(&btif_storage_load_bonded_csis_devices));
+            },
+            this));
     /* It might be not yet initialized, but setting this flag here is safe,
      * because other calls will check this and the native instance
      */
@@ -65,8 +69,7 @@ class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
   void Connect(const RawAddress& addr) override {
     if (!initialized || !CsisClient::IsCsisClientRunning()) {
       log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -76,8 +79,7 @@ class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
   void Disconnect(const RawAddress& addr) override {
     if (!initialized || !CsisClient::IsCsisClientRunning()) {
       log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -87,8 +89,7 @@ class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
   void RemoveDevice(const RawAddress& addr) override {
     if (!initialized || !CsisClient::IsCsisClientRunning()) {
       log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not ready");
+              "call ignored, due to already started cleanup procedure or service being not ready");
 
       /* Clear storage */
       do_in_jni_thread(BindOnce(&btif_storage_remove_csis_device, addr));
@@ -103,8 +104,7 @@ class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
   void LockGroup(int group_id, bool lock) override {
     if (!initialized || !CsisClient::IsCsisClientRunning()) {
       log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -115,8 +115,7 @@ class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
   void Cleanup(void) override {
     if (!initialized || !CsisClient::IsCsisClientRunning()) {
       log::verbose(
-              "call ignored, due to already started cleanup procedure or service "
-              "being not read");
+              "call ignored, due to already started cleanup procedure or service being not read");
       return;
     }
 
@@ -141,7 +140,7 @@ class CsipSetCoordinatorServiceInterfaceImpl : public CsisClientInterface,
   }
 
   /* Callback for lock changed in the group */
-  virtual void OnGroupLockChanged(int group_id, bool locked, CsisGroupLockStatus status) override {
+  void OnGroupLockChanged(int group_id, bool locked, CsisGroupLockStatus status) override {
     do_in_jni_thread(BindOnce(&CsisClientCallbacks::OnGroupLockChanged, Unretained(callbacks_),
                               group_id, locked, status));
   }

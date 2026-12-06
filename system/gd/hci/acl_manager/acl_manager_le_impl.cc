@@ -16,13 +16,14 @@
 
 #include "hci/acl_manager/acl_manager_le_impl.h"
 
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/storage/storage_module.h>
+
 #include <format>
 #include <string>
 
 #include "common/byte_array.h"
 #include "hci/acl_manager/le_impl.h"
-#include "storage/config_keys.h"
-#include "storage/storage_module.h"
 
 namespace bluetooth {
 namespace hci::acl_manager {
@@ -63,13 +64,17 @@ void AclManagerLeImpl::UnregisterLeCallbacks(LeConnectionCallbacks* callbacks,
 }
 
 void AclManagerLeImpl::CreateLeConnection(AddressWithType address_with_type, bool is_direct,
-                                          bool prefer_relax_mode) {
+                                          bool prefer_relax_mode, int8_t path_loss_threshold,
+                                          int8_t rssi_threshold) {
   if (!is_direct) {
     handler_->CallOn(&le_impl_, &le_impl::add_device_to_background_connection_list,
-                     address_with_type);
+                     address_with_type, path_loss_threshold, rssi_threshold);
+    handler_->CallOn(&le_impl_, &le_impl::create_le_connection, address_with_type, true, is_direct,
+                     prefer_relax_mode, path_loss_threshold, rssi_threshold);
+  } else {
+    handler_->CallOn(&le_impl_, &le_impl::create_le_connection, address_with_type, true, is_direct,
+                     prefer_relax_mode, kPathLossThresholdNoFiltering, kRssiThresholdNoFiltering);
   }
-  handler_->CallOn(&le_impl_, &le_impl::create_le_connection, address_with_type, true, is_direct,
-                   prefer_relax_mode);
 }
 
 void AclManagerLeImpl::CancelLeConnect(AddressWithType address_with_type) {
@@ -79,7 +84,7 @@ void AclManagerLeImpl::CancelLeConnect(AddressWithType address_with_type) {
 }
 
 void AclManagerLeImpl::CancelDirectConnect(AddressWithType address_with_type) {
-  handler_->CallOn(&le_impl_, &le_impl::direct_connect_remove, address_with_type);
+  handler_->CallOn(&le_impl_, &le_impl::cancel_direct_connect, address_with_type);
 }
 
 void AclManagerLeImpl::SetPrivacyPolicyForInitiatorAddress(
@@ -157,6 +162,13 @@ Address AclManagerLeImpl::HACK_GetLeAddress(uint16_t connection_handle) {
   return le_impl_.HACK_get_address(connection_handle);
 }
 
+void AclManagerLeImpl::LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max,
+                                           uint16_t max_latency, uint16_t cont_num,
+                                           uint16_t sup_tout) {
+  handler_->CallOn(&le_impl_, &le_impl::set_default_subrate, subrate_min, subrate_max, max_latency,
+                   cont_num, sup_tout);
+}
+
 void AclManagerLeImpl::HACK_SetAclTxPriority(uint8_t handle, bool high_priority) {
   handler_->CallOn(&round_robin_scheduler_, &RoundRobinScheduler::SetLinkPriority, handle,
                    high_priority);
@@ -171,11 +183,15 @@ void AclManagerLeImpl::dump(OutputT&& out) const {
   std::format_to(out, "\nACL Manager Dumpsys:\n");
   std::format_to(out,
                  "    le_connectability_state: \"{}\"\n"
-                 "    le_filter_accept_list_count: {}\n"
-                 "    le_filter_accept_list: [",
+                 "    le_filter_accept_list_count: {}\n    le_filter_accept_list: [",
                  le_connectability_state_text, accept_list.size());
-  for (const auto& it : accept_list) {
-    std::format_to(out, "\n        \"{}\",", it.ToString());
+  for (const auto& [address, thresholds] : accept_list) {
+    if (thresholds.IsFiltering()) {
+      std::format_to(out, "\n        \"{}\": pl={}, rssi={},", address.ToString(),
+                     thresholds.path_loss_threshold, thresholds.rssi_threshold);
+    } else {
+      std::format_to(out, "\n        \"{}\",", address.ToString());
+    }
   }
   std::format_to(out, "\n    ]\n");
 }

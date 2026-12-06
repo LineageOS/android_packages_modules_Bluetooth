@@ -47,10 +47,10 @@ import android.os.Looper;
 import android.os.ParcelUuid;
 import android.os.RemoteCallbackList;
 import android.sysprop.BluetoothProperties;
+import android.sysprop.bluetooth.Core;
 import android.util.Log;
 
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.ActiveDeviceManager;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.flags.Flags;
@@ -154,7 +154,7 @@ public class HapClientService extends ConnectableProfile {
     }
 
     public void post(Consumer<HapClientService> consumer) {
-        Utils.enforceMainLooperIsNotUsed();
+        Util.enforceMainLooperIsNotUsed();
 
         mHandler.post(
                 () -> {
@@ -168,7 +168,7 @@ public class HapClientService extends ConnectableProfile {
     }
 
     public <T> T syncPost(Function<HapClientService, T> function, T defaultValue) {
-        Utils.enforceMainLooperIsNotUsed();
+        Util.enforceMainLooperIsNotUsed();
 
         FutureTask<T> task =
                 new FutureTask<>(
@@ -197,7 +197,7 @@ public class HapClientService extends ConnectableProfile {
             return;
         }
         // inline below once flag is rollout
-        Utils.enforceMainLooperIsUsed();
+        Util.enforceMainLooperIsUsed();
     }
 
     public static boolean isEnabled() {
@@ -247,21 +247,31 @@ public class HapClientService extends ConnectableProfile {
     }
 
     @Override
-    public void handleBondStateChanged(BluetoothDevice device, int fromState, int toState) {
+    public void handleBondStateChanged(
+            BluetoothDevice device, int fromState, int toState, int transport) {
         if (Flags.hapOnMainLooper()) {
-            bondStateChanged(device, toState);
+            bondStateChanged(device, toState, transport);
         } else {
-            mHandler.post(() -> bondStateChanged(device, toState));
+            mHandler.post(() -> bondStateChanged(device, toState, transport));
         }
     }
 
     @VisibleForTesting
-    void bondStateChanged(BluetoothDevice device, int bondState) {
+    void bondStateChanged(BluetoothDevice device, int bondState, int transport) {
         enforceMainLooperIsUsed();
-        Log.d(TAG, "Bond state changed for device: " + device + " state: " + bondState);
+        Log.d(
+                TAG,
+                "Bond state changed for device: "
+                        + device
+                        + " state: "
+                        + bondState
+                        + " transport: "
+                        + transport);
 
         // Remove state machine if the bonding for a device is removed
-        if (bondState != BluetoothDevice.BOND_NONE) {
+        if (bondState != BluetoothDevice.BOND_NONE
+                || (Flags.manageBondsByTransport()
+                        && transport == BluetoothDevice.TRANSPORT_BREDR)) {
             return;
         }
 
@@ -516,7 +526,8 @@ public class HapClientService extends ConnectableProfile {
     }
 
     int getHapGroup(BluetoothDevice device) {
-        final var csipSetCoordinator = getAdapterService().getCsipSetCoordinatorService();
+        final var csipSetCoordinator =
+                getAdapterService().getProfileManager().getCsipSetCoordinator();
         if (csipSetCoordinator.isPresent()) {
             final Map<Integer, ParcelUuid> groups =
                     csipSetCoordinator.get().getGroupUuidMapByDevice(device);
@@ -603,7 +614,7 @@ public class HapClientService extends ConnectableProfile {
             return null;
         }
 
-        if (Utils.isPtsTestMode()) {
+        if (Core.IsPtsModeEnabled()) {
             // Force sending over the air command. Returned result is not affected.
             mNativeInterface.getPresetInfo(device, presetIndex);
         }
@@ -615,7 +626,7 @@ public class HapClientService extends ConnectableProfile {
     }
 
     List<BluetoothHapPresetInfo> getAllPresetInfo(BluetoothDevice device) {
-        if (Utils.isPtsTestMode()) {
+        if (Core.IsPtsModeEnabled()) {
             // Force sending over the air command. Returned result is not affected.
             mNativeInterface.getAllPresetInfo(device);
         }
@@ -685,7 +696,8 @@ public class HapClientService extends ConnectableProfile {
         }
 
         return getAdapterService()
-                .getCsipSetCoordinatorService()
+                .getProfileManager()
+                .getCsipSetCoordinator()
                 .map(csipClient -> csipClient.getAllGroupIds(BluetoothUuid.CAP).contains(groupId))
                 .orElse(false);
     }
@@ -732,7 +744,6 @@ public class HapClientService extends ConnectableProfile {
             case PRESET_INFO_REASON_PRESET_INFO_UPDATE,
                     PRESET_INFO_REASON_PRESET_AVAILABILITY_CHANGED,
                     PRESET_INFO_REASON_PRESET_INFO_REQUEST_RESPONSE -> {
-
                 // Remove updated presets from the list and add the new one while keeping order
                 List<BluetoothHapPresetInfo> unchangedPresets = getFilteredPresets(device, presets);
                 List<BluetoothHapPresetInfo> finalPresets =
@@ -770,7 +781,8 @@ public class HapClientService extends ConnectableProfile {
         }
 
         return getAdapterService()
-                .getCsipSetCoordinatorService()
+                .getProfileManager()
+                .getCsipSetCoordinator()
                 .map(csipClient -> csipClient.getGroupDevicesOrdered(groupId))
                 .orElse(emptyList());
     }

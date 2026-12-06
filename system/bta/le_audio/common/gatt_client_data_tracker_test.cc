@@ -24,7 +24,10 @@
 
 #include "bta/mock/bta_gatt_api_mock.h"
 #include "btm_api_mock.h"
+#include "mock_btif_config.h"
 #include "stack/include/bt_types.h"
+#include "stack/mock/mock_stack_btm_interface.h"
+#include "stack/mock/mock_stack_security_client_interface.h"
 
 namespace bluetooth {
 
@@ -50,23 +53,32 @@ public:
 
   NiceMock<gatt::MockBtaGattServerInterface> gatt_server_interface_;
   NiceMock<bluetooth::manager::MockBtmInterface> btm_interface_;
+  NiceMock<MockBtmClientInterface> mock_btm_interface_;
+  NiceMock<MockSecurityClientInterface> mock_btm_security_;
 
   void SetUp(void) override {
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
+    set_security_client_interface(mock_btm_security_);
+    ON_CALL(mock_btm_security_, BTM_IsBonded(_, _)).WillByDefault(Return(false));
     com_android_bluetooth_flags_reset_flags();
 
+    set_mock_btm_client_interface(&mock_btm_interface_);
+
     // Use peripheral role by default
-    get_btm_client_interface().link_policy.BTM_GetRole = [](const RawAddress& /* remote_bd_addr */,
-                                                            tBT_TRANSPORT /* transport */,
-                                                            tHCI_ROLE* p_role) -> tBTM_STATUS {
-      *p_role = HCI_ROLE_PERIPHERAL;
-      return tBTM_STATUS::BTM_SUCCESS;
-    };
+    ON_CALL(mock_btm_interface_, BTM_GetRole(_, _, _))
+            .WillByDefault([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* role) {
+              *role = HCI_ROLE_PERIPHERAL;
+              return tBTM_STATUS::BTM_SUCCESS;
+            });
 
     gatt::SetMockBtaGattServerInterface(&gatt_server_interface_);
   }
 
-  void TearDown(void) override {}
+  void TearDown(void) override {
+    reset_mock_btm_client_interface();
+    gatt::SetMockBtaGattServerInterface(nullptr);
+    reset_mock_security_client_interface();
+  }
 };
 
 TEST_F(GattClientDataTrackerTest, ConnectDisconnect) {
@@ -182,12 +194,11 @@ TEST_F(GattClientDataTrackerTest, RejectCentralRole) {
   tBT_TRANSPORT transport = BT_TRANSPORT_LE;
 
   // Mock BTM_GetRole to return HCI_ROLE_CENTRAL
-  get_btm_client_interface().link_policy.BTM_GetRole = [](const RawAddress& /* remote_bd_addr */,
-                                                          tBT_TRANSPORT /* transport */,
-                                                          tHCI_ROLE* p_role) -> tBTM_STATUS {
-    *p_role = HCI_ROLE_CENTRAL;
-    return tBTM_STATUS::BTM_SUCCESS;
-  };
+  ON_CALL(mock_btm_interface_, BTM_GetRole(_, _, _))
+          .WillByDefault([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* role) {
+            *role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
 
   // Call the handler
   auto device_entry =
@@ -206,9 +217,8 @@ TEST_F(GattClientDataTrackerTest, RejectBtmGetRoleFailure) {
   tBT_TRANSPORT transport = BT_TRANSPORT_LE;
 
   // Mock BTM_GetRole to return failure
-  get_btm_client_interface().link_policy.BTM_GetRole =
-          [](const RawAddress& /* remote_bd_addr */, tBT_TRANSPORT /* transport */,
-             tHCI_ROLE* /* p_role */) -> tBTM_STATUS { return tBTM_STATUS::BTM_WRONG_MODE; };
+  ON_CALL(mock_btm_interface_, BTM_GetRole(_, _, _))
+          .WillByDefault(Return(tBTM_STATUS::BTM_WRONG_MODE));
 
   // Call the handler
   auto device_entry =
@@ -354,6 +364,115 @@ TEST_F(GattClientDataTrackerTest, OnGattReadDescriptorDisconnected) {
 
   // Call handler
   tracker_.OnGattReadDescriptor(conn_id, trans_id, handle, 0, false);
+}
+
+TEST_F(GattClientDataTrackerTest, OnGattWriteDescriptor_Persistent) {
+  auto test_addr = GetTestAddress(1);
+  uint16_t conn_id = 0x0010;
+  uint16_t handle = 0x1234;
+  uint32_t trans_id = 1;
+  std::string logical_key = "TestCccd";
+
+  tracker_ = GattClientDataTracker<TestData>("TestPrefix");
+  tracker_.EnablePersistence(handle, logical_key);
+
+  tBT_TRANSPORT transport = BT_TRANSPORT_LE;
+  tracker_.OnGattConnectedEventHandler(conn_id, test_addr, transport, TestData());
+
+  std::vector<uint8_t> value = {0xAB, 0xCD};
+
+  bool set_int_called = false;
+  ::test::mock::btif_config::btif_config_set_int.body = [&](const std::string& section,
+                                                            const std::string& key, int val) {
+    if (section == test_addr.ToString() && key == "TestPrefix_TestCccd") {
+      set_int_called = true;
+      EXPECT_EQ(val, 0xCDAB);
+    }
+    return true;
+  };
+
+  tracker_.OnGattWriteDescriptor(conn_id, trans_id, handle, 0, value.size(), true, false,
+                                 value.data());
+
+  ASSERT_TRUE(set_int_called);
+  ::test::mock::btif_config::btif_config_set_int.body = [](const std::string&, const std::string&,
+                                                           int) { return false; };
+}
+
+TEST_F(GattClientDataTrackerTest, OnGattConnectedEventHandler_Persistent) {
+  auto test_addr = GetTestAddress(1);
+  uint16_t conn_id = 0x0010;
+  uint16_t handle = 0x1234;
+  std::string logical_key = "TestCccd";
+
+  tracker_ = GattClientDataTracker<TestData>("TestPrefix");
+  tracker_.EnablePersistence(handle, logical_key);
+
+  EXPECT_CALL(mock_btm_security_, BTM_IsBonded(test_addr, BT_TRANSPORT_LE)).WillOnce(Return(true));
+
+  int stored_value = 0xCDAB;
+  ::test::mock::btif_config::btif_config_get_int.body = [&](const std::string& section,
+                                                            const std::string& key, int* val) {
+    if (section == test_addr.ToString() && key == "TestPrefix_TestCccd") {
+      *val = stored_value;
+      return true;
+    }
+    return false;
+  };
+
+  tBT_TRANSPORT transport = BT_TRANSPORT_LE;
+  tracker_.OnGattConnectedEventHandler(conn_id, test_addr, transport, TestData());
+
+  auto device = tracker_.FindConnectedDevice(conn_id);
+  ASSERT_NE(device, nullptr);
+  ASSERT_EQ(device->GetDescriptorValueAsU16(handle), 0xCDAB);
+  ::test::mock::btif_config::btif_config_get_int.body = [](const std::string&, const std::string&,
+                                                           int*) { return false; };
+}
+
+TEST_F(GattClientDataTrackerTest, PersistAndLoadAttribute) {
+  auto test_addr = GetTestAddress(1);
+  std::string logical_key = "TestAttr";
+  std::vector<uint8_t> value = {0x11, 0x22};
+
+  tracker_ = GattClientDataTracker<TestData>("TestPrefix");
+
+  bool set_bin_called = false;
+  test::mock::btif_config::btif_config_set_bin.body = [&](const std::string& section,
+                                                          const std::string& key,
+                                                          const uint8_t* val, size_t length) {
+    if (section == test_addr.ToString() && key == "TestPrefix_TestAttr") {
+      set_bin_called = true;
+      EXPECT_EQ(length, value.size());
+      EXPECT_EQ(val[0], 0x11);
+      EXPECT_EQ(val[1], 0x22);
+    }
+    return true;
+  };
+
+  tracker_.PersistAttribute(test_addr, logical_key, value);
+  ASSERT_TRUE(set_bin_called);
+
+  test::mock::btif_config::btif_config_get_bin_length.body = [&](const std::string& section,
+                                                                 const std::string& key) -> size_t {
+    if (section == test_addr.ToString() && key == "TestPrefix_TestAttr") {
+      return value.size();
+    }
+    return 0;
+  };
+  test::mock::btif_config::btif_config_get_bin.body =
+          [&](const std::string& section, const std::string& key, uint8_t* val, size_t* length) {
+            if (section == test_addr.ToString() && key == "TestPrefix_TestAttr") {
+              *length = value.size();
+              std::copy(value.begin(), value.end(), val);
+              return true;
+            }
+            return false;
+          };
+
+  std::vector<uint8_t> loaded_value;
+  ASSERT_TRUE(tracker_.LoadAttribute(test_addr, logical_key, loaded_value));
+  ASSERT_EQ(loaded_value, value);
 }
 
 }  // namespace bluetooth

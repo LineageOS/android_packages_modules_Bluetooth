@@ -20,6 +20,8 @@
 
 #include "common/message_loop_thread.h"
 #include "hci/controller_mock.h"
+#include "mock_btif_config.h"
+#include "osi/fake/fake_osi.h"
 #include "osi/include/allocator.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/btm_status.h"
@@ -28,11 +30,11 @@
 #include "stack/mock/mock_stack_btm_dev.h"
 #include "stack/mock/mock_stack_l2cap_ble.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
+#include "stack/mock/mock_stack_security_client_interface.h"
 #include "stack/smp/smp_int.h"
-#include "test/fake/fake_osi.h"
-#include "test/mock/mock_btif_config.h"
 #include "test/mock/mock_main_shim_entry.h"
 
+using ::testing::_;
 using ::testing::NiceMock;
 using ::testing::Unused;
 
@@ -63,22 +65,25 @@ bool is_peripheral;
 
 class FakeBtStack {
   NiceMock<bluetooth::testing::stack::l2cap::Mock> mock_l2cap_interface;
+  NiceMock<MockSecurityClientInterface> mock_security_client_interface;
+  Octet16 default_octet16{};
 
 public:
   FakeBtStack() {
-    test::mock::stack_acl::BTM_ReadConnectionAddr.body =
-            [](const RawAddress& remote_bda, RawAddress& local_conn_addr,
-               tBLE_ADDR_TYPE* p_addr_type, bool ota_address) {
+    test::mock::stack_acl::SetInstance(&mock_stack_acl_);
+    ON_CALL(mock_stack_acl_, BTM_ReadConnectionAddr(_, _, _, _))
+            .WillByDefault([](const RawAddress& remote_bda, RawAddress& local_conn_addr,
+                              tBLE_ADDR_TYPE* p_addr_type, bool ota_address) {
               local_conn_addr = kDummyAddr;
               *p_addr_type = BLE_ADDR_PUBLIC;
-            };
-    test::mock::stack_acl::BTM_ReadRemoteConnectionAddr.body =
-            [](const RawAddress& pseudo_addr, RawAddress& conn_addr, tBLE_ADDR_TYPE* p_addr_type,
-               bool ota_address) {
+            });
+    ON_CALL(mock_stack_acl_, BTM_ReadRemoteConnectionAddr(_, _, _, _))
+            .WillByDefault([](const RawAddress& pseudo_addr, RawAddress& conn_addr,
+                              tBLE_ADDR_TYPE* p_addr_type, bool ota_address) {
               conn_addr = kDummyRemoteAddr;
               *p_addr_type = BLE_ADDR_PUBLIC;
               return true;
-            };
+            });
     test::mock::stack_btm_dev::btm_find_dev.body = [](const RawAddress&) { return &btm_device; };
     test::mock::stack_btm_dev::btm_get_dev.body = [](const RawAddress&) { return &btm_device; };
 
@@ -110,6 +115,14 @@ public:
             });
     bluetooth::testing::stack::l2cap::set_interface(&mock_l2cap_interface);
 
+    ON_CALL(mock_security_client_interface, BTM_GetDeviceEncRoot)
+            .WillByDefault(testing::ReturnRef(default_octet16));
+    ON_CALL(mock_security_client_interface, BTM_GetDeviceIDRoot)
+            .WillByDefault(testing::ReturnRef(default_octet16));
+    ON_CALL(mock_security_client_interface, BTM_GetDeviceDHK)
+            .WillByDefault(testing::ReturnRef(default_octet16));
+    set_security_client_interface(mock_security_client_interface);
+
     bluetooth::hci::testing::mock_controller_ =
             std::make_unique<bluetooth::hci::testing::MockController>();
     ON_CALL(*bluetooth::hci::testing::mock_controller_, LeRand)
@@ -119,15 +132,22 @@ public:
     main_thread_ptr->StartUp();
   }
 
+  test::mock::stack_acl::MockStackAcl mock_stack_acl_;
+
   ~FakeBtStack() {
     // Shut down before deallocations to clear out any work to avoid use after frees.
     main_thread_ptr->ShutDown();
 
+    alarm_free(smp_cb.smp_rsp_timer_ent);
+    smp_cb.smp_rsp_timer_ent = nullptr;
+
     delete main_thread_ptr;
     main_thread_ptr = nullptr;
 
-    test::mock::stack_acl::BTM_ReadConnectionAddr = {};
-    test::mock::stack_acl::BTM_ReadRemoteConnectionAddr = {};
+    alarm_free(smp_cb.smp_rsp_timer_ent);
+    smp_cb.smp_rsp_timer_ent = nullptr;
+
+    test::mock::stack_acl::SetInstance(nullptr);
 
     test::mock::stack_btm_dev::btm_find_dev = {};
     test::mock::stack_btm_dev::btm_get_dev = {};
@@ -137,6 +157,7 @@ public:
     bluetooth::testing::stack::l2cap::reset_interface();
 
     bluetooth::hci::testing::mock_controller_.reset();
+    reset_mock_security_client_interface();
   }
 };
 
@@ -233,10 +254,6 @@ void Fuzz(const uint8_t* data, size_t size) {
 
   // Simulating disconnecting event
   chnl_reg->pL2CA_FixedConn_Cb(cid, kDummyAddr, false, 0, transport);
-
-  // Final cleanups to avoid memory leak
-  alarm_free(smp_cb.smp_rsp_timer_ent);
-  alarm_free(smp_cb.delayed_auth_timer_ent);
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* Data, size_t Size) {

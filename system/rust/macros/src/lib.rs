@@ -20,7 +20,7 @@ extern crate proc_macro;
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, Error, Expr, ExprLit, Fields, ItemStruct, Lit, Meta};
+use syn::{Error, Expr, ExprLit, Fields, ItemStruct, Lit, Meta, parse_macro_input};
 
 /// Procedural macro attribute to generate boilerplate code for Bluetooth handles and identifiers
 /// defined in the HCI specification (e.g., Connection handles, Sync handles, Advertising handles).
@@ -121,7 +121,7 @@ pub fn bt_handle(attr: TokenStream, item: TokenStream) -> TokenStream {
             impl #name {
                 /// Creates a new handle by explicitly applying a bitmask.
                 #[inline]
-                pub fn from_masked(val: #inner_ty) -> Self {
+                pub const fn from_masked(val: #inner_ty) -> Self {
                     Self(val & #mask)
                 }
             }
@@ -131,6 +131,14 @@ pub fn bt_handle(attr: TokenStream, item: TokenStream) -> TokenStream {
             impl From<#inner_ty> for #name {
                 #[inline]
                 fn from(val: #inner_ty) -> Self {
+                    Self(val)
+                }
+            }
+
+            impl #name {
+                /// Creates a new handle.
+                #[inline]
+                pub const fn new(val: #inner_ty) -> Self {
                     Self(val)
                 }
             }

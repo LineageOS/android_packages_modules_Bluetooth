@@ -24,7 +24,6 @@ import android.os.Parcel;
 import android.os.Parcelable;
 
 /** Record of data traffic (in bytes) by an application identified by its UID. */
-@Hide
 @SystemApi(client = SystemApi.Client.PRIVILEGED_APPS)
 public final class UidTraffic implements Cloneable, Parcelable {
     private final int mAppUid;
@@ -105,7 +104,6 @@ public final class UidTraffic implements Cloneable, Parcelable {
         return 0;
     }
 
-    @Hide
     @Override
     @RequiresNoPermission
     public UidTraffic clone() {
@@ -120,7 +118,7 @@ public final class UidTraffic implements Cloneable, Parcelable {
     }
 
     public static final @NonNull Creator<UidTraffic> CREATOR =
-            new Creator<UidTraffic>() {
+            new Creator<>() {
                 @Override
                 public UidTraffic createFromParcel(Parcel source) {
                     return new UidTraffic(source);

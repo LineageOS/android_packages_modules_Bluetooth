@@ -27,6 +27,8 @@ using bluetooth::hci::AclView;
 
 HciLayerFuzzClient::HciLayerFuzzClient(os::Handler* handler, HciInterface* hci)
     : handler_(handler), hci_(hci) {
+  // Unregister Dequeue registered by HciDataRouter so DevNullQueue can register its own
+  hci_->GetAclQueueEnd()->UnregisterDequeue();
   aclDevNull_ = new os::fuzz::DevNullQueue<AclView>(hci_->GetAclQueueEnd(), handler_);
   aclDevNull_->Start();
   aclInject_ = new os::fuzz::FuzzInjectQueue<AclBuilder>(hci_->GetAclQueueEnd(), handler_);
@@ -34,23 +36,27 @@ HciLayerFuzzClient::HciLayerFuzzClient(os::Handler* handler, HciInterface* hci)
   // Can't do security right now, due to the Encryption Change conflict between ACL manager &
   // security security_interface_ = hci_->GetSecurityInterface(common::Bind([](EventView){}),
   // handler_);
-  le_security_interface_ = hci_->GetLeSecurityInterface(handler_->Bind([](LeMetaEventView) {}));
+  le_security_interface_ =
+          hci_->GetLeSecurityInterface(handler_->Bind([](const LeMetaEventView&) {}));
   acl_connection_interface_ = hci_->GetAclConnectionInterface(
-          handler_->Bind([](EventView) {}), handler_->Bind([](uint16_t, hci::ErrorCode) {}),
-          handler_->Bind([](Address, ClassOfDevice) {}),
+          handler_->Bind([](const EventView&) {}), handler_->Bind([](uint16_t, hci::ErrorCode) {}),
+          handler_->Bind([](Address, const ClassOfDevice&) {}),
           handler_->Bind([](hci::ErrorCode, uint16_t, uint8_t, uint16_t, uint16_t) {}));
   le_acl_connection_interface_ = hci_->GetLeAclConnectionInterface(
-          handler_->Bind([](LeMetaEventView) {}), handler_->Bind([](uint16_t, hci::ErrorCode) {}),
+          handler_->Bind([](const LeMetaEventView&) {}),
+          handler_->Bind([](uint16_t, hci::ErrorCode) {}),
           handler_->Bind([](hci::ErrorCode, uint16_t, uint8_t, uint16_t, uint16_t) {}));
   le_advertising_interface_ =
-          hci_->GetLeAdvertisingInterface(handler_->Bind([](LeMetaEventView) {}));
-  le_scanning_interface_ = hci_->GetLeScanningInterface(handler_->Bind([](LeMetaEventView) {}));
+          hci_->GetLeAdvertisingInterface(handler_->Bind([](const LeMetaEventView&) {}));
+  le_scanning_interface_ =
+          hci_->GetLeScanningInterface(handler_->Bind([](const LeMetaEventView&) {}));
   distance_measurement_interface_ =
-          hci_->GetDistanceMeasurementInterface(handler_->Bind([](LeMetaEventView) {}));
+          hci_->GetDistanceMeasurementInterface(handler_->Bind([](const LeMetaEventView&) {}));
 }
 
 HciLayerFuzzClient::~HciLayerFuzzClient() {
   aclDevNull_->Stop();
+  // HciDataRouter destructor will unregister our queue
   delete aclDevNull_;
   delete aclInject_;
 }

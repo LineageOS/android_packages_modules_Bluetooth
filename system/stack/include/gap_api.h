@@ -21,6 +21,7 @@
 
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/bt_transport.h>
+#include <hardware/bluetooth.h>
 
 #include <cstdint>
 
@@ -95,7 +96,7 @@ typedef struct {
 typedef union {
   tGAP_BLE_PREF_PARAM conn_param;
   RawAddress reconn_bda;
-  uint16_t icon;
+  LeAppearance appearance;
   uint8_t* p_dev_name;
   uint8_t addr_resolution;
 } tGAP_BLE_ATTR_VALUE;
@@ -119,10 +120,10 @@ typedef void(tGAP_BLE_CMPL_CBACK)(bool status, const RawAddress& addr, uint16_t 
  *                  GAP_INVALID_HANDLE
  *
  ******************************************************************************/
-uint16_t GAP_ConnOpen(const char* p_serv_name, uint8_t service_id, bool is_server,
-                      const RawAddress* p_rem_bda, uint16_t psm, uint16_t le_mps,
-                      tL2CAP_CFG_INFO* p_cfg, tL2CAP_ERTM_INFO* ertm_info, uint16_t security,
-                      tGAP_CONN_CALLBACK* p_cb, tBT_TRANSPORT transport);
+uint16_t GAP_ConnOpen(const char* p_serv_name, bool is_server, const RawAddress* p_rem_bda,
+                      uint16_t psm, uint16_t le_mps, const tL2CAP_CFG_INFO& cfg,
+                      tL2CAP_ERTM_INFO* ertm_info, uint16_t security, tGAP_CONN_CALLBACK* p_cb,
+                      tBT_TRANSPORT transport);
 
 /*******************************************************************************
  *

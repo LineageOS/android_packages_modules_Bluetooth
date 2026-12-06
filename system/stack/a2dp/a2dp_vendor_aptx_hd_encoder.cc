@@ -138,7 +138,7 @@ void a2dp_vendor_aptx_hd_encoder_init(const tA2DP_ENCODER_INIT_PEER_PARAMS* p_pe
   a2dp_aptx_hd_encoder_cb.use_SCMS_T = false;
 
   a2dp_aptx_hd_encoder_cb.aptx_hd_encoder_state = osi_malloc(aptx_hd_api.sizeof_params_func());
-  if (a2dp_aptx_hd_encoder_cb.aptx_hd_encoder_state != NULL) {
+  if (a2dp_aptx_hd_encoder_cb.aptx_hd_encoder_state != nullptr) {
     aptx_hd_api.init_func(a2dp_aptx_hd_encoder_cb.aptx_hd_encoder_state, 0);
   } else {
     log::error("Cannot allocate aptX-HD encoder state");
@@ -248,7 +248,7 @@ static void aptx_hd_update_framing_params(tAPTX_HD_FRAMING_PARAMS* framing_param
     }
   }
 
-  log::debug(
+  log::verbose(
           "sleep_time_ns={} aptx_hd_bytes={} pcm_bytes_per_read={} pcm_reads={} "
           "frame_size_counter={}",
           framing_params->sleep_time_ns, framing_params->aptx_hd_bytes,

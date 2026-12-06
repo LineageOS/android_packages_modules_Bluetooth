@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -19,8 +19,10 @@ module majorly refers to the implementation of AOSP:
 * packages/modules/Bluetooth/system/stack/include/
 """
 
+from __future__ import annotations
+
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import dataclasses
 import enum
 import struct
@@ -33,7 +35,9 @@ from bumble import core
 from bumble import device as device_lib
 from bumble import sdp
 
+from navi.bumble_ext import avdtp as avdtp_ext
 from navi.bumble_ext import ogg
+from navi.utils import android_constants
 from navi.utils import constants
 
 
@@ -62,6 +66,104 @@ class LdacChannelMode(enum.IntFlag):
     STEREO = 0x01
 
 
+class LhdcSamplingRate(enum.IntFlag):
+    RATE_44100 = 0x20
+    RATE_48000 = 0x10
+    RATE_96000 = 0x04
+    RATE_192000 = 0x01
+
+
+class LhdcBitsPerSample(enum.IntFlag):
+    BITS_16 = 0x04
+    BITS_24 = 0x02
+    BITS_32 = 0x01
+
+
+class LhdcChannelMode(enum.IntFlag):
+    MONO = 0x04
+    DUAL = 0x02
+    STEREO = 0x01
+
+
+@dataclasses.dataclass(frozen=True)
+class LhdcCodecInformation:
+    """LHDC v5 codec information."""
+
+    sample_rate: LhdcSamplingRate
+    bits_per_sample: LhdcBitsPerSample
+    channel_mode: LhdcChannelMode
+    version: int = 1
+    frame_len_type: int = 0x10  # 5ms
+    max_target_bitrate: int = 0x00  # 1000k
+    min_target_bitrate: int = 0x00  # 64k
+    has_feature_ll: bool = True
+
+    VENDOR_ID: ClassVar[int] = 0x053A
+    CODEC_ID: ClassVar[int] = 0x4C35
+
+    def __bytes__(self) -> bytes:
+        p7 = ((self.min_target_bitrate << 6) | (self.max_target_bitrate << 4) |
+              self.bits_per_sample)
+        p8 = self.frame_len_type | (self.version & 0x0F)
+        p9 = 0
+        if self.has_feature_ll:
+            p9 |= 0x40
+        p10 = 0
+        return struct.pack(
+            '<IHBBBBB',
+            self.VENDOR_ID,
+            self.CODEC_ID,
+            self.sample_rate,
+            p7,
+            p8,
+            p9,
+            p10,
+        )
+
+    @classmethod
+    def from_vendor_info(cls, info: a2dp.VendorSpecificMediaCodecInformation) -> Self:
+        """Decodes the LHDC codec information from the vendor-specific info.
+
+    Args:
+      info: The vendor-specific info.
+
+    Returns:
+      The LHDC codec information.
+
+    Raises:
+      ValueError: If the vendor ID or codec ID is invalid.
+    """
+        if info.vendor_id != cls.VENDOR_ID:
+            raise ValueError(f'Invalid vendor ID: {info.vendor_id}')
+        if info.codec_id != cls.CODEC_ID:
+            raise ValueError(f'Invalid codec ID: {info.codec_id}')
+
+        sample_rate = info.value[0]
+        p7 = info.value[1]
+        p8 = info.value[2]
+        p9 = info.value[3]
+
+        bits_per_sample = p7 & 0x07
+        max_target_bitrate = (p7 >> 4) & 0x03
+        min_target_bitrate = (p7 >> 6) & 0x03
+
+        version = p8 & 0x0F
+        frame_len_type = p8 & 0x30
+
+        has_feature_ll = bool(p9 & 0x40)
+
+        return cls(
+            sample_rate=LhdcSamplingRate(sample_rate),
+            bits_per_sample=LhdcBitsPerSample(bits_per_sample),
+            channel_mode=LhdcChannelMode.STEREO,
+            version=version,
+            frame_len_type=frame_len_type,
+            max_target_bitrate=max_target_bitrate,
+            min_target_bitrate=min_target_bitrate,
+            has_feature_ll=has_feature_ll,
+        )
+
+
 @dataclasses.dataclass(frozen=True)
 class AptxCodecInformation:
     """APT-X codec information."""
@@ -79,6 +181,16 @@ class AptxCodecInformation:
             self.CODEC_ID,
             self.sample_rate | self.channel_mode,
         )
+
+    @classmethod
+    def from_vendor_info(cls, info: a2dp.VendorSpecificMediaCodecInformation) -> Self:
+        if info.vendor_id != cls.VENDOR_ID:
+            raise ValueError(f'Invalid vendor ID: {info.vendor_id}')
+        if info.codec_id != cls.CODEC_ID:
+            raise ValueError(f'Invalid codec ID: {info.codec_id}')
+        sample_rate = info.value[0] & 0xF0
+        channel_mode = info.value[0] & 0x0F
+        return cls(AptxSamplingRate(sample_rate), AptxChannelMode(channel_mode))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,6 +212,16 @@ class AptxHdCodecInformation:
             bytes(4),  # RFU
         )
 
+    @classmethod
+    def from_vendor_info(cls, info: a2dp.VendorSpecificMediaCodecInformation) -> Self:
+        if info.vendor_id != cls.VENDOR_ID:
+            raise ValueError(f'Invalid vendor ID: {info.vendor_id}')
+        if info.codec_id != cls.CODEC_ID:
+            raise ValueError(f'Invalid codec ID: {info.codec_id}')
+        sample_rate = info.value[0] & 0xF0
+        channel_mode = info.value[0] & 0x0F
+        return cls(AptxSamplingRate(sample_rate), AptxChannelMode(channel_mode))
+
 
 @dataclasses.dataclass(frozen=True)
 class LdacCodecInformation:
@@ -120,6 +242,14 @@ class LdacCodecInformation:
             self.channel_mode,
         )
 
+    @classmethod
+    def from_vendor_info(cls, info: a2dp.VendorSpecificMediaCodecInformation) -> Self:
+        if info.vendor_id != cls.VENDOR_ID:
+            raise ValueError(f'Invalid vendor ID: {info.vendor_id}')
+        if info.codec_id != cls.CODEC_ID:
+            raise ValueError(f'Invalid codec ID: {info.codec_id}')
+        return cls(LdacSamplingRate(info.value[0]), LdacChannelMode(info.value[1]))
+
 
 @enum.unique
 class A2dpCodec(constants.ShortReprEnum):
@@ -131,6 +261,7 @@ class A2dpCodec(constants.ShortReprEnum):
 
     OPUS = enum.auto()
     LDAC = enum.auto()
+    LHDC = enum.auto()
     APTX_HD = enum.auto()
     APTX = enum.auto()
     AAC = enum.auto()
@@ -202,8 +333,20 @@ class A2dpCodec(constants.ShortReprEnum):
                     media_type=avdtp.MediaType.AUDIO,
                     media_codec_type=a2dp.CodecType.NON_A2DP,
                     media_codec_information=LdacCodecInformation(
-                        sample_rate=LdacSamplingRate.RATE_48000,
+                        sample_rate=(LdacSamplingRate.RATE_44100 | LdacSamplingRate.RATE_48000 |
+                                     LdacSamplingRate.RATE_88200 | LdacSamplingRate.RATE_96000),
                         channel_mode=LdacChannelMode.STEREO,
+                    ),
+                )
+            case A2dpCodec.LHDC:
+                return avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.NON_A2DP,
+                    media_codec_information=LhdcCodecInformation(
+                        sample_rate=(LhdcSamplingRate.RATE_44100 | LhdcSamplingRate.RATE_48000 |
+                                     LhdcSamplingRate.RATE_96000),
+                        bits_per_sample=(LhdcBitsPerSample.BITS_16 | LhdcBitsPerSample.BITS_24),
+                        channel_mode=LhdcChannelMode.STEREO,
                     ),
                 )
             case A2dpCodec.OPUS:
@@ -257,6 +400,7 @@ class A2dpCodec(constants.ShortReprEnum):
             A2dpCodec.APTX: AptxCodecInformation.CODEC_ID,
             A2dpCodec.APTX_HD: AptxHdCodecInformation.CODEC_ID,
             A2dpCodec.LDAC: LdacCodecInformation.CODEC_ID,
+            A2dpCodec.LHDC: LhdcCodecInformation.CODEC_ID,
             A2dpCodec.OPUS: a2dp.OpusMediaCodecInformation.CODEC_ID,
         }[self]
 
@@ -268,6 +412,7 @@ class A2dpCodec(constants.ShortReprEnum):
             A2dpCodec.APTX: AptxCodecInformation.VENDOR_ID,
             A2dpCodec.APTX_HD: AptxHdCodecInformation.VENDOR_ID,
             A2dpCodec.LDAC: LdacCodecInformation.VENDOR_ID,
+            A2dpCodec.LHDC: LhdcCodecInformation.VENDOR_ID,
             A2dpCodec.OPUS: a2dp.OpusMediaCodecInformation.VENDOR_ID,
         }[self]
 
@@ -279,8 +424,317 @@ class A2dpCodec(constants.ShortReprEnum):
             A2dpCodec.APTX: a2dp.CodecType.NON_A2DP,
             A2dpCodec.APTX_HD: a2dp.CodecType.NON_A2DP,
             A2dpCodec.LDAC: a2dp.CodecType.NON_A2DP,
+            A2dpCodec.LHDC: a2dp.CodecType.NON_A2DP,
             A2dpCodec.OPUS: a2dp.CodecType.NON_A2DP,
         }[self]
+
+    @property
+    def android_codec_id(self) -> android_constants.BluetoothCodecId:
+        return {
+            A2dpCodec.SBC: android_constants.BluetoothCodecId.SBC,
+            A2dpCodec.AAC: android_constants.BluetoothCodecId.AAC,
+            A2dpCodec.APTX: android_constants.BluetoothCodecId.APTX,
+            A2dpCodec.APTX_HD: android_constants.BluetoothCodecId.APTX_HD,
+            A2dpCodec.LDAC: android_constants.BluetoothCodecId.LDAC,
+            A2dpCodec.LHDC: android_constants.BluetoothCodecId.LHDC_V5,
+            A2dpCodec.OPUS: android_constants.BluetoothCodecId.OPUS,
+        }[self]
+
+
+def select_configuration(
+    codec: A2dpCodec,
+    remote_capabilities: avdtp.MediaCodecCapabilities,
+) -> list[avdtp.ServiceCapabilities]:
+    """Selects the mutually supported codec configuration."""
+    local_capabilities = codec.get_default_capabilities()
+    local_info = local_capabilities.media_codec_information
+    remote_info = remote_capabilities.media_codec_information
+
+    _F = TypeVar('_F', bound=enum.IntFlag)
+
+    def select_highest_flag(flags: int, priority_list: Sequence[_F]) -> _F:
+        for flag in priority_list:
+            if flags & flag:
+                return flag
+        raise ValueError(f'No common capabilities found in {flags}')
+
+    match local_info:
+        case a2dp.AacMediaCodecInformation():
+            if not isinstance(remote_info, a2dp.AacMediaCodecInformation):
+                raise TypeError('Incompatible remote capabilities for AAC')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.MPEG_2_4_AAC,
+                    media_codec_information=a2dp.AacMediaCodecInformation(
+                        object_type=select_highest_flag(
+                            local_info.object_type & remote_info.object_type,
+                            [
+                                a2dp.AacMediaCodecInformation.ObjectType.MPEG_2_AAC_LC,
+                                a2dp.AacMediaCodecInformation.ObjectType.MPEG_4_AAC_LC,
+                                a2dp.AacMediaCodecInformation.ObjectType.MPEG_4_AAC_LTP,
+                                a2dp.AacMediaCodecInformation.ObjectType.MPEG_4_AAC_SCALABLE,
+                            ],
+                        ),
+                        sampling_frequency=select_highest_flag(
+                            local_info.sampling_frequency & remote_info.sampling_frequency,
+                            [
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_44100,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_48000,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_88200,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_96000,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_32000,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_24000,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_22050,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_16000,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_12000,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_11025,
+                                a2dp.AacMediaCodecInformation.SamplingFrequency.SF_8000,
+                            ],
+                        ),
+                        channels=select_highest_flag(
+                            local_info.channels & remote_info.channels,
+                            [
+                                a2dp.AacMediaCodecInformation.Channels.STEREO,
+                                a2dp.AacMediaCodecInformation.Channels.MONO,
+                            ],
+                        ),
+                        vbr=local_info.vbr & remote_info.vbr,
+                        bitrate=min(local_info.bitrate, remote_info.bitrate),
+                    ),
+                ),
+            ]
+        case a2dp.SbcMediaCodecInformation():
+            if not isinstance(remote_info, a2dp.SbcMediaCodecInformation):
+                raise TypeError('Incompatible remote capabilities for SBC')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.SBC,
+                    media_codec_information=a2dp.SbcMediaCodecInformation(
+                        sampling_frequency=select_highest_flag(
+                            local_info.sampling_frequency & remote_info.sampling_frequency,
+                            [
+                                a2dp.SbcMediaCodecInformation.SamplingFrequency.SF_44100,
+                                a2dp.SbcMediaCodecInformation.SamplingFrequency.SF_48000,
+                                a2dp.SbcMediaCodecInformation.SamplingFrequency.SF_32000,
+                                a2dp.SbcMediaCodecInformation.SamplingFrequency.SF_16000,
+                            ],
+                        ),
+                        channel_mode=select_highest_flag(
+                            local_info.channel_mode & remote_info.channel_mode,
+                            [
+                                a2dp.SbcMediaCodecInformation.ChannelMode.JOINT_STEREO,
+                                a2dp.SbcMediaCodecInformation.ChannelMode.STEREO,
+                                a2dp.SbcMediaCodecInformation.ChannelMode.DUAL_CHANNEL,
+                                a2dp.SbcMediaCodecInformation.ChannelMode.MONO,
+                            ],
+                        ),
+                        block_length=select_highest_flag(
+                            local_info.block_length & remote_info.block_length,
+                            [
+                                a2dp.SbcMediaCodecInformation.BlockLength.BL_16,
+                                a2dp.SbcMediaCodecInformation.BlockLength.BL_12,
+                                a2dp.SbcMediaCodecInformation.BlockLength.BL_8,
+                                a2dp.SbcMediaCodecInformation.BlockLength.BL_4,
+                            ],
+                        ),
+                        subbands=select_highest_flag(
+                            local_info.subbands & remote_info.subbands,
+                            [
+                                a2dp.SbcMediaCodecInformation.Subbands.S_8,
+                                a2dp.SbcMediaCodecInformation.Subbands.S_4,
+                            ],
+                        ),
+                        allocation_method=select_highest_flag(
+                            local_info.allocation_method & remote_info.allocation_method,
+                            [
+                                a2dp.SbcMediaCodecInformation.AllocationMethod.LOUDNESS,
+                                a2dp.SbcMediaCodecInformation.AllocationMethod.SNR,
+                            ],
+                        ),
+                        minimum_bitpool_value=max(
+                            local_info.minimum_bitpool_value,
+                            remote_info.minimum_bitpool_value,
+                        ),
+                        maximum_bitpool_value=min(
+                            local_info.maximum_bitpool_value,
+                            remote_info.maximum_bitpool_value,
+                        ),
+                    ),
+                ),
+            ]
+        case AptxCodecInformation():
+            if isinstance(remote_info, a2dp.VendorSpecificMediaCodecInformation):
+                remote_info = AptxCodecInformation.from_vendor_info(remote_info)
+            elif not isinstance(remote_info, AptxCodecInformation):
+                raise TypeError('Incompatible remote capabilities for APTX')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.NON_A2DP,
+                    media_codec_information=AptxCodecInformation(
+                        sample_rate=AptxSamplingRate(
+                            select_highest_flag(
+                                local_info.sample_rate & remote_info.sample_rate,
+                                [
+                                    AptxSamplingRate.RATE_44100,
+                                    AptxSamplingRate.RATE_48000,
+                                ],
+                            )),
+                        channel_mode=AptxChannelMode(
+                            select_highest_flag(
+                                local_info.channel_mode & remote_info.channel_mode,
+                                [AptxChannelMode.STEREO, AptxChannelMode.MONO],
+                            )),
+                    ),
+                ),
+            ]
+        case AptxHdCodecInformation():
+            if isinstance(remote_info, a2dp.VendorSpecificMediaCodecInformation):
+                remote_info = AptxHdCodecInformation.from_vendor_info(remote_info)
+            elif not isinstance(remote_info, AptxHdCodecInformation):
+                raise TypeError('Incompatible remote capabilities for APTX-HD')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.NON_A2DP,
+                    media_codec_information=AptxHdCodecInformation(
+                        sample_rate=AptxSamplingRate(
+                            select_highest_flag(
+                                local_info.sample_rate & remote_info.sample_rate,
+                                [
+                                    AptxSamplingRate.RATE_44100,
+                                    AptxSamplingRate.RATE_48000,
+                                ],
+                            )),
+                        channel_mode=AptxChannelMode(
+                            select_highest_flag(
+                                local_info.channel_mode & remote_info.channel_mode,
+                                [AptxChannelMode.STEREO, AptxChannelMode.MONO],
+                            )),
+                    ),
+                ),
+            ]
+        case LdacCodecInformation():
+            if isinstance(remote_info, a2dp.VendorSpecificMediaCodecInformation):
+                remote_info = LdacCodecInformation.from_vendor_info(remote_info)
+            elif not isinstance(remote_info, LdacCodecInformation):
+                raise TypeError('Incompatible remote capabilities for LDAC')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.NON_A2DP,
+                    media_codec_information=LdacCodecInformation(
+                        sample_rate=LdacSamplingRate(
+                            select_highest_flag(
+                                local_info.sample_rate & remote_info.sample_rate,
+                                [
+                                    LdacSamplingRate.RATE_96000,
+                                    LdacSamplingRate.RATE_88200,
+                                    LdacSamplingRate.RATE_48000,
+                                    LdacSamplingRate.RATE_44100,
+                                    LdacSamplingRate.RATE_192000,
+                                    LdacSamplingRate.RATE_176400,
+                                ],
+                            )),
+                        channel_mode=LdacChannelMode(
+                            select_highest_flag(
+                                local_info.channel_mode & remote_info.channel_mode,
+                                [
+                                    LdacChannelMode.STEREO,
+                                    LdacChannelMode.DUAL,
+                                    LdacChannelMode.MONO,
+                                ],
+                            )),
+                    ),
+                ),
+            ]
+        case LhdcCodecInformation():
+            if isinstance(remote_info, a2dp.VendorSpecificMediaCodecInformation):
+                remote_info = LhdcCodecInformation.from_vendor_info(remote_info)
+            elif not isinstance(remote_info, LhdcCodecInformation):
+                raise TypeError('Incompatible remote capabilities for LHDC')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.NON_A2DP,
+                    media_codec_information=LhdcCodecInformation(
+                        sample_rate=LhdcSamplingRate(
+                            select_highest_flag(
+                                local_info.sample_rate & remote_info.sample_rate,
+                                [
+                                    LhdcSamplingRate.RATE_44100,
+                                    LhdcSamplingRate.RATE_48000,
+                                    LhdcSamplingRate.RATE_96000,
+                                    LhdcSamplingRate.RATE_192000,
+                                ],
+                            )),
+                        bits_per_sample=LhdcBitsPerSample(
+                            select_highest_flag(
+                                local_info.bits_per_sample & remote_info.bits_per_sample,
+                                [
+                                    LhdcBitsPerSample.BITS_16,
+                                    LhdcBitsPerSample.BITS_24,
+                                    LhdcBitsPerSample.BITS_32,
+                                ],
+                            )),
+                        channel_mode=LhdcChannelMode.STEREO,
+                        version=local_info.version,
+                        frame_len_type=local_info.frame_len_type,
+                        max_target_bitrate=local_info.max_target_bitrate,
+                        min_target_bitrate=local_info.min_target_bitrate,
+                        has_feature_ll=local_info.has_feature_ll & remote_info.has_feature_ll,
+                    ),
+                ),
+            ]
+        case a2dp.OpusMediaCodecInformation():
+            if not isinstance(remote_info, a2dp.OpusMediaCodecInformation):
+                raise TypeError('Incompatible remote capabilities for OPUS')
+            return [
+                avdtp.ServiceCapabilities(
+                    service_category=avdtp.AVDTP_MEDIA_TRANSPORT_SERVICE_CATEGORY),
+                avdtp.MediaCodecCapabilities(
+                    media_type=avdtp.MediaType.AUDIO,
+                    media_codec_type=a2dp.CodecType.NON_A2DP,
+                    media_codec_information=a2dp.OpusMediaCodecInformation(
+                        sampling_frequency=select_highest_flag(
+                            local_info.sampling_frequency & remote_info.sampling_frequency,
+                            [
+                                a2dp.OpusMediaCodecInformation.SamplingFrequency.SF_48000,
+                            ],
+                        ),
+                        channel_mode=select_highest_flag(
+                            local_info.channel_mode & remote_info.channel_mode,
+                            [
+                                a2dp.OpusMediaCodecInformation.ChannelMode.STEREO,
+                                a2dp.OpusMediaCodecInformation.ChannelMode.MONO,
+                            ],
+                        ),
+                        frame_size=select_highest_flag(
+                            local_info.frame_size & remote_info.frame_size,
+                            [
+                                a2dp.OpusMediaCodecInformation.FrameSize.FS_20MS,
+                                a2dp.OpusMediaCodecInformation.FrameSize.FS_10MS,
+                            ],
+                        ),
+                    ),
+                ),
+            ]
+        case _:
+            raise ValueError(f'Unsupported codec info: {local_info!r}')
 
 
 class LocalSinkWrapper:
@@ -323,13 +777,19 @@ def register_sink_buffer(sink: avdtp.LocalSink, codec: A2dpCodec) -> bytearray |
         case A2dpCodec.SBC | A2dpCodec.LDAC:
 
             @sink.on(avdtp.LocalSink.EVENT_RTP_PACKET)
-            def _(packet: avdtp.MediaPacket) -> None:
+            def on_rtp_packet_sbc_ldac(packet: avdtp.MediaPacket) -> None:
                 buffer.extend(packet.payload[1:])
+
+        case A2dpCodec.LHDC:
+
+            @sink.on(avdtp.LocalSink.EVENT_RTP_PACKET)
+            def on_rtp_packet_lhdc(packet: avdtp.MediaPacket) -> None:
+                buffer.extend(packet.payload)
 
         case A2dpCodec.AAC:
 
             @sink.on(avdtp.LocalSink.EVENT_RTP_PACKET)
-            def _(packet: avdtp.MediaPacket) -> None:
+            def on_rtp_packet_aac(packet: avdtp.MediaPacket) -> None:
                 buffer.extend(codecs.AacAudioRtpPacket.from_bytes(packet.payload).to_adts())
 
         case A2dpCodec.APTX:
@@ -344,7 +804,7 @@ def register_sink_buffer(sink: avdtp.LocalSink, codec: A2dpCodec) -> bytearray |
         case A2dpCodec.APTX_HD:
 
             @sink.on(avdtp.LocalSink.EVENT_RTP_PACKET)
-            def _(packet: avdtp.MediaPacket) -> None:
+            def on_rtp_packet_aptx_hd(packet: avdtp.MediaPacket) -> None:
                 buffer.extend(packet.payload)
 
         case A2dpCodec.OPUS:
@@ -367,7 +827,7 @@ def register_sink_buffer(sink: avdtp.LocalSink, codec: A2dpCodec) -> bytearray |
             page_sequence_number = 2
 
             @sink.on(avdtp.LocalSink.EVENT_RTP_PACKET)
-            def _(packet: avdtp.MediaPacket) -> None:
+            def on_rtp_packet_opus(packet: avdtp.MediaPacket) -> None:
                 nonlocal page_sequence_number
                 buffer.extend(
                     ogg.Page(
@@ -421,21 +881,25 @@ def setup_sink_server(
     device: device_lib.Device,
     supported_capabilities: Sequence[avdtp.MediaCodecCapabilities],
     a2dp_sink_handle: int,
-) -> avdtp.Listener:
+    *,
+    protocol_factory: Callable[..., avdtp.Protocol] | None = None,
+) -> avdtp_ext.Listener:
     """Sets up the sink server on the device.
 
   Args:
     device: The device to set up the sink server on.
     supported_capabilities: The capabilities of the sink server.
     a2dp_sink_handle: The handle of the A2DP sink service record.
+    protocol_factory: Factory function or class for creating the AVDTP protocol
+      instance.
 
   Returns:
     The AVDTP listener.
   """
-    listener = avdtp.Listener.for_device(device)
+    listener = avdtp_ext.Listener.for_device(device, protocol_factory=protocol_factory)
 
     @listener.on(listener.EVENT_CONNECTION)
-    def _(server: avdtp.Protocol) -> None:
+    def _(server: avdtp_ext.Protocol) -> None:
         for capability in supported_capabilities:
             server.add_sink(capability)
 
@@ -522,7 +986,7 @@ class SourceSdpRecord:
     async def find(
         cls,
         connection: device_lib.Connection,
-    ) -> list[Self]:
+    ) -> list[SourceSdpRecord]:
         """Searches for A2DP source SDP records from remote device.
 
     Args:
@@ -531,7 +995,7 @@ class SourceSdpRecord:
     Returns:
         A list of A2DP source SDP records.
     """
-        records = []
+        records: list[SourceSdpRecord] = []
         async with sdp.Client(connection) as sdp_client:
             search_result = await sdp_client.search_attributes(
                 uuids=[core.BT_AUDIO_SOURCE_SERVICE],
@@ -650,7 +1114,7 @@ class SinkSdpRecord:
     async def find(
         cls,
         connection: device_lib.Connection,
-    ) -> list[Self]:
+    ) -> list[SinkSdpRecord]:
         """Searches for A2DP sink SDP records from remote device.
 
     Args:
@@ -659,7 +1123,7 @@ class SinkSdpRecord:
     Returns:
         A list of A2DP source SDP records.
     """
-        records = []
+        records: list[SinkSdpRecord] = []
         async with sdp.Client(connection) as sdp_client:
             search_result = await sdp_client.search_attributes(
                 uuids=[core.BT_AUDIO_SINK_SERVICE],

@@ -98,6 +98,20 @@ TEST(GeneratedPacketTest, testChildTwoTwoThree) {
   ASSERT_TRUE(grandchild_view.IsValid());
 }
 
+TEST(GeneratedPacketTest, testConstViewIsValid) {
+  std::shared_ptr<std::vector<uint8_t>> packet_bytes =
+          std::make_shared<std::vector<uint8_t>>(child_two_two_three);
+  PacketView<kLittleEndian> packet_bytes_view(packet_bytes);
+
+  ParentTwoView parent_view = ParentTwoView::Create(packet_bytes_view);
+  const ParentTwoView& const_parent_view = parent_view;
+  ASSERT_TRUE(const_parent_view.IsValid());
+
+  ChildTwoTwoView child_view = ChildTwoTwoView::Create(parent_view);
+  const ChildTwoTwoView& const_child_view = child_view;
+  ASSERT_TRUE(const_child_view.IsValid());
+}
+
 TEST(GeneratedPacketTest, testChild) {
   uint16_t field_name = 0xa2a1;
   uint8_t footer = 0xb1;
@@ -527,7 +541,10 @@ TEST(GeneratedPacketTest, testFixedSizeByteArray) {
 }
 
 vector<uint8_t> one_variable{
-        0x03, 'o', 'n', 'e',  // "one"
+        0x03,
+        'o',
+        'n',
+        'e',  // "one"
 };
 
 TEST(GeneratedPacketTest, testOneVariableField) {
@@ -553,7 +570,10 @@ TEST(GeneratedPacketTest, testOneVariableField) {
 }
 
 vector<uint8_t> fou_variable{
-        0x04, 'f', 'o', 'u',  // too short
+        0x04,
+        'f',
+        'o',
+        'u',  // too short
 };
 
 TEST(GeneratedPacketTest, testOneVariableFieldTooShort) {
@@ -802,7 +822,9 @@ TEST(GeneratedPacketTest, testCountArrayVariableLengthMissingData) {
 }
 
 vector<uint8_t> one_struct{
-        0x01, 0x02, 0x03,  // id = 0x01, count = 0x0302
+        0x01,
+        0x02,
+        0x03,  // id = 0x01, count = 0x0302
 };
 
 TEST(GeneratedPacketTest, testOneStruct) {
@@ -1129,7 +1151,10 @@ TEST(GeneratedPacketTest, testBitFieldPacket) {
 }
 
 vector<uint8_t> bit_field_group_after_unsized_array_packet{
-        0x01, 0x02, 0x03, 0x04,  // byte array
+        0x01,
+        0x02,
+        0x03,
+        0x04,  // byte array
         // seven_bits_ = 0x77, straddle_ = 0x5, five_bits_ = 0x15
         0xf7,  // 0x77 | (0x5 & 0x1) << 7
         0xaa,  //  0x15 << 3 | (0x5 >> 1)
@@ -1177,7 +1202,10 @@ TEST(GeneratedPacketTest, testBitFieldGroupAfterUnsizedArrayPacket) {
 }
 
 vector<uint8_t> bit_field_after_unsized_array_packet{
-        0x01, 0x02, 0x03, 0x04,  // byte array
+        0x01,
+        0x02,
+        0x03,
+        0x04,  // byte array
         // seven_bits_ = 0x77, straddle_ = 0x5, five_bits_ = 0x15
         0xf7,  // 0x77 | (0x5 & 0x1) << 7
         0xaa,  //  0x15 << 3 | (0x5 >> 1)
@@ -1345,8 +1373,9 @@ TEST(GeneratedPacketTest, testOneFourByteStruct) {
 }
 
 vector<uint8_t> generic_struct_two{
-        0x02,        // struct_type_ = TwoByte
-        0x01, 0x02,  // two_bytes_
+        0x02,  // struct_type_ = TwoByte
+        0x01,
+        0x02,  // two_bytes_
 };
 
 TEST(GeneratedPacketTest, testOneGenericStructTwo) {
@@ -1826,6 +1855,29 @@ TEST(GeneratedPacketTest, testArrays) {
     ASSERT_EQ(thirtytwos[i], thirtytwos_from_packet[i]);
   }
 }
+
+TEST(GeneratedPacketTest, testTruncateTrailingBytes) {
+  // Create a buffer with a valid Parent packet (5 bytes) followed by 3 trailing bytes.
+  std::shared_ptr<std::vector<uint8_t>> packet_bytes =
+          std::make_shared<std::vector<uint8_t>>(std::vector<uint8_t>{
+                  0x12 /* fixed */, 0x02 /* Size of the payload */,
+                  0xa1 /* First byte of the payload */, 0xa2, 0xb1 /* footer */, 0xc1, 0xc2,
+                  0xc3 /* trailing bytes not part of the packet */
+          });
+
+  PacketView<kLittleEndian> packet_bytes_view(packet_bytes);
+  ASSERT_EQ(packet_bytes_view.size(), 8u);
+
+  ParentView parent_view = ParentView::Create(packet_bytes_view);
+  ASSERT_TRUE(parent_view.IsValid());
+
+  // Without truncate_length() in Validate(), parent_view.size() would be 8
+  // and parent_view.GetPayload().size() would be 5 (including the trailing bytes).
+  // With truncate_length(), parent_view is correctly bounded to the intended packet size (5 bytes).
+  ASSERT_EQ(parent_view.size(), 5u);
+  ASSERT_EQ(parent_view.GetPayload().size(), 2u);
+}
+
 }  // namespace parser
 }  // namespace packet
 }  // namespace bluetooth

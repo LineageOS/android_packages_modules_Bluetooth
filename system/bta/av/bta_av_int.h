@@ -52,7 +52,7 @@
 enum {
   /* these events are handled by the AV main state machine */
   BTA_AV_API_DISABLE_EVT = BTA_SYS_EVT_START(BTA_ID_AV),
-  BTA_AV_API_REMOTE_CMD_EVT,
+  BTA_AV_API_PASS_THRU_CMD_EVT,
   BTA_AV_API_VENDOR_CMD_EVT,
   BTA_AV_API_VENDOR_RSP_EVT,
   BTA_AV_API_META_RSP_EVT,
@@ -173,7 +173,7 @@ typedef tA2DP_STATUS (*tBTA_AV_CO_GETCFG)(tBTA_AV_HNDL bta_av_handle, const RawA
                                           uint8_t* p_protect_info);
 typedef void (*tBTA_AV_CO_SETCFG)(tBTA_AV_HNDL bta_av_handle, const RawAddress& peer_addr,
                                   const uint8_t* p_codec_info, uint8_t seid, uint8_t num_protect,
-                                  const uint8_t* p_protect_info, uint8_t t_local_sep,
+                                  const uint8_t* p_protect_info, tAVDT_TSEP t_local_sep,
                                   uint8_t avdt_handle);
 typedef void (*tBTA_AV_CO_OPEN)(tBTA_AV_HNDL bta_av_handle, const RawAddress& peer_addr,
                                 uint16_t mtu);
@@ -244,8 +244,8 @@ typedef struct {
   RawAddress bd_addr;
   bool use_rc;
   tBTA_AV_RS_RES switch_res;
-  uint16_t uuid; /* uuid of initiator */
-  bool incoming; /* peer launch connection */
+  uint16_t uuid;          /* uuid of initiator */
+  bool is_peer_initiated; /* peer initiated connection */
 } tBTA_AV_API_OPEN;
 
 /* data type for BTA_AV_API_SET_LATENCY_EVT */
@@ -288,12 +288,12 @@ typedef struct {
   uint8_t error_code;
 } tBTA_AV_API_PROTECT_RSP;
 
-/* data type for BTA_AV_API_REMOTE_CMD_EVT */
+/* data type for BTA_AV_API_PASS_THRU_CMD_EVT */
 typedef struct {
   BT_HDR_RIGID hdr;
-  tAVRC_MSG_PASS msg;
+  tAVRC_MSG_PASS_THRU msg;
   uint8_t label;
-} tBTA_AV_API_REMOTE_CMD;
+} tBTA_AV_API_PASS_THRU_CMD;
 
 /* data type for BTA_AV_API_VENDOR_CMD_EVT and RSP */
 typedef struct {
@@ -359,7 +359,7 @@ typedef struct {
   tAVRC_MSG msg;
   uint8_t handle;
   uint8_t label;
-  uint8_t opcode;
+  tAVRC_OP opcode;
 } tBTA_AV_RC_MSG;
 
 /* data type for BTA_AV_AVRC_OPEN_EVT, BTA_AV_AVRC_CLOSE_EVT */
@@ -397,7 +397,7 @@ typedef struct {
 /* type for SEP control block */
 typedef struct {
   uint8_t av_handle;                              /* AVDTP handle */
-  uint8_t tsep;                                   /* SEP type of local SEP */
+  tAVDT_TSEP tsep;                                /* SEP type of local SEP */
   uint8_t codec_info[AVDT_CODEC_SIZE];            /* Codec info */
   tBTA_AV_SINK_DATA_CBACK* p_app_sink_data_cback; /* Sink application callback for media packets */
 } tBTA_AV_SEP;
@@ -419,7 +419,7 @@ typedef uint8_t tBTA_AV_ROLE;
 typedef struct {
   BT_HDR_RIGID hdr;
   RawAddress addr;
-  uint8_t sep;
+  tAVDT_TSEP sep;
 } tBTA_AV_API_PEER_SEP;
 
 /* union of all event datatypes */
@@ -434,7 +434,7 @@ union tBTA_AV_DATA {
   tBTA_AV_API_DISCNT api_discnt;
   tBTA_AV_API_PROTECT_REQ api_protect_req;
   tBTA_AV_API_PROTECT_RSP api_protect_rsp;
-  tBTA_AV_API_REMOTE_CMD api_remote_cmd;
+  tBTA_AV_API_PASS_THRU_CMD api_pass_thru_cmd;
   tBTA_AV_API_VENDOR api_vendor;
   tBTA_AV_API_RCFG api_reconfig;
   tBTA_AV_CI_SETCONFIG ci_setconfig;
@@ -575,6 +575,13 @@ public:
    */
   bool IsAssigned() const { return !peer_address_.IsEmpty(); }
 
+  /**
+   * Get the local TSEP role.
+   *
+   * @return the local TSEP role (Source or Sink)
+   */
+  tAVDT_TSEP LocalTsep() const { return seps[sep_idx].tsep; }
+
 private:
   RawAddress peer_address_;  // Peer address
   uint16_t avdtp_version_;   // The AVDTP version of the peer device
@@ -667,9 +674,9 @@ extern tBTA_AV_CB bta_av_cb;
 
 /* config struct */
 extern const tBTA_AV_CFG* p_bta_av_cfg;
+const tBTA_AV_CFG* get_bta_av_cfg();
 const tBTA_AV_CFG* get_bta_avk_cfg();
-extern const tBTA_AV_CFG bta_av_cfg;
-extern const tBTA_AV_CFG bta_av_cfg_compatibility;
+const tBTA_AV_CFG* get_bta_av_cfg_compatibility();
 
 /* rc id config struct */
 extern uint16_t* p_bta_av_rc_id;
@@ -723,7 +730,7 @@ void bta_av_dereg_comp(tBTA_AV_DATA* p_data);
 /* sm action functions */
 void bta_av_disable(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);
 void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);
-void bta_av_rc_remote_cmd(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);
+void bta_av_rc_pass_thru_cmd(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);
 void bta_av_rc_vendor_cmd(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);
 void bta_av_rc_vendor_rsp(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);
 void bta_av_rc_msg(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data);

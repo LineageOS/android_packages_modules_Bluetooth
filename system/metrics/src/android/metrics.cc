@@ -27,8 +27,6 @@
 #include "common/audit_log.h"
 #include "hardware/bt_av.h"
 #include "hci/hci_packets.h"
-#include "hci/hci_status.h"
-#include "main/shim/helpers.h"
 #include "stack/include/a2dp_constants.h"
 
 namespace std {
@@ -235,6 +233,80 @@ void LogA2dpSessionReported(const hci::Address& address, const A2dpSession& sess
 void LogMetricHfpPacketLossStats(const Address& /* address */, int /* num_decoded_frames */,
                                  double /* packet_loss_ratio */, uint16_t /* codec_type */) {}
 
+void LogMetricBluetoothPairingTypeEvent(const hci::Address& address, int transport,
+                                        const PairingType& pairing_type, bool is_ctkd, bool success,
+                                        uint8_t fail_reason) {
+  int pairing_algorithm_metric;
+  switch (pairing_type.algorithm) {
+    case PairingAlgorithm::NONE:
+      pairing_algorithm_metric = android::bluetooth::PAIRING_ALGORITHM_NONE;
+      break;
+    case PairingAlgorithm::LE_LEGACY:
+      pairing_algorithm_metric = android::bluetooth::PAIRING_ALGORITHM_LE_LEGACY;
+      break;
+    case PairingAlgorithm::BREDR_LEGACY:
+      pairing_algorithm_metric = android::bluetooth::PAIRING_ALGORITHM_BREDR_LEGACY;
+      break;
+    case PairingAlgorithm::SSP:
+      pairing_algorithm_metric = android::bluetooth::PAIRING_ALGORITHM_SSP;
+      break;
+    case PairingAlgorithm::SC:
+      pairing_algorithm_metric = android::bluetooth::PAIRING_ALGORITHM_SC;
+      break;
+    default:
+      pairing_algorithm_metric = android::bluetooth::PAIRING_ALGORITHM_UNKNOWN;
+      break;
+  }
+
+  int pairing_method_metric;
+  if (pairing_type.algorithm == PairingAlgorithm::BREDR_LEGACY) {
+    switch (pairing_type.legacy_variant) {
+      case LegacyPairingVariant::PIN:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_PIN;
+        break;
+      case LegacyPairingVariant::PIN_16:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_PIN_16;
+        break;
+      default:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_UNKNOWN;
+        break;
+    }
+  } else {
+    switch (pairing_type.variant) {
+      case PairingVariant::PASSKEY_ENTRY:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_PASSKEY_ENTRY;
+        break;
+      case PairingVariant::CONSENT:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_CONSENT;
+        break;
+      case PairingVariant::PASSKEY_NOTIFICATION:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_PASSKEY_NOTIFICATION;
+        break;
+      case PairingVariant::PARTICIPATION:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_PARTICIPATION;
+        break;
+      case PairingVariant::PASSKEY_CONFIRMATION:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_PASSKEY_CONFIRMATION;
+        break;
+      default:
+        pairing_method_metric = android::bluetooth::PAIRING_VARIANT_UNKNOWN;
+        break;
+    }
+  }
+
+  int metric_id = 0;
+  if (!address.IsEmpty()) {
+    metric_id = MetricIdManager::GetInstance().AllocateId(address);
+  }
+
+  int ret = stats_write(BLUETOOTH_PAIRING_TYPE_EVENT_REPORTED, byteField, transport,
+                        pairing_algorithm_metric, pairing_method_metric, is_ctkd, success,
+                        fail_reason, metric_id);
+  if (ret < 0) {
+    log::warn("Failed to log Bluetooth pairing type event, error {}", ret);
+  }
+}
+
 void LogMetricSmpPairingEvent(const Address& address, uint16_t smp_cmd,
                               android::bluetooth::DirectionEnum direction,
                               uint16_t smp_fail_reason) {
@@ -262,8 +334,7 @@ void LogMetricClassicPairingEvent(const Address& address, uint16_t handle, uint3
   if (ret < 0) {
     log::warn(
             "Failed for {}, handle {}, hci_cmd {}, hci_event {}, cmd_status {}, reason {}, "
-            "event_value "
-            "{}, error {}",
+            "event_value {}, error {}",
             address, handle, common::ToHexString(hci_cmd), common::ToHexString(hci_event),
             common::ToHexString(cmd_status), common::ToHexString(reason_code), event_value, ret);
   }
@@ -335,8 +406,7 @@ void LogMetricManufacturerInfo(const Address& address,
     log::warn(
             "Failed for {}, source_type {}, source_name {}, manufacturer {}, model {}, "
             "hardware_version {}, software_version {}, MAC address type {} MAC address prefix {} "
-            "{} "
-            "{}, error {}",
+            "{} {}, error {}",
             address, source_type, source_name, manufacturer, model, hardware_version,
             software_version, address_type, address.address[5], address.address[4],
             address.address[3], ret);
@@ -406,8 +476,7 @@ void LogMetricBluetoothRemoteSupportedFeatures(const Address& address, uint32_t 
   if (ret < 0) {
     log::warn(
             "Failed for LogMetricBluetoothRemoteSupportedFeatures, metric_id {}, page {}, features "
-            "{}, "
-            "connection_handle {}, error {}",
+            "{}, connection_handle {}, error {}",
             metric_id, page, features, connection_handle, ret);
   }
 }
@@ -426,8 +495,7 @@ void LogMetricBluetoothLEConnection(LEConnectionSessionOptions session_options) 
   if (ret < 0) {
     log::warn(
             "Failed BluetoothLeSessionConnected - Address: {}, ACL Connection State: {}, Origin "
-            "Type:  "
-            "{}",
+            "Type:  {}",
             session_options.remote_address,
             common::ToHexString(session_options.acl_connection_state),
             common::ToHexString(session_options.origin_type));
@@ -468,13 +536,11 @@ void LogMetricLeAudioConnectionSessionReported(
         const std::vector<int64_t>& streaming_offset_nanos,
         const std::vector<int64_t>& streaming_duration_nanos,
         const std::vector<int32_t>& streaming_context_type,
-        const std::vector<int32_t>& codec_format,
-        const std::vector<int32_t>& vendor_company_id,
+        const std::vector<int32_t>& codec_format, const std::vector<int32_t>& vendor_company_id,
         const std::vector<int32_t>& vendor_codec_id,
         const std::vector<int32_t>& sink_sampling_frequency_hz,
         const std::vector<int32_t>& source_sampling_frequency_hz,
-        const std::vector<bool>& is_dsa_active,
-        const std::vector<bool>& is_gmap_active) {
+        const std::vector<bool>& is_dsa_active, const std::vector<bool>& is_gmap_active) {
   std::vector<int32_t> device_metric_id(device_address.size());
   for (uint64_t i = 0; i < device_address.size(); i++) {
     if (!device_address[i].IsEmpty()) {
@@ -495,17 +561,15 @@ void LogMetricLeAudioConnectionSessionReported(
           device_connection_duration_nanos, device_connection_status, device_disconnection_status,
           device_metric_id, streaming_offset_nanos, streaming_duration_nanos,
           streaming_context_type, codec_format, vendor_company_id, vendor_codec_id,
-          sink_sampling_frequency_hz, source_sampling_frequency_hz,
-          temp_is_dsa_active_buffer.get(), is_dsa_active.size(),
-          temp_is_gmap_active_buffer.get(), is_gmap_active.size());
+          sink_sampling_frequency_hz, source_sampling_frequency_hz, temp_is_dsa_active_buffer.get(),
+          is_dsa_active.size(), temp_is_gmap_active_buffer.get(), is_gmap_active.size());
   if (ret < 0) {
     log::warn(
             "failed for group {}device_connecting_offset_nanos[{}], "
             "device_connected_offset_nanos[{}], "
             "device_connection_duration_nanos[{}], device_connection_status[{}], "
             "device_disconnection_status[{}], device_metric_id[{}], "
-            "streaming_offset_nanos[{}], streaming_duration_nanos[{}], "
-            "streaming_context_type[{}], "
+            "streaming_offset_nanos[{}], streaming_duration_nanos[{}], streaming_context_type[{}], "
             "codec_format[{}], vendor_company_id[{}], vendor_codec_id[{}], "
             "sink_sampling_frequency_hz[{}], source_sampling_frequency_hz[{}], "
             "is_dsa_active[{}], is_gmap_active[{}]",
@@ -513,10 +577,9 @@ void LogMetricLeAudioConnectionSessionReported(
             device_connected_offset_nanos.size(), device_connection_duration_nanos.size(),
             device_connection_status.size(), device_disconnection_status.size(),
             device_metric_id.size(), streaming_offset_nanos.size(), streaming_duration_nanos.size(),
-            streaming_context_type.size(),
-            codec_format.size(), vendor_company_id.size(), vendor_codec_id.size(),
-            sink_sampling_frequency_hz.size(), source_sampling_frequency_hz.size(),
-            is_dsa_active.size(), is_gmap_active.size());
+            streaming_context_type.size(), codec_format.size(), vendor_company_id.size(),
+            vendor_codec_id.size(), sink_sampling_frequency_hz.size(),
+            source_sampling_frequency_hz.size(), is_dsa_active.size(), is_gmap_active.size());
   }
 }
 
@@ -533,14 +596,14 @@ void LogMetricBluetoothQualityReport(const RawAddress& remote_addr,
   if (!remote_addr.IsEmpty()) {
     metric_id = MetricIdManager::GetInstance().AllocateId(remote_addr);
   }
-  int ret = stats_write(
-          BLUETOOTH_QUALITY_REPORT_REPORTED, event.quality_report_id, event.packet_types,
-          event.connection_handle, event.connection_role, event.tx_power_level, event.rssi,
-          event.snr, event.unused_afh_channel_count, event.afh_select_unideal_channel_count,
-          event.lsto, event.connection_piconet_clock, event.retransmission_count, event.no_rx_count,
-          event.nak_count, event.last_tx_ack_timestamp, event.flow_off_count,
-          event.last_flow_on_timestamp, event.buffer_overflow_bytes, event.buffer_underflow_bytes,
-          metric_id);
+  int ret = stats_write(BLUETOOTH_QUALITY_REPORT_REPORTED, event.quality_report_id,
+                        event.packet_types, event.connection_handle, event.connection_role,
+                        event.tx_power_level, event.rssi, event.snr, event.unused_afh_channel_count,
+                        event.afh_select_unideal_channel_count, event.lsto,
+                        event.connection_piconet_clock, event.retransmission_count,
+                        event.no_rx_count, event.nak_count, event.last_tx_ack_timestamp,
+                        event.flow_off_count, event.last_flow_on_timestamp,
+                        event.buffer_overflow_bytes, event.buffer_underflow_bytes, metric_id);
   if (ret < 0) {
     log::warn("failed to log BQR event to statsd, error {}", ret);
   }
@@ -617,6 +680,36 @@ void LogGattOffloadSessionStateChanged(const Address& address, int32_t session_i
                         session_duration_ms, error_code, uid, attribution_tag.c_str());
   if (ret < 0) {
     log::warn("failed to log gatt offload session state changed to statsd, error {}", ret);
+  }
+}
+
+void LogBluetoothControllerError(uint16_t opcode, uint8_t status, uint16_t manufacturer_id,
+                                 uint16_t firmware_version) {
+  int ret =
+          stats_write(BLUETOOTH_CONTROLLER_ERROR_REPORTED, GetControllerErrorTypeFromStatus(status),
+                      static_cast<int32_t>(status),            // error_code
+                      0,                                       // vendor_specific_error_code
+                      static_cast<int32_t>(manufacturer_id),   // manufacturer_id
+                      static_cast<int32_t>(firmware_version),  // firmware_version
+                      static_cast<int32_t>(opcode),            // command_opcode
+                      0                                        // metric_id
+          );
+  if (ret < 0) {
+    log::warn("Failed to log Bluetooth controller error, error {}", ret);
+  }
+}
+
+void LogBluetoothControllerError(uint32_t error_type, uint8_t error_code, uint8_t vendor_error_code,
+                                 uint16_t manufacturer_id, uint16_t firmware_version) {
+  int ret =
+          stats_write(BLUETOOTH_CONTROLLER_ERROR_REPORTED, static_cast<int32_t>(error_type),
+                      static_cast<int32_t>(error_code), static_cast<int32_t>(vendor_error_code),
+                      static_cast<int32_t>(manufacturer_id), static_cast<int32_t>(firmware_version),
+                      0,  // command_opcode
+                      0   // metric_id
+          );
+  if (ret < 0) {
+    log::warn("Failed to log Bluetooth controller error, error {}", ret);
   }
 }
 

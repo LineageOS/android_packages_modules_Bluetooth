@@ -53,7 +53,7 @@ public:
   Address peer_address;
   uint8_t channel_map;
   AdvertisingFilterPolicy filter_policy;
-  uint8_t tx_power;  // -127 to +20 (0x7f is no preference)
+  int8_t tx_power;  // -127 to +20 (0x7f is no preference)
   bool connectable = false;
   bool discoverable = false;
   bool scannable = false;
@@ -112,9 +112,8 @@ public:
 
   virtual int GetAdvertiserRegId(AdvertiserId advertiser_id) = 0;
 
-  virtual void ExtendedCreateAdvertiser(uint8_t client_id, int reg_id,
-                                        const AdvertisingConfig config, uint16_t duration,
-                                        uint8_t max_extended_advertising_events,
+  virtual void ExtendedCreateAdvertiser(uint8_t app_id, int reg_id, const AdvertisingConfig config,
+                                        uint16_t duration, uint8_t max_extended_advertising_events,
                                         os::Handler* handler) = 0;
 
   virtual void StartAdvertising(AdvertiserId advertiser_id, const AdvertisingConfig config,

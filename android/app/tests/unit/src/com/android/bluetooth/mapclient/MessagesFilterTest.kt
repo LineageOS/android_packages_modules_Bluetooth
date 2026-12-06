@@ -16,8 +16,8 @@
 
 package com.android.bluetooth.mapclient
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.google.common.truth.Truth.assertThat
 import java.util.Calendar
 import org.junit.Test
@@ -25,7 +25,7 @@ import org.junit.runner.RunWith
 
 /** Test cases for [MessagesFilter]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class MessagesFilterTest {
     @Test
     fun setOriginator() {
@@ -97,7 +97,7 @@ class MessagesFilterTest {
                 .setExcludedMessageTypes(excludedMessageTypes)
                 .setReadStatus(readStatus)
                 .setPriority(priority)
-                .setPeriod(begin.getTime(), end.getTime())
+                .setPeriod(begin.toInstant(), end.toInstant())
                 .build()
 
         assertThat(filter.originator).isEqualTo(originator)
@@ -105,7 +105,7 @@ class MessagesFilterTest {
         assertThat(filter.excludedMessageTypes).isEqualTo(excludedMessageTypes)
         assertThat(filter.readStatus).isEqualTo(readStatus)
         assertThat(filter.priority).isEqualTo(priority)
-        assertThat(filter.periodBegin).isEqualTo((ObexTime(begin.getTime())).toString())
-        assertThat(filter.periodEnd).isEqualTo((ObexTime(end.getTime())).toString())
+        assertThat(filter.periodBegin).isEqualTo((ObexTime(begin.toInstant())).toString())
+        assertThat(filter.periodEnd).isEqualTo((ObexTime(end.toInstant())).toString())
     }
 }

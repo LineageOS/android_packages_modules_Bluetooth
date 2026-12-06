@@ -46,6 +46,7 @@ struct BTM_CanReadDiscoverableCharacteristics BTM_CanReadDiscoverableCharacteris
 struct btm_confirm_req_reply btm_confirm_req_reply;
 struct btm_is_authenticated btm_is_authenticated;
 struct btm_is_encrypted btm_is_encrypted;
+struct btm_is_tak_encrypted btm_is_tak_encrypted;
 struct btm_is_link_key_authed btm_is_link_key_authed;
 struct btm_is_bonded btm_is_bonded;
 struct btm_pin_code_reply btm_pin_code_reply;
@@ -61,7 +62,6 @@ struct btm_sec_get_device_link_key_type btm_sec_get_device_link_key_type;
 struct btm_sec_is_le_security_pending btm_sec_is_le_security_pending;
 struct btm_sec_register btm_sec_register;
 struct btm_set_encryption btm_set_encryption;
-struct btm_set_pin_type btm_set_pin_type;
 struct btm_set_security_level btm_set_security_level;
 struct BTM_update_version_info BTM_update_version_info;
 struct btm_create_conn_cancel_complete btm_create_conn_cancel_complete;
@@ -85,7 +85,6 @@ struct btm_sec_disconnected btm_sec_disconnected;
 struct btm_sec_encrypt_change btm_sec_encrypt_change;
 struct btm_sec_encryption_change_evt btm_sec_encryption_change_evt;
 struct btm_sec_l2cap_access_req btm_sec_l2cap_access_req;
-struct btm_sec_l2cap_access_req_by_requirement btm_sec_l2cap_access_req_by_requirement;
 struct btm_sec_link_key_notification btm_sec_link_key_notification;
 struct btm_sec_encryption_key_refresh_complete btm_sec_encryption_key_refresh_complete;
 struct btm_sec_link_key_request btm_sec_link_key_request;
@@ -96,14 +95,14 @@ struct btm_sec_rmt_name_request_complete btm_sec_rmt_name_request_complete;
 struct btm_sec_role_changed btm_sec_role_changed;
 struct btm_sec_set_peer_sec_caps btm_sec_set_peer_sec_caps;
 struct btm_sec_update_clock_offset btm_sec_update_clock_offset;
-struct btm_simple_pair_complete btm_simple_pair_complete;
+struct btm_simple_pairing_complete btm_simple_pairing_complete;
 struct btm_is_bond_lost btm_is_bond_lost;
-struct btm_update_bond_lost btm_update_bond_lost;
-struct is_autonomous_repairing_supported is_autonomous_repairing_supported;
+struct btm_reset_bond_loss_state btm_reset_bond_loss_state;
 struct btm_get_security_mode btm_get_security_mode;
 struct btm_sec_report_bond_loss btm_sec_report_bond_loss;
 struct btm_sec_hci_delete_stored_link_key btm_sec_hci_delete_stored_link_key;
 struct btm_sec_get_min_enc_key_size btm_sec_get_min_enc_key_size;
+struct btm_sec_process_pending_enc_reqs btm_sec_process_pending_enc_reqs;
 
 }  // namespace stack_btm_sec
 }  // namespace mock
@@ -117,6 +116,7 @@ namespace stack_btm_sec {
 bool BTM_CanReadDiscoverableCharacteristics::return_value = false;
 bool btm_is_authenticated::return_value = false;
 bool btm_is_encrypted::return_value = false;
+bool btm_is_tak_encrypted::return_value = false;
 bool btm_is_link_key_authed::return_value = false;
 bool btm_is_bonded::return_value = false;
 bool btm_peer_supports_secure_connections::return_value = false;
@@ -133,10 +133,8 @@ DEV_CLASS btm_get_dev_class::return_value = kDevClassEmpty;
 tBTM_STATUS btm_sec_bond_by_transport::return_value = tBTM_STATUS::BTM_SUCCESS;
 tBTM_STATUS btm_sec_disconnect::return_value = tBTM_STATUS::BTM_SUCCESS;
 tBTM_STATUS btm_sec_l2cap_access_req::return_value = tBTM_STATUS::BTM_SUCCESS;
-tBTM_STATUS btm_sec_l2cap_access_req_by_requirement::return_value = tBTM_STATUS::BTM_SUCCESS;
 tBTM_STATUS btm_sec_service_access_request::return_value = tBTM_STATUS::BTM_SUCCESS;
 bool btm_is_bond_lost::return_value = false;
-bool is_autonomous_repairing_supported::return_value = false;
 uint8_t btm_get_security_mode::return_value = 0;
 tBTM_STATUS btm_sec_report_bond_loss::return_value = tBTM_STATUS::BTM_SUCCESS;
 uint8_t btm_sec_get_min_enc_key_size::return_value = MIN_KEY_SIZE_DEFAULT;
@@ -161,6 +159,10 @@ bool btm_is_authenticated(const RawAddress& bd_addr, tBT_TRANSPORT transport) {
 bool btm_is_encrypted(const RawAddress& bd_addr, tBT_TRANSPORT transport) {
   inc_func_call_count(__func__);
   return test::mock::stack_btm_sec::btm_is_encrypted(bd_addr, transport);
+}
+bool btm_is_tak_encrypted(const RawAddress& bd_addr) {
+  inc_func_call_count(__func__);
+  return test::mock::stack_btm_sec::btm_is_tak_encrypted(bd_addr);
 }
 bool btm_is_link_key_authed(const RawAddress& bd_addr, tBT_TRANSPORT transport) {
   inc_func_call_count(__func__);
@@ -227,10 +229,6 @@ tBTM_STATUS btm_set_encryption(const RawAddress& bd_addr, tBT_TRANSPORT transpor
   inc_func_call_count(__func__);
   return test::mock::stack_btm_sec::btm_set_encryption(bd_addr, transport, p_callback, p_ref_data,
                                                        sec_act);
-}
-void btm_set_pin_type(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len) {
-  inc_func_call_count(__func__);
-  test::mock::stack_btm_sec::btm_set_pin_type(pin_type, pin_code, pin_code_len);
 }
 bool btm_set_security_level(bool outgoing, const char* p_name, uint8_t service_id,
                             uint16_t sec_level, uint16_t psm, uint32_t mx_proto_id,
@@ -322,15 +320,20 @@ void btm_sec_disconnected(uint16_t handle, tHCI_REASON reason, std::string comme
   test::mock::stack_btm_sec::btm_sec_disconnected(handle, reason, comment);
 }
 void btm_sec_encrypt_change(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable,
-                            uint8_t key_size, bool from_key_refresh) {
+                            uint8_t key_size, bool from_key_refresh, uint8_t mic_length,
+                            uint8_t key_sched_enabled, uint8_t key_sched_debug_flag) {
   inc_func_call_count(__func__);
   test::mock::stack_btm_sec::btm_sec_encrypt_change(handle, status, encr_enable, key_size,
-                                                    from_key_refresh);
+                                                    from_key_refresh, mic_length, key_sched_enabled,
+                                                    key_sched_debug_flag);
 }
 void btm_sec_encryption_change_evt(uint16_t handle, tHCI_STATUS status, uint8_t encr_enable,
-                                   uint8_t key_size) {
+                                   uint8_t key_size, uint8_t mic_length, uint8_t key_sched_enabled,
+                                   uint8_t key_sched_debug_flag) {
   inc_func_call_count(__func__);
-  test::mock::stack_btm_sec::btm_sec_encryption_change_evt(handle, status, encr_enable, key_size);
+  test::mock::stack_btm_sec::btm_sec_encryption_change_evt(handle, status, encr_enable, key_size,
+                                                           mic_length, key_sched_enabled,
+                                                           key_sched_debug_flag);
 }
 tBTM_STATUS btm_sec_l2cap_access_req(const RawAddress& bd_addr, uint16_t psm, bool outgoing,
                                      tBTM_SEC_CALLBACK* p_callback, void* p_ref_data) {
@@ -338,22 +341,19 @@ tBTM_STATUS btm_sec_l2cap_access_req(const RawAddress& bd_addr, uint16_t psm, bo
   return test::mock::stack_btm_sec::btm_sec_l2cap_access_req(bd_addr, psm, outgoing, p_callback,
                                                              p_ref_data);
 }
-tBTM_STATUS btm_sec_l2cap_access_req_by_requirement(const RawAddress& bd_addr,
-                                                    uint16_t security_required, bool outgoing,
-                                                    tBTM_SEC_CALLBACK* p_callback,
-                                                    void* p_ref_data) {
-  inc_func_call_count(__func__);
-  return test::mock::stack_btm_sec::btm_sec_l2cap_access_req_by_requirement(
-          bd_addr, security_required, outgoing, p_callback, p_ref_data);
-}
 void btm_sec_link_key_notification(const RawAddress& p_bda, const Octet16& link_key,
-                                   uint8_t key_type) {
+                                   uint8_t key_type,
+                                   std::optional<PairingVariant> pairing_variant) {
   inc_func_call_count(__func__);
-  test::mock::stack_btm_sec::btm_sec_link_key_notification(p_bda, link_key, key_type);
+  test::mock::stack_btm_sec::btm_sec_link_key_notification(p_bda, link_key, key_type,
+                                                           pairing_variant);
 }
-void btm_sec_encryption_key_refresh_complete(uint16_t handle, tHCI_STATUS status) {
+void btm_sec_encryption_key_refresh_complete(uint16_t handle, tHCI_STATUS status,
+                                             uint8_t mic_length, uint8_t key_sched_enabled,
+                                             uint8_t key_sched_debug_flag) {
   inc_func_call_count(__func__);
-  test::mock::stack_btm_sec::btm_sec_encryption_key_refresh_complete(handle, status);
+  test::mock::stack_btm_sec::btm_sec_encryption_key_refresh_complete(
+          handle, status, mic_length, key_sched_enabled, key_sched_debug_flag);
 }
 void btm_sec_link_key_request(const RawAddress& bda) {
   inc_func_call_count(__func__);
@@ -395,23 +395,18 @@ void btm_sec_update_clock_offset(uint16_t handle, uint16_t clock_offset) {
   inc_func_call_count(__func__);
   test::mock::stack_btm_sec::btm_sec_update_clock_offset(handle, clock_offset);
 }
-void btm_simple_pair_complete(const RawAddress& bd_addr, uint8_t status) {
+void btm_simple_pairing_complete(const RawAddress& bd_addr, uint8_t status) {
   inc_func_call_count(__func__);
-  test::mock::stack_btm_sec::btm_simple_pair_complete(bd_addr, status);
+  test::mock::stack_btm_sec::btm_simple_pairing_complete(bd_addr, status);
 }
 bool btm_is_bond_lost(const RawAddress& bd_addr) {
   inc_func_call_count(__func__);
   return test::mock::stack_btm_sec::btm_is_bond_lost(bd_addr);
 }
-void btm_update_bond_lost(const RawAddress& bd_addr, bool bond_lost) {
+void btm_reset_bond_loss_state(const RawAddress& bd_addr) {
   inc_func_call_count(__func__);
-  test::mock::stack_btm_sec::btm_update_bond_lost(bd_addr, bond_lost);
+  test::mock::stack_btm_sec::btm_reset_bond_loss_state(bd_addr);
 }
-bool is_autonomous_repairing_supported() {
-  inc_func_call_count(__func__);
-  return test::mock::stack_btm_sec::is_autonomous_repairing_supported();
-}
-void set_autonomous_repairing_supported(bool) { inc_func_call_count(__func__); }
 uint8_t btm_get_security_mode() {
   inc_func_call_count(__func__);
   return test::mock::stack_btm_sec::btm_get_security_mode();
@@ -427,6 +422,10 @@ void btm_sec_hci_delete_stored_link_key(const RawAddress& bd_addr) {
 uint8_t btm_sec_get_min_enc_key_size() {
   inc_func_call_count(__func__);
   return test::mock::stack_btm_sec::btm_sec_get_min_enc_key_size();
+}
+void btm_sec_process_pending_enc_reqs(const RawAddress& bd_addr, tBT_TRANSPORT transport) {
+  inc_func_call_count(__func__);
+  test::mock::stack_btm_sec::btm_sec_process_pending_enc_reqs(bd_addr, transport);
 }
 // Mocked functions complete
 // END mockcify generation

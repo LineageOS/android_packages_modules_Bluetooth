@@ -18,11 +18,17 @@ package com.android.bluetooth.gatt;
 
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.le.ChannelSoundingParams;
+import android.bluetooth.le.DistanceMeasurementMethod;
 import android.bluetooth.le.DistanceMeasurementParams;
+import android.bluetooth.le.DistanceMeasurementResult;
 import android.bluetooth.le.IDistanceMeasurementCallback;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.android.bluetooth.flags.Flags;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -37,6 +43,9 @@ class DistanceMeasurementTracker {
     final int mInterval; // Report interval in ms
     final int mSightType;
     final int mLocationType;
+    final int mRole;
+    final boolean mRangingDataAccessibleToResponder;
+    final boolean mMovingAverageFilterEnabled;
     final IDistanceMeasurementCallback mCallback;
     private final DistanceMeasurementManager mManager;
     private final UUID mUuid;
@@ -46,10 +55,15 @@ class DistanceMeasurementTracker {
     boolean mStarted = false;
     private Handler mHandler;
 
+    private final Deque<Double> mDistanceBuffer = new ArrayDeque<>();
+    private static final int MAX_BUFFER_SIZE = 10;
+    private static final double TEMPORAL_WEIGHT = 0.9;
+
     DistanceMeasurementTracker(
             DistanceMeasurementManager manager,
             int appUid,
             DistanceMeasurementParams params,
+            int method,
             String identityAddress,
             UUID uuid,
             int interval,
@@ -61,13 +75,26 @@ class DistanceMeasurementTracker {
         mUuid = uuid;
         mInterval = interval;
         mDuration = params.getDurationSeconds();
-        mMethod = params.getMethodId();
-        if (params.getChannelSoundingParams() != null) {
-            mSightType = params.getChannelSoundingParams().getSightType();
-            mLocationType = params.getChannelSoundingParams().getLocationType();
+        mMethod = method;
+        ChannelSoundingParams csParams = params.getChannelSoundingParams();
+        if (csParams != null) {
+            mSightType = csParams.getSightType();
+            mLocationType = csParams.getLocationType();
+            if (Flags.channelSoundingApiEnhancements()) {
+                mRole = csParams.getRole();
+                mRangingDataAccessibleToResponder = csParams.isRangingDataAccessibleToResponder();
+                mMovingAverageFilterEnabled = csParams.isMovingAverageFilterEnabled();
+            } else {
+                mRole = ChannelSoundingParams.ROLE_INITIATOR;
+                mRangingDataAccessibleToResponder = false;
+                mMovingAverageFilterEnabled = false;
+            }
         } else {
             mSightType = ChannelSoundingParams.SIGHT_TYPE_UNKNOWN;
             mLocationType = ChannelSoundingParams.LOCATION_TYPE_UNKNOWN;
+            mRole = ChannelSoundingParams.ROLE_INITIATOR;
+            mRangingDataAccessibleToResponder = false;
+            mMovingAverageFilterEnabled = false;
         }
         mCallback = callback;
     }
@@ -113,5 +140,68 @@ class DistanceMeasurementTracker {
     @Override
     public int hashCode() {
         return Objects.hash(mIdentityAddress, mUuid);
+    }
+
+    DistanceMeasurementResult filterResult(DistanceMeasurementResult result) {
+        if (!Flags.channelSoundingApiEnhancements()
+                || !mMovingAverageFilterEnabled
+                || mMethod
+                        != DistanceMeasurementMethod.DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING) {
+            return result;
+        }
+        if (Double.isNaN(result.getConfidenceLevel()) || result.getConfidenceLevel() == 0.0) {
+            return result;
+        }
+
+        double distanceMeters = result.getResultMeters();
+        double filteredDistanceMeters = movingAverage(distanceMeters);
+
+        DistanceMeasurementResult.Builder builder =
+                new DistanceMeasurementResult.Builder(
+                                filteredDistanceMeters, result.getErrorMeters())
+                        .setMeasurementTimestampNanos(result.getMeasurementTimestampNanos())
+                        .setConfidenceLevel(result.getConfidenceLevel())
+                        .setDetectedAttackLevel(result.getDetectedAttackLevel())
+                        .setVelocityMetersPerSecond(result.getVelocityMetersPerSecond());
+
+        builder.setRemoteTxPowerDbm(result.getRemoteTxPowerDbm());
+        builder.setRssiDbm(result.getRssiDbm());
+        if (!Double.isNaN(result.getAzimuthAngle())) {
+            builder.setAzimuthAngle(result.getAzimuthAngle());
+            builder.setErrorAzimuthAngle(result.getErrorAzimuthAngle());
+        }
+        if (!Double.isNaN(result.getAltitudeAngle())) {
+            builder.setAltitudeAngle(result.getAltitudeAngle());
+            builder.setErrorAltitudeAngle(result.getErrorAltitudeAngle());
+        }
+        if (result.getDelaySpreadMeters() >= 0) {
+            builder.setDelaySpreadMeters(result.getDelaySpreadMeters());
+        }
+        return builder.build();
+    }
+
+    private double movingAverage(double newDistance) {
+        mDistanceBuffer.addLast(newDistance);
+        if (mDistanceBuffer.size() > MAX_BUFFER_SIZE) {
+            mDistanceBuffer.removeFirst();
+        }
+
+        double weightedSum = 0.0;
+        double totalWeight = 0.0;
+        int currentBufferSize = mDistanceBuffer.size();
+        int index = 0;
+        for (double distance : mDistanceBuffer) {
+            double weight = Math.pow(TEMPORAL_WEIGHT, currentBufferSize - index - 1);
+            weightedSum += distance * weight;
+            totalWeight += weight;
+            index++;
+        }
+
+        if (totalWeight == 0) {
+            return 0.0;
+        }
+
+        double result = weightedSum / totalWeight;
+        return Math.round(result * 100.0) / 100.0;
     }
 }

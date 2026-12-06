@@ -14,17 +14,17 @@
  * limitations under the License.
  */
 
- #include <base/functional/bind.h>
- #include <base/location.h>
- #include <hardware/bt_vap_server.h>
+#include <base/functional/bind.h>
+#include <base/location.h>
+#include <hardware/bt_vap_server.h>
 
- #include <memory>
- #include <string>
+#include <memory>
+#include <string>
 
- #include "bta_vap_server_api.h"
- #include "btif_common.h"
- #include "btif_le_audio.h"
- #include "bluetooth/types/address.h"
+#include "bluetooth/types/address.h"
+#include "bta_vap_server_api.h"
+#include "btif_common.h"
+#include "btif_le_audio.h"
 
 using base::BindOnce;
 using base::Unretained;
@@ -35,6 +35,7 @@ namespace {
 std::unique_ptr<VapServerInterface> vap_server_instance;
 
 class VapServerServiceInterfaceImpl : public VapServerInterface, public VapServerCallbacks {
+public:
   ~VapServerServiceInterfaceImpl() override = default;
 
   void Init(VapServerCallbacks* callbacks) override {
@@ -48,6 +49,10 @@ class VapServerServiceInterfaceImpl : public VapServerInterface, public VapServe
     bluetooth::vap::GetVapServer()->SetVaName(va_name);
   }
 
+  void RejectVaSession(const RawAddress& bd_addr) override {
+    bluetooth::vap::GetVapServer()->RejectVaSession(bd_addr);
+  }
+
   void Cleanup(void) override { bluetooth::vap::GetVapServer()->Cleanup(); }
 
   void OnInitialized() override {
@@ -55,8 +60,7 @@ class VapServerServiceInterfaceImpl : public VapServerInterface, public VapServe
   }
 
   void OnStartVaSession(const RawAddress& addr) override {
-    do_in_jni_thread(
-            BindOnce(&VapServerCallbacks::OnStartVaSession, Unretained(callbacks_), addr));
+    do_in_jni_thread(BindOnce(&VapServerCallbacks::OnStartVaSession, Unretained(callbacks_), addr));
   }
 
   void OnStopVaSession(const RawAddress& addr) override {
@@ -69,10 +73,10 @@ private:
 
 } /* namespace */
 
- VapServerInterface* btif_vap_server_get_interface(void) {
-   if (!vap_server_instance) {
-     vap_server_instance.reset(new VapServerServiceInterfaceImpl());
-   }
+VapServerInterface* btif_vap_server_get_interface(void) {
+  if (!vap_server_instance) {
+    vap_server_instance.reset(new VapServerServiceInterfaceImpl());
+  }
 
-   return vap_server_instance.get();
- }
+  return vap_server_instance.get();
+}

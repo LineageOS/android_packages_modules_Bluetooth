@@ -53,7 +53,9 @@ public class NotificationHelperService extends Service {
     private static final String APM_BT_NOTIFICATION_DUE_TO_MEDIA =
             "apm_bt_notification_due_to_media";
     private static final String APM_BT_ENABLED_NOTIFICATION = "apm_bt_enabled_notification";
-    private static final String AUTO_ON_BT_ENABLED_NOTIFICATION = "auto_on_bt_enabled_notification";
+
+    @VisibleForTesting
+    static final String AUTO_ON_BT_ENABLED_NOTIFICATION = "auto_on_bt_enabled_notification";
 
     @VisibleForTesting static final String NOTIFICATION_TAG = "com.android.bluetooth";
     private static final String NOTIFICATION_CHANNEL = "notification_toggle_channel";
@@ -99,7 +101,7 @@ public class NotificationHelperService extends Service {
                                     R.string.bluetooth_stays_on_title,
                                     R.string.bluetooth_stays_on_message_due_to_media));
 
-    // Keep a constructor for Android framework
+    // Keep a public constructor for Android framework
     public NotificationHelperService() {}
 
     @VisibleForTesting

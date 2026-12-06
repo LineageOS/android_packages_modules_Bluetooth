@@ -25,6 +25,9 @@
  ******************************************************************************/
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
@@ -36,13 +39,11 @@
 #include <utility>
 #include <vector>
 
-#include "btif/include/btif_config.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "device/include/interop.h"
 #include "internal_include/bt_target.h"
 #include "internal_include/bt_trace.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
 #include "stack/include/avrc_api.h"
 #include "stack/include/avrc_defs.h"
 #include "stack/include/bt_hdr.h"
@@ -54,7 +55,6 @@
 #include "stack/include/sdpdefs.h"
 #include "stack/sdp/internal/sdp_api.h"
 #include "stack/sdp/sdpint.h"
-#include "storage/config_keys.h"
 
 using bluetooth::Uuid;
 using namespace bluetooth;
@@ -178,7 +178,7 @@ void sdpu_log_attribute_metrics(const RawAddress& bda, tSDP_DISCOVERY_DB* p_db) 
   for (tSDP_DISC_REC* p_rec = p_db->p_first_rec; p_rec != nullptr; p_rec = p_rec->p_next_rec) {
     uint16_t service_uuid = sdpu_find_most_specific_service_uuid(p_rec);
     if (service_uuid == 0) {
-      log::info("skipping record without service uuid {}", bda);
+      log::verbose("skipping record without service uuid {}", bda);
       continue;
     }
     // Log the existence of a profile role
@@ -323,7 +323,7 @@ tCONN_CB* sdpu_find_ccb_by_cid(uint16_t cid) {
   }
 
   /* If here, not found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -348,7 +348,7 @@ tCONN_CB* sdpu_find_ccb_by_db(const tSDP_DISCOVERY_DB* p_db) {
     }
   }
   /* If here, not found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -374,7 +374,7 @@ tCONN_CB* sdpu_allocate_ccb(void) {
   }
 
   /* If here, no free CCB found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -387,6 +387,7 @@ tCONN_CB* sdpu_allocate_ccb(void) {
  *
  ******************************************************************************/
 void sdpu_callback(const tCONN_CB& ccb, tSDP_REASON reason) {
+  log::info("SDP discovery completed peer:{} status:{}", ccb.device_address, reason);
   if (ccb.p_cb) {
     (ccb.p_cb)(ccb.device_address, reason);
   } else if (ccb.complete_callback) {
@@ -683,7 +684,7 @@ uint8_t* sdpu_build_attrib_entry(uint8_t* p_out, const tSDP_ATTRIBUTE* p_attr) {
         UINT8_TO_BE_STREAM(p_out, p_attr->len);
       }
 
-      if (p_attr->value_ptr != NULL) {
+      if (p_attr->value_ptr != nullptr) {
         ARRAY_TO_BE_STREAM(p_out, p_attr->value_ptr, (int)p_attr->len);
       }
 
@@ -713,7 +714,7 @@ uint8_t* sdpu_build_attrib_entry(uint8_t* p_out, const tSDP_ATTRIBUTE* p_attr) {
       break;
   }
 
-  if (p_attr->value_ptr != NULL) {
+  if (p_attr->value_ptr != nullptr) {
     ARRAY_TO_BE_STREAM(p_out, p_attr->value_ptr, (int)p_attr->len);
   }
 
@@ -791,7 +792,7 @@ uint8_t* sdpu_extract_uid_seq(uint8_t* p, uint16_t param_len, tSDP_UUID_SEQ* p_s
 
   /* A UID sequence is composed of a bunch of UIDs. */
   if (sizeof(descr) > param_len) {
-    return NULL;
+    return nullptr;
   }
   param_len -= sizeof(descr);
 
@@ -800,7 +801,7 @@ uint8_t* sdpu_extract_uid_seq(uint8_t* p, uint16_t param_len, tSDP_UUID_SEQ* p_s
   size = descr & 7;
 
   if (type != DATA_ELE_SEQ_DESC_TYPE) {
-    return NULL;
+    return nullptr;
   }
 
   switch (size) {
@@ -815,31 +816,31 @@ uint8_t* sdpu_extract_uid_seq(uint8_t* p, uint16_t param_len, tSDP_UUID_SEQ* p_s
       break;
     case SIZE_IN_NEXT_BYTE:
       if (sizeof(uint8_t) > param_len) {
-        return NULL;
+        return nullptr;
       }
       param_len -= sizeof(uint8_t);
       BE_STREAM_TO_UINT8(seq_len, p);
       break;
     case SIZE_IN_NEXT_WORD:
       if (sizeof(uint16_t) > param_len) {
-        return NULL;
+        return nullptr;
       }
       param_len -= sizeof(uint16_t);
       BE_STREAM_TO_UINT16(seq_len, p);
       break;
     case SIZE_IN_NEXT_LONG:
       if (sizeof(uint32_t) > param_len) {
-        return NULL;
+        return nullptr;
       }
       param_len -= sizeof(uint32_t);
       BE_STREAM_TO_UINT32(seq_len, p);
       break;
     default:
-      return NULL;
+      return nullptr;
   }
 
   if (seq_len > param_len) {
-    return NULL;
+    return nullptr;
   }
 
   p_seq_end = p + seq_len;
@@ -851,7 +852,7 @@ uint8_t* sdpu_extract_uid_seq(uint8_t* p, uint16_t param_len, tSDP_UUID_SEQ* p_s
     size = descr & 7;
 
     if (type != UUID_DESC_TYPE) {
-      return NULL;
+      return nullptr;
     }
 
     switch (size) {
@@ -866,24 +867,24 @@ uint8_t* sdpu_extract_uid_seq(uint8_t* p, uint16_t param_len, tSDP_UUID_SEQ* p_s
         break;
       case SIZE_IN_NEXT_BYTE:
         if (p + sizeof(uint8_t) > p_seq_end) {
-          return NULL;
+          return nullptr;
         }
         BE_STREAM_TO_UINT8(uuid_len, p);
         break;
       case SIZE_IN_NEXT_WORD:
         if (p + sizeof(uint16_t) > p_seq_end) {
-          return NULL;
+          return nullptr;
         }
         BE_STREAM_TO_UINT16(uuid_len, p);
         break;
       case SIZE_IN_NEXT_LONG:
         if (p + sizeof(uint32_t) > p_seq_end) {
-          return NULL;
+          return nullptr;
         }
         BE_STREAM_TO_UINT32(uuid_len, p);
         break;
       default:
-        return NULL;
+        return nullptr;
     }
 
     /* If UUID length is valid, copy it across */
@@ -892,17 +893,17 @@ uint8_t* sdpu_extract_uid_seq(uint8_t* p, uint16_t param_len, tSDP_UUID_SEQ* p_s
       BE_STREAM_TO_ARRAY(p, p_seq->uuid_entry[p_seq->num_uids].value, (int)uuid_len);
       p_seq->num_uids++;
     } else {
-      return NULL;
+      return nullptr;
     }
 
     /* We can only do so many */
     if (p_seq->num_uids >= MAX_UUIDS_PER_SEQ) {
-      return NULL;
+      return nullptr;
     }
   }
 
   if (p != p_seq_end) {
-    return NULL;
+    return nullptr;
   }
 
   return p;
@@ -928,7 +929,7 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
 
   /* Get attribute sequence info */
   if (param_len < sizeof(descr)) {
-    return NULL;
+    return nullptr;
   }
   param_len -= sizeof(descr);
   BE_STREAM_TO_UINT8(descr, p);
@@ -936,13 +937,13 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
   size = descr & 7;
 
   if (type != DATA_ELE_SEQ_DESC_TYPE) {
-    return NULL;
+    return nullptr;
   }
 
   switch (size) {
     case SIZE_IN_NEXT_BYTE:
       if (param_len < sizeof(uint8_t)) {
-        return NULL;
+        return nullptr;
       }
       param_len -= sizeof(uint8_t);
       BE_STREAM_TO_UINT8(list_len, p);
@@ -950,7 +951,7 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
 
     case SIZE_IN_NEXT_WORD:
       if (param_len < sizeof(uint16_t)) {
-        return NULL;
+        return nullptr;
       }
       param_len -= sizeof(uint16_t);
       BE_STREAM_TO_UINT16(list_len, p);
@@ -958,18 +959,18 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
 
     case SIZE_IN_NEXT_LONG:
       if (param_len < sizeof(uint32_t)) {
-        return NULL;
+        return nullptr;
       }
       param_len -= sizeof(uint32_t);
       BE_STREAM_TO_UINT32(list_len, p);
       break;
 
     default:
-      return NULL;
+      return nullptr;
   }
 
   if (list_len > param_len) {
-    return NULL;
+    return nullptr;
   }
 
   p_end_list = p + list_len;
@@ -981,7 +982,7 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
     size = descr & 7;
 
     if (type != UINT_DESC_TYPE) {
-      return NULL;
+      return nullptr;
     }
 
     switch (size) {
@@ -993,30 +994,30 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
         break;
       case SIZE_IN_NEXT_BYTE:
         if (p + sizeof(uint8_t) > p_end_list) {
-          return NULL;
+          return nullptr;
         }
         BE_STREAM_TO_UINT8(attr_len, p);
         break;
       case SIZE_IN_NEXT_WORD:
         if (p + sizeof(uint16_t) > p_end_list) {
-          return NULL;
+          return nullptr;
         }
         BE_STREAM_TO_UINT16(attr_len, p);
         break;
       case SIZE_IN_NEXT_LONG:
         if (p + sizeof(uint32_t) > p_end_list) {
-          return NULL;
+          return nullptr;
         }
         BE_STREAM_TO_UINT32(attr_len, p);
         break;
       default:
-        return NULL;
+        return nullptr;
         break;
     }
 
     /* Attribute length must be 2-bytes or 4-bytes for a paired entry. */
     if (p + attr_len > p_end_list) {
-      return NULL;
+      return nullptr;
     }
     if (attr_len == 2) {
       BE_STREAM_TO_UINT16(p_seq->attr_entry[p_seq->num_attr].start, p);
@@ -1025,12 +1026,12 @@ uint8_t* sdpu_extract_attr_seq(uint8_t* p, uint16_t param_len, tSDP_ATTR_SEQ* p_
       BE_STREAM_TO_UINT16(p_seq->attr_entry[p_seq->num_attr].start, p);
       BE_STREAM_TO_UINT16(p_seq->attr_entry[p_seq->num_attr].end, p);
     } else {
-      return NULL;
+      return nullptr;
     }
 
     /* We can only do so many */
     if (++p_seq->num_attr >= MAX_ATTR_PER_SEQ) {
-      return NULL;
+      return nullptr;
     }
   }
 
@@ -1300,7 +1301,7 @@ uint16_t sdpu_get_list_len(tSDP_UUID_SEQ* uid_seq, tSDP_ATTR_SEQ* attr_seq) {
   uint16_t len = 0;
   uint16_t len1;
 
-  for (p_rec = sdp_db_service_search(NULL, uid_seq); p_rec;
+  for (p_rec = sdp_db_service_search(nullptr, uid_seq); p_rec;
        p_rec = sdp_db_service_search(p_rec, uid_seq)) {
     len += 3;
 
@@ -1434,7 +1435,6 @@ uint16_t sdpu_get_attrib_entry_len(const tSDP_ATTRIBUTE* p_attr) {
  ******************************************************************************/
 uint8_t* sdpu_build_partial_attrib_entry(uint8_t* p_out, const tSDP_ATTRIBUTE* p_attr, uint16_t len,
                                          uint16_t* offset) {
-
   uint16_t attr_len = sdpu_get_attrib_entry_len(p_attr);
   if (p_attr->len > SDP_MAX_ATTR_LEN) {
     log::error("attr payload len {} exceeds SDP_MAX_ATTR_LEN", p_attr->len);
@@ -1446,18 +1446,12 @@ uint8_t* sdpu_build_partial_attrib_entry(uint8_t* p_out, const tSDP_ATTRIBUTE* p
     log::error("Failed to allocate buffer for attribute entry");
     return p_out;
   }
-
   sdpu_build_attrib_entry(p_attr_buff, p_attr);
 
   if (*offset >= attr_len) {
-    log::warn("offset({}) >= len({})", *offset, attr_len);
+    log::error("invalid offset {} for attr_len {}", *offset, attr_len);
     osi_free(p_attr_buff);
     return p_out;
-  }
-
-  if (len > SDP_MAX_ATTR_LEN) {
-    log::error("len {} exceeds SDP_MAX_ATTR_LEN", len);
-    len = SDP_MAX_ATTR_LEN;
   }
 
   size_t len_to_copy = ((attr_len - *offset) < len) ? (attr_len - *offset) : len;
@@ -1565,16 +1559,16 @@ void sdpu_set_avrc_target_version(const tSDP_ATTRIBUTE* p_attr, RawAddress bdadd
   // Check attribute is AVRCP profile description list and get AVRC Target
   // version
   uint16_t avrcp_version = sdpu_is_avrcp_profile_description_list(p_attr);
-  log::info("SDP AVRCP DB Version {:x}", avrcp_version);
+  log::verbose("SDP AVRCP DB Version {:x}", avrcp_version);
   if (avrcp_version == 0) {
-    log::info("Not AVRCP version attribute or version not valid for device {}", bdaddr);
+    log::verbose("Not AVRCP version attribute or version not valid for device {}", bdaddr);
     return;
   }
 
   uint16_t dut_avrcp_version =
           GetInterfaceToProfiles()->profileSpecific_HACK->AVRC_GetProfileVersion();
 
-  log::info("Current DUT AVRCP Version {:x}", dut_avrcp_version);
+  log::verbose("Current DUT AVRCP Version {:x}", dut_avrcp_version);
   // Some remote devices will have interoperation issue when receive higher
   // AVRCP version. If those devices are in IOP database and our version higher
   // than device, we reply a lower version to them.
@@ -1587,8 +1581,8 @@ void sdpu_set_avrc_target_version(const tSDP_ATTRIBUTE* p_attr, RawAddress bdadd
   }
 
   if (iop_version != 0) {
-    log::info("device={} is in IOP database. Reply AVRC Target version {:x} instead of {:x}.",
-              bdaddr, iop_version, avrcp_version);
+    log::verbose("device={} is in IOP database. Reply AVRC Target version {:x} instead of {:x}.",
+                 bdaddr, iop_version, avrcp_version);
     uint8_t* p_version = p_attr->value_ptr + 6;
     UINT16_TO_BE_FIELD(p_version, iop_version);
     return;
@@ -1596,8 +1590,8 @@ void sdpu_set_avrc_target_version(const tSDP_ATTRIBUTE* p_attr, RawAddress bdadd
 
   // Dynamic AVRCP version. If our version high than remote device's version,
   // reply version same as its. Otherwise, reply default version.
-  if (!osi_property_get_bool(AVRC_DYNAMIC_AVRCP_ENABLE_PROPERTY, true)) {
-    log::info("Dynamic AVRCP version feature is not enabled, skipping this method");
+  if (!bluetooth::os::GetSystemPropertyBool(AVRC_DYNAMIC_AVRCP_ENABLE_PROPERTY, true)) {
+    log::verbose("Dynamic AVRCP version feature is not enabled, skipping this method");
     return;
   }
 
@@ -1613,9 +1607,9 @@ void sdpu_set_avrc_target_version(const tSDP_ATTRIBUTE* p_attr, RawAddress bdadd
 
   if (!btif_config_get_bin(bdaddr.ToString(), BTIF_STORAGE_KEY_AVRCP_CONTROLLER_VERSION,
                            reinterpret_cast<uint8_t*>(&cached_version), &version_value_size)) {
-    log::info(
+    log::verbose(
             "no cached AVRC Controller version for {}. Reply default AVRC Target "
-            "version {:x}.DUT AVRC Target version {:x}.",
+            "version {:x}. DUT AVRC Target version {:x}.",
             bdaddr, avrcp_version, dut_avrcp_version);
     return;
   }
@@ -1629,9 +1623,9 @@ void sdpu_set_avrc_target_version(const tSDP_ATTRIBUTE* p_attr, RawAddress bdadd
   }
 
   uint16_t negotiated_avrcp_version = std::min(dut_avrcp_version, cached_version);
-  log::info(
+  log::verbose(
           "read cached AVRC Controller version {:x} of {}. DUT AVRC Target version "
-          "{:x}.Negotiated AVRCP version to update peer {:x}.",
+          "{:x}. Negotiated AVRCP version to update peer {:x}.",
           cached_version, bdaddr, dut_avrcp_version, negotiated_avrcp_version);
   uint8_t* p_version = p_attr->value_ptr + 6;
   UINT16_TO_BE_FIELD(p_version, negotiated_avrcp_version);
@@ -1651,23 +1645,23 @@ void sdpu_set_avrc_target_version(const tSDP_ATTRIBUTE* p_attr, RawAddress bdadd
  ******************************************************************************/
 void sdpu_set_avrc_target_features(const tSDP_ATTRIBUTE* p_attr, RawAddress bdaddr,
                                    uint16_t avrcp_version) {
-  log::info("SDP AVRCP Version {:x}", avrcp_version);
+  log::verbose("SDP AVRCP Version {:x}", avrcp_version);
 
   if ((p_attr->id != ATTR_ID_SUPPORTED_FEATURES) || (p_attr->len != 2) ||
       (p_attr->value_ptr == nullptr)) {
-    log::info("Invalid request for AVRC feature ignore");
+    log::verbose("Invalid request for AVRC feature ignore");
     return;
   }
 
   if (avrcp_version == 0) {
-    log::info("AVRCP version not valid for device {}", bdaddr);
+    log::verbose("AVRCP version not valid for device {}", bdaddr);
     return;
   }
 
   // Dynamic AVRCP version. If our version high than remote device's version,
   // reply version same as its. Otherwise, reply default version.
-  if (!osi_property_get_bool(AVRC_DYNAMIC_AVRCP_ENABLE_PROPERTY, true)) {
-    log::info("Dynamic AVRCP version feature is not enabled, skipping this method");
+  if (!bluetooth::os::GetSystemPropertyBool(AVRC_DYNAMIC_AVRCP_ENABLE_PROPERTY, true)) {
+    log::verbose("Dynamic AVRCP version feature is not enabled, skipping this method");
     return;
   }
   // Read the remote device's AVRC Controller version from local storage
@@ -1686,43 +1680,37 @@ void sdpu_set_avrc_target_features(const tSDP_ATTRIBUTE* p_attr, RawAddress bdad
     return;
   }
 
-  bool browsing_supported = ((AVRCP_FEAT_BRW_BIT & avrcp_peer_features) == AVRCP_FEAT_BRW_BIT);
-  bool coverart_supported = ((AVRCP_FEAT_CA_BIT & avrcp_peer_features) == AVRCP_FEAT_CA_BIT);
+  bool browsing_supported =
+          ((AVRCP_FEAT_CT_BRW_BIT & avrcp_peer_features) == AVRCP_FEAT_CT_BRW_BIT);
+  // For Cover Art support, at least one of GetImage or GetThumbnail is mandatory
+  bool coverart_supported = ((AVRCP_FEAT_CT_CA_BITS & avrcp_peer_features) != 0);
 
-  log::info(
-          "SDP AVRCP DB Version 0x{:x}, browse supported {}, cover art supported "
-          "{}",
-          avrcp_peer_features, browsing_supported, coverart_supported);
+  log::verbose("SDP AVRCP DB Version 0x{:x}, browse supported {}, cover art supported {}",
+               avrcp_peer_features, browsing_supported, coverart_supported);
 
   if (avrcp_version < AVRC_REV_1_4) {
-    log::info("Reset Player App Settings Feature");
+    log::verbose("Reset Player App Settings Feature");
     p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] &= ~AVRCP_APP_SETTINGS_BITMASK;
-  }
-
-  if (avrcp_version < AVRC_REV_1_4 || !browsing_supported) {
-    log::info("Reset Browsing Feature");
-    p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] &= ~AVRCP_BROWSE_SUPPORT_BITMASK;
-    p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] &= ~AVRCP_MULTI_PLAYER_SUPPORT_BITMASK;
-  }
-
-  if (avrcp_version < AVRC_REV_1_6 || !coverart_supported) {
-    log::info("Reset CoverArt Feature");
-    p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION - 1] &= ~AVRCP_CA_SUPPORT_BITMASK;
-  }
-
-  if (avrcp_version >= AVRC_REV_1_4) {
-    log::info("Set Player App Settings Feature");
+  } else {
+    log::verbose("Set Player App Settings Feature");
     p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] |= AVRCP_APP_SETTINGS_BITMASK;
   }
 
-  if (avrcp_version >= AVRC_REV_1_4 && browsing_supported) {
-    log::info("Set Browsing Feature");
+  if (avrcp_version < AVRC_REV_1_4 || !browsing_supported) {
+    log::verbose("Reset Browsing Feature");
+    p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] &= ~AVRCP_BROWSE_SUPPORT_BITMASK;
+    p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] &= ~AVRCP_MULTI_PLAYER_SUPPORT_BITMASK;
+  } else {
+    log::verbose("Set Browsing Feature");
     p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] |= AVRCP_BROWSE_SUPPORT_BITMASK;
     p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION] |= AVRCP_MULTI_PLAYER_SUPPORT_BITMASK;
   }
 
-  if (avrcp_version == AVRC_REV_1_6 && coverart_supported) {
-    log::info("Set CoverArt Feature");
+  if (avrcp_version < AVRC_REV_1_6 || !coverart_supported) {
+    log::verbose("Reset CoverArt Feature");
+    p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION - 1] &= ~AVRCP_CA_SUPPORT_BITMASK;
+  } else {
+    log::verbose("Set CoverArt Feature");
     p_attr->value_ptr[AVRCP_SUPPORTED_FEATURES_POSITION - 1] |= AVRCP_CA_SUPPORT_BITMASK;
   }
 }

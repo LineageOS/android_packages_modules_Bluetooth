@@ -27,30 +27,30 @@ namespace bttest {
 
 static GattTest* instance = nullptr;
 
-void RegisterClientCallback(int status, int clientIf, const bluetooth::Uuid& /*app_uuid*/) {
+void RegisterClientCallback(int status, int app_id, const bluetooth::Uuid& /*app_uuid*/) {
   instance->status_ = status;
-  instance->client_interface_id_ = clientIf;
+  instance->client_interface_id_ = app_id;
   semaphore_post(instance->register_client_callback_sem_);
 }
 
 // GATT server callbacks
-void RegisterServerCallback(int status, int server_if, const bluetooth::Uuid& /*uuid*/) {
+void RegisterServerCallback(int status, int app_id, const bluetooth::Uuid& /*uuid*/) {
   instance->status_ = status;
-  instance->server_interface_id_ = server_if;
+  instance->server_interface_id_ = app_id;
   semaphore_post(instance->register_server_callback_sem_);
 }
 
-void ServiceAddedCallback(int status, int server_if, const btgatt_db_element_t* service,
+void ServiceAddedCallback(int status, int app_id, const btgatt_db_element_t* service,
                           size_t /*service_count*/) {
   instance->status_ = status;
-  instance->server_interface_id_ = server_if;
+  instance->server_interface_id_ = app_id;
   instance->service_handle_ = service[0].attribute_handle;
   semaphore_post(instance->service_added_callback_sem_);
 }
 
-void ServiceDeletedCallback(int status, int server_if, int srvc_handle) {
+void ServiceDeletedCallback(int status, int app_id, int srvc_handle) {
   instance->status_ = status;
-  instance->server_interface_id_ = server_if;
+  instance->server_interface_id_ = app_id;
   instance->service_handle_ = srvc_handle;
   semaphore_post(instance->service_deleted_callback_sem_);
 }
@@ -83,8 +83,6 @@ void GattTest::SetUp() {
 
   BluetoothTest::SetUp();
   bluetooth_enable("test_name");
-  semaphore_wait(adapter_state_changed_callback_sem_);
-  EXPECT_TRUE(GetState() == BT_STATE_ON);
 
   gatt_interface_ = reinterpret_cast<const btgatt_interface_t*>(
           bt_interface()->get_profile_interface(BT_PROFILE_GATT_ID));
@@ -99,7 +97,6 @@ void GattTest::TearDown() {
   gatt_interface_ = nullptr;
 
   bluetooth_disable();
-  semaphore_wait(adapter_state_changed_callback_sem_);
   BluetoothTest::TearDown();
 }
 

@@ -52,13 +52,13 @@ import android.telephony.TelephonyManager;
 import android.test.mock.MockContentProvider;
 import android.test.mock.MockContentResolver;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.bluetooth.map.BluetoothMapContract.MessageColumns;
 import com.android.bluetooth.map.BluetoothMapUtils.TYPE;
 import com.android.obex.ResponseCodes;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import com.google.android.mms.pdu.PduHeaders;
@@ -72,17 +72,19 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 
-import java.text.SimpleDateFormat;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /** Test cases for {@link BluetoothMapContentObserver}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothMapContentObserverTest {
     static final String TEST_NUMBER_ONE = "5551212";
     static final String TEST_NUMBER_TWO = "5551234";
@@ -1167,7 +1169,9 @@ public class BluetoothMapContentObserverTest {
         mObserver.initContactsList();
         BluetoothMapConvoContactElement contactElement = mObserver.getContactList().get(TEST_UCI);
 
-        final SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss");
+        final DateTimeFormatter format =
+                DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                        .withZone(ZoneId.systemDefault());
         assertThat(contactElement.getContactId()).isEqualTo(TEST_UCI);
         assertThat(contactElement.getName()).isEqualTo(TEST_NAME);
         assertThat(contactElement.getDisplayName()).isEqualTo(TEST_DISPLAY_NAME);
@@ -1176,7 +1180,7 @@ public class BluetoothMapContentObserverTest {
         assertThat(contactElement.getPresenceStatus()).isEqualTo(TEST_STATUS_TEXT);
         assertThat(contactElement.getPresenceAvailability()).isEqualTo(TEST_PRESENCE_STATE);
         assertThat(contactElement.getLastActivityString())
-                .isEqualTo(format.format(TEST_LAST_ACTIVITY));
+                .isEqualTo(format.format(Instant.ofEpochMilli(TEST_LAST_ACTIVITY)));
         assertThat(contactElement.getPriority()).isEqualTo(TEST_PRIORITY);
     }
 
@@ -2415,7 +2419,9 @@ public class BluetoothMapContentObserverTest {
         mObserver.handleContactListChanges(uri);
 
         BluetoothMapConvoContactElement contactElement = mObserver.getContactList().get(TEST_UCI);
-        final SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss");
+        final DateTimeFormatter format =
+                DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                        .withZone(ZoneId.systemDefault());
         assertThat(contactElement.getContactId()).isEqualTo(TEST_UCI);
         assertThat(contactElement.getName()).isEqualTo(TEST_NAME);
         assertThat(contactElement.getDisplayName()).isEqualTo(TEST_DISPLAY_NAME);
@@ -2424,7 +2430,7 @@ public class BluetoothMapContentObserverTest {
         assertThat(contactElement.getPresenceStatus()).isEqualTo(TEST_STATUS_TEXT);
         assertThat(contactElement.getPresenceAvailability()).isEqualTo(TEST_PRESENCE_STATE);
         assertThat(contactElement.getLastActivityString())
-                .isEqualTo(format.format(TEST_LAST_ACTIVITY));
+                .isEqualTo(format.format(Instant.ofEpochMilli(TEST_LAST_ACTIVITY)));
         assertThat(contactElement.getPriority()).isEqualTo(TEST_PRIORITY);
     }
 
@@ -2486,7 +2492,9 @@ public class BluetoothMapContentObserverTest {
         mObserver.handleContactListChanges(uri);
 
         BluetoothMapConvoContactElement contactElement = mObserver.getContactList().get(TEST_UCI);
-        final SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss");
+        final DateTimeFormatter format =
+                DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                        .withZone(ZoneId.systemDefault());
         assertThat(contactElement.getContactId()).isEqualTo(TEST_UCI);
         assertThat(contactElement.getName()).isEqualTo(TEST_NAME);
         assertThat(contactElement.getDisplayName()).isEqualTo(TEST_DISPLAY_NAME);
@@ -2495,7 +2503,7 @@ public class BluetoothMapContentObserverTest {
         assertThat(contactElement.getPresenceStatus()).isEqualTo(TEST_STATUS_TEXT);
         assertThat(contactElement.getPresenceAvailability()).isEqualTo(TEST_PRESENCE_STATE);
         assertThat(contactElement.getLastActivityString())
-                .isEqualTo(format.format(TEST_LAST_ACTIVITY));
+                .isEqualTo(format.format(Instant.ofEpochMilli(TEST_LAST_ACTIVITY)));
         assertThat(contactElement.getPriority()).isEqualTo(TEST_PRIORITY);
     }
 
@@ -2508,7 +2516,19 @@ public class BluetoothMapContentObserverTest {
 
         mObserver.handleContactListChanges(uri);
 
-        verify(mProviderClient, never()).query(any(), any(), any(), any(), any(), any());
+        verify(mProviderClient, never()).query(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void handleContactListChanges_withMapEventReportVersion10() throws Exception {
+        Uri uri = mock(Uri.class);
+        mObserver.mAuthority = TEST_AUTHORITY;
+        doReturn(TEST_AUTHORITY).when(uri).getAuthority();
+        mObserver.mMapEventReportVersion = BluetoothMapUtils.MAP_EVENT_REPORT_V10;
+
+        mObserver.handleContactListChanges(uri);
+
+        verify(mProviderClient, never()).query(any(), any(), any(), any(), any());
     }
 
     private static BluetoothMapContentObserver.Msg createSimpleMsg() {

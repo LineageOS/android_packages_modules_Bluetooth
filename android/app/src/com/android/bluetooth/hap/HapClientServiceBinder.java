@@ -19,7 +19,6 @@ package com.android.bluetooth.hap;
 import static android.Manifest.permission.BLUETOOTH_CONNECT;
 import static android.Manifest.permission.BLUETOOTH_PRIVILEGED;
 import static android.bluetooth.BluetoothCsipSetCoordinator.GROUP_ID_INVALID;
-import static android.bluetooth.BluetoothHapClient.PRESET_INDEX_UNAVAILABLE;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_ALLOWED;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_FORBIDDEN;
 import static android.bluetooth.BluetoothProfile.CONNECTION_POLICY_UNKNOWN;
@@ -38,6 +37,7 @@ import android.bluetooth.IBluetoothHapClientCallback;
 import android.content.AttributionSource;
 import android.util.Log;
 
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder;
@@ -70,8 +70,8 @@ class HapClientServiceBinder extends IBluetoothHapClient.Stub implements IProfil
         }
 
         if (!Util.checkProfileAvailable(service, TAG)
-                || !Util.checkCallerIsSystemOrActiveOrManagedUser(service, TAG)
-                || !Util.enforceConnectPermissionForDataDelivery(service, source, TAG)) {
+                || !PermissionUtil.callerIsSystemOrActiveOrManagedUser(service, TAG)
+                || !PermissionUtil.enforceConnectForDataDelivery(service, source, TAG)) {
             Log.w(TAG, "Hearing Access call not allowed for non-active user");
             return null;
         }
@@ -101,7 +101,7 @@ class HapClientServiceBinder extends IBluetoothHapClient.Stub implements IProfil
     public List<BluetoothDevice> getConnectedDevices(AttributionSource source) {
         HapClientService service = getService(source);
         if (Flags.hapOnMainLooper()) {
-            return syncPost(service, s -> s.getConnectedDevices(), emptyList());
+            return syncPost(service, HapClientService::getConnectedDevices, emptyList());
         }
         if (service == null) {
             return emptyList();
@@ -167,6 +167,7 @@ class HapClientServiceBinder extends IBluetoothHapClient.Stub implements IProfil
                     "Invalid connectionPolicy value: " + connectionPolicy);
         }
 
+        service.associateDevice(device, source);
         return service.setConnectionPolicy(device, connectionPolicy);
     }
 

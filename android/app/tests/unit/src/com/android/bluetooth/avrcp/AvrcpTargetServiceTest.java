@@ -19,6 +19,7 @@ package com.android.bluetooth.avrcp;
 import static android.Manifest.permission.MEDIA_CONTENT_CONTROL;
 
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 import static com.android.bluetooth.TestUtils.mockSystemPropertyGet;
 import static com.android.bluetooth.avrcp.AvrcpVersion.AVRCP_VERSION_1_5_STRING;
 import static com.android.bluetooth.avrcp.AvrcpVersion.AVRCP_VERSION_PROPERTY;
@@ -47,7 +48,6 @@ import android.os.SystemProperties;
 import android.os.UserManager;
 import android.view.KeyEvent;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -55,8 +55,8 @@ import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.a2dp.A2dpService;
 import com.android.bluetooth.audio_util.Image;
 import com.android.bluetooth.audio_util.Metadata;
-import com.android.bluetooth.btservice.AdapterService;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
 import org.junit.After;
@@ -72,17 +72,14 @@ import org.mockito.Mockito;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 
 /** Test cases for {@link AvrcpTargetService}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
-public class AvrcpTargetServiceTest {
+@RunWith(BluetoothTestRunner.class)
+public class AvrcpTargetServiceTest extends BaseRealStorageManagerTest {
     @Rule
     public final StaticMockitoRule mMockitoRule = new StaticMockitoRule(SystemProperties.class);
 
-    @Mock private AdapterService mAdapterService;
-    @Mock private BluetoothStorageManager mStorage;
     @Mock private A2dpService mA2dpService;
     @Mock private AudioManager mAudioManager;
     @Mock private AvrcpNativeInterface mNativeInterface;
@@ -99,7 +96,6 @@ public class AvrcpTargetServiceTest {
     private static final int PASSTHROUGH_ID_PLAY = 0x44;
     private static final int PASSTHROUGH_ID_STOP = 0x45;
     private static final int PASSTHROUGH_ID_PAUSE = 0x46;
-
     private static final String TEST_DATA = "-1";
 
     private final Context mContext = InstrumentationRegistry.getInstrumentation().getContext();
@@ -120,6 +116,7 @@ public class AvrcpTargetServiceTest {
         mockSystemPropertyGet(AVRCP_VERSION_PROPERTY, AVRCP_VERSION_1_5_STRING);
         mockGetSystemService(mAdapterService, AudioManager.class, mAudioManager);
         mockGetSystemService(mAdapterService, MediaSessionManager.class, mMediaSessionManager);
+        mockProfiles(mAdapterService, mA2dpService);
 
         doReturn(mLooper.getNewExecutor()).when(mAdapterService).getMainExecutor();
 
@@ -131,7 +128,6 @@ public class AvrcpTargetServiceTest {
                 .when(mAdapterService)
                 .getSharedPreferences(anyString(), anyInt());
 
-        doReturn(Optional.of(mA2dpService)).when(mAdapterService).getA2dpService();
         doReturn(BluetoothProfile.CONNECTION_POLICY_ALLOWED)
                 .when(mA2dpService)
                 .getConnectionPolicy(any());
@@ -151,15 +147,22 @@ public class AvrcpTargetServiceTest {
 
         // Verify that the service registers an audio device callback upon creation.
         verify(mAudioManager).registerAudioDeviceCallback(mAudioDeviceCb.capture(), any());
+
+        // Connect a device to initialize lazy components (MediaPlayerList, etc.)
+        mService.deviceConnected(mMockDevice, true);
     }
 
     @After
     public void tearDown() throws Exception {
-        mService.cleanup();
-        // Verify that the service unregisters the audio device callback upon cleanup.
-        assertThat(mAudioDeviceCb.getValue()).isNotNull();
-        verify(mAudioManager).unregisterAudioDeviceCallback(mAudioDeviceCb.getValue());
-        mLooper.stopAutoDispatchAndIgnoreExceptions();
+        if (mService != null) {
+            mService.cleanup();
+            // Verify that the service unregisters the audio device callback upon cleanup.
+            assertThat(mAudioDeviceCb.getValue()).isNotNull();
+            verify(mAudioManager).unregisterAudioDeviceCallback(mAudioDeviceCb.getValue());
+        }
+        if (mLooper != null) {
+            mLooper.stopAutoDispatchAndIgnoreExceptions();
+        }
         InstrumentationRegistry.getInstrumentation()
                 .getUiAutomation()
                 .dropShellPermissionIdentity();

@@ -31,6 +31,7 @@
 
 #include "hci/le_scanning_callback.h"
 #include "include/hardware/ble_scanner.h"
+#include "main/shim/stack.h"
 
 namespace bluetooth {
 namespace shim {
@@ -42,13 +43,13 @@ class BleScannerInterfaceImpl : public ::BleScannerInterface,
 public:
   ~BleScannerInterfaceImpl() override {}
 
-  void Init();
+  void Init(hci::LeScanningManager* scan_manager, hci::MsftExtensionManager* msft_manager);
 
   // ::BleScannerInterface
   void RegisterScanner(const bluetooth::Uuid& uuid) override;
   void Unregister(int scanner_id) override;
   void Scan(bool start) override;
-  void ScanFilterParamSetup(uint8_t client_if, uint8_t action, uint8_t filter_index,
+  void ScanFilterParamSetup(uint8_t app_id, uint8_t action, uint8_t filter_index,
                             std::unique_ptr<btgatt_filt_param_setup_t> filt_param,
                             FilterParamSetupCallback cb) override;
   void ScanFilterAdd(int filter_index, std::vector<ApcfCommand> filters,
@@ -62,26 +63,26 @@ public:
   void SetScanParameters(uint8_t scan_type, int scanner_id_1m, int scan_interval_1m,
                          int scan_window_1m, int scanner_id_coded, int scan_interval_coded,
                          int scan_window_coded, int scan_phy) override;
-  void BatchScanConfigStorage(int client_if, int batch_scan_full_max, int batch_scan_trunc_max,
+  void BatchScanConfigStorage(int app_id, int batch_scan_full_max, int batch_scan_trunc_max,
                               int batch_scan_notify_threshold, Callback cb) override;
   void BatchScanEnable(int scan_mode, int scan_interval, int scan_window, int addr_type,
                        int discard_rule, Callback cb) override;
   void BatchScanDisable(Callback cb) override;
-  void BatchScanReadReports(int client_if, int scan_mode) override;
+  void BatchScanReadReports(int app_id, int scan_mode) override;
   void StartSync(uint8_t sid, RawAddress address, tBLE_ADDR_TYPE address_type, uint16_t skip,
-                 uint16_t timeout, int reg_id, uint8_t client_id) override;
+                 uint16_t timeout, int reg_id, uint8_t app_id) override;
   void StopSync(uint16_t handle) override;
   void CancelCreateSync(uint8_t sid, RawAddress address) override;
-  void TransferSync(RawAddress address, uint16_t service_data, uint16_t sync_handle,
-                    int pa_source) override;
-  void TransferSetInfo(RawAddress address, uint16_t service_data, uint8_t adv_handle,
-                       int pa_source) override;
+  void TransferSync(RawAddress address, uint16_t service_data, uint16_t sync_handle, int pa_source,
+                    uint8_t app_id) override;
+  void TransferSetInfo(RawAddress address, uint16_t service_data, uint8_t adv_handle, int pa_source,
+                       uint8_t app_id) override;
   void SyncTxParameters(RawAddress addr, uint8_t mode, uint16_t skip, uint16_t timeout,
                         int reg_id) override;
 
   // bluetooth::hci::ScanningCallback
   void RegisterCallbacks(ScanningCallbacks* callbacks) override;
-  void RegisterCallbacksNative(ScanningCallbacks* callbacks, uint8_t client_id) override;
+  void RegisterCallbacksNative(ScanningCallbacks* callbacks, uint8_t app_id) override;
   void OnScannerRegistered(const bluetooth::Uuid app_uuid, bluetooth::hci::ScannerId scanner_id,
                            ScanningStatus status) override;
   void OnSetScannerParameterComplete(bluetooth::hci::ScannerId scanner_id,
@@ -92,9 +93,9 @@ public:
                     std::vector<uint8_t> advertising_data) override;
   void OnTrackAdvFoundLost(
           bluetooth::hci::AdvertisingFilterOnFoundOnLostInfo on_found_on_lost_info) override;
-  void OnBatchScanReports(int client_if, int status, int report_format, int num_records,
+  void OnBatchScanReports(int app_id, int status, int report_format, int num_records,
                           std::vector<uint8_t> data) override;
-  void OnBatchScanThresholdCrossed(int client_if) override;
+  void OnBatchScanThresholdCrossed(int app_id) override;
   void OnTimeout() override;
   void OnFilterEnable(bluetooth::hci::Enable enable, uint8_t status) override;
   void OnFilterParamSetup(uint8_t available_spaces, bluetooth::hci::ApcfAction action,
@@ -121,21 +122,24 @@ public:
   ::ScanningCallbacks* scanning_callbacks_ = default_scanning_callback;
 
 private:
+  hci::LeScanningManager* scan_manager_ = nullptr;
+  hci::MsftExtensionManager* msft_manager_ = nullptr;
+
   bool msft_adv_monitor_enabled_ = false;
   std::unordered_map<uint8_t, ::ScanningCallbacks*> native_client_to_callbacks_map_;
   std::unordered_map<int, uint8_t> periodic_sync_reg_id_to_client_map_;
   std::unordered_map<uint16_t, uint8_t> periodic_sync_handle_to_client_map_;
+  std::unordered_map<RawAddress, uint8_t> periodic_sync_transfer_addr_to_client_map_;
 
-private:
   bool parse_filter_command(bluetooth::hci::AdvertisingPacketContentFilterCommand&
                                     advertising_packet_content_filter_command,
                             ApcfCommand apcf_command);
   void handle_remote_properties(RawAddress bd_addr, tBLE_ADDR_TYPE addr_type,
-                                std::vector<uint8_t> advertising_data);
+                                const std::vector<uint8_t>& advertising_data);
   void on_scan_result(uint16_t event_type, uint8_t address_type, bluetooth::hci::Address address,
                       uint8_t primary_phy, uint8_t secondary_phy, uint8_t advertising_sid,
                       int8_t tx_power, int8_t rssi, uint16_t periodic_advertising_interval,
-                      std::vector<uint8_t> advertising_data);
+                      const std::vector<uint8_t>& advertising_data);
 };
 
 }  // namespace shim

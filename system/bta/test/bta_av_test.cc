@@ -21,13 +21,15 @@
 #include "bta/av/bta_av_int.h"
 #include "bta/hf_client/bta_hf_client_int.h"
 #include "btif/include/btif_av.h"
+#include "btif/include/btif_av_co.h"
+#include "osi/mock/mock_osi_alarm.h"
 #include "stack/mock/mock_stack_acl.h"
 #include "test/common/mock_functions.h"
-#include "test/mock/mock_osi_alarm.h"
 
 using namespace std::chrono_literals;
 
 bool btif_av_both_enable(void) { return true; }
+bool bta_av_co_optional_codecs_enabled(const RawAddress&) { return false; }
 
 namespace {
 const RawAddress kRawAddress("11:22:33:44:55:66");
@@ -54,7 +56,7 @@ TEST_F(BtaAvTest, bta_av_rc_opened) {
           .p_cback =
                   [](tBTA_AV_EVT event, tBTA_AV* p_data) {
                     const tBTA_AV_RC_OPEN* rc_open = &p_data->rc_open;
-                    ASSERT_EQ(BTA_AV_RC_OPEN_EVT, event);
+                    ASSERT_EQ(tBTA_AV_EVT::RC_OPEN, event);
                     ASSERT_EQ(kRawAddress, rc_open->peer_addr);
                   },
   };

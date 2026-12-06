@@ -68,6 +68,7 @@ AvrcpService* AvrcpService::instance_ = nullptr;
 AvrcpService::ServiceInterfaceImpl* AvrcpService::service_interface_ = nullptr;
 
 static class A2dpInterfaceImpl : public A2dpInterface {
+public:
   RawAddress active_peer() override { return btif_av_source_active_peer(); }
 
   bool is_peer_in_silence_mode(const RawAddress& peer_address) override {
@@ -97,27 +98,28 @@ static class AvrcpInterfaceImpl : public AvrcpInterface {
 public:
   uint16_t GetAvrcpControlVersion() { return AVRC_GetControlProfileVersion(); }
 
-  uint16_t GetAvrcpVersion() { return AVRC_GetProfileVersion(); }
+  uint16_t GetAvrcpVersion() override { return AVRC_GetProfileVersion(); }
 
-  uint16_t AddRecord(uint16_t service_uuid, const char* p_service_name, const char* p_provider_name,
-                     uint16_t categories, uint32_t sdp_handle, bool browse_supported,
-                     uint16_t profile_version, uint16_t cover_art_psm) override {
+  tSDP_STATUS AddRecord(uint16_t service_uuid, const char* p_service_name,
+                        const char* p_provider_name, uint16_t categories, uint32_t sdp_handle,
+                        bool browse_supported, uint16_t profile_version,
+                        uint16_t cover_art_psm) override {
     return AVRC_AddRecord(service_uuid, p_service_name, p_provider_name, categories, sdp_handle,
                           browse_supported, profile_version, cover_art_psm);
   }
 
-  uint16_t RemoveRecord(uint32_t sdp_handle) { return AVRC_RemoveRecord(sdp_handle); }
+  tSDP_STATUS RemoveRecord(uint32_t sdp_handle) override { return AVRC_RemoveRecord(sdp_handle); }
 
-  uint16_t FindService(uint16_t service_uuid, const RawAddress& bd_addr, tAVRC_SDP_DB_PARAMS* p_db,
-                       tAVRC_FIND_CBACK p_cback) override {
+  tSDP_STATUS FindService(uint16_t service_uuid, const RawAddress& bd_addr,
+                          tAVRC_SDP_DB_PARAMS* p_db, tAVRC_FIND_CBACK p_cback) override {
     return AVRC_FindService(service_uuid, bd_addr, p_db, p_cback);
   }
 
-  uint16_t Open(uint8_t* p_handle, tAVRC_CONN_CB* p_ccb, const RawAddress& bd_addr) override {
+  AvctResult Open(uint8_t* p_handle, tAVRC_CONN_CB* p_ccb, const RawAddress& bd_addr) override {
     return AVRC_Open(p_handle, p_ccb, bd_addr);
   }
 
-  uint16_t OpenBrowse(uint8_t handle, tAVCT_ROLE conn_role) override {
+  AvctResult OpenBrowse(uint8_t handle, tAVCT_ROLE conn_role) override {
     return AVRC_OpenBrowse(handle, conn_role);
   }
 
@@ -125,18 +127,18 @@ public:
 
   uint16_t GetBrowseMtu(uint8_t handle) override { return AVCT_GetBrowseMtu(handle); }
 
-  uint16_t Close(uint8_t handle) override { return AVRC_Close(handle); }
+  AvctResult Close(uint8_t handle) override { return AVRC_Close(handle); }
 
-  uint16_t CloseBrowse(uint8_t handle) override { return AVRC_CloseBrowse(handle); }
+  AvctResult CloseBrowse(uint8_t handle) override { return AVRC_CloseBrowse(handle); }
 
-  uint16_t MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt) override {
-    return AVRC_MsgReq(handle, label, ctype, p_pkt, true);
+  AvctResult MsgReq(uint8_t handle, uint8_t label, uint8_t ctype, BT_HDR* p_pkt) override {
+    return AVRC_MsgReq(handle, label, ctype, p_pkt, /* vendor_header_present= */ true);
   }
 
   void SaveControllerVersion(const RawAddress& bdaddr, uint16_t version) override {
     AVRC_SaveControllerVersion(bdaddr, version);
   }
-  void ResetServiceUuid() { AVRC_ResetServiceUuid(); }
+  void ResetServiceUuid() override { AVRC_ResetServiceUuid(); }
 } avrcp_interface_;
 
 static class SdpInterfaceImpl : public SdpInterface {
@@ -176,7 +178,7 @@ public:
   }
 
   void GetSongInfo(std::string media_id, SongInfoCallback info_cb) override {
-    auto cb_lambda = [](SongInfoCallback cb, SongInfo data) {
+    auto cb_lambda = [](SongInfoCallback cb, const SongInfo& data) {
       do_in_main_thread(base::BindOnce(std::move(cb), data));
     };
 
@@ -198,10 +200,9 @@ public:
   }
 
   void GetNowPlayingList(NowPlayingCallback now_playing_cb) override {
-    auto cb_lambda = [](NowPlayingCallback cb, std::string curr_media_id,
-                        std::vector<SongInfo> song_list) {
-      do_in_main_thread(
-              base::BindOnce(std::move(cb), std::move(curr_media_id), std::move(song_list)));
+    auto cb_lambda = [](NowPlayingCallback cb, const std::string& curr_media_id,
+                        const std::vector<SongInfo>& song_list) {
+      do_in_main_thread(base::BindOnce(std::move(cb), curr_media_id, song_list));
     };
 
     auto bound_cb = base::BindOnce(cb_lambda, std::move(now_playing_cb));
@@ -212,8 +213,8 @@ public:
 
   void GetMediaPlayerList(MediaListCallback list_cb) override {
     auto cb_lambda = [](MediaListCallback cb, uint16_t curr_player,
-                        std::vector<MediaPlayerInfo> player_list) {
-      do_in_main_thread(base::BindOnce(std::move(cb), curr_player, std::move(player_list)));
+                        const std::vector<MediaPlayerInfo>& player_list) {
+      do_in_main_thread(base::BindOnce(std::move(cb), curr_player, player_list));
     };
 
     auto bound_cb = base::BindOnce(cb_lambda, std::move(list_cb));
@@ -224,8 +225,8 @@ public:
 
   void GetFolderItems(uint16_t player_id, std::string media_id,
                       FolderItemsCallback folder_cb) override {
-    auto cb_lambda = [](FolderItemsCallback cb, std::vector<ListItem> item_list) {
-      do_in_main_thread(base::BindOnce(std::move(cb), std::move(item_list)));
+    auto cb_lambda = [](FolderItemsCallback cb, const std::vector<ListItem>& item_list) {
+      do_in_main_thread(base::BindOnce(std::move(cb), item_list));
     };
 
     auto bound_cb = base::BindOnce(cb_lambda, std::move(folder_cb));
@@ -245,9 +246,9 @@ public:
                                     std::move(bound_cb)));
   }
 
-  void SetBrowsedPlayer(uint16_t player_id, std::string current_path,
+  void SetBrowsedPlayer(uint16_t player_id, const std::string& current_path,
                         SetBrowsedPlayerCallback browse_cb) override {
-    auto cb_lambda = [](SetBrowsedPlayerCallback cb, bool success, std::string root_id,
+    auto cb_lambda = [](SetBrowsedPlayerCallback cb, bool success, const std::string& root_id,
                         uint32_t num_items) {
       do_in_main_thread(base::BindOnce(std::move(cb), success, root_id, num_items));
     };
@@ -410,15 +411,18 @@ void AvrcpService::Init(MediaInterface* media_interface, VolumeInterface* volume
                                               0};
   avrcp_sdp_service->AddRecord(target_add_record_request, target_sdp_request_id_);
   log::verbose("Target request id {}", target_sdp_request_id_);
-  AvrcpSdpRecord control_add_record_request = {UUID_SERVCLASS_AV_REMOTE_CONTROL,
-                                               "AV Remote Control",
-                                               "",
-                                               AVRCP_SUPF_TG_CT,
-                                               false,
-                                               avrcp_interface_.GetAvrcpControlVersion(),
-                                               0};
-  avrcp_sdp_service->AddRecord(control_add_record_request, control_sdp_request_id_);
-  log::verbose("Control request id {}", control_sdp_request_id_);
+
+  if (avrcp_target_absolute_volume_enabled()) {
+    AvrcpSdpRecord control_add_record_request = {UUID_SERVCLASS_AV_REMOTE_CONTROL,
+                                                 "AV Remote Control",
+                                                 "",
+                                                 AVRCP_SUPF_TG_CT,
+                                                 false,
+                                                 avrcp_interface_.GetAvrcpControlVersion(),
+                                                 0};
+    avrcp_sdp_service->AddRecord(control_add_record_request, control_sdp_request_id_);
+    log::verbose("Control request id {}", control_sdp_request_id_);
+  }
 
   media_interface_ = new MediaInterfaceWrapper(media_interface);
   media_interface->RegisterUpdateCallback(instance_);
@@ -535,15 +539,15 @@ void AvrcpService::SendMediaUpdate(bool track_changed, bool play_state, bool que
   // This function may be called on any thread, we need to make sure that the
   // device update happens on the main thread.
   do_in_main_thread(base::BindOnce(
-      [](bool t, bool p, bool q) {
-        if (instance_ == nullptr || instance_->connection_handler_ == nullptr) {
-          return;
-        }
-        for (const auto& device : instance_->connection_handler_->GetListOfDevices()) {
-          device->SendMediaUpdate(t, p, q);
-        }
-      },
-      track_changed, play_state, queue));
+          [](bool t, bool p, bool q) {
+            if (instance_ == nullptr || instance_->connection_handler_ == nullptr) {
+              return;
+            }
+            for (const auto& device : instance_->connection_handler_->GetListOfDevices()) {
+              device->SendMediaUpdate(t, p, q);
+            }
+          },
+          track_changed, play_state, queue));
 }
 
 void AvrcpService::SendFolderUpdate(bool available_players, bool addressed_players, bool uids) {
@@ -552,15 +556,15 @@ void AvrcpService::SendFolderUpdate(bool available_players, bool addressed_playe
 
   // Ensure that the update is posted to the correct thread
   do_in_main_thread(base::BindOnce(
-      [](bool a_p, bool a_d_p, bool u) {
-        if (instance_ == nullptr || instance_->connection_handler_ == nullptr) {
-          return;
-        }
-        for (const auto& device : instance_->connection_handler_->GetListOfDevices()) {
-          device->SendFolderUpdate(a_p, a_d_p, u);
-        }
-      },
-      available_players, addressed_players, uids));
+          [](bool a_p, bool a_d_p, bool u) {
+            if (instance_ == nullptr || instance_->connection_handler_ == nullptr) {
+              return;
+            }
+            for (const auto& device : instance_->connection_handler_->GetListOfDevices()) {
+              device->SendFolderUpdate(a_p, a_d_p, u);
+            }
+          },
+          available_players, addressed_players, uids));
 }
 
 void AvrcpService::SendPlayerSettingsChanged(std::vector<PlayerAttribute> attributes,
@@ -586,18 +590,18 @@ void AvrcpService::SendPlayerSettingsChanged(std::vector<PlayerAttribute> attrib
 
   // Ensure that the update is posted to the correct thread
   do_in_main_thread(base::BindOnce(
-      [](std::vector<PlayerAttribute> attr, std::vector<uint8_t> val) {
-        if (instance_ == nullptr || instance_->connection_handler_ == nullptr) {
-          return;
-        }
-        for (const auto& device : instance_->connection_handler_->GetListOfDevices()) {
-          device->HandlePlayerSettingChanged(attr, val);
-        }
-      },
-      std::move(attributes), std::move(values)));
+          [](const std::vector<PlayerAttribute>& attr, const std::vector<uint8_t>& val) {
+            if (instance_ == nullptr || instance_->connection_handler_ == nullptr) {
+              return;
+            }
+            for (const auto& device : instance_->connection_handler_->GetListOfDevices()) {
+              device->HandlePlayerSettingChanged(attr, val);
+            }
+          },
+          std::move(attributes), std::move(values)));
 }
 
-void AvrcpService::DeviceCallback(std::shared_ptr<Device> new_device) {
+void AvrcpService::DeviceCallback(const std::shared_ptr<Device>& new_device) {
   if (new_device == nullptr) {
     return;
   }
@@ -714,6 +718,9 @@ void AvrcpService::DebugDump(int fd) {
 
   auto device_list = handler->GetListOfDevices();
   dprintf(fd, "\nAVRCP Target Native Service: %zu devices\n", device_list.size());
+
+  dprintf(fd, "  Absolute Volume Enabled: %s\n\n",
+          avrcp_target_absolute_volume_enabled() ? "true" : "false");
 
   std::stringstream stream;
   for (const auto& device : device_list) {

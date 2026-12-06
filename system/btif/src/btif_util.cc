@@ -41,16 +41,10 @@
 #include "bta/include/bta_sec_api.h"
 #include "bta_ag_api.h"
 #include "bta_api.h"
-#include "bta_av_api.h"
 #include "bta_hd_api.h"
 #include "bta_hf_client_api.h"
 #include "include/macros.h"
 #include "stack/include/avrc_defs.h"
-
-/*******************************************************************************
- *  Constants & Macros
- ******************************************************************************/
-#define ISDIGIT(a) (((a) >= '0') && ((a) <= '9'))
 
 /*****************************************************************************
  *   Logging helper functions
@@ -86,7 +80,7 @@ int ascii_2_hex(const char* p_ascii, int len, uint8_t* p_hex) {
   uint8_t c;
 
   for (x = 0; (x < len) && (*p_ascii); x++) {
-    if (ISDIGIT(*p_ascii)) {
+    if (std::isdigit(*p_ascii)) {
       c = (*p_ascii - '0') << 4;
     } else {
       c = (toupper(*p_ascii) - 'A' + 10) << 4;
@@ -94,7 +88,7 @@ int ascii_2_hex(const char* p_ascii, int len, uint8_t* p_hex) {
 
     p_ascii++;
     if (*p_ascii) {
-      if (ISDIGIT(*p_ascii)) {
+      if (std::isdigit(*p_ascii)) {
         c |= (*p_ascii - '0');
       } else {
         c |= (toupper(*p_ascii) - 'A' + 10);
@@ -160,7 +154,7 @@ std::string dump_dm_event(uint16_t event) {
     CASE_RETURN_STRING(BTA_DM_DEV_UNPAIRED_EVT);
     CASE_RETURN_STRING(BTA_DM_ENER_INFO_READ);
     CASE_RETURN_STRING(BTA_DM_SIRK_VERIFICATION_REQ_EVT);
-    CASE_RETURN_STRING(BTA_DM_KEY_MISSING_EVT);
+    CASE_RETURN_STRING(BTA_DM_BOND_LOSS_EVT);
   }
   RETURN_UNKNOWN_TYPE_STRING(dm_event, event);
 }
@@ -304,33 +298,18 @@ std::string dump_bt_status(bt_status_t status) {
   }
 }
 
-std::string dump_rc_opcode(uint8_t opcode) {
+std::string dump_rc_opcode(tAVRC_OP opcode) {
   switch (opcode) {
-    CASE_RETURN_STRING(AVRC_OP_UNIT_INFO);
-    CASE_RETURN_STRING(AVRC_OP_SUB_INFO);
-    CASE_RETURN_STRING(AVRC_OP_VENDOR);
-    CASE_RETURN_STRING(AVRC_OP_PASS_THRU);
-    CASE_RETURN_STRING(AVRC_OP_BROWSE);
-    CASE_RETURN_STRING(AVRC_OP_INVALID);
+    CASE_RETURN_STRING(tAVRC_OP::UNIT_INFO);
+    CASE_RETURN_STRING(tAVRC_OP::SUB_INFO);
+    CASE_RETURN_STRING(tAVRC_OP::VENDOR);
+    CASE_RETURN_STRING(tAVRC_OP::PASS_THRU);
+    CASE_RETURN_STRING(tAVRC_OP::BROWSE);
+    CASE_RETURN_STRING(tAVRC_OP::INVALID);
+    default:
+      break;
   }
-  RETURN_UNKNOWN_TYPE_STRING(rc_opcode, opcode);
-}
-
-std::string dump_rc_event(uint8_t event) {
-  switch (event) {
-    CASE_RETURN_STRING(BTA_AV_RC_OPEN_EVT);
-    CASE_RETURN_STRING(BTA_AV_RC_CLOSE_EVT);
-    CASE_RETURN_STRING(BTA_AV_RC_BROWSE_OPEN_EVT);
-    CASE_RETURN_STRING(BTA_AV_RC_BROWSE_CLOSE_EVT);
-    CASE_RETURN_STRING(BTA_AV_REMOTE_CMD_EVT);
-    CASE_RETURN_STRING(BTA_AV_REMOTE_RSP_EVT);
-    CASE_RETURN_STRING(BTA_AV_VENDOR_CMD_EVT);
-    CASE_RETURN_STRING(BTA_AV_VENDOR_RSP_EVT);
-    CASE_RETURN_STRING(BTA_AV_META_MSG_EVT);
-    CASE_RETURN_STRING(BTA_AV_RC_FEAT_EVT);
-    CASE_RETURN_STRING(BTA_AV_RC_PSM_EVT);
-  }
-  RETURN_UNKNOWN_TYPE_STRING(rc_event, event);
+  RETURN_UNKNOWN_TYPE_STRING(tAVRC_OP, opcode);
 }
 
 std::string dump_rc_notification_event_id(uint8_t event_id) {

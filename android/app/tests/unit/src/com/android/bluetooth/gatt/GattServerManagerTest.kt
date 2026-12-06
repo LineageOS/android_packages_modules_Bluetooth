@@ -24,14 +24,15 @@ import android.bluetooth.BluetoothGatt.GATT_FAILURE
 import android.bluetooth.BluetoothGatt.GATT_SUCCESS
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.IBluetoothGattServerCallback
+import android.bluetooth.ILeConnectionCallback
 import android.content.AttributionSource
 import android.os.IBinder
 import android.platform.test.flag.junit.SetFlagsRule
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.getTestDevice
 import com.android.bluetooth.mockPackageManager
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import java.util.UUID
@@ -49,16 +50,17 @@ import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.whenever
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class GattServerManagerTest {
-    @get:Rule val mockitoRule = MockitoRule()
     @get:Rule val setFlagsRule = SetFlagsRule()
+    @get:Rule val mockitoRule = MockitoRule()
 
     @Mock private lateinit var binder: IBinder
     @Mock private lateinit var binder2: IBinder
     @Mock private lateinit var source: AttributionSource
     @Mock private lateinit var gattServerCallback: IBluetoothGattServerCallback
     @Mock private lateinit var gattServerCallback2: IBluetoothGattServerCallback
+    @Mock private lateinit var leConnectionCallback: ILeConnectionCallback
     @Mock private lateinit var nativeInterface: GattNativeInterface
     @Mock private lateinit var adapterService: AdapterService
     @Mock private lateinit var service: GattService
@@ -156,19 +158,19 @@ class GattServerManagerTest {
         register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
 
-        verify(gattServerCallback).onServerConnectionState(eq(GATT_SUCCESS), eq(true), eq(device))
+        verify(leConnectionCallback).onConnectionState(eq(GATT_SUCCESS), eq(true), eq(device))
     }
 
     @Test
     fun serverClientConnects_bearerExistsForSameDevice_stateDoesNotChange() {
         register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
-        clearInvocations(gattServerCallback)
+        clearInvocations(leConnectionCallback)
 
         // Second call should do nothing
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID_2, SERVER_IF)
-        verify(gattServerCallback, never())
-            .onServerConnectionState(eq(GATT_SUCCESS), any<Boolean>(), any())
+        verify(leConnectionCallback, never())
+            .onConnectionState(eq(GATT_SUCCESS), any<Boolean>(), any())
     }
 
     @Test
@@ -179,7 +181,7 @@ class GattServerManagerTest {
         // connected = false should remove connection
         onDisconnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
         assertThat(serverManager.serverMap.getConnectionByApp(SERVER_IF)).isEmpty()
-        verify(gattServerCallback).onServerConnectionState(eq(GATT_SUCCESS), eq(false), eq(device))
+        verify(leConnectionCallback).onConnectionState(eq(GATT_SUCCESS), eq(false), eq(device))
     }
 
     @Test
@@ -187,7 +189,7 @@ class GattServerManagerTest {
         register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID_2, SERVER_IF)
-        clearInvocations(gattServerCallback)
+        clearInvocations(leConnectionCallback)
 
         // connected = false should remove only connection for given connection id
         onDisconnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
@@ -195,8 +197,7 @@ class GattServerManagerTest {
         val connectionByApp = serverManager.serverMap.getConnectionByApp(SERVER_IF)
         assertThat(connectionByApp.firstOrNull { it.connId == SERVER_CONN_ID }).isNull()
         assertThat(connectionByApp.firstOrNull { it.connId == SERVER_CONN_ID_2 }).isNotNull()
-        verify(gattServerCallback, never())
-            .onServerConnectionState(any<Int>(), any<Boolean>(), any())
+        verify(leConnectionCallback, never()).onConnectionState(any<Int>(), any<Boolean>(), any())
     }
 
     @Test
@@ -235,29 +236,8 @@ class GattServerManagerTest {
         register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
 
         serverManager.clearServices(gattServerCallback)
-        verify(nativeInterface, never()).gattServerDeleteService(eq(SERVER_IF), any<Int>())
-    }
-
-    @Test
-    fun serverSetPreferredPhy() {
-        val txPhy = 2
-        val rxPhy = 1
-        val phyOptions = 3
-        register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
-        onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
-
-        serverManager.serverSetPreferredPhy(gattServerCallback, device, txPhy, rxPhy, phyOptions)
-        verify(nativeInterface)
-            .gattServerSetPreferredPhy(SERVER_IF, device, txPhy, rxPhy, phyOptions)
-    }
-
-    @Test
-    fun serverReadPhy() {
-        register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
-        onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
-
-        serverManager.serverReadPhy(gattServerCallback, device)
-        verify(nativeInterface).gattServerReadPhy(SERVER_IF, device)
+        verify(nativeInterface, never())
+            .gattServerDeleteService(eq(SERVER_IF), any<Int>(), any<Boolean>())
     }
 
     @Test
@@ -320,7 +300,7 @@ class GattServerManagerTest {
     }
 
     @Test
-    fun serverWriteCharacteristic_AppAndCharacteristicExist_requestSentToApp() {
+    fun serverWriteCharacteristic_needRspFalse_noRequestContextStored() {
         register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
 
@@ -341,7 +321,7 @@ class GattServerManagerTest {
             data = data,
         )
 
-        // Transaction ID is mapped to a "request ID" which is an auto-increment starting at 0
+        // needRsp = false does not store a request context
         verify(gattServerCallback)
             .onCharacteristicWriteRequest(
                 eq(device),
@@ -353,10 +333,86 @@ class GattServerManagerTest {
                 eq(2), /* handle */
                 eq(data),
             )
+
+        // Verifying that sending a response with requestId 0 fails as no context exists
+        serverManager.sendResponse(
+            gattServerCallback,
+            device,
+            requestId = 0,
+            status = GATT_SUCCESS,
+            offset = 0,
+            value = data,
+        )
+        verify(nativeInterface, never())
+            .gattServerSendResponse(
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<ByteArray>(),
+                any<Int>(),
+            )
     }
 
     @Test
-    fun serverWriteDescriptor_AppAndDescriptorExist_requestSentToApp() {
+    fun serverWriteCharacteristic_needRspTrue_requestContextAddedAndCanRespond() {
+        register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
+        onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
+
+        val service = createPrimaryService(SERVER_TEST_SERVICE_UUID, 1)
+        val characteristic = createCharacteristic(SERVER_TEST_CHAR_UUID, 2, 0, 0)
+        val serviceList = listOf(service, characteristic)
+        serverManager.onServiceAddedFromNative(GATT_SUCCESS, SERVER_IF, serviceList)
+        val data = byteArrayOf(5, 6)
+        serverManager.onServerWriteCharacteristicFromNative(
+            device,
+            SERVER_CONN_ID,
+            SERVER_REQUEST_TRANSACTION_ID,
+            handle = 2,
+            offset = 0,
+            length = 2,
+            needRsp = true,
+            isPrep = false,
+            data = data,
+        )
+
+        verify(gattServerCallback)
+            .onCharacteristicWriteRequest(
+                eq(device),
+                eq(0), /* requestId */
+                eq(0), /* offset */
+                eq(2), /* length */
+                eq(false), /* isPrepared */
+                eq(true), /* needRsp */
+                eq(2), /* handle */
+                eq(data),
+            )
+
+        serverManager.sendResponse(
+            gattServerCallback,
+            device,
+            requestId = 0,
+            status = GATT_SUCCESS,
+            offset = 0,
+            value = data,
+        )
+        verify(nativeInterface)
+            .gattServerSendResponse(
+                eq(SERVER_IF),
+                eq(SERVER_CONN_ID),
+                eq(SERVER_REQUEST_TRANSACTION_ID),
+                eq(GATT_SUCCESS),
+                eq(2),
+                eq(0),
+                eq(data),
+                eq(0),
+            )
+    }
+
+    @Test
+    fun serverWriteDescriptor_needRspFalse_noRequestContextStored() {
         register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
         onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
 
@@ -378,7 +434,7 @@ class GattServerManagerTest {
             data = data,
         )
 
-        // Transaction ID is mapped to a "request ID" which is an auto-increment starting at 0
+        // needRsp = false does not store a request context
         verify(gattServerCallback)
             .onDescriptorWriteRequest(
                 eq(device),
@@ -389,6 +445,83 @@ class GattServerManagerTest {
                 eq(false), /* needRsp */
                 eq(2), /* handle */
                 eq(data),
+            )
+
+        // Verifying that sending a response with requestId 0 fails as no context exists
+        serverManager.sendResponse(
+            gattServerCallback,
+            device,
+            requestId = 0,
+            status = GATT_SUCCESS,
+            offset = 0,
+            value = data,
+        )
+        verify(nativeInterface, never())
+            .gattServerSendResponse(
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<ByteArray>(),
+                any<Int>(),
+            )
+    }
+
+    @Test
+    fun serverWriteDescriptor_needRspTrue_requestContextAddedAndCanRespond() {
+        register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
+        onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
+
+        val service = createPrimaryService(SERVER_TEST_SERVICE_UUID, 1)
+        val characteristic = createCharacteristic(SERVER_TEST_CHAR_UUID, 2, 0, 0)
+        val descriptor = createDescriptor(SERVER_TEST_DESC_UUID, 3, 0)
+        val serviceList = listOf(service, characteristic, descriptor)
+        serverManager.onServiceAddedFromNative(GATT_SUCCESS, SERVER_IF, serviceList)
+        val data = byteArrayOf(5, 6)
+        serverManager.onServerWriteDescriptorFromNative(
+            device,
+            SERVER_CONN_ID,
+            SERVER_REQUEST_TRANSACTION_ID,
+            handle = 2,
+            offset = 0,
+            length = 2,
+            needRsp = true,
+            isPrep = false,
+            data = data,
+        )
+
+        verify(gattServerCallback)
+            .onDescriptorWriteRequest(
+                eq(device),
+                eq(0), /* requestId */
+                eq(0), /* offset */
+                eq(2), /* length */
+                eq(false), /* isPrepared */
+                eq(true), /* needRsp */
+                eq(2), /* handle */
+                eq(data),
+            )
+
+        serverManager.sendResponse(
+            gattServerCallback,
+            device,
+            requestId = 0,
+            status = GATT_SUCCESS,
+            offset = 0,
+            value = data,
+        )
+        verify(nativeInterface)
+            .gattServerSendResponse(
+                eq(SERVER_IF),
+                eq(SERVER_CONN_ID),
+                eq(SERVER_REQUEST_TRANSACTION_ID),
+                eq(GATT_SUCCESS),
+                eq(2),
+                eq(0),
+                eq(data),
+                eq(0),
             )
     }
 
@@ -646,7 +779,56 @@ class GattServerManagerTest {
                 any<Int>(),
                 any<Int>(),
                 any<Int>(),
-                eq(GATT_SUCCESS),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<ByteArray>(),
+                any<Int>(),
+            )
+    }
+
+    @Test
+    fun unregisterServer_cleansUpPendingRequestContexts() {
+        register(TRANSPORT_LE, SERVER_IF, gattServerCallback, onRegistered = true)
+        onConnected(device, TRANSPORT_LE, SERVER_CONN_ID, SERVER_IF)
+
+        val service = createPrimaryService(SERVER_TEST_SERVICE_UUID, 1)
+        val characteristic = createCharacteristic(SERVER_TEST_CHAR_UUID, 2, 0, 0)
+        val serviceList = listOf(service, characteristic)
+        serverManager.onServiceAddedFromNative(GATT_SUCCESS, SERVER_IF, serviceList)
+        serverManager.onServerReadCharacteristicFromNative(
+            device,
+            SERVER_CONN_ID,
+            SERVER_REQUEST_TRANSACTION_ID,
+            handle = 2,
+            offset = 0,
+            isLong = false,
+        )
+
+        // Verify that requestId 0 was created
+        verify(gattServerCallback)
+            .onCharacteristicReadRequest(eq(device), eq(0), eq(0), eq(false), eq(2))
+
+        // Unregister server
+        serverManager.unregisterServer(gattServerCallback)
+        verify(nativeInterface).gattServerUnregisterApp(SERVER_IF)
+
+        // Verify sending response for the pending request fails because context was deleted
+        val data = byteArrayOf(5, 6)
+        serverManager.sendResponse(
+            gattServerCallback,
+            device,
+            requestId = 0,
+            status = GATT_SUCCESS,
+            offset = 0,
+            value = data,
+        )
+        verify(nativeInterface, never())
+            .gattServerSendResponse(
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
+                any<Int>(),
                 any<Int>(),
                 any<Int>(),
                 any<ByteArray>(),
@@ -761,7 +943,7 @@ class GattServerManagerTest {
         callback: IBluetoothGattServerCallback,
         onRegistered: Boolean = false,
     ): ContextApp<IBluetoothGattServerCallback> {
-        serverManager.registerServer(callback, true, transport, source)
+        serverManager.registerServer(callback, leConnectionCallback, true, transport, source)
         val serverApp = serverManager.serverMap.getByCallbackId(callback)
         assertThat(serverApp).isNotNull()
         assertThat(serverApp!!.id).isEqualTo(0)

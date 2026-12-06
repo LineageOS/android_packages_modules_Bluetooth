@@ -16,50 +16,46 @@
 
 package com.android.bluetooth
 
-import android.Manifest.permission.ACCESS_COARSE_LOCATION
-import android.Manifest.permission.ACCESS_FINE_LOCATION
-import android.Manifest.permission.BLUETOOTH_ADVERTISE
-import android.Manifest.permission.BLUETOOTH_CONNECT
-import android.Manifest.permission.BLUETOOTH_PRIVILEGED
-import android.Manifest.permission.BLUETOOTH_SCAN
-import android.Manifest.permission.NETWORK_SETTINGS
-import android.Manifest.permission.NETWORK_SETUP_WIZARD
-import android.Manifest.permission.RADIO_SCAN_WITHOUT_LOCATION
-import android.Manifest.permission.RENOUNCE_PERMISSIONS
-import android.Manifest.permission.WRITE_SMS
-import android.annotation.PermissionMethod
-import android.annotation.PermissionName
-import android.annotation.RequiresPermission
 import android.app.BroadcastOptions
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothDevice.METADATA_DEVICE_TYPE
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.BluetoothUtils
-import android.content.AttributionSource
+import android.bluetooth.BluetoothUtils.RemoteExceptionIgnoringRunnable
+import android.bluetooth.BluetoothUtils.USER_HANDLE_NULL
+import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageInfo
-import android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED
 import android.content.pm.PackageManager
-import android.content.pm.PackageManager.GET_PERMISSIONS
-import android.location.LocationManager
+import android.net.Uri
 import android.os.Binder
-import android.os.Build
 import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelUuid
 import android.os.PowerExemptionManager
-import android.os.Process
 import android.os.RemoteException
-import android.os.UserHandle
-import android.os.UserManager
-import android.permission.PermissionManager
-import android.permission.PermissionManager.PERMISSION_GRANTED
-import android.permission.PermissionManager.PERMISSION_HARD_DENIED
+import android.os.SystemClock
+import android.os.SystemProperties
 import android.provider.DeviceConfig
+import android.provider.Telephony
 import android.util.Log
 import com.android.bluetooth.btservice.AdapterService
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.profile.ProfileService
-import com.android.modules.utils.build.SdkLevel
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.Charset
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 
 private const val TAG = Util.BT_PREFIX + "Util"
 
@@ -68,6 +64,24 @@ object Util {
 
     private const val KEY_TEMP_ALLOW_LIST_DURATION_MS = "temp_allow_list_duration_ms"
     private const val DEFAULT_TEMP_ALLOW_LIST_DURATION_MS = 20_000L
+
+    const val BD_ADDR_LEN = 6 // bytes
+    const val TYPED_BD_ADDR_LEN = 7 // bytes
+    private const val BD_UUID_LEN = 16 // bytes
+
+    /** Thread pool to handle background and outgoing blocking task */
+    @JvmField val BackgroundExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    const val PAIRING_UI_PROPERTY = "bluetooth.pairing_ui_package.name"
+
+    private const val ENABLE_DUAL_MODE_AUDIO = "persist.bluetooth.enable_dual_mode_audio"
+
+    // See https://en.wikipedia.org/wiki/Initialization-on-demand_holder_idiom
+    private object DualModeAudioSetting {
+        var sEnabled = SystemProperties.getBoolean(ENABLE_DUAL_MODE_AUDIO, false)
+    }
+
+    @JvmStatic var systemUiUid = USER_HANDLE_NULL.identifier
 
     /**
      * Check if we are running in `BluetoothInstrumentationTest` context by trying to load
@@ -103,6 +117,32 @@ object Util {
     }
 
     /**
+     * Check if the given profile is related to LE Audio.
+     *
+     * @param profile the profile to check
+     * @return true if the profile is LE Audio related, false otherwise
+     */
+    @JvmStatic
+    fun isLeAudioRelatedProfile(profile: Int) =
+        profile == BluetoothProfile.LE_AUDIO ||
+            profile == BluetoothProfile.CSIP_SET_COORDINATOR ||
+            profile == BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT ||
+            profile == BluetoothProfile.HAP_CLIENT ||
+            profile == BluetoothProfile.VOLUME_CONTROL
+
+    /**
+     * Check if the given profile is a classic audio fallback profile.
+     *
+     * @param profile the profile to check
+     * @return true if the profile is a classic audio fallback profile, false otherwise
+     */
+    @JvmStatic
+    fun isClassicAudioFallbackProfile(profile: Int) =
+        profile == BluetoothProfile.HEADSET ||
+            profile == BluetoothProfile.A2DP ||
+            profile == BluetoothProfile.HEARING_AID
+
+    /**
      * Get uid/pid string in a binder call
      *
      * @return "uid/pid=xxxx/yyyy"
@@ -116,8 +156,8 @@ object Util {
     @JvmStatic
     fun addressTypeToString(addressType: Int) =
         when (addressType) {
-            BluetoothDevice.ADDRESS_TYPE_PUBLIC -> "Public "
-            BluetoothDevice.ADDRESS_TYPE_RANDOM -> "Random "
+            BluetoothDevice.ADDRESS_TYPE_PUBLIC -> "Public"
+            BluetoothDevice.ADDRESS_TYPE_RANDOM -> "Random"
             else -> "Unknown"
         }
 
@@ -146,8 +186,61 @@ object Util {
         }
 
     @JvmStatic
+    fun pairingVariantToString(pairingVariant: Int) =
+        when (pairingVariant) {
+            BluetoothDevice.PAIRING_VARIANT_PIN -> "PIN_CODE"
+            BluetoothDevice.PAIRING_VARIANT_PASSKEY -> "PASSKEY_ENTRY"
+            BluetoothDevice.PAIRING_VARIANT_PASSKEY_CONFIRMATION -> "PASSKEY_CONFIRMATION"
+            BluetoothDevice.PAIRING_VARIANT_CONSENT -> "CONSENT"
+            BluetoothDevice.PAIRING_VARIANT_DISPLAY_PASSKEY -> "DISPLAY_PASSKEY"
+            BluetoothDevice.PAIRING_VARIANT_DISPLAY_PIN -> "DISPLAY_PIN"
+            BluetoothDevice.PAIRING_VARIANT_OOB_CONSENT -> "OOB_CONSENT"
+            BluetoothDevice.PAIRING_VARIANT_PIN_16_DIGITS -> "PIN_16_DIGITS"
+            else -> "Unknown pairing variant ($pairingVariant)"
+        }
+
+    @JvmStatic
+    fun pairingAlgorithmToString(pairingAlgorithm: Int) =
+        when (pairingAlgorithm) {
+            BluetoothDevice.PAIRING_ALGORITHM_LE_LEGACY -> "LE_LEGACY"
+            BluetoothDevice.PAIRING_ALGORITHM_BREDR_LEGACY -> "BREDR_LEGACY"
+            BluetoothDevice.PAIRING_ALGORITHM_BREDR_SSP -> "BREDR_SSP"
+            BluetoothDevice.PAIRING_ALGORITHM_SC -> "SC"
+            else -> "Unknown pairing algorithm ($pairingAlgorithm)"
+        }
+
+    @JvmStatic
+    fun encryptionAlgorithmToString(encryptionAlgo: Int) =
+        when (encryptionAlgo) {
+            BluetoothDevice.ENCRYPTION_ALGORITHM_NONE -> "NONE"
+            BluetoothDevice.ENCRYPTION_ALGORITHM_E0 -> "E0"
+            BluetoothDevice.ENCRYPTION_ALGORITHM_AES -> "AES"
+            else -> "Unknown encryption algorithm ($encryptionAlgo)"
+        }
+
+    @JvmStatic
+    fun pairingContextToString(pairingContext: Int) =
+        when (pairingContext) {
+            BluetoothDevice.PAIRING_CONTEXT_USER_PARTICIPATION_REQUESTED ->
+                "USER_PARTICIPATION_REQUESTED"
+            BluetoothDevice.PAIRING_CONTEXT_USER_APPROVAL_REQUESTED -> "USER_APPROVAL_REQUESTED"
+            BluetoothDevice.PAIRING_CONTEXT_REPAIRING -> "REPAIRING"
+            else -> "Unknown pairing context ($pairingContext)"
+        }
+
+    @JvmStatic
+    fun bondLossReasonToString(bondLossReason: Int) =
+        when (bondLossReason) {
+            BluetoothDevice.BOND_LOSS_REASON_BREDR_AUTH_FAILURE -> "BREDR_AUTH_FAILURE"
+            BluetoothDevice.BOND_LOSS_REASON_BREDR_INCOMING_PAIRING -> "BREDR_INCOMING_PAIRING"
+            BluetoothDevice.BOND_LOSS_REASON_LE_ENCRYPT_FAILURE -> "LE_ENCRYPT_FAILURE"
+            BluetoothDevice.BOND_LOSS_REASON_LE_INCOMING_PAIRING -> "LE_INCOMING_PAIRING"
+            else -> "Unknown bond loss reason ($bondLossReason)"
+        }
+
+    @JvmStatic
     fun getRedactedAddressStringFromByte(address: ByteArray?): String? {
-        if (address == null || address.size != Utils.BD_ADDR_LEN) {
+        if (address == null || address.size != BD_ADDR_LEN) {
             return null
         }
 
@@ -266,57 +359,6 @@ object Util {
     fun Context.isXrDevice() = packageManager.hasSystemFeature(PackageManager.FEATURE_XR_PERIPHERAL)
 
     /**
-     * Returns true if the specified package has disavowed the use of bluetooth scans for location,
-     * that is, if they have specified the `neverForLocation` flag on the [BLUETOOTH_SCAN]
-     * permission.
-     */
-    @Suppress("IncorrectRequiresPermissionPropagation") // This method checks the permission
-    @JvmStatic
-    fun hasDisavowedLocationForScan(
-        context: Context,
-        source: AttributionSource,
-        inTestMode: Boolean,
-    ): Boolean {
-        // Check every step along the attribution chain for a renouncement.
-        // If location has been renounced anywhere in the chain we treat it as a disavowal.
-        var currentAttrib = source
-        while (true) {
-            if (
-                currentAttrib.renouncedPermissions.contains(ACCESS_FINE_LOCATION) &&
-                    (inTestMode ||
-                        (context.checkPermission(RENOUNCE_PERMISSIONS, -1, currentAttrib.uid) ==
-                            PackageManager.PERMISSION_GRANTED))
-            ) {
-                return true
-            }
-            val nextAttrib = currentAttrib.next ?: break
-            currentAttrib = nextAttrib
-        }
-
-        // Check the last attribution in the chain for a neverForLocation disavowal.
-        val packageName = currentAttrib.packageName
-
-        // Previous check must have enforced isSameProfileGroup(currentAttrib.uid, myUserHandle)
-        val packageInfo =
-            try {
-                val userHandle = UserHandle.getUserHandleForUid(currentAttrib.uid)
-                val contextAsUser = context.createPackageContextAsUser(packageName!!, 0, userHandle)
-                contextAsUser.packageManager.getPackageInfo(packageName, GET_PERMISSIONS)
-            } catch (e: PackageManager.NameNotFoundException) {
-                Log.w(TAG, "Could not find package for disavowal check: $packageName")
-                return false
-            }
-
-        val index = packageInfo.requestedPermissions?.indexOf(BLUETOOTH_SCAN) ?: -1
-        if (index == -1) {
-            return false
-        }
-
-        val flags = packageInfo.requestedPermissionsFlags?.get(index) ?: 0
-        return (flags and PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION) != 0
-    }
-
-    /**
      * Checks CoD and metadata to determine if the remote device is a watch
      *
      * @return whether it's a watch or not
@@ -333,192 +375,6 @@ object Util {
         val deviceType = adapterService.getMetadata(device, METADATA_DEVICE_TYPE) ?: return false
         return String(deviceType) == BluetoothDevice.DEVICE_TYPE_WATCH
     }
-
-    /** Checks whether location is off and must be on for us to perform some operation */
-    @JvmStatic
-    fun Context.blockedByLocationOff(userHandle: UserHandle) =
-        !getSystemService(LocationManager::class.java).isLocationEnabledForUser(userHandle)
-
-    /** Checks that calling process has ACCESS_COARSE_LOCATION and OP_COARSE_LOCATION is allowed */
-    @Suppress("IncorrectRequiresPermissionPropagation") // This method checks the permission
-    @JvmStatic
-    fun Context.checkCallerHasCoarseLocation(
-        source: AttributionSource,
-        userHandle: UserHandle,
-    ): Boolean {
-        if (blockedByLocationOff(userHandle)) {
-            Log.e(TAG, "Permission denial: Location is off")
-            return false
-        }
-        val currentAttribution =
-            AttributionSource.Builder(attributionSource).setNext(source).build()
-        val permissionManager = getSystemService(PermissionManager::class.java) ?: return false
-        val result =
-            permissionManager.checkPermissionForDataDeliveryFromDataSource(
-                ACCESS_COARSE_LOCATION,
-                currentAttribution,
-                "Bluetooth location check",
-            )
-        if (result == PERMISSION_GRANTED) {
-            return true
-        }
-
-        Log.e(TAG, "Need ACCESS_COARSE_LOCATION permission for $currentAttribution")
-        return false
-    }
-
-    /**
-     * Checks that calling process has ACCESS_COARSE_LOCATION and OP_COARSE_LOCATION is allowed or
-     * ACCESS_FINE_LOCATION and OP_FINE_LOCATION is allowed
-     */
-    @Suppress("IncorrectRequiresPermissionPropagation") // This method checks the permission
-    @JvmStatic
-    fun Context.checkCallerHasCoarseOrFineLocation(
-        source: AttributionSource,
-        userHandle: UserHandle,
-    ): Boolean {
-        if (blockedByLocationOff(userHandle)) {
-            Log.e(TAG, "Permission denial: Location is off.")
-            return false
-        }
-
-        val currentAttribution =
-            AttributionSource.Builder(attributionSource).setNext(source).build()
-        val permissionManager = getSystemService(PermissionManager::class.java) ?: return false
-        val fineResult =
-            permissionManager.checkPermissionForDataDeliveryFromDataSource(
-                ACCESS_FINE_LOCATION,
-                currentAttribution,
-                "Bluetooth location check",
-            )
-        if (fineResult == PackageManager.PERMISSION_GRANTED) {
-            return true
-        }
-
-        val coarseResult =
-            permissionManager.checkPermissionForDataDeliveryFromDataSource(
-                ACCESS_COARSE_LOCATION,
-                currentAttribution,
-                "Bluetooth location check",
-            )
-        if (coarseResult == PackageManager.PERMISSION_GRANTED) {
-            return true
-        }
-
-        Log.e(
-            TAG,
-            "Need ACCESS_COARSE_LOCATION or ACCESS_FINE_LOCATION permission for $currentAttribution",
-        )
-        return false
-    }
-
-    /** Checks that calling process has ACCESS_FINE_LOCATION and OP_FINE_LOCATION is allowed */
-    @Suppress("IncorrectRequiresPermissionPropagation") // This method checks the permission
-    @JvmStatic
-    fun Context.checkCallerHasFineLocation(
-        source: AttributionSource,
-        userHandle: UserHandle,
-    ): Boolean {
-        if (blockedByLocationOff(userHandle)) {
-            Log.e(TAG, "Permission denial: Location is off.")
-            return false
-        }
-
-        val currentAttribution =
-            AttributionSource.Builder(attributionSource).setNext(source).build()
-        val permissionManager = getSystemService(PermissionManager::class.java) ?: return false
-        val result =
-            permissionManager.checkPermissionForDataDeliveryFromDataSource(
-                ACCESS_FINE_LOCATION,
-                currentAttribution,
-                "Bluetooth location check",
-            )
-        if (result == PackageManager.PERMISSION_GRANTED) {
-            return true
-        }
-
-        Log.e(TAG, "Need ACCESS_FINE_LOCATION permission for $currentAttribution")
-        return false
-    }
-
-    /**
-     * Checks that the target sdk of the app corresponding to the provided package name is greater
-     * than or equal to the passed in target sdk.
-     *
-     * For example, if the calling app has target SDK [Build.VERSION_CODES.S] and we pass in the
-     * targetSdk [Build.VERSION_CODES.R], the API will return true because S >= R.
-     *
-     * @param source caller's [AttributionSource]
-     * @param expectedMinimumTargetSdk one of the values from [Build.VERSION_CODES]
-     * @return `true` if the caller's target sdk is greater than or equal to
-     *   expectedMinimumTargetSdk, `false` otherwise
-     */
-    @JvmStatic
-    fun Context.checkCallerTargetSdk(source: AttributionSource, expectedMinimumTargetSdk: Int) =
-        try {
-            packageManager.getApplicationInfo(source.packageName!!, 0).targetSdkVersion >=
-                expectedMinimumTargetSdk
-        } catch (e: PackageManager.NameNotFoundException) {
-            // In case of exception, assume true
-            true
-        }
-
-    /** Returns `true` if the caller holds [NETWORK_SETTINGS] */
-    @JvmStatic
-    fun Context.checkCallerHasNetworkSettingsPermission() =
-        checkCallerHasPermission(NETWORK_SETTINGS)
-
-    /** Returns `true` if the caller holds [NETWORK_SETUP_WIZARD] */
-    @JvmStatic
-    fun Context.checkCallerHasNetworkSetupWizardPermission() =
-        checkCallerHasPermission(NETWORK_SETUP_WIZARD)
-
-    /** Returns `true` if the caller holds [RADIO_SCAN_WITHOUT_LOCATION] */
-    @JvmStatic
-    fun Context.checkCallerHasScanWithoutLocationPermission() =
-        checkCallerHasPermission(RADIO_SCAN_WITHOUT_LOCATION)
-
-    /** Returns `true` if the caller holds [BLUETOOTH_PRIVILEGED] */
-    @JvmStatic
-    fun Context.checkCallerHasPrivilegedPermission() =
-        checkCallerHasPermission(BLUETOOTH_PRIVILEGED)
-
-    /** Returns `true` if the uid / packageName pair holds [BLUETOOTH_PRIVILEGED] */
-    @JvmStatic
-    fun Context.checkPrivilegedPermission(packageName: String, uid: Int): Boolean {
-        val app = getPackageInfoAsUser(packageName, uid)
-
-        val permissions = app?.requestedPermissions ?: return false
-        val flags = app.requestedPermissionsFlags ?: return false
-
-        for (i in permissions.indices) {
-            if (
-                permissions[i] == BLUETOOTH_PRIVILEGED &&
-                    (flags[i] and REQUESTED_PERMISSION_GRANTED) != 0
-            ) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun Context.getPackageInfoAsUser(packageName: String, uid: Int): PackageInfo? {
-        return try {
-            val user = UserHandle.getUserHandleForUid(uid)
-            val pm = createContextAsUser(user, 0).packageManager
-            pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
-        } catch (e: PackageManager.NameNotFoundException) {
-            Log.e(TAG, "NameNotFoundException $packageName")
-            null
-        }
-    }
-
-    /** Returns `true` if the caller holds [WRITE_SMS] */
-    @JvmStatic fun Context.checkCallerHasWriteSmsPermission() = checkCallerHasPermission(WRITE_SMS)
-
-    @PermissionMethod
-    private fun Context.checkCallerHasPermission(@PermissionName permission: String) =
-        checkCallingOrSelfPermission(permission) == PERMISSION_GRANTED
 
     @JvmStatic fun getTempBroadcastBundle() = getTempBroadcastOptions().toBundle()
 
@@ -546,267 +402,20 @@ object Util {
         return broadcastOptions
     }
 
-    /**
-     * Verifies whether the calling package name matches the calling app uid
-     *
-     * @param context the Bluetooth AdapterService context
-     * @param callingPackage the calling application package name
-     * @param callingUid the calling application uid
-     * @return `true` if the package name matches the calling app uid, `false` otherwise
-     */
-    @JvmStatic
-    fun Context.isPackageNameAccurate(callingPackage: String, callingUid: Int): Boolean {
-        val header = "isPackageNameAccurate: App with package name $callingPackage"
-        val callingUser = UserHandle.getUserHandleForUid(callingUid)
+    /** Execute a remote callback without propagating the RemoteException of a dead app */
+    @JvmStatic fun callbackToApp(callback: RemoteExceptionIgnoringRunnable) = callback.run()
 
-        // Verifies the integrity of the calling package name
+    /** Executes a block on [target] if it is not null, catching and logging [RemoteException] */
+    internal inline fun <T> callbackToApp(target: T?, block: (T) -> Unit) {
+        val callback = target ?: return
         try {
-            val packageUid =
-                createContextAsUser(callingUser, 0).packageManager.getPackageUid(callingPackage, 0)
-            if (packageUid != callingUid) {
-                Log.e(TAG, "$header is UID $packageUid but caller is $callingUid")
-                return false
-            }
-        } catch (_: PackageManager.NameNotFoundException) {
-            Log.e(TAG, "$header does not exist")
-            return false
-        }
-        return true
-    }
-
-    /**
-     * Checks if the caller to the method is system server.
-     *
-     * @param tag the log tag to use in case the caller is not system server
-     * @param method the API method name
-     * @return `true` if the caller is system server, `false` otherwise
-     */
-    @JvmStatic
-    fun callerIsSystem(tag: String, method: String): Boolean {
-        if (isInstrumentationTestMode) {
-            return true
-        }
-        val res = checkCallerIsSystem()
-        if (!res) {
-            Log.w(TAG, "$tag.$method() - Not allowed outside system server")
-        }
-        return res
-    }
-
-    private fun checkCallerIsSystem() =
-        UserHandle.getAppId(Process.SYSTEM_UID) == UserHandle.getAppId(Binder.getCallingUid())
-
-    @JvmStatic
-    fun Context.callerIsSystemOrActiveOrManagedUser(tag: String, method: String) =
-        checkCallerIsSystemOrActiveOrManagedUser("$tag.$method()")
-
-    @JvmStatic
-    fun Context.checkCallerIsSystemOrActiveOrManagedUser(tag: String): Boolean {
-        if (isInstrumentationTestMode) {
-            return true
-        }
-        val res = checkCallerIsAllowed()
-        if (!res) {
-            Log.w(TAG, "$tag - Not allowed for non-active user and non-system and non-managed user")
-        }
-        return res
-    }
-
-    // Allowed caller should be:
-    // * Current user
-    // * Any profile in the same group of the current user (work profile, private space, clone, …)
-    //
-    // Then, for broader compatibility, we need to add some special situation that are miss-handling
-    // the multi-user scenario:
-    // * SystemUiUid because global UI is running under user 0
-    // * System user in case we are in HSUM mode
-    // * System uid for any request from the system server
-    private fun Context.checkCallerIsAllowed(): Boolean {
-        val currentUser = Process.myUserHandle()
-        val callingUid = Binder.getCallingUid()
-        val callingUser = UserHandle.getUserHandleForUid(callingUid)
-
-        val identity = Binder.clearCallingIdentity()
-        try {
-            return currentUser == callingUser ||
-                UserHandle.getAppId(Process.SYSTEM_UID) == UserHandle.getAppId(callingUid) ||
-                // SystemUiUid wrongfully run and request for User 0. It needs dedicated exception
-                UserHandle.getAppId(Utils.getSystemUiUid()) == UserHandle.getAppId(callingUid) ||
-                // In HSUM, UserHandle.SYSTEM is only for System, not human
-                (UserManager.isHeadlessSystemUserMode() && callingUser == UserHandle.SYSTEM) ||
-                // Allow any users in the same group (Managed, clone, private...)
-                getSystemService(UserManager::class.java)
-                    .isSameProfileGroup(currentUser, callingUser) // Requires Bluetooth Identity
-        } finally {
-            Binder.restoreCallingIdentity(identity)
+            block(callback)
+        } catch (e: RemoteException) {
+            BluetoothUtils.logRemoteException(TAG, e)
         }
     }
 
-    /**
-     * Returns `true` if the [BLUETOOTH_ADVERTISE] permission is granted for the calling app.
-     * Returns `false` if the result is a soft denial. Throws [SecurityException] if the result is a
-     * hard denial.
-     *
-     * Should be used in situations where data will be delivered and hence the app op should be
-     * noted.
-     */
-    @JvmStatic
-    @RequiresPermission(BLUETOOTH_ADVERTISE)
-    fun enforceAdvertisePermissionForDataDelivery(
-        context: Context,
-        source: AttributionSource,
-        message: String,
-    ) = enforcePermissionForDataDelivery(context, BLUETOOTH_ADVERTISE, source, message)
-
-    /**
-     * Returns `true` if the [BLUETOOTH_CONNECT] permission is granted for the calling app. Returns
-     * `false` if the result is a soft denial. Throws [SecurityException] if the result is a hard
-     * denial.
-     *
-     * Should be used in situations where data will be delivered and hence the app op should be
-     * noted.
-     */
-    @JvmOverloads
-    @JvmStatic
-    @RequiresPermission(BLUETOOTH_CONNECT)
-    fun enforceConnectPermissionForDataDelivery(
-        context: Context,
-        source: AttributionSource,
-        tagOrMessage: String,
-        method: String? = null,
-        allowPccBypass: Boolean = false,
-    ): Boolean {
-        if (isPccUid() && !allowPccBypass) {
-            throw SecurityException("PCC UIDs are blocked by default from Bluetooth APIs.")
-        }
-        val message = if (method == null) tagOrMessage else "$tagOrMessage.$method()"
-        return enforcePermissionForDataDelivery(context, BLUETOOTH_CONNECT, source, message)
-    }
-
-    /**
-     * Returns `true` if the [BLUETOOTH_SCAN] permission is granted for the calling app. Returns
-     * `false` if the result is a soft denial. Throws [SecurityException] if the result is a hard
-     * denial.
-     *
-     * Should be used in situations where data will be delivered and hence the app op should be
-     * noted.
-     */
-    @JvmStatic
-    @RequiresPermission(BLUETOOTH_SCAN)
-    fun enforceScanPermissionForDataDelivery(
-        context: Context,
-        source: AttributionSource,
-        tag: String,
-        method: String,
-    ) = enforcePermissionForDataDelivery(context, BLUETOOTH_SCAN, source, "$tag.$method()")
-
-    /**
-     * Returns `true` if the [BLUETOOTH_CONNECT] permission is granted for the calling app. Returns
-     * `false` if the result is a soft denial. Throws [SecurityException] if the result is a hard
-     * denial.
-     *
-     * Should be used in situations where the app op should not be noted.
-     */
-    @JvmOverloads
-    @JvmStatic
-    @RequiresPermission(BLUETOOTH_CONNECT)
-    fun enforceConnectPermissionForPreflight(
-        context: Context,
-        source: AttributionSource,
-        allowPccBypass: Boolean = false,
-    ): Boolean {
-        if (isPccUid() && !allowPccBypass) {
-            throw SecurityException("PCC UIDs are blocked by default from Bluetooth APIs.")
-        }
-        return enforcePermissionForPreflight(context, BLUETOOTH_CONNECT, source)
-    }
-
-    @PermissionMethod
-    fun enforcePermissionForDataDelivery(
-        context: Context,
-        @PermissionName permission: String,
-        source: AttributionSource,
-        message: String?,
-    ): Boolean {
-        if (isInstrumentationTestMode) {
-            return true
-        }
-        val currentAttribution =
-            AttributionSource.Builder(context.attributionSource).setNext(source).build()
-        val permissionManager =
-            context.getSystemService(PermissionManager::class.java) ?: return false
-        val result =
-            permissionManager.checkPermissionForDataDeliveryFromDataSource(
-                permission,
-                currentAttribution,
-                message,
-            )
-        if (result == PERMISSION_GRANTED) {
-            return true
-        }
-
-        val msg = "Need $permission permission for $currentAttribution: $message"
-        if (result == PERMISSION_HARD_DENIED) {
-            throw SecurityException(msg)
-        } else {
-            Log.w(TAG, msg)
-            return false
-        }
-    }
-
-    @PermissionMethod
-    private fun enforcePermissionForPreflight(
-        context: Context,
-        @PermissionName permission: String,
-        source: AttributionSource,
-    ): Boolean {
-        val permissionManager =
-            context.getSystemService(PermissionManager::class.java) ?: return false
-        val result = permissionManager.checkPermissionForPreflight(permission, source)
-        if (result == PERMISSION_GRANTED) {
-            return true
-        }
-
-        val msg = "Need $permission permission"
-        if (result == PERMISSION_HARD_DENIED) {
-            throw SecurityException(msg)
-        } else {
-            Log.w(TAG, msg)
-            return false
-        }
-    }
-
-    /** Checks if the calling UID is a Private Compute Core (PCC) UID. */
-    @JvmStatic
-    fun isPccUid(): Boolean {
-        if (!android.app.privatecompute.flags.Flags.enablePccFrameworkSupport()) {
-            return false
-        }
-        if (!SdkLevel.isAtLeastC()) {
-            return false
-        }
-        return Process.isPrivateComputeCoreUid(Binder.getCallingUid())
-    }
-
-    /**
-     * Checks if the calling UID is a Private Compute Core (PCC) UID.
-     *
-     * PCC UIDs are restricted from performing certain egress operations to maintain data privacy
-     * boundaries.
-     *
-     * @param methodName the name of the method being checked, used for the exception message
-     * @throws SecurityException if the caller is a PCC UID
-     */
-    @JvmStatic
-    fun enforceCallingUidIsNotPcc(methodName: String) {
-        if (isPccUid()) {
-            throw SecurityException(
-                "PCC UIDs are not allowed to perform Bluetooth egress operation: $methodName"
-            )
-        }
-    }
-
-    /** Execute a remote callback without propagating the [RemoteException] of a dead app */
+    /** Executes a block, catching and logging [RemoteException] */
     internal inline fun callbackToApp(block: () -> Unit) =
         try {
             block()
@@ -819,6 +428,337 @@ object Util {
     fun <T> Array<T>?.arrayContains(value: T): Boolean {
         return this?.contains(value) ?: false
     }
+
+    /**
+     * Check if dual mode audio is enabled. This is set via the system property
+     * persist.bluetooth.enable_dual_mode_audio.
+     *
+     * When set to `false`, we will not connect A2DP and HFP on a dual mode (BR/EDR + BLE) device.
+     * We will only attempt to use BLE Audio in this scenario.
+     *
+     * When set to `true`, we will connect all the supported audio profiles (A2DP, HFP, and LE
+     * Audio) at the same time. In this state, we will respect calls to profile-specific APIs (e.g.
+     * if a SCO API is invoked, we will route audio over HFP). If no profile-specific API is invoked
+     * to route audio (e.g. Telecom routed phone calls, media, game audio, etc.), then audio will be
+     * routed in accordance with the preferred audio profiles for the remote device. You can get the
+     * preferred audio profiles for a remote device by calling
+     * [BluetoothAdapter.getPreferredAudioProfiles].
+     *
+     * @return true if dual mode audio is enabled, false otherwise
+     */
+    @JvmStatic
+    fun isDualModeAudioEnabled(): Boolean {
+        Log.i(TAG, "Dual mode enable state is: ${DualModeAudioSetting.sEnabled}")
+        return DualModeAudioSetting.sEnabled
+    }
+
+    /**
+     * Only exposed for testing, do not invoke this method outside of tests.
+     *
+     * @param enabled true if the dual mode state is enabled, false otherwise
+     */
+    @JvmStatic
+    fun setDualModeAudioStateForTesting(enabled: Boolean) {
+        Log.i(TAG, "Updating dual mode audio state for testing to: $enabled")
+        DualModeAudioSetting.sEnabled = enabled
+    }
+
+    @JvmStatic
+    fun getAddressStringFromByte(address: ByteArray?): String? {
+        if (address == null || address.size != BD_ADDR_LEN) {
+            return null
+        }
+
+        return String.format(
+            "%02X:%02X:%02X:%02X:%02X:%02X",
+            address[0],
+            address[1],
+            address[2],
+            address[3],
+            address[4],
+            address[5],
+        )
+    }
+
+    @JvmStatic fun byteArrayToInt(valueBuf: ByteArray) = byteArrayToInt(valueBuf, 0)
+
+    @JvmStatic fun byteArrayToLong(valueBuf: ByteArray) = byteArrayToLong(valueBuf, 0)
+
+    @JvmStatic
+    fun byteArrayToInt(valueBuf: ByteArray, offset: Int): Int {
+        val converter = ByteBuffer.wrap(valueBuf)
+        converter.order(ByteOrder.nativeOrder())
+        return converter.getInt(offset)
+    }
+
+    @JvmStatic
+    fun byteArrayToLong(valueBuf: ByteArray, offset: Int): Long {
+        val converter = ByteBuffer.wrap(valueBuf)
+        converter.order(ByteOrder.nativeOrder())
+        return converter.getLong(offset)
+    }
+
+    /**
+     * A parser to transfer a byte array to a UTF8 string
+     *
+     * @param valueBuf the byte array to transfer
+     * @return the transferred UTF8 string
+     */
+    @JvmStatic
+    fun byteArrayToUtf8String(valueBuf: ByteArray): String {
+        val decoder = Charset.forName("UTF8").newDecoder()
+        val byteBuffer = ByteBuffer.wrap(valueBuf)
+        var valueStr = ""
+        try {
+            valueStr = decoder.decode(byteBuffer).toString()
+        } catch (ex: Exception) {
+            Log.e(TAG, "Error when parsing byte array to UTF8 String. $ex")
+        }
+        return valueStr
+    }
+
+    @JvmStatic
+    fun intToByteArray(value: Int): ByteArray {
+        val converter = ByteBuffer.allocate(4)
+        converter.order(ByteOrder.nativeOrder())
+        converter.putInt(value)
+        return converter.array()
+    }
+
+    @JvmStatic
+    fun uuidToByteArray(pUuid: ParcelUuid): ByteArray {
+        val length = BD_UUID_LEN
+        val converter = ByteBuffer.allocate(length)
+        converter.order(ByteOrder.BIG_ENDIAN)
+        val msb: Long
+        val lsb: Long
+        val uuid = pUuid.uuid
+        msb = uuid.mostSignificantBits
+        lsb = uuid.leastSignificantBits
+        converter.putLong(msb)
+        converter.putLong(8, lsb)
+        return converter.array()
+    }
+
+    @JvmStatic
+    fun uuidsToByteArray(uuids: Array<ParcelUuid>): ByteArray {
+        val length = uuids.size * BD_UUID_LEN
+        val converter = ByteBuffer.allocate(length)
+        converter.order(ByteOrder.BIG_ENDIAN)
+        var uuid: UUID
+        var msb: Long
+        var lsb: Long
+        for (i in uuids.indices) {
+            uuid = uuids[i].uuid
+            msb = uuid.mostSignificantBits
+            lsb = uuid.leastSignificantBits
+            converter.putLong(i * BD_UUID_LEN, msb)
+            converter.putLong(i * BD_UUID_LEN + 8, lsb)
+        }
+        return converter.array()
+    }
+
+    @JvmStatic
+    fun byteArrayToUuid(valByteArray: ByteArray): Array<ParcelUuid> {
+        val numUuids = valByteArray.size / BD_UUID_LEN
+        val puuids = Array(numUuids) { ParcelUuid(UUID(0, 0)) }
+        var offset = 0
+
+        val converter = ByteBuffer.wrap(valByteArray)
+        converter.order(ByteOrder.BIG_ENDIAN)
+
+        for (i in 0 until numUuids) {
+            puuids[i] = ParcelUuid(UUID(converter.getLong(offset), converter.getLong(offset + 8)))
+            offset += BD_UUID_LEN
+        }
+        return puuids
+    }
+
+    private val DATE_TIME_FORMATTER =
+        DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS").withZone(ZoneId.systemDefault())
+
+    /**
+     * Get the current system local time as a formatted string.
+     *
+     * @return A formatted string representing the current time ("MM-dd HH:mm:ss.SSS")
+     */
+    @JvmStatic fun getLocalTimeString() = formatInstant(Instant.now())
+
+    /**
+     * Converts a time value from [android.os.SystemClock.elapsedRealtime] to a human-readable
+     * string.
+     *
+     * To get a `long` time value, see [SystemClockTimeProvider.elapsedRealtime]
+     *
+     * @param elapsedRealtimeMillis The timestamp from elapsedRealtime() to convert.
+     * @return A formatted string representing the given time ("MM-dd HH:mm:ss.SSS").
+     */
+    @JvmStatic
+    fun formatElapsedRealtime(elapsedRealtimeMillis: Long): String {
+        val timeDeltaMillis = elapsedRealtimeMillis - SystemClock.elapsedRealtime()
+        val eventTimeEpochMillis = System.currentTimeMillis() + timeDeltaMillis
+        return formatInstant(Instant.ofEpochMilli(eventTimeEpochMillis))
+    }
+
+    /**
+     * Formats a specific Instant into a system local time string.
+     *
+     * @param instant The Instant to format
+     * @return A formatted string representing the given Instant ("MM-dd HH:mm:ss.SSS")
+     */
+    @JvmStatic fun formatInstant(instant: Instant) = DATE_TIME_FORMATTER.format(instant)
+
+    @JvmStatic
+    @Throws(XmlPullParserException::class, IOException::class)
+    fun skipCurrentTag(parser: XmlPullParser) {
+        val outerDepth = parser.depth
+        while (true) {
+            when (parser.next()) {
+                XmlPullParser.END_DOCUMENT -> return
+                XmlPullParser.END_TAG if (parser.depth <= outerDepth) -> return
+            }
+        }
+    }
+
+    /**
+     * Converts pause and tonewait pause characters to Android representation. RFC 3601 says pause
+     * is 'p' and tonewait is 'w'.
+     */
+    @JvmStatic
+    fun formatPhoneNumber(phoneNumber: String) =
+        phoneNumber
+            .map { c ->
+                when (c) {
+                    'p',
+                    'P' -> ','
+                    'w',
+                    'W' -> ';'
+                    else -> c
+                }
+            }
+            .joinToString(separator = "")
+
+    /**
+     * Move a message to the given folder.
+     *
+     * @param context the context to use
+     * @param uri the message to move
+     * @param messageSent if the message is SENT or FAILED
+     * @return true if the operation succeeded
+     */
+    @JvmStatic
+    fun moveMessageToFolder(context: Context, uri: Uri?, messageSent: Boolean): Boolean {
+        if (uri == null) {
+            return false
+        }
+
+        val values = ContentValues(3)
+        if (messageSent) {
+            values.put(Telephony.Sms.READ, 1)
+            values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
+        } else {
+            values.put(Telephony.Sms.READ, 0)
+            values.put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_FAILED)
+        }
+        values.put(Telephony.Sms.ERROR_CODE, 0)
+
+        return 1 ==
+            BluetoothMethodProxy.getInstance()
+                .contentResolverUpdate(context.contentResolver, uri, values, null, null)
+    }
+
+    /**
+     * CCC descriptor short integer value to string.
+     *
+     * @param cccValue the short value of CCC descriptor
+     * @return String value representing CCC state
+     */
+    @JvmStatic
+    fun cccIntToStr(cccValue: Short): String {
+        val NOTIFICATION_FLAG = 1 shl 0
+        val INDICATION_FLAG = 1 shl 1
+
+        val value = cccValue.toInt()
+
+        if (value == 0) {
+            return "NO SUBSCRIPTION"
+        }
+
+        val relevantBits = value and (NOTIFICATION_FLAG or INDICATION_FLAG)
+
+        return when (relevantBits) {
+            NOTIFICATION_FLAG or INDICATION_FLAG -> "NOTIFICATION|INDICATION"
+            NOTIFICATION_FLAG -> "NOTIFICATION"
+            INDICATION_FLAG -> "INDICATION"
+            else -> ""
+        }
+    }
+
+    /**
+     * Reverses the elements of `array`. This is equivalent to
+     * `Collections.reverse(Bytes.asList(array))`, but is likely to be more efficient.
+     */
+    @JvmStatic
+    fun reverse(array: ByteArray) {
+        var i = 0
+        var j = array.size - 1
+        while (i < j) {
+            val tmp = array[i]
+            array[i] = array[j]
+            array[j] = tmp
+            i++
+            j--
+        }
+    }
+
+    /** @see BluetoothUtils.formatSimple */
+    @JvmStatic
+    fun formatSimple(format: String, vararg args: Any?) = BluetoothUtils.formatSimple(format, *args)
+
+    /** Invokes `toJoin.`[join()][Thread.join] uninterruptibly. */
+    @JvmStatic
+    fun joinUninterruptibly(toJoin: Thread) {
+        var interrupted = false
+        try {
+            while (true) {
+                try {
+                    toJoin.join()
+                    return
+                } catch (e: InterruptedException) {
+                    interrupted = true
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    @JvmStatic
+    fun enforceMainLooperIsUsed() {
+        if (isInstrumentationTestMode) {
+            return
+        }
+        if (!Looper.getMainLooper().isCurrentThread) {
+            throw IllegalThreadStateException("Must be called on main thread")
+        }
+    }
+
+    @JvmStatic
+    fun enforceMainLooperIsNotUsed() {
+        if (isInstrumentationTestMode) {
+            return
+        }
+        if (Looper.getMainLooper().isCurrentThread) {
+            throw IllegalThreadStateException("Must NOT be called on main thread")
+        }
+    }
+
+    @JvmStatic
+    fun isBluetoothPairingHardeningSupported() =
+        Flags.apairing26q2PermissionImprovements() &&
+            android.bluetooth.platform.flags.Flags.bluetoothPairingHardening()
 }
 
 class ActionOnDeathRecipient(

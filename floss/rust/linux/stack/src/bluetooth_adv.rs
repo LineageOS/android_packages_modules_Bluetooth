@@ -1,9 +1,9 @@
 //! BLE Advertising types and utilities
 
-use btif_macros::{btif_callback, btif_callbacks_dispatcher};
-
+use bt_logger_attr::LogRecursive;
 use bt_topshim::btif::{RawAddress, Uuid};
 use bt_topshim::profiles::gatt::{AdvertisingStatus, Gatt, GattAdvCallbacks, LeDiscMode, LePhy};
+use btif_macros::{btif_callback, btif_callbacks_dispatcher};
 
 use itertools::Itertools;
 use log::{debug, error, info, warn};
@@ -25,7 +25,7 @@ pub type RegId = i32;
 pub type ManfId = u16;
 
 /// Advertising parameters for each BLE advertising set.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, LogRecursive)]
 pub struct AdvertisingSetParameters {
     /// Discoverable modes.
     pub discoverable: LeDiscMode,
@@ -56,7 +56,7 @@ pub struct AdvertisingSetParameters {
 }
 
 /// Represents the data to be advertised and the scan response data for active scans.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, LogRecursive)]
 pub struct AdvertiseData {
     /// A list of service UUIDs within the advertisement that are used to identify
     /// the Bluetooth GATT services.
@@ -76,7 +76,7 @@ pub struct AdvertiseData {
 }
 
 /// Parameters of the periodic advertising packet for BLE advertising set.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, LogRecursive)]
 pub struct PeriodicAdvertisingParameters {
     /// Whether TX Power level will be included.
     pub include_tx_power: bool,
@@ -160,6 +160,12 @@ pub trait IAdvertisingSetCallback: RPCProxy {
 
     /// When advertising module changes its suspend mode due to system suspend/resume.
     fn on_suspend_mode_change(&mut self, suspend_mode: SuspendMode);
+}
+
+impl bt_logger::LoggerFormatter for Box<dyn IAdvertisingSetCallback + Send> {
+    fn log(_data: &Self) -> String {
+        String::from("Box<dyn IAdvertisingSetCallback>")
+    }
 }
 
 // Advertising interval range.
@@ -1516,7 +1522,9 @@ impl SoftwareRotationAdvertiseManagerImpl {
                         break SoftwareRotationAdvertiseState::Stopped;
                     };
                     let Some(info) = self.adv_info.get(&id) else {
-                        error!("start_next_advertising: Unknown ID, which means queue is not refreshed!");
+                        error!(
+                            "start_next_advertising: Unknown ID, which means queue is not refreshed!"
+                        );
                         continue;
                     };
                     self.gatt.lock().unwrap().advertiser.start_advertising_set(
@@ -1556,11 +1564,7 @@ impl SoftwareRotationAdvertiseManagerImpl {
         let current_is_enabled = {
             let now = Instant::now();
             if let Some(info) = self.adv_info.get(&current_id) {
-                if info.enabled {
-                    info.expire_time.is_none_or(|t| t >= now)
-                } else {
-                    false
-                }
+                if info.enabled { info.expire_time.is_none_or(|t| t >= now) } else { false }
             } else {
                 false
             }
@@ -1624,11 +1628,7 @@ impl AdvertiseManagerOps for SoftwareRotationAdvertiseManagerImpl {
 /// None means never timeout.
 fn gen_expire_time_from_now(duration: i32) -> Option<Instant> {
     let duration = clamp(duration, 0, 0xffff) as u64;
-    if duration != 0 {
-        Some(Instant::now() + Duration::from_millis(duration * 10))
-    } else {
-        None
-    }
+    if duration != 0 { Some(Instant::now() + Duration::from_millis(duration * 10)) } else { None }
 }
 
 impl IBluetoothAdvertiseManager for SoftwareRotationAdvertiseManagerImpl {
@@ -1639,10 +1639,10 @@ impl IBluetoothAdvertiseManager for SoftwareRotationAdvertiseManagerImpl {
     fn unregister_callback(&mut self, callback_id: u32) -> bool {
         self.adv_info.retain(|_, info| info.callback_id != callback_id);
         let ret = self.callbacks.remove_callback(callback_id);
-        if let Some(current_id) = self.current_id() {
-            if !self.adv_info.contains_key(&current_id) {
-                self.run_rotate();
-            }
+        if let Some(current_id) = self.current_id()
+            && !self.adv_info.contains_key(&current_id)
+        {
+            self.run_rotate();
         }
         ret
     }
@@ -1860,7 +1860,9 @@ impl IBluetoothAdvertiseManager for SoftwareRotationAdvertiseManagerImpl {
         };
         info.advertising_params = params;
         let Some(tx_power) = info.tx_power else {
-            error!("set_advertising_parameters: tx_power is None! Is this called before adv has started?");
+            error!(
+                "set_advertising_parameters: tx_power is None! Is this called before adv has started?"
+            );
             return;
         };
         if let Some(cb) = self.callbacks.get_by_id_mut(info.callback_id) {
@@ -1971,13 +1973,12 @@ impl BtifGattAdvCallbacks for SoftwareRotationAdvertiseManagerImpl {
 
         // Rotate again if the next advertiser is new. We need to consume all
         // "first time" advertiser before suspended to make sure callbacks are sent.
-        if let Some(id) = self.adv_queue.front() {
-            if let Some(info) = self.adv_info.get(id) {
-                if info.tx_power.is_none() {
-                    self.run_rotate();
-                    return;
-                }
-            }
+        if let Some(id) = self.adv_queue.front()
+            && let Some(info) = self.adv_info.get(id)
+            && info.tx_power.is_none()
+        {
+            self.run_rotate();
+            return;
         }
 
         // We're fine to suspend since there is no advertiser pending callback.

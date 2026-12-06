@@ -9,10 +9,10 @@ flag {
 }
 
 flag {
-  name: "swoff_streamer_deadlock_protection"
+  name: "swoffload_mono_downmix"
   namespace: "bluetooth"
-  description: "Flag for adding deadlock protection in the streamer"
-  bug: "479655428"
+  description: "Flag for enabling mono downmix on single earbud in Software Offload Library"
+  bug: "531993510"
   metadata {
     purpose: PURPOSE_BUGFIX
   }

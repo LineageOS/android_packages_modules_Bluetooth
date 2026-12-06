@@ -65,7 +65,7 @@ public:
   }
 
   void SetBrowsedPlayer([[maybe_unused]] uint16_t player_id,
-                        [[maybe_unused]] std::string current_path,
+                        [[maybe_unused]] const std::string& current_path,
                         [[maybe_unused]] SetBrowsedPlayerCallback browse_cb) override {}
 
   void SetAddressedPlayer([[maybe_unused]] uint16_t player_id,
@@ -264,9 +264,10 @@ static void connection_state_cb(const RawAddress& addr, btav_connection_state_t 
 static void audio_state_cb(const RawAddress& addr, btav_audio_state_t state) {
   rusty::audio_state_callback(addr, state);
 }
-static void audio_config_cb(const RawAddress& addr, btav_a2dp_codec_config_t codec_config,
-                            std::vector<btav_a2dp_codec_config_t> codecs_local_capabilities,
-                            std::vector<btav_a2dp_codec_config_t> codecs_selectable_capabilities) {
+static void audio_config_cb(
+        const RawAddress& addr, btav_a2dp_codec_config_t codec_config,
+        const std::vector<btav_a2dp_codec_config_t>& codecs_local_capabilities,
+        const std::vector<btav_a2dp_codec_config_t>& codecs_selectable_capabilities) {
   A2dpCodecConfig cfg = to_rust_codec_config(codec_config);
   ::rust::Vec<A2dpCodecConfig> lcaps = to_rust_codec_config_vec(codecs_local_capabilities);
   ::rust::Vec<A2dpCodecConfig> scaps = to_rust_codec_config_vec(codecs_selectable_capabilities);
@@ -308,7 +309,8 @@ int A2dpIntf::init() const {
   std::vector<btav_a2dp_codec_config_t> codec_priorities(1, a2dp_config_sbc);
   std::vector<btav_a2dp_codec_config_t> b;
   std::vector<btav_a2dp_codec_info_t> c;
-  return btif_av_source_init(&internal::g_callbacks, 1, codec_priorities, b, &c);
+  return btif_av_source_init(&internal::g_callbacks, 1, codec_priorities, b,
+                             std::vector<RawAddress>{}, &c);
 }
 
 uint32_t A2dpIntf::connect(RawAddress addr) const { return btif_av_source_connect(addr); }

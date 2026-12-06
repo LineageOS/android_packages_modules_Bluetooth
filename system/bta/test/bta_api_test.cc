@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "bta/include/bta_ag_api.h"
 #include "test/common/mock_functions.h"
 
 using namespace std::chrono_literals;
@@ -52,3 +53,5 @@ TEST_F(BtaApiTest, bta_status_text) {
           unknown.c_str(),
           bta_status_text(static_cast<tBTA_STATUS>(std::numeric_limits<uint8_t>::max())).c_str());
 }
+
+TEST_F(BtaApiTest, bta_ag_silence_ringer) { BTA_AgSilenceRinger(1); }

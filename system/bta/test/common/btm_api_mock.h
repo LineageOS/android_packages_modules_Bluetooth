@@ -35,6 +35,7 @@ namespace manager {
 class BtmInterface {
 public:
   virtual BtmDevice* FindDevice(const RawAddress& bd_addr) = 0;
+  virtual bool IsPhy2mSupported(const RawAddress& remote_bda, tBT_TRANSPORT transport) = 0;
   virtual void AclDisconnectFromHandle(uint16_t handle, tHCI_STATUS reason) = 0;
 
   virtual bool MaybeResolveAddress(RawAddress* bda, tBLE_ADDR_TYPE* bda_type) = 0;
@@ -42,13 +43,19 @@ public:
                                               uint8_t* p_static_addr_type) = 0;
   virtual bool AclPeerSupportsBleConnectionSubrating(const RawAddress& random_pseudo) = 0;
   virtual bool AclPeerSupportsBleConnectionSubratingHost(const RawAddress& random_pseudo) = 0;
+  virtual std::optional<bool> AclPeerSupportsCisParameterUpdate(const RawAddress& address) = 0;
+  virtual std::optional<bool> AclPeerSupportsCisTransportLatencyChange(
+          const RawAddress& address) = 0;
 
   virtual ~BtmInterface() = default;
 };
 
 class MockBtmInterface : public BtmInterface {
 public:
+  // clang-format off
   MOCK_METHOD((BtmDevice*), FindDevice, (const RawAddress& bd_addr), (override));
+  MOCK_METHOD((bool), IsPhy2mSupported, (const RawAddress& remote_bda, tBT_TRANSPORT transport),
+              (override));
   MOCK_METHOD((void), AclDisconnectFromHandle, (uint16_t handle, tHCI_STATUS reason), (override));
 
   MOCK_METHOD((bool), MaybeResolveAddress, (RawAddress* bda, tBLE_ADDR_TYPE* bda_type), (override));
@@ -56,6 +63,11 @@ public:
               (RawAddress* random_pseudo, uint8_t* p_static_addr_type), (override));
   MOCK_METHOD((bool), AclPeerSupportsBleConnectionSubrating, (const RawAddress& bd_addr), (override));
   MOCK_METHOD((bool), AclPeerSupportsBleConnectionSubratingHost, (const RawAddress& bd_addr), (override));
+  MOCK_METHOD((std::optional<bool>), AclPeerSupportsCisParameterUpdate,
+              (const RawAddress& bd_addr), (override));
+  MOCK_METHOD((std::optional<bool>), AclPeerSupportsCisTransportLatencyChange,
+              (const RawAddress& bd_addr), (override));
+  // clang-format on
 };
 
 /**

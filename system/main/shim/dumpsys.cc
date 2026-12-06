@@ -23,12 +23,14 @@
 #include <unordered_map>
 
 #include "main/shim/entry.h"
-#include "main/shim/shim.h"
 #include "main/shim/stack.h"
+
+using namespace std::chrono_literals;
 
 namespace {
 
 constexpr char kModuleName[] = "shim::legacy::dumpsys";
+constexpr std::chrono::milliseconds kDumpsysTimeout = 10000ms;  // 10s
 static std::unordered_map<const void*, bluetooth::shim::DumpsysFunction> dumpsys_functions_;
 
 }  // namespace
@@ -36,7 +38,7 @@ static std::unordered_map<const void*, bluetooth::shim::DumpsysFunction> dumpsys
 void bluetooth::shim::RegisterDumpsysFunction(const void* token, DumpsysFunction func) {
   log::assert_that(dumpsys_functions_.find(token) == dumpsys_functions_.end(),
                    "assert failed: dumpsys_functions_.find(token) == dumpsys_functions_.end()");
-  dumpsys_functions_.insert({token, func});
+  dumpsys_functions_.insert({token, std::move(func)});
 }
 
 void bluetooth::shim::UnregisterDumpsysFunction(const void* token) {
@@ -59,6 +61,10 @@ void bluetooth::shim::Dump(int fd) {
   bluetooth::shim::Stack::GetInstance()->Dump(fd, std::move(promise));
 
   log::info("Waiting for the dump to complete");
-  future.wait();
+  // wait for only up to 10s for the dump to complete
+  if (future.wait_for(kDumpsysTimeout) != std::future_status::ready) {
+    log::error("Waited for {}ms, but the dump did not complete in time", kDumpsysTimeout.count());
+    return;
+  }
   log::info("Dump completed");
 }

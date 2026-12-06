@@ -101,10 +101,24 @@ std::optional<RawAddress> RawAddress::FromString(const std::string& from) {
   return RawAddress(address);
 }
 
-RawAddress RawAddress::FromOctets(const uint8_t* from) {
+RawAddress RawAddress::FromBigEndianOctets(const uint8_t* from) {
   std::array<uint8_t, 6> address;
   std::copy(from, from + kLength, address.data());
   return RawAddress(address);
+}
+
+void RawAddress::ToBigEndianOctets(uint8_t* to) const {
+  std::copy(address.begin(), address.end(), to);
+}
+
+RawAddress RawAddress::FromLittleEndianOctets(const uint8_t* from) {
+  std::array<uint8_t, 6> address;
+  std::reverse_copy(from, from + kLength, address.data());
+  return RawAddress(address);
+}
+
+void RawAddress::ToLittleEndianOctets(uint8_t* to) const {
+  std::reverse_copy(address.begin(), address.end(), to);
 }
 
 bool RawAddress::IsValidAddress(const std::string& address) {

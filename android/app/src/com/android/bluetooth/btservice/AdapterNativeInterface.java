@@ -18,6 +18,8 @@ package com.android.bluetooth.btservice;
 
 import static android.bluetooth.BluetoothDevice.TRANSPORT_AUTO;
 
+import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.OobData;
 
@@ -26,41 +28,33 @@ import com.android.bluetooth.Util;
 import java.io.FileDescriptor;
 import java.lang.annotation.Native;
 
-/** Native interface to be used by AdapterService */
 public class AdapterNativeInterface {
-    private static final String TAG = Util.BT_PREFIX + AdapterNativeInterface.class.getSimpleName();
-
     @Native private AdapterNativeCallback mNativeCallback;
 
     AdapterNativeInterface() {}
 
+    @Nullable
     AdapterNativeCallback getCallbacks() {
         return mNativeCallback;
     }
 
     boolean init(
-            AdapterService service,
-            AdapterProperties adapterProperties,
+            @NonNull AdapterService service,
+            @NonNull AdapterProperties adapterProperties,
             boolean startRestricted,
             boolean isCommonCriteriaMode,
             int configCompareResult,
-            boolean isAtvDevice,
-            String hciInstanceName) {
+            @NonNull String hciInstanceName) {
         mNativeCallback = new AdapterNativeCallback(service, adapterProperties);
         return initNative(
-                startRestricted,
-                isCommonCriteriaMode,
-                configCompareResult,
-                isAtvDevice,
-                hciInstanceName,
-                android.bluetooth.platform.flags.Flags.autonomousRepairingInitiation());
+                startRestricted, isCommonCriteriaMode, configCompareResult, hciInstanceName);
     }
 
     void cleanup() {
         cleanupNative();
     }
 
-    void enable(String localName) {
+    void enable(@NonNull String localName) {
         enableNative(localName);
     }
 
@@ -72,11 +66,11 @@ public class AdapterNativeInterface {
         return setScanModeNative(mode);
     }
 
-    void setLocalName(String localName) {
+    void setLocalName(@NonNull String localName) {
         setLocalNameNative(localName);
     }
 
-    boolean setAdapterProperty(int type, byte[] val) {
+    boolean setAdapterProperty(int type, @NonNull byte[] val) {
         return setAdapterPropertyNative(type, val);
     }
 
@@ -84,28 +78,33 @@ public class AdapterNativeInterface {
         return getAdapterPropertyNative(type);
     }
 
-    boolean setDeviceProperty(byte[] address, int type, byte[] val) {
-        return setDevicePropertyNative(address, type, val);
+    boolean setDeviceProperty(@NonNull BluetoothDevice device, int type, @NonNull byte[] val) {
+        return setDevicePropertyNative(Util.getByteAddress(device), type, val);
     }
 
-    boolean getDeviceProperty(byte[] address, int type) {
-        return getDevicePropertyNative(address, type);
+    boolean getDeviceProperty(@NonNull BluetoothDevice device, int type) {
+        return getDevicePropertyNative(Util.getByteAddress(device), type);
     }
 
-    boolean createBond(byte[] address, int addressType, int transport) {
-        return createBondNative(address, addressType, transport);
+    boolean createBond(@NonNull BluetoothDevice device, int transport) {
+        return createBondNative(Util.getByteAddress(device), device.getAddressType(), transport);
     }
 
-    boolean createBondOutOfBand(byte[] address, int transport, OobData p192Data, OobData p256Data) {
-        return createBondOutOfBandNative(address, transport, p192Data, p256Data);
+    boolean createBondOutOfBand(
+            @NonNull BluetoothDevice device,
+            int transport,
+            @Nullable OobData p192Data,
+            @Nullable OobData p256Data) {
+        return createBondOutOfBandNative(
+                Util.getByteAddress(device), transport, p192Data, p256Data);
     }
 
-    boolean removeBond(byte[] address) {
-        return removeBondNative(address);
+    int removeBond(@NonNull BluetoothDevice device) {
+        return removeBondNative(Util.getByteAddress(device));
     }
 
-    boolean cancelBond(byte[] address) {
-        return cancelBondNative(address);
+    boolean cancelBond(@NonNull BluetoothDevice device) {
+        return cancelBondNative(Util.getByteAddress(device));
     }
 
     boolean pairingIsBusy() {
@@ -116,8 +115,8 @@ public class AdapterNativeInterface {
         generateLocalOobDataNative(transport);
     }
 
-    boolean sdpSearch(byte[] address, byte[] uuid) {
-        return sdpSearchNative(address, uuid);
+    boolean sdpSearch(@NonNull BluetoothDevice device, @NonNull byte[] uuid) {
+        return sdpSearchNative(Util.getByteAddress(device), uuid);
     }
 
     boolean startDiscovery() {
@@ -128,51 +127,53 @@ public class AdapterNativeInterface {
         return cancelDiscoveryNative();
     }
 
-    boolean pinReply(byte[] address, boolean accept, int len, byte[] pin) {
-        return pinReplyNative(address, accept, len, pin);
+    boolean pinReply(
+            @NonNull BluetoothDevice device, boolean accept, int len, @NonNull byte[] pin) {
+        return pinReplyNative(Util.getByteAddress(device), accept, len, pin);
     }
 
-    boolean sspReply(byte[] address, int type, boolean accept, int passkey) {
-        return sspReplyNative(address, type, accept, passkey);
+    boolean sspReply(@NonNull BluetoothDevice device, int type, boolean accept, int passkey) {
+        return sspReplyNative(Util.getByteAddress(device), type, accept, passkey);
     }
 
-    boolean getRemoteServices(byte[] address, int transport) {
-        return getRemoteServicesNative(address, transport);
+    boolean getRemoteServices(@NonNull BluetoothDevice device, int transport) {
+        return getRemoteServicesNative(Util.getByteAddress(device), transport);
     }
 
-    boolean getRemoteMasInstances(byte[] address) {
-        return getRemoteMasInstancesNative(address);
+    boolean getRemoteMasInstances(@NonNull BluetoothDevice device) {
+        return getRemoteMasInstancesNative(Util.getByteAddress(device));
     }
 
     int readEnergyInfo() {
         return readEnergyInfoNative();
     }
 
-    void dump(FileDescriptor fd, String[] arguments) {
+    void dump(@NonNull FileDescriptor fd, @NonNull String[] arguments) {
         dumpNative(fd, arguments);
     }
 
-    byte[] obfuscateAddress(byte[] address) {
-        return obfuscateAddressNative(address);
+    @NonNull
+    byte[] obfuscateAddress(@NonNull BluetoothDevice device) {
+        return obfuscateAddressNative(Util.getByteAddress(device));
     }
 
     boolean setBufferLengthMillis(int codec, int value) {
         return setBufferLengthMillisNative(codec, value);
     }
 
-    int getMetricId(byte[] address) {
-        return getMetricIdNative(address);
+    int getMetricId(@NonNull BluetoothDevice device) {
+        return getMetricIdNative(Util.getByteAddress(device));
     }
 
     int connectSocket(
-            byte[] address,
+            @NonNull byte[] address, // TODO require getBrEdrAddress to return a BluetoothDevice
             int type,
-            byte[] uuid,
+            @NonNull byte[] uuid,
             int port,
             int flag,
             int callingUid,
             int dataPath,
-            String socketName,
+            @NonNull String socketName,
             long hubId,
             long endpointId,
             int maximumPacketSize) {
@@ -192,13 +193,13 @@ public class AdapterNativeInterface {
 
     int createSocketChannel(
             int type,
-            String serviceName,
-            byte[] uuid,
+            @Nullable String serviceName,
+            @NonNull byte[] uuid,
             int port,
             int flag,
             int callingUid,
             int dataPath,
-            String socketName,
+            @NonNull String socketName,
             long hubId,
             long endpointId,
             int maximumPacketSize) {
@@ -216,23 +217,23 @@ public class AdapterNativeInterface {
                 maximumPacketSize);
     }
 
-    void requestMaximumTxDataLength(byte[] address) {
-        requestMaximumTxDataLengthNative(address);
+    void requestMaximumTxDataLength(@NonNull BluetoothDevice device) {
+        requestMaximumTxDataLengthNative(Util.getByteAddress(device));
     }
 
-    boolean allowLowLatencyAudio(boolean allowed, byte[] address) {
-        return allowLowLatencyAudioNative(allowed, address);
+    boolean allowLowLatencyAudio(boolean allowed, @NonNull BluetoothDevice device) {
+        return allowLowLatencyAudioNative(allowed, Util.getByteAddress(device));
     }
 
-    void metadataChanged(BluetoothDevice device, int key, byte[] value) {
+    void metadataChanged(@NonNull BluetoothDevice device, int key, @NonNull byte[] value) {
         metadataChangedNative(Util.getBytesFromAddress(device.getAddress()), key, value);
     }
 
-    boolean interopMatchAddrOrName(String featureName, String address) {
+    boolean interopMatchAddrOrName(@NonNull String featureName, @NonNull String address) {
         return interopMatchAddrOrNameNative(featureName, address);
     }
 
-    int getRemotePbapPceVersion(String address) {
+    int getRemotePbapPceVersion(@NonNull String address) {
         return getRemotePbapPceVersionNative(address);
     }
 
@@ -240,27 +241,19 @@ public class AdapterNativeInterface {
         return pbapPseDynamicVersionUpgradeIsEnabledNative();
     }
 
-    boolean setDefaultEventMaskExcept(long mask, long leMask) {
-        return setDefaultEventMaskExceptNative(mask, leMask);
-    }
-
     boolean clearEventFilter() {
         return clearEventFilterNative();
-    }
-
-    boolean clearFilterAcceptList() {
-        return clearFilterAcceptListNative();
     }
 
     boolean disconnectAllAcls() {
         return disconnectAllAclsNative();
     }
 
-    boolean disconnectAllAcls(BluetoothDevice device) {
+    boolean disconnectAllAcls(@NonNull BluetoothDevice device) {
         return disconnectAcl(device, TRANSPORT_AUTO);
     }
 
-    boolean disconnectAcl(BluetoothDevice device, int transport) {
+    boolean disconnectAcl(@NonNull BluetoothDevice device, int transport) {
         return disconnectAclNative(Util.getBytesFromAddress(device.getAddress()), transport);
     }
 
@@ -268,134 +261,137 @@ public class AdapterNativeInterface {
         return allowWakeByHidNative();
     }
 
-    boolean restoreFilterAcceptList() {
-        return restoreFilterAcceptListNative();
-    }
-
     boolean setSuspendState(boolean suspend) {
         return setSuspendStateNative(suspend);
+    }
+
+    boolean startTakSession(@NonNull BluetoothDevice device, @NonNull byte[] key) {
+        return startTakSessionNative(Util.getBytesFromAddress(device.getAddress()), key);
     }
 
     private native boolean initNative(
             boolean startRestricted,
             boolean isCommonCriteriaMode,
             int configCompareResult,
-            boolean isAtvDevice,
-            String hciInstanceName,
-            boolean autonomousRepairingInitiation);
+            @NonNull String hciInstanceName);
 
     private native void cleanupNative();
 
-    private native void enableNative(String localName);
+    private native void enableNative(@NonNull String localName);
 
     private native void disableNative();
 
     private native boolean setScanModeNative(int mode);
 
-    private native void setLocalNameNative(String localName);
+    private native void setLocalNameNative(@NonNull String localName);
 
-    private native boolean setAdapterPropertyNative(int type, byte[] val);
+    private native boolean setAdapterPropertyNative(int type, @NonNull byte[] val);
 
     private native boolean getAdapterPropertyNative(int type);
 
-    private native boolean setDevicePropertyNative(byte[] address, int type, byte[] val);
+    private native boolean setDevicePropertyNative(
+            @NonNull byte[] address, int type, @NonNull byte[] val);
 
-    private native boolean getDevicePropertyNative(byte[] address, int type);
+    private native boolean getDevicePropertyNative(@NonNull byte[] address, int type);
 
-    private native boolean createBondNative(byte[] address, int addressType, int transport);
+    private native boolean createBondNative(
+            @NonNull byte[] address, int addressType, int transport);
 
     private native boolean createBondOutOfBandNative(
-            byte[] address, int transport, OobData p192Data, OobData p256Data);
+            @NonNull byte[] address,
+            int transport,
+            @Nullable OobData p192Data,
+            @Nullable OobData p256Data);
 
-    private native boolean removeBondNative(byte[] address);
+    private native int removeBondNative(@NonNull byte[] address);
 
-    private native boolean cancelBondNative(byte[] address);
+    private native boolean cancelBondNative(@NonNull byte[] address);
 
     private native boolean pairingIsBusyNative();
 
     private native void generateLocalOobDataNative(int transport);
 
-    private native boolean sdpSearchNative(byte[] address, byte[] uuid);
+    private native boolean sdpSearchNative(@NonNull byte[] address, @NonNull byte[] uuid);
 
     private native boolean startDiscoveryNative();
 
     private native boolean cancelDiscoveryNative();
 
-    private native boolean pinReplyNative(byte[] address, boolean accept, int len, byte[] pin);
+    private native boolean pinReplyNative(
+            @NonNull byte[] address, boolean accept, int len, @NonNull byte[] pin);
 
-    private native boolean sspReplyNative(byte[] address, int type, boolean accept, int passkey);
+    private native boolean sspReplyNative(
+            @NonNull byte[] address, int type, boolean accept, int passkey);
 
-    private native boolean getRemoteServicesNative(byte[] address, int transport);
+    private native boolean getRemoteServicesNative(@NonNull byte[] address, int transport);
 
-    private native boolean getRemoteMasInstancesNative(byte[] address);
+    private native boolean getRemoteMasInstancesNative(@NonNull byte[] address);
 
     private native int readEnergyInfoNative();
 
-    private native void dumpNative(FileDescriptor fd, String[] arguments);
+    private native void dumpNative(@NonNull FileDescriptor fd, @NonNull String[] arguments);
 
-    private native byte[] obfuscateAddressNative(byte[] address);
+    private native @NonNull byte[] obfuscateAddressNative(@NonNull byte[] address);
 
     private native boolean setBufferLengthMillisNative(int codec, int value);
 
-    private native int getMetricIdNative(byte[] address);
+    private native int getMetricIdNative(@NonNull byte[] address);
 
     private native int connectSocketNative(
-            byte[] address,
+            @NonNull byte[] address,
             int type,
-            byte[] uuid,
+            @NonNull byte[] uuid,
             int port,
             int flag,
             int callingUid,
             int dataPath,
-            String socketName,
+            @NonNull String socketName,
             long hubId,
             long endpointId,
             int maximumPacketSize);
 
     private native int createSocketChannelNative(
             int type,
-            String serviceName,
-            byte[] uuid,
+            @Nullable String serviceName,
+            @NonNull byte[] uuid,
             int port,
             int flag,
             int callingUid,
             int dataPath,
-            String socketName,
+            @NonNull String socketName,
             long hubId,
             long endpointId,
             int maximumPacketSize);
 
-    private native void requestMaximumTxDataLengthNative(byte[] address);
+    private native void requestMaximumTxDataLengthNative(@NonNull byte[] address);
 
-    private native boolean allowLowLatencyAudioNative(boolean allowed, byte[] address);
+    private native boolean allowLowLatencyAudioNative(boolean allowed, @NonNull byte[] address);
 
-    private native void metadataChangedNative(byte[] address, int key, byte[] value);
+    private native void metadataChangedNative(
+            @NonNull byte[] address, int key, @NonNull byte[] value);
 
-    private native boolean interopMatchAddrOrNameNative(String featureName, String address);
+    private native boolean interopMatchAddrOrNameNative(
+            @NonNull String featureName, @NonNull String address);
 
     private native void interopDatabaseAddRemoveAddrNative(
-            boolean doAdd, String featureName, String address, int length);
+            boolean doAdd, @NonNull String featureName, @NonNull String address, int length);
 
     private native void interopDatabaseAddRemoveNameNative(
-            boolean doAdd, String featureName, String name);
+            boolean doAdd, @NonNull String featureName, @NonNull String name);
 
-    private native int getRemotePbapPceVersionNative(String address);
+    private native int getRemotePbapPceVersionNative(@NonNull String address);
 
     private native boolean pbapPseDynamicVersionUpgradeIsEnabledNative();
 
-    private native boolean setDefaultEventMaskExceptNative(long mask, long leMask);
-
     private native boolean clearEventFilterNative();
-
-    private native boolean clearFilterAcceptListNative();
 
     private native boolean disconnectAllAclsNative();
 
-    private native boolean disconnectAclNative(byte[] address, int transport);
+    private native boolean disconnectAclNative(@NonNull byte[] address, int transport);
 
     private native boolean allowWakeByHidNative();
 
-    private native boolean restoreFilterAcceptListNative();
-
     private native boolean setSuspendStateNative(boolean suspend);
+
+    private native boolean startTakSessionNative(@NonNull byte[] address, @NonNull byte[] key);
 }

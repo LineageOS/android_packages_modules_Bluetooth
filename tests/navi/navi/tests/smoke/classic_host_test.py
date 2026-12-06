@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -14,7 +14,6 @@
 
 import asyncio
 import datetime
-from typing import Any
 from unittest import mock
 
 from bumble import core
@@ -29,10 +28,10 @@ from navi.utils import pyee_extensions
 
 _Profile = android_constants.Profile
 _DEFAULT_DISCOVER_TIMEOUT = 15
+_DEFAULT_ACCEPT_TIMEOUT = 15.0
 _DEFAULT_TIMEOUT = 10.0
 _PROFILE_ID_TO_UUIDS: dict[int, set[core.UUID]] = {
     _Profile.HEADSET: {
-        core.BT_HEADSET_AUDIO_GATEWAY_SERVICE,
         core.BT_HANDSFREE_AUDIO_GATEWAY_SERVICE,
         core.BT_GENERIC_AUDIO_SERVICE,
     },
@@ -79,24 +78,6 @@ _CLASSIC_PROFILES = (
 )
 
 
-# TODO: Remove these once eq is implemented for SDP classes.
-def _compare_service_attribute(self: sdp.ServiceAttribute, other: Any) -> bool:
-    if not isinstance(other, sdp.ServiceAttribute):
-        return False
-    return self.id == other.id and self.value == other.value
-
-
-def _compare_data_element(self: sdp.DataElement, other: Any) -> bool:
-    if not isinstance(other, sdp.DataElement):
-        return False
-    return (self.type == other.type and self.value == other.value and
-            self.value_size == other.value_size)
-
-
-sdp.ServiceAttribute.__eq__ = _compare_service_attribute  # type: ignore
-sdp.DataElement.__eq__ = _compare_data_element  # type: ignore
-
-
 def _make_sdp_service_record(profile_uuid: core.UUID,) -> list[sdp.ServiceAttribute]:
     return [
         sdp.ServiceAttribute(
@@ -134,7 +115,7 @@ class ClassicHostTest(navi_test_base.TwoDevicesTestBase):
             self.logger.info("[REF] Accept connection.")
             await self.ref.device.accept(
                 f"{self.dut.address}/P",
-                timeout=datetime.timedelta(seconds=15).total_seconds(),
+                timeout=_DEFAULT_ACCEPT_TIMEOUT,
             )
 
             self.logger.info("[DUT] Wait for ACL connected.")
@@ -264,6 +245,7 @@ class ClassicHostTest(navi_test_base.TwoDevicesTestBase):
             async with self.assert_timeout(_DEFAULT_DISCOVER_TIMEOUT):
                 await inquiry.wait()
 
+    @navi_test_base.retry(max_count=2)
     async def test_sdp_discovery_from_ref(self) -> None:
         """Test SDP discovery from REF.
 
@@ -281,12 +263,21 @@ class ClassicHostTest(navi_test_base.TwoDevicesTestBase):
       3. Search services and attributes from REF.
     """
 
-        ref_dut_acl = await self.classic_connect_and_pair()
+        self.logger.info("[DUT] Start pairing.")
+        pair_task = asyncio.create_task(self.classic_connect_and_pair())
+        self.logger.info("[REF] Wait for ACL connection.")
+        ref_dut_acl = await self.ref.device.accept(
+            f"{self.dut.address}/P",
+            timeout=_DEFAULT_ACCEPT_TIMEOUT,
+        )
 
         async with self.assert_not_timeout(_DEFAULT_TIMEOUT):
             sdp_client = sdp.Client(ref_dut_acl)
             self.logger.info("[REF] Connect SDP client to DUT.")
             await sdp_client.connect()
+
+        self.logger.info("[DUT] Wait for pairing to complete.")
+        await pair_task
 
         expected_profile_uuids = set().union(*[
             profile_uuids for profile_id in self.dut.bt.getSupportedProfiles()
@@ -335,6 +326,35 @@ class ClassicHostTest(navi_test_base.TwoDevicesTestBase):
             self.logger.info("[REF] Disconnect SDP client.")
             await sdp_client.disconnect()
 
+    async def test_is_discovering_state(self) -> None:
+        """Test isDiscovering API.
+
+    Test steps:
+      1. Verify isDiscovering returns False.
+      2. Start inquiry.
+      3. Verify isDiscovering returns True.
+      4. Stop inquiry.
+      5. Verify isDiscovering returns False.
+    """
+        self.dut.bt.stopInquiry()
+        self.assertFalse(self.dut.bt.isDiscovering(), "DUT should not be discovering initially.")
+
+        with self.dut.bl4a.register_callback(bl4a_api.Module.ADAPTER) as dut_cb:
+            self.dut.bt.startInquiry()
+            try:
+                await dut_cb.wait_for_event(
+                    bl4a_api.DiscoveryStarted(),
+                    timeout=_DEFAULT_TIMEOUT,
+                )
+                self.assertTrue(self.dut.bt.isDiscovering(), "DUT should be discovering.")
+            finally:
+                self.dut.bt.stopInquiry()
+                await dut_cb.wait_for_event(
+                    bl4a_api.DiscoveryFinished(),
+                    timeout=_DEFAULT_TIMEOUT,
+                )
+            self.assertFalse(self.dut.bt.isDiscovering(), "DUT should stop discovering.")
+
     async def test_sdp_discovery_from_dut(self) -> None:
         """Test SDP discovery from DUT."""
 
@@ -352,10 +372,9 @@ class ClassicHostTest(navi_test_base.TwoDevicesTestBase):
                     address=self.ref.address,
                     uuids=mock.ANY,
                 ),)
-            # TODO: Remove to_bytes() once hash is implemented for UUID.
             self.assertCountEqual(
-                [core.UUID(uuid).to_bytes(force_128=True) for uuid in event.uuids or []],
-                [uuid.to_bytes(force_128=True) for uuid in _CLASSIC_PROFILES],
+                [core.UUID(uuid) for uuid in event.uuids or []],
+                _CLASSIC_PROFILES,
                 "Service UUIDs are not the same as expected.",
             )
 

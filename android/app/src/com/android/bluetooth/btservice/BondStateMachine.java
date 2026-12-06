@@ -24,6 +24,8 @@ import static com.android.bluetooth.BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVEN
 
 import static java.util.Objects.requireNonNull;
 
+import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
@@ -36,19 +38,22 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.Message;
+import android.os.UserManager;
 import android.util.Log;
 
 import com.android.bluetooth.BluetoothStatsLog;
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
-import com.android.bluetooth.btservice.RemoteDevices.DeviceProperties;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.metrics.MetricsLogger;
+import com.android.bluetooth.profile.ConnectableProfile;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.util.State;
 import com.android.internal.util.StateMachine;
+import com.android.modules.utils.build.SdkLevel;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -87,6 +92,7 @@ public final class BondStateMachine extends StateMachine {
     static final String KEY_PAIRING_CONTEXT = "pairing_context";
     static final String KEY_PAIRING_INITIATOR = "pairing_initiator";
     static final String KEY_HCI_REASON = "hci_reason";
+    static final String KEY_CLASS_OF_DEVICE = "class_of_device";
 
     // Bond retry values
     private static final int BOND_MAX_RETRIES = 30;
@@ -177,6 +183,8 @@ public final class BondStateMachine extends StateMachine {
                 case MESSAGE_BOND_STATE_CHANGE:
                     int newState = msg.arg1;
                     int hciReason = msg.getData().getInt(KEY_HCI_REASON, 0);
+                    int pairingInitiator = msg.getData().getInt(KEY_PAIRING_INITIATOR);
+
                     logI("StateIdle: Bond state change - To " + bondStateToString(newState));
                     // Incoming pairing, transition to bonding state
                     if (newState == BluetoothDevice.BOND_BONDING) {
@@ -190,8 +198,12 @@ public final class BondStateMachine extends StateMachine {
                             if (reason == BluetoothDevice.BOND_SUCCESS) {
                                 reason = BluetoothDevice.UNBOND_REASON_REMOVED;
                             }
-                            clearPermissionsAndPolicies(dev);
                             transport = msg.getData().getInt(KEY_BOND_TRANSPORT);
+                            if (!Flags.protectPoliciesDuringRepairSuccess()
+                                    || pairingInitiator
+                                            != AbstractionLayer.BT_PAIRING_INITIATOR_REPAIRING) {
+                                clearPermissionsAndPolicies(dev, transport);
+                            }
                         }
 
                         handleBondStateChanged(
@@ -200,7 +212,7 @@ public final class BondStateMachine extends StateMachine {
                                 newState,
                                 null,
                                 null,
-                                AbstractionLayer.BT_PAIRING_INITIATOR_APP /* default */,
+                                pairingInitiator,
                                 reason,
                                 hciReason);
                     } else {
@@ -238,7 +250,7 @@ public final class BondStateMachine extends StateMachine {
             boolean result = false;
 
             if ((mDevices.contains(dev) || mDevicesWaitingForUuids.contains(dev))
-                    && !(msg.what == MESSAGE_REMOVE_BOND && Flags.cancelPairingWhileRemoveBond())
+                    && msg.what != MESSAGE_REMOVE_BOND
                     && msg.what != MESSAGE_CANCEL_BOND
                     && msg.what != MESSAGE_BOND_STATE_CHANGE
                     && msg.what != MESSAGE_PAIRING_REQUEST
@@ -288,7 +300,11 @@ public final class BondStateMachine extends StateMachine {
                             if (reason == BluetoothDevice.BOND_SUCCESS) {
                                 reason = BluetoothDevice.UNBOND_REASON_REMOVED;
                             }
-                            clearPermissionsAndPolicies(dev);
+                            if (!Flags.protectPoliciesDuringRepairSuccess()
+                                    || pairingInitiator
+                                            != AbstractionLayer.BT_PAIRING_INITIATOR_REPAIRING) {
+                                clearPermissionsAndPolicies(dev, transport);
+                            }
                         }
                         if (mDevices.isEmpty()) {
                             transitionTo(mStateIdle);
@@ -330,7 +346,11 @@ public final class BondStateMachine extends StateMachine {
                         break;
                     }
                     int btDeviceClass =
-                            new BluetoothClass(mRemoteDevices.getBluetoothClass(dev))
+                            new BluetoothClass(
+                                            msg.getData()
+                                                    .getInt(
+                                                            KEY_CLASS_OF_DEVICE,
+                                                            mRemoteDevices.getBluetoothClass(dev)))
                                     .getDeviceClass();
                     if (btDeviceClass == BluetoothClass.Device.PERIPHERAL_KEYBOARD
                             || btDeviceClass
@@ -376,15 +396,13 @@ public final class BondStateMachine extends StateMachine {
         }
     }
 
-    /** Check whether has the specific message in message queue */
     @VisibleForTesting
-    public boolean hasMessage(int what) {
+    boolean hasMessage(int what) {
         return hasMessages(what);
     }
 
-    /** Remove the specific message from message queue */
     @VisibleForTesting
-    public void removeMessage(int what) {
+    void removeMessage(int what) {
         removeMessages(what);
     }
 
@@ -398,7 +416,7 @@ public final class BondStateMachine extends StateMachine {
             return false;
         }
 
-        if (!mAdapterService.getNative().cancelBond(Util.getByteAddress(dev))) {
+        if (!mAdapterService.getNative().cancelBond(dev)) {
             logW("cancelBond: Unexpected error while cancelling bond:" + dev);
             return false;
         }
@@ -421,8 +439,21 @@ public final class BondStateMachine extends StateMachine {
             return false;
         }
 
-        if (!mAdapterService.getNative().removeBond(Util.getByteAddress(dev))) {
-            logW("removeBond: Unexpected error while removing " + dev);
+        int status = mAdapterService.getNative().removeBond(dev);
+        if (status != AbstractionLayer.BT_STATUS_SUCCESS) {
+            if (Flags.guestModeRemoveBondHandling()
+                    && status == AbstractionLayer.BT_STATUS_UNSUPPORTED) {
+                logW("removeBond: Device can't be removed by this user");
+                // Removes user storage for this device
+                mAdapterService.handleBondStateChanged(
+                        dev,
+                        BluetoothDevice.BOND_BONDED,
+                        BluetoothDevice.BOND_NONE,
+                        BluetoothDevice.TRANSPORT_AUTO);
+                return false;
+            }
+
+            logW("removeBond: Error (" + status + ") while removing " + dev);
             return false;
         }
 
@@ -437,21 +468,19 @@ public final class BondStateMachine extends StateMachine {
 
     /** Create bond, log and transition to bonding state */
     private boolean createBond(
-            BluetoothDevice dev,
+            @NonNull BluetoothDevice dev,
             int transport,
-            OobData remoteP192Data,
-            OobData remoteP256Data,
+            @Nullable OobData remoteP192Data,
+            @Nullable OobData remoteP256Data,
             boolean transition) {
         int bondState = mRemoteDevices.getBondState(dev);
         if (bondState != BluetoothDevice.BOND_NONE
-                && !(Utils.isAutonomousRepairingSupported() && mAdapterService.isBondLost(dev))) {
+                && !(SdkLevel.isAtLeastC() && mAdapterService.isBondLost(dev))) {
             logW("createBond: " + dev + " already in " + bondStateToString(bondState) + " state");
             return false;
         }
 
         logD("createBond: " + dev + ", transport: " + transport);
-        byte[] addr = Util.getByteAddress(dev);
-        int addrType = dev.getAddressType();
         boolean initiated;
 
         if (remoteP192Data != null || remoteP256Data != null) {
@@ -468,7 +497,7 @@ public final class BondStateMachine extends StateMachine {
             initiated =
                     mAdapterService
                             .getNative()
-                            .createBondOutOfBand(addr, transport, remoteP192Data, remoteP256Data);
+                            .createBondOutOfBand(dev, transport, remoteP192Data, remoteP256Data);
         } else {
             BluetoothStatsLog.write(
                     BluetoothStatsLog.BLUETOOTH_BOND_STATE_CHANGED,
@@ -480,7 +509,7 @@ public final class BondStateMachine extends StateMachine {
                     BluetoothProtoEnums.UNBOND_REASON_UNKNOWN,
                     mAdapterService.getMetricId(dev));
 
-            initiated = mAdapterService.getNative().createBond(addr, addrType, transport);
+            initiated = mAdapterService.getNative().createBond(dev, transport);
         }
 
         BluetoothStatsLog.write(
@@ -501,7 +530,7 @@ public final class BondStateMachine extends StateMachine {
         if (!initiated) {
             logW("createBond: Failed to initiate pairing for " + dev);
 
-            if (Utils.isAutonomousRepairingSupported() && mAdapterService.isBondLost(dev)) {
+            if (SdkLevel.isAtLeastC() && mAdapterService.isBondLost(dev)) {
                 // If it's a bond-loss scenario, disconnect the ACL.
                 // TODO (b/440298497): It is possible that createBond() is called on the device by
                 // any 1P/3P app and the bond loss was already detected. In this case, we should not
@@ -550,24 +579,25 @@ public final class BondStateMachine extends StateMachine {
         intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device);
         maybePin.ifPresent(pin -> intent.putExtra(BluetoothDevice.EXTRA_PAIRING_KEY, pin));
         intent.putExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, variant);
-        if (Utils.isAutonomousRepairingSupported()) {
+        if (SdkLevel.isAtLeastC()) {
             intent.putExtra(BluetoothDevice.EXTRA_PAIRING_CONTEXT, pairingContext);
         }
-        if (Flags.providePairingAlgo()) {
-            intent.putExtra(BluetoothDevice.EXTRA_PAIRING_ALGORITHM, pairingAlgo);
-        }
+        intent.putExtra(BluetoothDevice.EXTRA_PAIRING_ALGORITHM, pairingAlgo);
         intent.setFlags(Intent.FLAG_RECEIVER_FOREGROUND);
         // Workaround for Android Auto until pre-accepting pairing requests is added.
         intent.addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
-        logI(
-                "sendPairingRequestIntent: ACTION_PAIRING_REQUEST device="
-                        + device
-                        + ", variant="
-                        + variant
-                        + ", pairingContext="
-                        + pairingContext
-                        + ", pairingAlgo="
-                        + pairingAlgo);
+        mAdapterService
+                .getBondingLogger()
+                .logi(
+                        TAG,
+                        device,
+                        "sendPairingRequestIntent: ACTION_PAIRING_REQUEST, variant="
+                                + Util.pairingVariantToString(variant)
+                                + ", pairingContext="
+                                + Util.pairingContextToString(pairingContext)
+                                + ", pairingAlgo="
+                                + Util.pairingAlgorithmToString(pairingAlgo));
+
         mAdapterService.sendOrderedBroadcast(
                 intent,
                 BLUETOOTH_CONNECT,
@@ -585,8 +615,7 @@ public final class BondStateMachine extends StateMachine {
      * <p>This verifies the new and old states and checks if the service discovery is done or if we
      * should wait before broadcasting the new state. This also logs the bond state changes.
      */
-    @VisibleForTesting
-    void handleBondStateChanged(
+    private void handleBondStateChanged_(
             BluetoothDevice device,
             int transport,
             int newState,
@@ -604,30 +633,41 @@ public final class BondStateMachine extends StateMachine {
         // Retrieve the previous state.
         DeviceProperties devProp = mRemoteDevices.getDeviceProperties(device);
         int oldState = devProp != null ? devProp.getBondState() : BluetoothDevice.BOND_NONE;
+        boolean repairing = SdkLevel.isAtLeastC() && mAdapterService.isBondLost(device);
+
+        logD(
+                "handleBondStateChanged: "
+                        + device
+                        + " "
+                        + bondStateToString(oldState)
+                        + " => "
+                        + bondStateToString(newState)
+                        + " transport: "
+                        + Util.transportToString(transport)
+                        + " repairing: "
+                        + repairing);
+
+        // Skip updating the bond state to RemoteDevices to protect updating the bonded devices
+        // list.
+        if (!repairing) {
+            // Internal bond state update.
+            mRemoteDevices.onBondStateChange(
+                    device, transport, newState, pairingAlgorithm, pairingVariant);
+        }
 
         if (newState == BluetoothDevice.BOND_BONDED && devProp.getLastBondedInitiator().isEmpty()) {
             // save the pairing initiator, because this may not be broadcasted if UUIDs are missing.
             devProp.setLastBondedInitiator(Optional.of(pairingInitiator));
         } else if (newState == BluetoothDevice.BOND_NONE
                 && oldState == BluetoothDevice.BOND_BONDING) {
-
-            /*
-             * This case is added for autonomous repair scenario, so pairingContext here should be
-             * REPAIRING. But if the newState is BOND_NONE, it means pairing has failed and bond is
-             * going to be removed, so no point in keeping the key missing count alive. Hence the
-             * checks did not account for pairingContext. Also, the bond-state change sequence will
-             * follow now. So, just clear the bond-loss state as the bond is now re-established (in
-             * REPAIRING case), or removed, in both cases key missing count should be reset.
-             */
+            // BOND_NONE will be received in 2 scenarios here:
+            // 1. Bond creation failed.
+            // 2. Bond lost and now repairing succeeded. In this case, the BOND_NONE will come only
+            // once. Since Native also resets the bond lost state, so the same needs to be done
+            // in Java, as the 2nd transport (if bonded) will not go through the same flow.
+            // Keeping 1 bond-lost state for both transports works for both CTKD and non-CTKD cases.
             mAdapterService.updateKeyMissingCount(device, false);
-        }
-
-        // Internal bond state update.
-        if (!(Utils.isAutonomousRepairingSupported() && mAdapterService.isBondLost(device))) {
-            // Skip updating the bond state to RemoteDevices to protect updating the bonded devices
-            // list.
-            mRemoteDevices.onBondStateChange(
-                    device, transport, newState, pairingAlgorithm, pairingVariant);
+            repairing = false;
         }
 
         // If the device is waiting for UUIDs the last state was bonded.
@@ -684,7 +724,8 @@ public final class BondStateMachine extends StateMachine {
         if (newState == BluetoothDevice.BOND_BONDED
                 && devProp != null
                 && devProp.getUuids() == null
-                && !skipWaitingForServiceUUIDs) {
+                && !skipWaitingForServiceUUIDs
+                && !repairing) {
             logD(
                     "handleBondStateChanged: "
                             + device
@@ -697,20 +738,122 @@ public final class BondStateMachine extends StateMachine {
             sendMessageDelayed(msg, SERVICE_DISCOVERY_TIMEOUT_MS);
 
             if (oldState == BluetoothDevice.BOND_NONE) {
-                // Broadcast NONE->BONDING for NONE->BONDED case, as we wouldn't broadcast bonded
-                // now anyway.
+                // Broadcast NONE->BONDING for NONE->BONDED case, as we wouldn't broadcast
+                // bonded now anyway.
                 newState = BluetoothDevice.BOND_BONDING;
             } else {
                 return;
             }
         }
 
-        // Inform AdapterService of the state change & send Intent
-        mAdapterService.handleBondStateChanged(device, oldState, newState);
+        // Inform AdapterService of the state change & send Intent (skip for repairing BOND_NONE as
+        // it's a part of success sequence)
+        if (!Flags.protectPoliciesDuringRepairSuccess()
+                || pairingInitiator != AbstractionLayer.BT_PAIRING_INITIATOR_REPAIRING
+                || newState != BluetoothDevice.BOND_NONE) {
+            mAdapterService.handleBondStateChanged(device, oldState, newState, transport);
+        }
 
         // Skip broadcasting the bond state changed if the device is in bond-loss state.
-        if (!(Utils.isAutonomousRepairingSupported() && mAdapterService.isBondLost(device))) {
-            broadcastBondStateChangeIntent(device, oldState, newState, reason, pairingInitiator);
+        if (!repairing) {
+            broadcastBondStateChangeIntent(
+                    device, oldState, newState, reason, pairingInitiator, transport);
+        }
+    }
+
+    /**
+     * Ensures everything is correct before broadcasting the new state
+     *
+     * <p>This verifies the new and old states. This also logs the bond state changes.
+     */
+    @VisibleForTesting
+    void handleBondStateChanged(
+            BluetoothDevice device,
+            int transport,
+            int newState,
+            Integer pairingAlgorithm,
+            Integer pairingVariant,
+            int pairingInitiator,
+            int reason,
+            int hciReason) {
+        if (!Flags.pairingDecoupled()) {
+            handleBondStateChanged_(
+                    device,
+                    transport,
+                    newState,
+                    pairingAlgorithm,
+                    pairingVariant,
+                    pairingInitiator,
+                    reason,
+                    hciReason);
+            return;
+        }
+
+        // Retrieve the previous state.
+        DeviceProperties devProp = mRemoteDevices.getDeviceProperties(device);
+        int oldState = devProp != null ? devProp.getBondState() : BluetoothDevice.BOND_NONE;
+
+        if (newState == BluetoothDevice.BOND_BONDED
+                && devProp != null
+                && devProp.getLastBondedInitiator().isEmpty()) {
+            devProp.setLastBondedInitiator(Optional.of(pairingInitiator));
+        } else if (newState == BluetoothDevice.BOND_NONE
+                && oldState == BluetoothDevice.BOND_BONDING) {
+            // BOND_NONE will be received in 2 scenarios here:
+            // 1. Bond creation failed.
+            // 2. Bond lost and now repairing succeeded. In this case, the BOND_NONE will come only
+            // once. Since Native also resets the bond lost state, so the same needs to be done
+            // in Java, as the 2nd transport (if bonded) will not go through the same flow.
+            // Keeping 1 bond-lost state for both transports works for both CTKD and non-CTKD cases.
+            mAdapterService.updateKeyMissingCount(device, false);
+        }
+
+        // Internal bond state update.
+        mAdapterProperties.onBondStateChanged(device, newState);
+
+        // Skip updating the bond state to RemoteDevices to protect updating the bonded devices
+        // list.
+        if (!(SdkLevel.isAtLeastC() && mAdapterService.isBondLost(device))) {
+            mRemoteDevices.onBondStateChange(
+                    device, transport, newState, pairingAlgorithm, pairingVariant);
+        }
+
+        // No state update, return.
+        if (oldState == newState) {
+            return;
+        }
+
+        int deviceType = mRemoteDevices.getType(device);
+        int deviceClass = mRemoteDevices.getBluetoothClass(device);
+
+        MetricsLogger.getInstance().logBondStateMachineEvent(device, newState, reason, hciReason);
+        BluetoothStatsLog.write(
+                BluetoothStatsLog.BLUETOOTH_BOND_STATE_CHANGED,
+                mAdapterService.obfuscateAddress(device),
+                0,
+                deviceType,
+                newState,
+                BluetoothProtoEnums.BOND_SUB_STATE_LOCAL_BOND_STATE_INTENT_SENT,
+                reason,
+                mAdapterService.getMetricId(device));
+        BluetoothStatsLog.write(
+                BluetoothStatsLog.BLUETOOTH_CLASS_OF_DEVICE_REPORTED,
+                mAdapterService.obfuscateAddress(device),
+                deviceClass,
+                mAdapterService.getMetricId(device));
+
+        // Inform AdapterService of the state change & send Intent (skip for repairing BOND_NONE as
+        // it's a part of success sequence)
+        if (!Flags.protectPoliciesDuringRepairSuccess()
+                || pairingInitiator != AbstractionLayer.BT_PAIRING_INITIATOR_REPAIRING
+                || newState != BluetoothDevice.BOND_NONE) {
+            mAdapterService.handleBondStateChanged(device, oldState, newState, transport);
+        }
+
+        // Skip broadcasting the bond state changed if the device is in bond-loss state.
+        if (!(SdkLevel.isAtLeastC() && mAdapterService.isBondLost(device))) {
+            broadcastBondStateChangeIntent(
+                    device, oldState, newState, reason, pairingInitiator, transport);
         }
     }
 
@@ -736,25 +879,49 @@ public final class BondStateMachine extends StateMachine {
         }
 
         // Inform AdapterService of the state change & send Intent.
-        mAdapterService.handleBondStateChanged(device, BluetoothDevice.BOND_BONDING, oldState);
+        // Sending TRANSPORT_AUTO for now, as this part of the code is going to be removed with the
+        // SDP refactoring (separating pairing and service discovery), to avoid relaying transport.
+        // Also, for BOND_BONDED profile ignores this transport parameter.
+        mAdapterService.handleBondStateChanged(
+                device, BluetoothDevice.BOND_BONDING, oldState, BluetoothDevice.TRANSPORT_AUTO);
 
         if (devProp != null && devProp.getLastBondedInitiator().isPresent()) {
             pairingInitiator = devProp.getLastBondedInitiator().get();
         }
+        boolean isBondedOnBdr =
+                mAdapterService.getBondStatus(device, BluetoothDevice.TRANSPORT_BREDR) != null;
+        boolean isBondedOnLe =
+                mAdapterService.getBondStatus(device, BluetoothDevice.TRANSPORT_LE) != null;
+
+        // If the device is bonded on both transports or none (indicating that the updates haven't
+        // reached Java yet), return TRANSPORT_AUTO, or else, return the transport that is bonded.
+        int transport =
+                isBondedOnBdr == isBondedOnLe
+                        ? BluetoothDevice.TRANSPORT_AUTO
+                        : isBondedOnBdr
+                                ? BluetoothDevice.TRANSPORT_BREDR
+                                : BluetoothDevice.TRANSPORT_LE;
         broadcastBondStateChangeIntent(
-                device, BluetoothDevice.BOND_BONDING, oldState, 0, pairingInitiator);
+                device, BluetoothDevice.BOND_BONDING, oldState, 0, pairingInitiator, transport);
     }
 
     /** Broadcasts the bond state change Intent */
     private void broadcastBondStateChangeIntent(
-            BluetoothDevice device, int oldState, int newState, int reason, int pairingInitiator) {
+            BluetoothDevice device,
+            int oldState,
+            int newState,
+            int reason,
+            int pairingInitiator,
+            int transport) {
         logD(
                 "broadcastBondStateChangeIntent: "
                         + device
                         + " "
                         + bondStateToString(oldState)
                         + " => "
-                        + bondStateToString(newState));
+                        + bondStateToString(newState)
+                        + " transport: "
+                        + Util.transportToString(transport));
 
         Intent intent = new Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         intent.putExtra(BluetoothDevice.EXTRA_DEVICE, device);
@@ -777,7 +944,22 @@ public final class BondStateMachine extends StateMachine {
                     BluetoothDevice.PAIRING_CONTEXT_REPAIRING);
         }
 
-        mAdapterService.sendBroadcast(intent, BLUETOOTH_CONNECT, Util.getTempBroadcastBundle());
+        if (Flags.manageBondsByTransport()) {
+            if (newState == BluetoothDevice.BOND_BONDED
+                    && mAdapterService.getBondStatus(device, BluetoothDevice.TRANSPORT_BREDR)
+                            != null
+                    && mAdapterService.getBondStatus(device, BluetoothDevice.TRANSPORT_LE)
+                            != null) {
+                transport = BluetoothDevice.TRANSPORT_AUTO;
+            }
+            intent.putExtra(BluetoothDevice.EXTRA_TRANSPORT, transport);
+        }
+
+        for (var userProfile :
+                mAdapterService.getSystemService(UserManager.class).getUserProfiles()) {
+            mAdapterService.sendBroadcastAsUser(
+                    intent, userProfile, BLUETOOTH_CONNECT, Util.getTempBroadcastBundle());
+        }
     }
 
     /** Callback from native indicating a bond state change */
@@ -794,7 +976,7 @@ public final class BondStateMachine extends StateMachine {
 
         if (device == null) {
             // This device will be added before sending ACTION_BOND_STATE_CHANGE intent
-            device = mAdapter.getRemoteDevice(Utils.getAddressStringFromByte(address));
+            device = mAdapter.getRemoteDevice(Util.getAddressStringFromByte(address));
             logD("bondStateChangeCallback: Unknown device:" + device);
         }
 
@@ -828,19 +1010,29 @@ public final class BondStateMachine extends StateMachine {
         msg.getData().putInt(KEY_PAIRING_INITIATOR, pairingInitiator);
         msg.getData().putInt(KEY_HCI_REASON, hciReason);
 
-        logI(
-                "bondStateChangeCallback: Status: "
-                        + status
-                        + " Address: "
-                        + device
-                        + " Transport: "
-                        + transport
-                        + " newState: "
-                        + bondStateToString(msg.arg1)
-                        + " pairingAlgorithm: "
-                        + pairingAlgorithm
-                        + " hciReason: "
-                        + hciReason);
+        mAdapterService
+                .getBondingLogger()
+                .logi(
+                        TAG,
+                        device,
+                        "bondStateChangeCallback: Status:"
+                                + status
+                                + " Transport:"
+                                + Util.transportToString(transport)
+                                + " State:"
+                                + bondStateToString(msg.arg1)
+                                + " pairingAlgorithm:"
+                                + (pairingAlgorithm != null
+                                        ? Util.pairingAlgorithmToString(pairingAlgorithm)
+                                        : "N/A")
+                                + " pairingVariant:"
+                                + (pairingVariant != null
+                                        ? Util.pairingVariantToString(pairingVariant)
+                                        : "N/A")
+                                + " hciReason:"
+                                + hciReason
+                                + " pairingInitiator:"
+                                + pairingInitiator);
 
         sendMessage(msg);
     }
@@ -892,11 +1084,11 @@ public final class BondStateMachine extends StateMachine {
                 "sspRequestCallback: "
                         + Util.getRedactedAddressStringFromByte(address)
                         + " pairingVariant "
-                        + pairingVariant
+                        + Util.pairingVariantToString(pairingVariant)
                         + " passkey: "
                         + (Build.isDebuggable() ? passkey : "******")
                         + "pairingAlgorithm: "
-                        + pairingAlgorithm);
+                        + Util.pairingAlgorithmToString(pairingAlgorithm));
 
         BluetoothDevice device = mRemoteDevices.getDevice(address);
         if (device == null) {
@@ -907,9 +1099,7 @@ public final class BondStateMachine extends StateMachine {
 
         if (context == BluetoothDevice.PAIRING_CONTEXT_USER_APPROVAL_REQUESTED) {
             // Identify whether its re-pairing or pairing
-            if (device != null
-                    && Utils.isAutonomousRepairingSupported()
-                    && mAdapterService.isBondLost(device)) {
+            if (device != null && SdkLevel.isAtLeastC() && mAdapterService.isBondLost(device)) {
                 context = BluetoothDevice.PAIRING_CONTEXT_REPAIRING;
             }
         }
@@ -976,23 +1166,19 @@ public final class BondStateMachine extends StateMachine {
         Bundle bundle = new Bundle();
         bundle.putInt(
                 KEY_PAIRING_CONTEXT,
-                (Utils.isAutonomousRepairingSupported() && mAdapterService.isBondLost(bdDevice))
+                (SdkLevel.isAtLeastC() && mAdapterService.isBondLost(bdDevice))
                         ? BluetoothDevice.PAIRING_CONTEXT_REPAIRING
                         : BluetoothDevice.PAIRING_CONTEXT_USER_APPROVAL_REQUESTED);
         bundle.putInt(KEY_PAIRING_ALGORITHM, pairingAlgorithm);
+        bundle.putInt(KEY_CLASS_OF_DEVICE, deviceClass);
         msg.setData(bundle);
         msg.arg2 = min16Digits ? 1 : 0; // Use arg2 to pass the min16Digit boolean
 
         sendMessage(msg);
     }
 
-    /**
-     * Reset the connection policy of all profiles to default and remove access permissions.
-     *
-     * <p>This is used when the bond is removed.
-     */
-    @VisibleForTesting
-    void clearPermissionsAndPolicies(BluetoothDevice device) {
+    // TODO: (b/511161360) - Remove this once the flag `manage_bonds_by_transport` is shipped.
+    private void clearPermissionsAndPoliciesLegacy(BluetoothDevice device) {
         // Clear access permissions
         mAdapterService.setPhonebookAccessPermission(device, BluetoothDevice.ACCESS_UNKNOWN);
         mAdapterService.setMessageAccessPermission(device, BluetoothDevice.ACCESS_UNKNOWN);
@@ -1000,21 +1186,73 @@ public final class BondStateMachine extends StateMachine {
 
         // Clear profile policies
         Stream.of(
-                        mAdapterService.getHidHostService(),
-                        mAdapterService.getA2dpService(),
-                        mAdapterService.getHeadsetService(),
-                        mAdapterService.getHeadsetClientService(),
-                        mAdapterService.getA2dpSinkService(),
-                        mAdapterService.getPbapClientService(),
-                        mAdapterService.getLeAudioService(),
-                        mAdapterService.getCsipSetCoordinatorService(),
-                        mAdapterService.getVolumeControlService(),
-                        mAdapterService.getHapClientService())
+                        mAdapterService.getProfileManager().getHidHost(),
+                        mAdapterService.getProfileManager().getA2dp(),
+                        mAdapterService.getProfileManager().getHeadset(),
+                        mAdapterService.getProfileManager().getHeadsetClient(),
+                        mAdapterService.getProfileManager().getA2dpSink(),
+                        mAdapterService.getProfileManager().getPbapClient(),
+                        mAdapterService.getProfileManager().getLeAudio(),
+                        mAdapterService.getProfileManager().getCsipSetCoordinator(),
+                        mAdapterService.getProfileManager().getVolumeControl(),
+                        mAdapterService.getProfileManager().getHapClient())
                 .flatMap(Optional::stream)
-                .forEach(
-                        profile -> {
-                            profile.setConnectionPolicy(device, CONNECTION_POLICY_UNKNOWN);
-                        });
+                .forEach(profile -> profile.setConnectionPolicy(device, CONNECTION_POLICY_UNKNOWN));
+    }
+
+    /**
+     * Reset the connection policy for the given device related to the unbonded transport.
+     *
+     * <p>This is used when the bond is removed.
+     *
+     * @param device The device to clear permissions and policies for.
+     * @param transport The transport to clear permissions and policies for.
+     */
+    @VisibleForTesting
+    void clearPermissionsAndPolicies(@NonNull BluetoothDevice device, int transport) {
+        if (!Flags.manageBondsByTransport()) {
+            clearPermissionsAndPoliciesLegacy(device);
+            return;
+        }
+
+        List<Optional<? extends ConnectableProfile>> connectableProfiles = new ArrayList<>();
+        boolean bredrBondRemoved =
+                transport == BluetoothDevice.TRANSPORT_BREDR
+                        || transport == BluetoothDevice.TRANSPORT_AUTO
+                        || mAdapterService.getBondStatus(device, BluetoothDevice.TRANSPORT_BREDR)
+                                == null;
+        boolean leBondRemoved =
+                transport == BluetoothDevice.TRANSPORT_LE
+                        || transport == BluetoothDevice.TRANSPORT_AUTO
+                        || mAdapterService.getBondStatus(device, BluetoothDevice.TRANSPORT_LE)
+                                == null;
+
+        if (bredrBondRemoved) {
+            // Clear access permissions, if BREDR bond is not present.
+            mAdapterService.setPhonebookAccessPermission(device, BluetoothDevice.ACCESS_UNKNOWN);
+            mAdapterService.setMessageAccessPermission(device, BluetoothDevice.ACCESS_UNKNOWN);
+            mAdapterService.setSimAccessPermission(device, BluetoothDevice.ACCESS_UNKNOWN);
+            connectableProfiles.add(mAdapterService.getProfileManager().getA2dp());
+            connectableProfiles.add(mAdapterService.getProfileManager().getHeadset());
+            connectableProfiles.add(mAdapterService.getProfileManager().getHeadsetClient());
+            connectableProfiles.add(mAdapterService.getProfileManager().getA2dpSink());
+            connectableProfiles.add(mAdapterService.getProfileManager().getPbapClient());
+        }
+
+        if (leBondRemoved) {
+            connectableProfiles.add(mAdapterService.getProfileManager().getLeAudio());
+            connectableProfiles.add(mAdapterService.getProfileManager().getCsipSetCoordinator());
+            connectableProfiles.add(mAdapterService.getProfileManager().getVolumeControl());
+            connectableProfiles.add(mAdapterService.getProfileManager().getHapClient());
+        }
+
+        if (bredrBondRemoved && leBondRemoved) {
+            connectableProfiles.add(mAdapterService.getProfileManager().getHidHost());
+        }
+
+        connectableProfiles.stream()
+                .flatMap(Optional::stream)
+                .forEach(profile -> profile.setConnectionPolicy(device, CONNECTION_POLICY_UNKNOWN));
     }
 
     /**
@@ -1048,7 +1286,7 @@ public final class BondStateMachine extends StateMachine {
     }
 
     /** Bond states as string */
-    public static String bondStateToString(int state) {
+    static String bondStateToString(int state) {
         if (state == BluetoothDevice.BOND_NONE) {
             return "BOND_NONE";
         } else if (state == BluetoothDevice.BOND_BONDING) {
@@ -1059,7 +1297,8 @@ public final class BondStateMachine extends StateMachine {
     }
 
     /** Converts native pairing variant to Java pairing variant */
-    static Integer convertNativePairingVariant(
+    @Nullable
+    private static Integer convertNativePairingVariant(
             int transport, int pairingAlgorithm, int nativePairingVariant) {
         if (transport == BluetoothDevice.TRANSPORT_BREDR
                 && pairingAlgorithm == BluetoothDevice.PAIRING_ALGORITHM_BREDR_LEGACY) {
@@ -1081,13 +1320,14 @@ public final class BondStateMachine extends StateMachine {
                     BluetoothDevice.PAIRING_VARIANT_PASSKEY;
             case AbstractionLayer.BT_PAIRING_VARIANT_PASSKEY_NOTIFICATION ->
                     BluetoothDevice.PAIRING_VARIANT_DISPLAY_PASSKEY;
+            case AbstractionLayer.BT_PAIRING_VARIANT_OOB ->
+                    BluetoothDevice.PAIRING_VARIANT_OOB_CONSENT;
             default -> null;
         };
     }
 
     /** Converts native pairing variant to Java pairing variant */
-    public static int getPairingVariant(
-            int transport, int pairingAlgorithm, int nativePairingVariant) {
+    static int getPairingVariant(int transport, int pairingAlgorithm, int nativePairingVariant) {
         Integer variant =
                 convertNativePairingVariant(transport, pairingAlgorithm, nativePairingVariant);
         if (variant != null) {
@@ -1100,7 +1340,7 @@ public final class BondStateMachine extends StateMachine {
                         + ") for "
                         + transport
                         + " "
-                        + pairingAlgorithm);
+                        + Util.pairingAlgorithmToString(pairingAlgorithm));
         if (transport == BluetoothDevice.TRANSPORT_BREDR
                 && pairingAlgorithm == BluetoothDevice.PAIRING_ALGORITHM_BREDR_LEGACY) {
             return BluetoothDevice.PAIRING_VARIANT_DISPLAY_PIN;
@@ -1109,7 +1349,9 @@ public final class BondStateMachine extends StateMachine {
     }
 
     /** Converts native pairing algorithm to Java pairing algorithm */
-    static Integer convertNativePairingAlgorithm(int transport, int nativePairingAlgorithm) {
+    @Nullable
+    private static Integer convertNativePairingAlgorithm(
+            int transport, int nativePairingAlgorithm) {
         if (transport == BluetoothDevice.TRANSPORT_LE) {
             return switch (nativePairingAlgorithm) {
                 case AbstractionLayer.BT_PAIRING_ALGORITHM_LE_LEGACY ->
@@ -1134,7 +1376,7 @@ public final class BondStateMachine extends StateMachine {
     }
 
     /** Gets the pairing algorithm for the given transport and native pairing algorithm. */
-    public static int getPairingAlgorithm(int transport, int nativePairingAlgorithm) {
+    static int getPairingAlgorithm(int transport, int nativePairingAlgorithm) {
         Integer algorithm = convertNativePairingAlgorithm(transport, nativePairingAlgorithm);
 
         if (algorithm != null) {
@@ -1143,7 +1385,7 @@ public final class BondStateMachine extends StateMachine {
         logW(
                 "getPairingAlgorithm: Incorrect transport or (native)pairing algorithm, transport: "
                         + transport
-                        + " pairingAlgorithm: "
+                        + " nativePairingAlgorithm: "
                         + nativePairingAlgorithm);
 
         return (transport == BluetoothDevice.TRANSPORT_LE)

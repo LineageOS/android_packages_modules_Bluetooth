@@ -18,10 +18,11 @@ package com.android.bluetooth.profile
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.content.AttributionSource
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.profile.ProfileService.IProfileServiceBinder
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import org.junit.Before
@@ -35,22 +36,21 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [ConnectableProfile]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class ConnectableProfileTest {
     @get:Rule val mockitoRule = MockitoRule()
 
     @Mock private lateinit var adapterService: AdapterService
     @Mock private lateinit var mockBinder: IProfileServiceBinder
     @Mock private lateinit var device: BluetoothDevice
+    @Mock private lateinit var source: AttributionSource
 
     private lateinit var connectableProfile: TestConnectableProfile
 
     private inner class TestConnectableProfile(id: Int, adapterService: AdapterService) :
         ConnectableProfile(id, adapterService) {
 
-        override fun initBinder(): IProfileServiceBinder {
-            return mockBinder
-        }
+        override fun initBinder() = mockBinder
 
         // Nothing to do for test
         override fun cleanup() = Unit
@@ -75,6 +75,7 @@ class ConnectableProfileTest {
     @Before
     fun setUp() {
         connectableProfile = TestConnectableProfile(TEST_PROFILE_ID, adapterService)
+        doReturn(TEST_PACKAGE_NAME).whenever(source).packageName
     }
 
     @Test
@@ -131,10 +132,24 @@ class ConnectableProfileTest {
             device,
             BluetoothDevice.BOND_NONE,
             BluetoothDevice.BOND_NONE,
+            BluetoothDevice.TRANSPORT_AUTO,
         )
+    }
+
+    @Test
+    fun associateDevice_callsAdapterService() {
+        connectableProfile.associateDevice(device, source)
+        verify(adapterService).addAssociatedPackage(device, TEST_PACKAGE_NAME)
+    }
+
+    @Test
+    fun associateDevice_withNullSource_callsAdapterService() {
+        connectableProfile.associateDevice(device, null)
+        verify(adapterService).addAssociatedPackage(device, null)
     }
 
     companion object {
         private const val TEST_PROFILE_ID = 99
+        private const val TEST_PACKAGE_NAME = "com.test.package"
     }
 }

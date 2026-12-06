@@ -26,7 +26,7 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.bluetooth.test_utils.BlockingBluetoothAdapter
-import android.bluetooth.test_utils.TestUtils
+import android.bluetooth.test_utils.TestUtil.hasBluetooth
 import android.content.Context
 import android.os.ParcelUuid
 import android.platform.test.annotations.RequiresFlagsDisabled
@@ -51,9 +51,7 @@ import pandora.HostProto
 @RunWith(AndroidJUnit4::class)
 class BleOnStateTest {
     @get:Rule(order = 0) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
-
     @get:Rule(order = 1) val permissionRule = AdoptShellPermissionsRule()
-
     @get:Rule(order = 2) val bumble = PandoraDevice()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -62,7 +60,7 @@ class BleOnStateTest {
 
     @Before
     fun setUp() {
-        assumeTrue(TestUtils.hasBluetooth())
+        assumeTrue(context.hasBluetooth())
         wasBluetoothAdapterEnabled = adapter.isEnabled
         if (wasBluetoothAdapterEnabled) {
             assertThat(BlockingBluetoothAdapter.disable(true)).isTrue()
@@ -72,7 +70,7 @@ class BleOnStateTest {
 
     @After
     fun tearDown() {
-        assumeTrue(TestUtils.hasBluetooth())
+        assumeTrue(context.hasBluetooth())
         assertThat(BlockingBluetoothAdapter.disableBLE()).isTrue()
         if (wasBluetoothAdapterEnabled) {
             assertThat(BlockingBluetoothAdapter.enable()).isTrue()

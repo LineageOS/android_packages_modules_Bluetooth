@@ -17,6 +17,7 @@
 #include <base/functional/bind.h>
 #include <base/threading/thread.h>
 #include <bluetooth/types/address.h>
+#include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -627,12 +628,14 @@ TEST_F(AvrcpDeviceTest, getElementAttributesTest) {
     std::move(cb).Run(info);
   }));
 
-  auto compare_to_partial = GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF);
+  auto compare_to_partial =
+          GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF, PacketType::SINGLE);
   compare_to_partial->AddAttributeEntry(Attribute::TITLE, "Test Song");
   EXPECT_CALL(response_cb, Call(2, false, matchPacket(std::move(compare_to_partial)))).Times(1);
   SendMessage(2, TestAvrcpPacket::Make(get_element_attributes_request_partial));
 
-  auto compare_to_full = GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF);
+  auto compare_to_full =
+          GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF, PacketType::SINGLE);
   compare_to_full->AddAttributeEntry(Attribute::TITLE, "Test Song");
   compare_to_full->AddAttributeEntry(Attribute::ARTIST_NAME, "Test Artist");
   compare_to_full->AddAttributeEntry(Attribute::ALBUM_NAME, "Test Album");
@@ -666,7 +669,8 @@ TEST_F(AvrcpDeviceTest, getElementAttributesWithCoverArtTest) {
   }));
   SetBipClientStatus(false);
 
-  auto compare_to_no_art = GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF);
+  auto compare_to_no_art =
+          GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF, PacketType::SINGLE);
   compare_to_no_art->AddAttributeEntry(Attribute::TITLE, "Test Song");
   compare_to_no_art->AddAttributeEntry(Attribute::ARTIST_NAME, "Test Artist");
   compare_to_no_art->AddAttributeEntry(Attribute::ALBUM_NAME, "Test Album");
@@ -674,12 +678,17 @@ TEST_F(AvrcpDeviceTest, getElementAttributesWithCoverArtTest) {
   compare_to_no_art->AddAttributeEntry(Attribute::TOTAL_NUMBER_OF_TRACKS, "2");
   compare_to_no_art->AddAttributeEntry(Attribute::GENRE, "Test Genre");
   compare_to_no_art->AddAttributeEntry(Attribute::PLAYING_TIME, "1000");
+  if (com_android_bluetooth_flags_get_all_element_attributes_empty()) {
+    // Flag enabled, cover art is an empty string
+    compare_to_no_art->AddAttributeEntry(Attribute::DEFAULT_COVER_ART, "");
+  }
   EXPECT_CALL(response_cb, Call(3, false, matchPacket(std::move(compare_to_no_art)))).Times(1);
   SendMessage(3, TestAvrcpPacket::Make(get_element_attributes_request_full_cover_art));
 
   SetBipClientStatus(true);
 
-  auto compare_to_full = GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF);
+  auto compare_to_full =
+          GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF, PacketType::SINGLE);
   compare_to_full->AddAttributeEntry(Attribute::TITLE, "Test Song");
   compare_to_full->AddAttributeEntry(Attribute::ARTIST_NAME, "Test Artist");
   compare_to_full->AddAttributeEntry(Attribute::ALBUM_NAME, "Test Album");
@@ -693,7 +702,10 @@ TEST_F(AvrcpDeviceTest, getElementAttributesWithCoverArtTest) {
 }
 
 TEST_F(AvrcpDeviceTest, getElementAttributesMtuTest) {
-  auto truncated_packet = GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF);
+  auto truncated_packet =
+          com_android_bluetooth_flags_get_all_element_attributes_empty()
+                  ? GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF, PacketType::START)
+                  : GetElementAttributesResponseBuilder::MakeBuilder(0xFFFF, PacketType::SINGLE);
   truncated_packet->AddAttributeEntry(Attribute::TITLE, "1234");
 
   MockMediaInterface interface;
@@ -707,7 +719,7 @@ TEST_F(AvrcpDeviceTest, getElementAttributesMtuTest) {
 
   device.RegisterInterfaces(&interface, &a2dp_interface, nullptr, nullptr);
 
-  SongInfo info = {"test_id", {AttributeEntry(Attribute::TITLE, "1234truncated")}};
+  SongInfo info = {"test_id", {AttributeEntry(Attribute::TITLE, "1234")}};
   EXPECT_CALL(interface, GetSongInfo(_, _)).WillRepeatedly(WithArg<1>([&](auto cb) {
     std::move(cb).Run(info);
   }));
@@ -771,9 +783,10 @@ TEST_F(AvrcpDeviceTest, getTotalNumberOfItemsNowPlayingTest) {
   std::vector<SongInfo> now_playing_list = {
           {"test_id1", {}}, {"test_id2", {}}, {"test_id3", {}}, {"test_id4", {}}, {"test_id5", {}},
   };
+  test_device->HandleNowPlayingNotificationResponse(0, true, "", now_playing_list);
 
-  auto expected_response =
-          GetTotalNumberOfItemsResponseBuilder::MakeBuilder(Status::NO_AVAILABLE_PLAYERS, 0, 0);
+  auto expected_response = GetTotalNumberOfItemsResponseBuilder::MakeBuilder(
+          Status::NO_ERROR, 0, now_playing_list.size());
   EXPECT_CALL(response_cb, Call(1, true, matchPacket(std::move(expected_response)))).Times(1);
 
   SendBrowseMessage(1, TestBrowsePacket::Make(get_total_number_of_items_request_now_playing));
@@ -1260,10 +1273,33 @@ TEST_F(AvrcpDeviceTest, volumeRejectedTest) {
   EXPECT_CALL(response_cb, Call(_, false, matchPacket(std::move(reg_notif)))).Times(1);
   test_device->RegisterVolumeChanged();
 
+  EXPECT_CALL(response_cb, Call(_, _, _)).Times(0);
+
+  // Absolute volume disabled
+  EXPECT_CALL(vol_interface, DeviceConnected(test_device->GetAddress())).Times(1);
+
   auto response = TestAvrcpPacket::Make(rejected_volume_changed_notification);
   SendMessage(1, response);
+}
+
+TEST_F(AvrcpDeviceTest, volumeNotImplementedTest) {
+  MockMediaInterface interface;
+  NiceMock<MockA2dpInterface> a2dp_interface;
+  MockVolumeInterface vol_interface;
+
+  test_device->RegisterInterfaces(&interface, &a2dp_interface, &vol_interface, nullptr);
+
+  auto reg_notif = RegisterNotificationRequestBuilder::MakeBuilder(Event::VOLUME_CHANGED, 0);
+  EXPECT_CALL(response_cb, Call(_, false, matchPacket(std::move(reg_notif)))).Times(1);
+  test_device->RegisterVolumeChanged();
 
   EXPECT_CALL(response_cb, Call(_, _, _)).Times(0);
+
+  // Absolute volume disabled
+  EXPECT_CALL(vol_interface, DeviceConnected(test_device->GetAddress())).Times(1);
+
+  auto response = TestAvrcpPacket::Make(not_implemented_volume_changed_notification);
+  SendMessage(1, response);
 }
 
 TEST_F(AvrcpDeviceTest, setVolumeOnceTest) {

@@ -25,14 +25,18 @@ import static android.content.pm.PackageManager.FEATURE_BLUETOOTH_LE_CHANNEL_SOU
 import static java.util.Objects.requireNonNullElseGet;
 
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.BondStatus;
 import android.bluetooth.EncryptionStatus;
-import android.bluetooth.BluetoothStatusCodes;
+import android.bluetooth.TakStatus;
 import android.bluetooth.le.ChannelSoundingParams;
 import android.bluetooth.le.DistanceMeasurementMethod;
 import android.bluetooth.le.DistanceMeasurementParams;
 import android.bluetooth.le.DistanceMeasurementResult;
 import android.bluetooth.le.IDistanceMeasurementCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.RemoteException;
@@ -51,17 +55,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 
 /** Manages distance measurement operations and interacts with Gabeldorsche stack. */
 public class DistanceMeasurementManager {
     private static final String TAG =
             GattUtil.TAG_PREFIX + DistanceMeasurementManager.class.getSimpleName();
-
-    private static final long RUN_SYNC_WAIT_TIME_MS = 2000L;
 
     private static final int RSSI_LOW_FREQUENCY_INTERVAL_MS = 3000;
     private static final int RSSI_MEDIUM_FREQUENCY_INTERVAL_MS = 1000;
@@ -84,6 +87,48 @@ public class DistanceMeasurementManager {
     private final boolean mHasChannelSoundingFeature;
 
     private volatile boolean mIsTurnedOff = false;
+    private volatile boolean mIsBluetoothAudioStreaming = false;
+
+    private final Runnable mAudioStreamingFalseRunnable;
+
+    private final AudioManager.AudioPlaybackCallback mAudioPlaybackCallback =
+            new AudioManager.AudioPlaybackCallback() {
+                @Override
+                public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                    super.onPlaybackConfigChanged(configs);
+
+                    boolean isBtAudioActive = false;
+                    for (AudioPlaybackConfiguration config : configs) {
+                        if (config.isActive()) {
+                            AudioDeviceInfo device = config.getAudioDeviceInfo();
+                            if (device != null) {
+                                int type = device.getType();
+                                if (type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                                        || type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                                        || type == AudioDeviceInfo.TYPE_BLE_BROADCAST
+                                        || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                        || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                                    isBtAudioActive = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (isBtAudioActive) {
+                        // Cancel any pending deactivate task as audio started again
+                        mHandler.removeCallbacks(mAudioStreamingFalseRunnable);
+                        if (!mIsBluetoothAudioStreaming) {
+                            mIsBluetoothAudioStreaming = true;
+                            mNativeInterface.setBluetoothAudioStreaming(mIsBluetoothAudioStreaming);
+                        }
+                    } else if (mIsBluetoothAudioStreaming) {
+                        // Delay deactivating to debounce transient pauses or track skips
+                        mHandler.removeCallbacks(mAudioStreamingFalseRunnable);
+                        mHandler.postDelayed(mAudioStreamingFalseRunnable, 2000);
+                    }
+                }
+            };
 
     DistanceMeasurementManager(
             AdapterService adapterService,
@@ -99,6 +144,16 @@ public class DistanceMeasurementManager {
                         nativeInterface,
                         () -> new DistanceMeasurementNativeInterface(nativeCallback));
         mNativeInterface.init();
+        mAudioStreamingFalseRunnable =
+                () -> {
+                    if (mIsBluetoothAudioStreaming) {
+                        mIsBluetoothAudioStreaming = false;
+                        logd(
+                                "Bluetooth Audio streaming state changed: "
+                                        + mIsBluetoothAudioStreaming);
+                        mNativeInterface.setBluetoothAudioStreaming(mIsBluetoothAudioStreaming);
+                    }
+                };
         mDistanceMeasurementBinder =
                 new DistanceMeasurementBinder(mAdapterService, gattService, this);
         mHasChannelSoundingFeature =
@@ -117,50 +172,44 @@ public class DistanceMeasurementManager {
                     }
                     MetricsLogger.getInstance().logChannelSoundingTypesSupported(csTypes);
                 });
+
+        if (Flags.adaptCsConfigForAudio()) {
+            AudioManager audioManager = mAdapterService.getSystemService(AudioManager.class);
+            if (audioManager != null) {
+                audioManager.registerAudioPlaybackCallback(mAudioPlaybackCallback, mHandler);
+            }
+            logd(
+                    "Initializing DistanceMeasurementManager, audio streaming: "
+                            + mIsBluetoothAudioStreaming);
+            mNativeInterface.setBluetoothAudioStreaming(mIsBluetoothAudioStreaming);
+        }
     }
 
     void cleanup() {
-        if (Flags.gattThread()) {
-            enforceThread();
-
-            Log.d(TAG, "cleanup()");
-            mIsTurnedOff = true;
-            mHandler.removeCallbacksAndMessages(null);
-            mDistanceMeasurementBinder.cleanup();
-            mNativeInterface.cleanup();
-            for (String addressForCs : mCsTrackers.keySet()) {
-                onDistanceMeasurementStopped(
-                        addressForCs,
-                        BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
-                        DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING);
+        if (Flags.adaptCsConfigForAudio()) {
+            AudioManager audioManager = mAdapterService.getSystemService(AudioManager.class);
+            if (audioManager != null) {
+                audioManager.unregisterAudioPlaybackCallback(mAudioPlaybackCallback);
             }
-            for (String addressForRssi : mRssiTrackers.keySet()) {
-                onDistanceMeasurementStopped(
-                        addressForRssi,
-                        BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
-                        DISTANCE_MEASUREMENT_METHOD_RSSI);
-            }
-        } else {
-            forceRunSyncOnDistanceMeasurementThread(
-                    () -> {
-                        mIsTurnedOff = true;
-                        mHandler.removeCallbacksAndMessages(null);
-                        mDistanceMeasurementBinder.cleanup();
-                        mNativeInterface.cleanup();
-                        Log.d(TAG, "stop all sessions as BT is off");
-                        for (String addressForCs : mCsTrackers.keySet()) {
-                            onDistanceMeasurementStopped(
-                                    addressForCs,
-                                    BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
-                                    DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING);
-                        }
-                        for (String addressForRssi : mRssiTrackers.keySet()) {
-                            onDistanceMeasurementStopped(
-                                    addressForRssi,
-                                    BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
-                                    DISTANCE_MEASUREMENT_METHOD_RSSI);
-                        }
-                    });
+            mHandler.removeCallbacks(mAudioStreamingFalseRunnable);
+        }
+        enforceThread();
+        Log.d(TAG, "cleanup()");
+        mIsTurnedOff = true;
+        mHandler.removeCallbacksAndMessages(null);
+        mDistanceMeasurementBinder.cleanup();
+        mNativeInterface.cleanup();
+        for (String addressForCs : mCsTrackers.keySet()) {
+            onDistanceMeasurementStopped(
+                    addressForCs,
+                    BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
+                    DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING);
+        }
+        for (String addressForRssi : mRssiTrackers.keySet()) {
+            onDistanceMeasurementStopped(
+                    addressForRssi,
+                    BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED,
+                    DISTANCE_MEASUREMENT_METHOD_RSSI);
         }
     }
 
@@ -170,8 +219,11 @@ public class DistanceMeasurementManager {
 
     List<DistanceMeasurementMethod> getSupportedDistanceMeasurementMethods() {
         List<DistanceMeasurementMethod> methods = new ArrayList<>();
-        methods.add(
-                new DistanceMeasurementMethod.Builder(DISTANCE_MEASUREMENT_METHOD_RSSI).build());
+        if (mAdapterService.isLeRssiDistanceMeasurementSupported()) {
+            methods.add(
+                    new DistanceMeasurementMethod.Builder(DISTANCE_MEASUREMENT_METHOD_RSSI)
+                            .build());
+        }
         if (mHasChannelSoundingFeature && mAdapterService.isLeChannelSoundingSupported()) {
             methods.add(
                     new DistanceMeasurementMethod.Builder(
@@ -213,7 +265,21 @@ public class DistanceMeasurementManager {
                 "startDistanceMeasurement(): Get identityAddress: "
                         + (device + " => " + toAnonymizedAddress(address)));
 
-        int interval = getIntervalValue(params.getFrequency(), params.getMethodId());
+        int method = params.getMethodId();
+        if (method == DISTANCE_MEASUREMENT_METHOD_AUTO) {
+            if (mAdapterService.isLeRssiDistanceMeasurementSupported()) {
+                method = DISTANCE_MEASUREMENT_METHOD_RSSI;
+            } else if (mHasChannelSoundingFeature
+                    && mAdapterService.isLeChannelSoundingSupported()) {
+                method = DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING;
+            } else {
+                Log.e(TAG, "Neither RSSI nor Channel Sounding is supported");
+                invokeStartFail(callback, device, BluetoothStatusCodes.FEATURE_NOT_SUPPORTED);
+                return;
+            }
+        }
+
+        int interval = getIntervalValue(params.getFrequency(), method);
         if (interval == -1) {
             invokeStartFail(callback, device, BluetoothStatusCodes.ERROR_BAD_PARAMETERS);
             return;
@@ -221,11 +287,17 @@ public class DistanceMeasurementManager {
 
         DistanceMeasurementTracker tracker =
                 new DistanceMeasurementTracker(
-                        this, appUid, params, address, uuid, interval, callback);
+                        this, appUid, params, method, address, uuid, interval, callback);
 
-        switch (params.getMethodId()) {
-            case DISTANCE_MEASUREMENT_METHOD_AUTO, DISTANCE_MEASUREMENT_METHOD_RSSI ->
-                    startRssiTracker(tracker);
+        switch (method) {
+            case DISTANCE_MEASUREMENT_METHOD_RSSI -> {
+                if (!mAdapterService.isLeRssiDistanceMeasurementSupported()) {
+                    Log.e(TAG, "RSSI is not supported");
+                    invokeStartFail(callback, device, BluetoothStatusCodes.FEATURE_NOT_SUPPORTED);
+                    return;
+                }
+                startRssiTracker(tracker);
+            }
             case DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING -> {
                 if (!mHasChannelSoundingFeature
                         || !mAdapterService.isLeChannelSoundingSupported()) {
@@ -233,8 +305,20 @@ public class DistanceMeasurementManager {
                     invokeStartFail(callback, device, BluetoothStatusCodes.FEATURE_NOT_SUPPORTED);
                     return;
                 }
-                if (mAdapterService.getBondState(device) != BluetoothDevice.BOND_BONDED) {
-                    Log.e(TAG, "startDistanceMeasurement(): Target device is not bonded");
+
+                boolean bonded =
+                        mAdapterService.getBondState(device) == BluetoothDevice.BOND_BONDED;
+
+                TakStatus takStatus = mAdapterService.getTakStatus(device);
+                boolean takEncrypted =
+                        takStatus != null
+                                && takStatus.getState() == BluetoothDevice.TAK_STATE_ENCRYPTED;
+
+                if (!bonded && !takEncrypted) {
+                    Log.e(
+                            TAG,
+                            "startDistanceMeasurement(): Target device is neither bonded nor"
+                                    + " encrypted with TAK");
                     invokeStartFail(callback, device, BluetoothStatusCodes.ERROR_DEVICE_NOT_BONDED);
                     return;
                 }
@@ -250,6 +334,12 @@ public class DistanceMeasurementManager {
                 Log.e(TAG, "checkLinkRequirements(): Device " + device + " is not connected");
                 return BluetoothStatusCodes.ERROR_NO_LE_CONNECTION;
             }
+            return BluetoothStatusCodes.SUCCESS;
+        }
+
+        TakStatus takStatus = mAdapterService.getTakStatus(device);
+        if (takStatus != null && takStatus.getState() == BluetoothDevice.TAK_STATE_ENCRYPTED) {
+            Log.i(TAG, "checkLinkRequirements(): " + device + " encrypted with TAK");
             return BluetoothStatusCodes.SUCCESS;
         }
 
@@ -300,7 +390,9 @@ public class DistanceMeasurementManager {
                 tracker.mInterval,
                 DISTANCE_MEASUREMENT_METHOD_RSSI,
                 tracker.mSightType,
-                tracker.mLocationType);
+                tracker.mLocationType,
+                tracker.mRole,
+                tracker.mRangingDataAccessibleToResponder);
     }
 
     private void startCsTracker(DistanceMeasurementTracker tracker) {
@@ -316,7 +408,9 @@ public class DistanceMeasurementManager {
                 tracker.mInterval,
                 DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING,
                 tracker.mSightType,
-                tracker.mLocationType);
+                tracker.mLocationType,
+                tracker.mRole,
+                tracker.mRangingDataAccessibleToResponder);
     }
 
     int stopDistanceMeasurement(UUID uuid, BluetoothDevice device, int method, boolean timeout) {
@@ -335,8 +429,17 @@ public class DistanceMeasurementManager {
                         + (" => " + toAnonymizedAddress(address)));
 
         return switch (method) {
-            case DISTANCE_MEASUREMENT_METHOD_AUTO, DISTANCE_MEASUREMENT_METHOD_RSSI ->
-                    stopRssiTracker(uuid, address, timeout);
+            case DISTANCE_MEASUREMENT_METHOD_AUTO -> {
+                if (mRssiTrackers.containsKey(address)) {
+                    yield stopRssiTracker(uuid, address, timeout);
+                } else if (mCsTrackers.containsKey(address)) {
+                    yield stopCsTracker(uuid, address, timeout);
+                } else {
+                    Log.w(TAG, "stopDistanceMeasurement(): Can't find tracker for AUTO");
+                    yield BluetoothStatusCodes.ERROR_DISTANCE_MEASUREMENT_INTERNAL;
+                }
+            }
+            case DISTANCE_MEASUREMENT_METHOD_RSSI -> stopRssiTracker(uuid, address, timeout);
             case DISTANCE_MEASUREMENT_METHOD_CHANNEL_SOUNDING ->
                     stopCsTracker(uuid, address, timeout);
             default -> {
@@ -606,10 +709,8 @@ public class DistanceMeasurementManager {
                 new DistanceMeasurementResult.Builder(centimeter / 100.0, errorCentimeter / 100.0)
                         .setMeasurementTimestampNanos(elapsedRealtimeNanos);
 
-        if (Flags.includePowerAndRssiInDistanceMeasurementResult()) {
-            builder.setRemoteTxPowerDbm(remoteTxPowerDbm);
-            builder.setRssiDbm(rssiDbm);
-        }
+        builder.setRemoteTxPowerDbm(remoteTxPowerDbm);
+        builder.setRssiDbm(rssiDbm);
 
         switch (method) {
             case DISTANCE_MEASUREMENT_METHOD_RSSI -> handleRssiResult(address, builder.build());
@@ -667,64 +768,38 @@ public class DistanceMeasurementManager {
                 continue;
             }
             try {
-                tracker.mCallback.onResult(tracker.mDevice, result);
+                tracker.mCallback.onResult(tracker.mDevice, tracker.filterResult(result));
             } catch (RemoteException e) {
                 Log.e(TAG, "Exception: " + e);
             }
         }
     }
 
-    interface GetResultTask<T> {
-        T getResult();
-    }
-
     void postOnDistanceMeasurementThread(Runnable r) {
         mHandler.post(r);
     }
 
-    <T> T runOnDistanceMeasurementThreadAndWaitForResult(GetResultTask<T> task) throws Throwable {
-        if (!mHandler.getLooper().isCurrentThread()) {
-            CompletableFuture<T> result = new CompletableFuture<>();
-            mHandler.post(
-                    () -> {
-                        try {
-                            result.complete(task.getResult());
-                        } catch (Exception e) {
-                            result.completeExceptionally(e);
-                        }
-                    });
-
-            try {
-                return result.get(THREAD_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException | TimeoutException e) {
-                Log.w(TAG, "Exception happened", e);
-            } catch (ExecutionException e) {
-                // Propagate exception to the caller
-                throw e.getCause();
-            }
-            return null;
-        } else {
-            return task.getResult();
-        }
-    }
-
-    private void forceRunSyncOnDistanceMeasurementThread(Runnable r) {
-        if (Util.isInstrumentationTestMode()) {
-            r.run();
-            return;
+    <T> T postSync(T defaultValue, Function<DistanceMeasurementManager, T> function) {
+        if (mHandler.getLooper().isCurrentThread()) {
+            return function.apply(this);
         }
 
-        final CompletableFuture<Void> future = new CompletableFuture<>();
-        mHandler.postAtFrontOfQueue(
-                () -> {
-                    r.run();
-                    future.complete(null);
-                });
+        var task = new FutureTask<>(() -> function.apply(this));
+        mHandler.post(task);
+
         try {
-            future.get(RUN_SYNC_WAIT_TIME_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException | TimeoutException | ExecutionException e) {
-            Log.w(TAG, "Unable to complete sync task: " + e);
+            return task.get(THREAD_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException | InterruptedException e) {
+            Log.w(TAG, "Exception happened", e);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                // Propagate Exception to the caller (like UnsupportedOperationException)
+                throw cause;
+            }
+            // This should never happen
+            throw new RuntimeException("Unexpected checked exception", e);
         }
+        return defaultValue;
     }
 
     private void enforceThread() {

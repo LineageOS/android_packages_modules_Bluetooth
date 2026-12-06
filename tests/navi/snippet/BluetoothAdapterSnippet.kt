@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,7 +21,9 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothQualityReport
+import android.bluetooth.BondStatus
 import android.bluetooth.OobData
+import android.bluetooth.TakStatus
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
@@ -186,7 +188,10 @@ class BluetoothAdapterSnippet : Snippet {
                 addAction(BluetoothDevice.ACTION_UUID)
                 addAction(BluetoothDevice.ACTION_ENCRYPTION_CHANGE)
                 addAction(BluetoothDevice.ACTION_KEY_MISSING)
+                addAction(BluetoothDevice.ACTION_NAME_CHANGED)
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             }
         broadcastReceivers[callbackId] =
             object : BroadcastReceiver() {
@@ -274,15 +279,28 @@ class BluetoothAdapterSnippet : Snippet {
                             postSnippetEvent(callbackId, SnippetConstants.ADAPTER_STATE_CHANGED) {
                                 putInt(SnippetConstants.FIELD_STATE, adapterState)
                             }
+                        BluetoothDevice.ACTION_NAME_CHANGED ->
+                            postSnippetEvent(callbackId, SnippetConstants.NAME_CHANGED) {
+                                putString(SnippetConstants.FIELD_DEVICE, device?.address)
+                                putString(
+                                    SnippetConstants.FIELD_NAME,
+                                    intent.getStringExtra(BluetoothDevice.EXTRA_NAME),
+                                )
+                            }
                         BluetoothDevice.ACTION_ENCRYPTION_CHANGE ->
                             postSnippetEvent(callbackId, SnippetConstants.ENCRYPTION_CHANGE) {
                                 putString(SnippetConstants.FIELD_DEVICE, device?.address)
+                                putInt(SnippetConstants.FIELD_TRANSPORT, transport)
                             }
                         BluetoothDevice.ACTION_KEY_MISSING ->
                             postSnippetEvent(callbackId, SnippetConstants.KEY_MISSING) {
                                 putString(SnippetConstants.FIELD_DEVICE, device?.address)
                                 putInt(SnippetConstants.FIELD_STATE, state)
                             }
+                        BluetoothAdapter.ACTION_DISCOVERY_STARTED ->
+                            postSnippetEvent(callbackId, SnippetConstants.DISCOVERY_STARTED) {}
+                        BluetoothAdapter.ACTION_DISCOVERY_FINISHED ->
+                            postSnippetEvent(callbackId, SnippetConstants.DISCOVERY_FINISHED) {}
                     }
                 }
             }
@@ -315,6 +333,11 @@ class BluetoothAdapterSnippet : Snippet {
     @Rpc(description = "Get bond state of device")
     fun getBondState(address: String): Int = bluetoothAdapter.getRemoteDevice(address).bondState
 
+    /** Get identity address of device [address]. */
+    @Rpc(description = "Get identity address of remote device")
+    fun getIdentityAddress(address: String): String? =
+        bluetoothAdapter.getRemoteDevice(address).identityAddress
+
     /** Returns local Bluetooth Public Address. */
     @Rpc(description = "Get local Bluetooth public address")
     fun getAddress(): String {
@@ -341,6 +364,31 @@ class BluetoothAdapterSnippet : Snippet {
     /** Gets device of [address]'s alias name. */
     @Rpc(description = "Get alias name of remote device")
     fun getAlias(address: String): String? = bluetoothAdapter.getRemoteDevice(address).alias
+
+    /** Starts a TAK session for a given device. */
+    @AsyncRpc(description = "Start TAK session.")
+    @SuppressLint("NewApi")
+    fun startTakSession(callbackId: String, address: String, keyList: IntArray, uuidStr: String) {
+        val device = bluetoothAdapter.getRemoteDevice(address)
+        val key = keyList.map { it.toByte() }.toByteArray()
+        val uuid = ParcelUuid(UUID.fromString(uuidStr))
+
+        device.startTakSession(
+            key,
+            uuid,
+            context.mainExecutor,
+            object : BluetoothDevice.TakCallback {
+                override fun onTakSessionStatusChanged(device: BluetoothDevice, status: TakStatus) {
+                    postSnippetEvent(callbackId, SnippetConstants.TAK_STATE_CHANGED) {
+                        putString(SnippetConstants.FIELD_DEVICE, device.address)
+                        putString(SnippetConstants.FIELD_UUID, status.uuid.toString())
+                        putInt(SnippetConstants.FIELD_STATE, status.state)
+                        putInt(SnippetConstants.FIELD_STATUS, status.statusCode)
+                    }
+                }
+            },
+        )
+    }
 
     /**
      * Creates bond to a remote device with [address] and [addressType] over [transport], and
@@ -451,7 +499,22 @@ class BluetoothAdapterSnippet : Snippet {
      * [android.bluetooth.BluetoothStatusCodes].
      */
     @Rpc(description = "Disconnect from a remote device")
-    fun disconnect(address: String): Int = bluetoothAdapter.getRemoteDevice(address).disconnect()
+    fun disconnect(address: String): Int {
+        val device = bluetoothAdapter.getRemoteDevice(address)
+        return device.disconnect()
+    }
+
+    /**
+     * Disconnects a remote device of [address] and returns the status defined in
+     * [android.bluetooth.BluetoothStatusCodes].
+     */
+    @Rpc(description = "Disconnect from a remote device")
+    fun disconnectAcl(address: String, transport: Int): Int {
+        val device = bluetoothAdapter.getRemoteDevice(address)
+        return device.javaClass
+            .getMethod("disconnectAcl", Int::class.java)
+            .invoke(device, transport) as Int
+    }
 
     /** Returns whether a device of [address] is connected on [transport]. (Android U+) */
     @Rpc(description = "Get if a device is connected on given transport (Android U+)")
@@ -625,14 +688,14 @@ class BluetoothAdapterSnippet : Snippet {
 
     /** Stops BLE advertiser with [cookie]. */
     @Rpc(description = "Stop BLE Advertising")
-    fun stopAdvertising(cookie: String) =
+    fun stopAdvertising(cookie: String): Unit? =
         advertisers.remove(cookie)?.let {
             bluetoothAdapter.bluetoothLeAdvertiser?.stopAdvertising(it)
         }
 
     /** Stops a BLE advertising set with [cookie]. */
     @Rpc(description = "Stop BLE Advertising Set")
-    fun stopAdvertisingSet(cookie: String) =
+    fun stopAdvertisingSet(cookie: String): Unit? =
         advertisingSets.remove(cookie)?.let {
             bluetoothAdapter.bluetoothLeAdvertiser?.stopAdvertisingSet(it)
         }
@@ -699,6 +762,10 @@ class BluetoothAdapterSnippet : Snippet {
     @Rpc(description = "Stop Classic inquiry")
     fun stopInquiry(): Boolean = bluetoothAdapter.cancelDiscovery()
 
+    /** Returns true if the local Bluetooth adapter is currently in the device discovery process. */
+    @Rpc(description = "Check if Classic inquiry/discovery is active")
+    fun isDiscovering(): Boolean = bluetoothAdapter.isDiscovering
+
     /**
      * Sets Phonebook Access Permission to a remote device of [address] and returns true if
      * successful.
@@ -764,7 +831,13 @@ class BluetoothAdapterSnippet : Snippet {
     @Rpc(description = "Get supported profiles")
     fun getSupportedProfiles(): List<Int> = bluetoothAdapter.supportedProfiles
 
-    companion object {
+    /** Checks if a device is bonded on a specific transport. Return the bond status. */
+    @Rpc(description = "Check if a device is bonded on a specific transport")
+    fun getBondStatus(address: String, transport: Int): BondStatus? {
+        return bluetoothAdapter.getRemoteDevice(address).getBondStatus(transport)
+    }
+
+    private companion object {
         const val TAG = "BluetoothAdapterSnippet"
         private val BLUETOOTH_ON_OFF_TIMEOUT = 12.seconds
         private val ADVERTISING_START_TIMEOUT = 3.seconds

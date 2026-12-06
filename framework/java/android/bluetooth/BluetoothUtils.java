@@ -25,10 +25,11 @@ import android.os.Binder;
 import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.util.Log;
 
-import com.android.modules.utils.build.SdkLevel;
+import com.android.bluetooth.flags.Flags;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -336,12 +337,28 @@ public final class BluetoothUtils {
         out.writeString(str);
     }
 
+    /**
+     * Execute the callback without UID / PID information
+     *
+     * @deprecated Must use {@link #executeFromBinder(Executor, Runnable)} as per API guidelines
+     */
+    @Hide
+    @Deprecated
+    public static void executeFromBinder(@NonNull Runnable callback) {
+        final long identity = Binder.clearCallingIdentity();
+        try {
+            callback.run();
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
     /** Execute the callback without UID / PID information */
     @Hide
     public static void executeFromBinder(@NonNull Executor executor, @NonNull Runnable callback) {
         final long identity = Binder.clearCallingIdentity();
         try {
-            executor.execute(() -> callback.run());
+            executor.execute(callback);
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
@@ -510,35 +527,23 @@ public final class BluetoothUtils {
     }
 
     /**
-     * Checks if the current process UID is a Private Compute Core (PCC) UID.
+     * Check if AdapterSuspend is supported.
      *
-     * <p>PCC UIDs are restricted from performing certain Bluetooth egress operations to maintain
-     * data privacy boundaries.
-     *
-     * <p>Note: Similar to {@link #enforcePermissionInFramework}, this check is a framework-level
-     * courtesy for developers to provide immediate feedback. It is not a formal security
-     * enforcement mechanism, as a malicious caller could bypass the framework and call the
-     * Bluetooth binder directly via reflection.
-     *
-     * <p>Because many Bluetooth binder operations are {@code oneway}, any {@link SecurityException}
-     * thrown on the service side would be lost to the caller and only appear in system logs. This
-     * check ensures the developer is warned of the restriction within their own process.
-     *
-     * @param methodName the name of the method being checked, used for the exception message
-     * @throws SecurityException if the current process is a PCC UID
+     * @return true if the adapter suspend management flag is enabled and at least one of the
+     *     suspend configuration system properties is set to true.
      */
     @Hide
-    public static void verifyNonPccUid(String methodName) {
-        if (!android.app.privatecompute.flags.Flags.enablePccFrameworkSupport()) {
-            return;
+    @RequiresNoPermission
+    public static boolean isAdapterSuspendSupported() {
+        if (!Flags.adapterSuspendMgmt()) {
+            return false;
         }
-        if (!SdkLevel.isAtLeastC()) {
-            return;
-        }
-        if (Process.isPrivateComputeCoreUid(Process.myUid())) {
-            throw new SecurityException(
-                    "PCC UIDs are not allowed to perform Bluetooth egress operation: "
-                            + methodName);
-        }
+        return SystemProperties.getBoolean("bluetooth.power.suspend.disconnect_acl.enabled", false)
+                || SystemProperties.getBoolean(
+                        "bluetooth.power.suspend.scan_mode_none.enabled", false)
+                || SystemProperties.getBoolean(
+                        "bluetooth.power.suspend.stop_le_scan.enabled", false)
+                || SystemProperties.getBoolean(
+                        "bluetooth.power.suspend.pause_advertisement.enabled", false);
     }
 }

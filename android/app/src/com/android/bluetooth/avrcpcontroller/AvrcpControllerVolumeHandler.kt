@@ -24,12 +24,14 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.sysprop.bluetooth.AvrcpController
+import android.sysprop.bluetooth.AvrcpController.GetVolumeStrategy_values as Strategy
 import android.util.Log
 import androidx.annotation.VisibleForTesting
-import com.android.bluetooth.Util.isAutomotive
-import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.util.registerReceiver
 import kotlin.math.roundToInt
+
+private const val TAG = "AvrcpControllerVolumeHandler"
 
 /**
  * Handler for [AvrcpControllerStateMachine] volume operations, which are handled differently
@@ -72,26 +74,20 @@ class AvrcpControllerVolumeHandler(
      * For sending volume changed events back to the object owner. Listens for
      * [AudioManager.ACTION_VOLUME_CHANGED] events and posts [onIntentReceived] to [handler].
      */
-    // TODO when cleaning avrcpControllerAbsVolChangedNotification make it NonNull
-    private val receiver: BroadcastReceiver?
+    private val receiver: BroadcastReceiver
 
     // To serialize the processing of volume events involving cachedStreamVolume
-    // Only used with STRATEGY_ABSOLUTE
     private val handler = Handler(looper)
 
     // For distinguishing external volume changed events from setAbsoluteVolume calls
     // This volume is a local index, not absolute volume
-    // Only used with STRATEGY_ABSOLUTE
     private var cachedStreamVolume = VOLUME_VALUE_MISSING
 
     /** The volume strategy in use by our device. */
-    val volumeStrategy: Int = getDesiredVolumeStrategy(context)
-
-    private val isLoud: Boolean
-        get() = volumeStrategy == STRATEGY_LOUD
+    val volumeStrategy: Strategy = getDesiredVolumeStrategy()
 
     private val isAbsolute: Boolean
-        get() = volumeStrategy == STRATEGY_ABSOLUTE
+        get() = volumeStrategy == Strategy.ABSOLUTE
 
     /**
      * Registers a broadcast receiver for volume changed events. Initializes [cachedStreamVolume] to
@@ -100,16 +96,12 @@ class AvrcpControllerVolumeHandler(
     init {
         debug("Initializing volume handler")
         receiver =
-            if (Flags.avrcpControllerAbsVolChangedNotification()) {
-                context.registerReceiver(
-                    handler,
-                    AudioManager.ACTION_VOLUME_CHANGED,
-                    priority = IntentFilter.SYSTEM_HIGH_PRIORITY,
-                ) { _, intent ->
-                    onIntentReceived(intent)
-                }
-            } else {
-                null
+            context.registerReceiver(
+                handler,
+                AudioManager.ACTION_VOLUME_CHANGED,
+                priority = IntentFilter.SYSTEM_HIGH_PRIORITY,
+            ) { _, intent ->
+                onIntentReceived(intent)
             }
         cachedStreamVolume = getStreamVolume()
     }
@@ -123,10 +115,8 @@ class AvrcpControllerVolumeHandler(
      */
     fun stop() {
         debug("Stopping volume handler")
-        if (Flags.avrcpControllerAbsVolChangedNotification()) {
-            context.unregisterReceiver(receiver)
-            handler.removeCallbacksAndMessages(null)
-        }
+        context.unregisterReceiver(receiver)
+        handler.removeCallbacksAndMessages(null)
         cachedStreamVolume = VOLUME_VALUE_MISSING
     }
 
@@ -135,40 +125,45 @@ class AvrcpControllerVolumeHandler(
          * Gets the current absolute volume level.
          *
          * @return A volume level based on a domain of [0, ABS_VOL_MAX]
+         * @return [ABS_VOL_ERROR] if [volumeStrategy] is RELATIVE
          */
         get() {
-            if (isLoud) {
-                return ABS_VOL_MAX
-            }
-            val localVolume: Int =
-                if (Flags.avrcpControllerAbsVolChangedNotification()) {
-                    cachedStreamVolume
-                } else {
-                    getStreamVolume()
+            when (volumeStrategy) {
+                Strategy.LOUD -> return ABS_VOL_MAX
+                Strategy.ABSOLUTE -> return localToAbsoluteVolume(cachedStreamVolume)
+                Strategy.RELATIVE -> {
+                    error("absoluteVolume: Unsupported volume strategy: ${Strategy.RELATIVE}")
+                    return ABS_VOL_ERROR
                 }
-            return localToAbsoluteVolume(localVolume)
+            }
         }
 
     /**
      * Set a requested absolute volume level according to our volume strategy. If the volume
-     * strategy is STRATEGY_LOUD, then a response of ABS_VOL_MAX will always be sent and no volume
-     * adjustment action will be taken on the sink side.
+     * strategy is LOUD, then a response of ABS_VOL_MAX will always be sent and no volume adjustment
+     * action will be taken on the sink side.
      *
      * @param absVol A volume level based on a domain of [0, ABS_VOL_MAX]
      * @param label Volume notification label
      * @return The volume level to set according to strategy, based on a domain of [0, ABS_VOL_MAX].
      *   Does not have to be the same as the input.
+     * @return [ABS_VOL_ERROR] if [volumeStrategy] is RELATIVE
      */
     fun setAbsoluteVolume(absVol: Int, label: Int): Int {
         debug("setAbsoluteVolume: absVol=$absVol, label=$label")
-        if (isLoud) {
-            debug(
-                "Volume strategy is ${strategyToString(STRATEGY_LOUD)}, responding with max volume"
-            )
-            return ABS_VOL_MAX
-        } else {
-            setAbsoluteVolumeInternal(absVol)
-            return absVol
+        when (volumeStrategy) {
+            Strategy.LOUD -> {
+                debug("Volume strategy is ${Strategy.LOUD}, responding with max volume")
+                return ABS_VOL_MAX
+            }
+            Strategy.ABSOLUTE -> {
+                setAbsoluteVolumeInternal(absVol)
+                return absVol
+            }
+            Strategy.RELATIVE -> {
+                error("setAbsoluteVolume: Unsupported volume strategy: ${Strategy.RELATIVE}")
+                return ABS_VOL_ERROR
+            }
         }
     }
 
@@ -179,59 +174,41 @@ class AvrcpControllerVolumeHandler(
      */
     private fun setAbsoluteVolumeInternal(absVol: Int) {
         if (!isAbsolute) {
-            error(
-                "setAbsoluteVolumeInternal: Unsupported volume strategy: ${strategyToString(volumeStrategy)}"
-            )
+            error("setAbsoluteVolumeInternal: Unsupported volume strategy: $volumeStrategy")
             return
         }
 
         val reqLocalVolume = absoluteToLocalVolume(absVol)
-        val curLocalVolume: Int =
-            if (Flags.avrcpControllerAbsVolChangedNotification()) {
-                cachedStreamVolume
-            } else {
-                getStreamVolume()
-            }
+        val curLocalVolume = cachedStreamVolume
         debug(
             "setAbsoluteVolumeInternal: absVol=$absVol, " +
                 "reqLocal=$reqLocalVolume, " +
                 "curLocal=$curLocalVolume"
         )
 
-        if (Flags.avrcpControllerAbsVolChangedNotification()) {
-            postSetStreamVolume(reqLocalVolume, curLocalVolume)
-        } else {
-            setStreamVolume(reqLocalVolume, curLocalVolume)
-        }
+        postSetStreamVolume(reqLocalVolume, curLocalVolume)
     }
 
     /**
-     * Changes the stream volume. Only used with [STRATEGY_ABSOLUTE]. To be removed with
-     * [Flags.avrcpControllerAbsVolChangedNotification].
-     */
-    private fun setStreamVolume(reqLocalVolume: Int, curLocalVolume: Int) {
-        if (reqLocalVolume == curLocalVolume) {
-            /*
-             * In some cases a change in percentage is not sufficient to warrant a change in index
-             * value, which is in the range of 0-15. For such cases no action is required.
-             */
-            return
-        }
-        debug("Changing local stream volume from $curLocalVolume to $reqLocalVolume")
-        audioManager.setStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            reqLocalVolume,
-            AudioManager.FLAG_SHOW_UI,
-        )
-        cachedStreamVolume = reqLocalVolume
-    }
-
-    /**
-     * Posts a runnable to [handler] to change the stream volume. Only used with
-     * [STRATEGY_ABSOLUTE].
+     * Posts a runnable to [handler] to change the stream volume. Only used with strategy ABSOLUTE.
      */
     private fun postSetStreamVolume(reqLocalVolume: Int, curLocalVolume: Int) {
-        handler.post { setStreamVolume(reqLocalVolume, curLocalVolume) }
+        handler.post {
+            if (reqLocalVolume == curLocalVolume) {
+                /*
+                 * In some cases a change in percentage is not sufficient to warrant a change in index
+                 * value, which is in the range of 0-15. For such cases no action is required.
+                 */
+                return@post
+            }
+            debug("Changing local stream volume from $curLocalVolume to $reqLocalVolume")
+            audioManager.setStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                reqLocalVolume,
+                AudioManager.FLAG_SHOW_UI,
+            )
+            cachedStreamVolume = reqLocalVolume
+        }
     }
 
     /** Handle volume changed events by triggering the [callback]. */
@@ -248,9 +225,8 @@ class AvrcpControllerVolumeHandler(
 
         if (!isAbsolute) {
             debug(
-                "Dropping volume changed event because we are using " +
-                    "${strategyToString(volumeStrategy)}, not " +
-                    "${strategyToString(STRATEGY_ABSOLUTE)}."
+                "Dropping volume changed event because we are using volume strategy " +
+                    "$volumeStrategy, not ${Strategy.ABSOLUTE}."
             )
             return
         }
@@ -271,7 +247,10 @@ class AvrcpControllerVolumeHandler(
         fun onAbsoluteVolumeChanged(absVol: Int)
     }
 
-    /** Handles the [AudioManager.ACTION_VOLUME_CHANGED] intents [receiver] listens for. */
+    /**
+     * Handles the [AudioManager.ACTION_VOLUME_CHANGED] intents [receiver] listens for. This runs on
+     * [handler].
+     */
     @VisibleForTesting
     fun onIntentReceived(intent: Intent) {
         if (intent.action != AudioManager.ACTION_VOLUME_CHANGED) {
@@ -334,7 +313,7 @@ class AvrcpControllerVolumeHandler(
      */
     override fun toString(): String {
         return "Device: $device" +
-            ", Volume Strategy: ${strategyToString(volumeStrategy)}" +
+            ", Volume Strategy: $volumeStrategy" +
             ", Cached Stream Volume: $cachedStreamVolume"
     }
 
@@ -347,36 +326,22 @@ class AvrcpControllerVolumeHandler(
     }
 
     companion object {
-        private val TAG: String = AvrcpControllerVolumeHandler::class.java.getSimpleName()
-
-        // Volume Strategies
-        const val STRATEGY_NONE: Int = 1
-        const val STRATEGY_RELATIVE: Int = 2
-        const val STRATEGY_ABSOLUTE: Int = 3
-        const val STRATEGY_LOUD: Int = 4
-
         // Absolute Volume domain is [0, 127], with 0 -> 0% and 127 -> 100%. See Bluetooth AVRCP
         // specification, section 6.13.1, "Absolute Volume"
         private const val ABS_VOL_MAX = 127
 
+        // Absolute Volume error code: absolute volume is not supported
+        const val ABS_VOL_ERROR = 128
+
         private const val VOLUME_VALUE_MISSING = -1
 
+        /**
+         * Volume strategy is controlled by a system property. Valid values are "**relative**",
+         * "**absolute**", and "**loud**", with "**absolute**" being the default.
+         */
         @JvmStatic
-        fun strategyToString(strategy: Int): String {
-            return when (strategy) {
-                STRATEGY_NONE -> "STRATEGY_NONE"
-                STRATEGY_RELATIVE -> "STRATEGY_RELATIVE"
-                STRATEGY_ABSOLUTE -> "STRATEGY_ABSOLUTE"
-                STRATEGY_LOUD -> "STRATEGY_LOUD"
-                else -> "UNKNOWN_STRATEGY_ID_$strategy"
-            }
-        }
-
-        @JvmStatic
-        fun getDesiredVolumeStrategy(context: Context): Int {
-            val audioManager = context.getSystemService(AudioManager::class.java)
-            return if (audioManager.isVolumeFixed() || context.isAutomotive()) STRATEGY_LOUD
-            else STRATEGY_ABSOLUTE
+        fun getDesiredVolumeStrategy(): Strategy {
+            return AvrcpController.GetVolumeStrategy()
         }
     }
 }

@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
@@ -37,8 +38,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.media.session.PlaybackState;
 import android.os.ParcelUuid;
+import android.os.SystemClock;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.audio_util.MediaData;
@@ -46,6 +47,7 @@ import com.android.bluetooth.audio_util.MediaPlayerList;
 import com.android.bluetooth.audio_util.MediaPlayerWrapper;
 import com.android.bluetooth.audio_util.Metadata;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -57,12 +59,13 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.UUID;
 
 /** Test cases for {@link MediaControlProfile}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class MediaControlProfileTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -144,7 +147,7 @@ public class MediaControlProfileTest {
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_NONE))
                 .isEqualTo(MediaState.INACTIVE);
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_STOPPED))
-                .isEqualTo(MediaState.PAUSED);
+                .isEqualTo(MediaState.INACTIVE);
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_PAUSED))
                 .isEqualTo(MediaState.PAUSED);
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_PLAYING))
@@ -154,7 +157,7 @@ public class MediaControlProfileTest {
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_REWINDING))
                 .isEqualTo(MediaState.SEEKING);
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_BUFFERING))
-                .isEqualTo(MediaState.PAUSED);
+                .isEqualTo(MediaState.PLAYING);
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_ERROR))
                 .isEqualTo(MediaState.INACTIVE);
         assertThat(mMediaControlProfile.playerState2McsState(PlaybackState.STATE_CONNECTING))
@@ -185,6 +188,71 @@ public class MediaControlProfileTest {
     }
 
     @Test
+    public void testGetDriftCorrectedTrackPosition() {
+        long position = 1000L;
+        long duration = 10000L;
+        mMetadata.duration = Long.toString(duration);
+
+        long updateTime = SystemClock.elapsedRealtime() - 2000L;
+
+        // STATE_PLAYING: position should drift based on elapsed time and speed
+        PlaybackState playingState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, position, 1.0f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(playingState))
+                .isAtLeast(position + 2000L);
+
+        // STATE_PLAYING with 1.5x speed: drift scaled by playback speed
+        PlaybackState playingSpeedState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, position, 1.5f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(playingSpeedState))
+                .isAtLeast(position + 3000L);
+
+        // STATE_BUFFERING: position should NOT drift (remains unchanged)
+        PlaybackState bufferingState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_BUFFERING, position, 1.0f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(bufferingState))
+                .isEqualTo(position);
+
+        // STATE_PAUSED: position should NOT drift
+        PlaybackState pausedState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PAUSED, position, 1.0f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(pausedState))
+                .isEqualTo(position);
+
+        // STATE_STOPPED: position should NOT drift
+        PlaybackState stoppedState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_STOPPED, position, 1.0f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(stoppedState))
+                .isEqualTo(position);
+
+        // Clamping to duration
+        PlaybackState clampedState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, duration, 1.0f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(clampedState))
+                .isEqualTo(duration);
+
+        // Clamping negative position
+        PlaybackState negativePositionState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PAUSED, -500L, 1.0f, updateTime)
+                        .build();
+        assertThat(mMediaControlProfile.getDriftCorrectedTrackPosition(negativePositionState))
+                .isEqualTo(0L);
+    }
+
+    @Test
     public void testOnCurrentPlayerStateUpdate() {
         HashMap stateMap;
         int state = PlaybackState.STATE_PLAYING;
@@ -209,7 +277,7 @@ public class MediaControlProfileTest {
         verify(mGMcsService, timeout(100).times(2)).updatePlayerState(stateMapCaptor.capture());
         stateMap = stateMapCaptor.getValue();
 
-        assertThat(stateMap).containsKey(PlayerStateField.PLAYER_NAME);
+        assertThat(stateMap).doesNotContainKey(PlayerStateField.PLAYER_NAME);
 
         // state changed
         assertThat(stateMap).containsKey(PlayerStateField.PLAYBACK_STATE);
@@ -221,6 +289,72 @@ public class MediaControlProfileTest {
         // metadata changed
         assertThat(stateMap).containsKey(PlayerStateField.TRACK_DURATION);
         assertThat(stateMap).containsKey(PlayerStateField.TRACK_TITLE);
+    }
+
+    @Test
+    public void testOnCurrentPlayerStateUpdate_whenStopped() {
+        HashMap stateMap;
+        int state = PlaybackState.STATE_STOPPED;
+        long position = 0;
+        float playback_speed = 1.0f;
+        long update_time = 77;
+        long duration = 10;
+        String title = "TestTrackTitle";
+
+        mMetadata.duration = Long.toString(duration);
+        mMetadata.title = title;
+
+        mMediaData.state =
+                new PlaybackState.Builder(mMediaData.state)
+                        .setState(state, position, playback_speed, update_time)
+                        .build();
+
+        mMediaControlProfile.onCurrentPlayerStateUpdated(true, true);
+        verify(mGMcsService, timeout(100).times(2)).updatePlayerState(stateMapCaptor.capture());
+        stateMap = stateMapCaptor.getValue();
+
+        assertThat(stateMap).doesNotContainKey(PlayerStateField.PLAYER_NAME);
+
+        // state changed
+        assertThat(stateMap).containsKey(PlayerStateField.PLAYBACK_STATE);
+        assertThat(stateMap.get(PlayerStateField.PLAYBACK_STATE)).isEqualTo(MediaState.INACTIVE);
+        assertThat(stateMap).containsKey(PlayerStateField.OPCODES_SUPPORTED);
+        assertThat(stateMap).containsKey(PlayerStateField.SEEKING_SPEED);
+        assertThat(stateMap).containsKey(PlayerStateField.PLAYBACK_SPEED);
+        assertThat(stateMap).containsKey(PlayerStateField.TRACK_POSITION);
+        assertThat(stateMap.get(PlayerStateField.TRACK_POSITION)).isEqualTo(position);
+
+        // metadata changed
+        assertThat(stateMap).containsKey(PlayerStateField.TRACK_DURATION);
+        assertThat(stateMap).containsKey(PlayerStateField.TRACK_TITLE);
+    }
+
+    @Test
+    public void testOnCurrentPlayerStateUpdate_whenPlayerChanged() {
+        MediaPlayerWrapper newPlayer = org.mockito.Mockito.mock(MediaPlayerWrapper.class);
+        doReturn("NewPlayer").when(newPlayer).getPackageName();
+        doReturn("NewPlayerLabel").when(mApplicationInfo).loadLabel(any(PackageManager.class));
+        doReturn(newPlayer).when(mMediaPlayerList).getActivePlayer();
+
+        mMediaControlProfile.onCurrentPlayerStateUpdated(true, true);
+        verify(mGMcsService, timeout(100).times(2)).updatePlayerState(stateMapCaptor.capture());
+        HashMap stateMap = stateMapCaptor.getValue();
+
+        assertThat(stateMap).containsKey(PlayerStateField.PLAYER_NAME);
+    }
+
+    @Test
+    public void testOnLocaleChanged() {
+        clearInvocations(mGMcsService);
+        ArgumentCaptor<HashMap> stateMapCaptor = ArgumentCaptor.forClass(HashMap.class);
+        doReturn("TranslatedPlayer").when(mApplicationInfo).loadLabel(any(PackageManager.class));
+
+        MediaControlProfile.ListCallback callback = mMediaControlProfile.new ListCallback();
+        callback.onLocaleChanged();
+
+        verify(mGMcsService, timeout(100)).updatePlayerState(stateMapCaptor.capture());
+        HashMap stateMap = stateMapCaptor.getValue();
+        assertThat(stateMap).containsEntry(PlayerStateField.PLAYER_NAME, "TranslatedPlayer");
     }
 
     private void testHandleTrackPositionSetRequest(long position, long duration, int times) {
@@ -334,20 +468,54 @@ public class MediaControlProfileTest {
 
     @Test
     public void testAvrcpCompatibleActionSet() {
-        long actions = PlaybackState.ACTION_SET_RATING;
-        mMediaData.state = new PlaybackState.Builder().setActions(actions).build();
+        long actions = 0;
 
-        // Same base feature set as the player item features defined in `avrcp/get_foder_items.cc`
-        final long baseFeatures =
+        final long fallbackActions =
                 PlaybackState.ACTION_PLAY
-                        | PlaybackState.ACTION_STOP
                         | PlaybackState.ACTION_PAUSE
-                        | PlaybackState.ACTION_REWIND
-                        | PlaybackState.ACTION_FAST_FORWARD
+                        | PlaybackState.ACTION_STOP
                         | PlaybackState.ACTION_SKIP_TO_NEXT
                         | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
-        assertThat(mMediaControlProfile.getCurrentPlayerSupportedActions())
-                .isEqualTo(actions | baseFeatures);
+
+        mMediaData.state = new PlaybackState.Builder().setActions(actions).build();
+
+        int expectedOpcodes =
+                MediaControlProfile.playerActions2McsSupportedOpcodes(actions | fallbackActions);
+
+        mMediaControlProfile.onCurrentPlayerStateUpdated(true, false);
+
+        verify(mGMcsService, timeout(100).atLeastOnce())
+                .updatePlayerState(stateMapCaptor.capture());
+        HashMap stateMap = stateMapCaptor.getValue();
+
+        assertThat(stateMap).containsKey(PlayerStateField.OPCODES_SUPPORTED);
+        assertThat(stateMap.get(PlayerStateField.OPCODES_SUPPORTED)).isEqualTo(expectedOpcodes);
+    }
+
+    @Test
+    public void testPlayerActionsWithoutFastForwardAndRewind() {
+        long actions =
+                PlaybackState.ACTION_PLAY_PAUSE
+                        | PlaybackState.ACTION_STOP
+                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                        | PlaybackState.ACTION_SKIP_TO_NEXT
+                        | PlaybackState.ACTION_SEEK_TO;
+
+        mMediaData.state = new PlaybackState.Builder().setActions(actions).build();
+
+        int expectedOpcodes = MediaControlProfile.playerActions2McsSupportedOpcodes(actions);
+
+        mMediaControlProfile.onCurrentPlayerStateUpdated(true, false);
+
+        verify(mGMcsService, timeout(100).atLeastOnce())
+                .updatePlayerState(stateMapCaptor.capture());
+        HashMap stateMap = stateMapCaptor.getValue();
+
+        assertThat(stateMap).containsKey(PlayerStateField.OPCODES_SUPPORTED);
+        int opcodes = (int) stateMap.get(PlayerStateField.OPCODES_SUPPORTED);
+        assertThat(opcodes).isEqualTo(expectedOpcodes);
+        assertThat((opcodes & Request.SupportedOpcodes.FAST_REWIND)).isEqualTo(0);
+        assertThat((opcodes & Request.SupportedOpcodes.FAST_FORWARD)).isEqualTo(0);
     }
 
     @Test
@@ -475,5 +643,39 @@ public class MediaControlProfileTest {
     @Test
     public void testDumpDoesNotCrash() {
         mMediaControlProfile.dump(new StringBuilder());
+    }
+
+    @Test
+    public void testOnDeviceAuthorizationRemoved() {
+        BluetoothDevice device = getTestDevice(0);
+
+        mMediaControlProfile.onDeviceAuthorizationRemoved(device);
+
+        verify(mGMcsService).onDeviceAuthorizationRemoved(eq(device));
+    }
+
+    @Test
+    public void testPlayerStateBufferingReportsPlayingToGattService() {
+        MediaControlProfile.ListCallback listCallback = listCallbackCaptor.getValue();
+        clearInvocations(mGMcsService);
+
+        // Simulate active player in STATE_BUFFERING (e.g. buffering a track during
+        // playback)
+        PlaybackState bufferingState =
+                new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_BUFFERING, 10, 1.0f)
+                        .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE)
+                        .build();
+        MediaData bufferingData = new MediaData(mMetadata, bufferingState, new ArrayList<>());
+
+        // Feed media update to MCP callback
+        listCallback.run(bufferingData);
+
+        // Verify GMCS receives updatePlayerState
+        verify(mGMcsService, timeout(100).times(1)).updatePlayerState(stateMapCaptor.capture());
+        HashMap stateMap = stateMapCaptor.getValue();
+
+        // Verify that MCP reports PLAYING (not PAUSED) to remote LE Audio peers
+        assertThat(stateMap.get(PlayerStateField.PLAYBACK_STATE)).isEqualTo(MediaState.PLAYING);
     }
 }

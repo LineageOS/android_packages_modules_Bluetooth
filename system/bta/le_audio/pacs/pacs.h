@@ -25,7 +25,6 @@
 #include "stack/include/gatt_api.h"
 
 namespace bluetooth::le_audio {
-
 /**
  * @brief Published Audio Capabilities (PAC) Service.
  *
@@ -42,6 +41,20 @@ namespace bluetooth::le_audio {
  */
 class Pacs {
 public:
+  static constexpr uint16_t kInvalidContextType = 0xFFFF;
+
+  static constexpr char const* kSinkPacCccdPrefix = "SinkPacCccd_";
+  static constexpr char const* kSourcePacCccdPrefix = "SourcePacCccd_";
+  static constexpr char const* kAvailableAudioContextsCccd = "AvailableAudioContextsCccd";
+  static constexpr char const* kSupportedAudioContextsCccd = "SupportedAudioContextsCccd";
+  static constexpr char const* kSinkAudioLocationCccd = "SinkAudioLocationCccd";
+  static constexpr char const* kSourceAudioLocationCccd = "SourceAudioLocationCccd";
+
+  static constexpr char const* kLastNotifiedAvailableContexts = "LastNotified_AvailableContexts";
+  static constexpr char const* kLastNotifiedSinkAudioLocations = "LastNotified_SinkAudioLocations";
+  static constexpr char const* kLastNotifiedSourceAudioLocations =
+          "LastNotified_SourceAudioLocations";
+
   /**
    * @brief Represents a single Published Audio Capability (PAC) record.
    */
@@ -167,6 +180,10 @@ public:
    */
   virtual void RegisterGattService(const ServiceDescriptor& service_descriptor,
                                    Callbacks* callbacks);
+  /**
+   * @brief Disconnects the callbacks.
+   */
+  virtual void DisconnectCallbacks();
 
   /**
    * @brief Updates the current audio context availability for a specific
@@ -177,8 +194,9 @@ public:
    *
    * @param pseudo_addr The address of the device to notify.
    * @param contexts The new available audio contexts for sink and source.
+   * @return Whether the new value was notified to the peer device
    */
-  virtual void UpdateAvailableAudioContexts(
+  virtual bool UpdateAvailableAudioContexts(
           const RawAddress& pseudo_addr,
           const le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>& contexts);
   /**
@@ -223,6 +241,16 @@ public:
    */
   virtual void Dump(std::stringstream& stream) const;
 
+  /**
+   * @brief Factory method to get a shared instance of the Pacs.
+   *
+   * This is required to manage a single static (but shared) instance, needed by
+   * the static GATT callback API.
+   *
+   * @return A shared pointer to the Pacs instance.
+   */
+  static std::shared_ptr<Pacs> Get();
+
 protected:
   /**
    * @brief Constructs a Pacs instance.
@@ -240,22 +268,5 @@ private:
   struct service_impl;
   std::unique_ptr<service_impl> service_impl_;
 };
-
-/**
- * @brief Factory method to get a shared instance of the Pacs.
- *
- * This is required to manage a single static (but shared) instance, needed by
- * the static GATT callback API.
- *
- * @return A shared pointer to the Pacs instance.
- */
-std::shared_ptr<Pacs> InstantiatePacs();
-/**
- * @brief Releases the shared instance of the Pacs.
- *
- * @param shared_instance The shared pointer obtained from
- * `InstantiatePacs`.
- */
-void ReleasePacs(std::shared_ptr<Pacs> shared_instance);
 
 }  // namespace bluetooth::le_audio

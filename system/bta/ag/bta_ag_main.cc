@@ -41,6 +41,7 @@
 #include "stack/include/bt_hdr.h"
 #include "stack/include/btm_api_types.h"
 #include "stack/include/btm_client_interface.h"
+#include "stack/include/hfp_ag_callbacks.h"
 
 using namespace bluetooth;
 
@@ -105,6 +106,7 @@ static const char* bta_ag_evt_str(uint16_t event) {
     CASE_RETURN_STR(BTA_AG_RING_TIMEOUT_EVT)
     CASE_RETURN_STR(BTA_AG_SVC_TIMEOUT_EVT)
     CASE_RETURN_STR(BTA_AG_COLLISION_EVT)
+    CASE_RETURN_STR(BTA_AG_SILENCE_RING_EVT)
     default:
       return "Unknown AG Event";
   }
@@ -437,6 +439,13 @@ void bta_ag_api_enable(tBTA_AG_CBACK* p_cback) {
   /* call init call-out */
   get_btm_client_interface().sco.BTM_WriteVoiceSettings(AG_VOICE_SETTINGS);
 
+  tHFP_AG_CALLBACKS callbacks = {
+          .sco_read = bta_ag_sco_read,
+          .sco_write = bta_ag_sco_write,
+          .is_swb_supported = bta_ag_get_swb_supported,
+  };
+  get_btm_client_interface().sco.BTM_RegisterAgCallbacks(&callbacks);
+
   bta_sys_collision_register(BTA_ID_AG, bta_ag_collision_cback);
 
   bta_ag_init_hfp_client_interface();
@@ -691,6 +700,9 @@ static void bta_ag_better_state_machine(tBTA_AG_SCB* p_scb, uint16_t event,
         case BTA_AG_RING_TIMEOUT_EVT:
           bta_ag_send_ring(p_scb, data);
           break;
+        case BTA_AG_SILENCE_RING_EVT:
+          bta_ag_silence_ringer(p_scb, data);
+          break;
         case BTA_AG_SVC_TIMEOUT_EVT:
           p_scb->state = BTA_AG_CLOSING_ST;
           bta_ag_start_close(p_scb, data);
@@ -762,8 +774,7 @@ void bta_ag_sm_execute(tBTA_AG_SCB* p_scb, uint16_t event, const tBTA_AG_DATA& d
   if (p_scb->state != previous_state) {
     log::debug(
             "State changed handle:0x{:04x} bd_addr:{} "
-            "state_change:{}[0x{:02x}]->{}[0x{:02x}] event:{}[0x{:04x}] "
-            "result:{}[0x{:02x}]",
+            "state_change:{}[0x{:02x}]->{}[0x{:02x}] event:{}[0x{:04x}] result:{}[0x{:02x}]",
             bta_ag_scb_to_idx(p_scb), p_scb->peer_addr, bta_ag_state_str(previous_state),
             static_cast<uint64_t>(previous_state), bta_ag_state_str(p_scb->state),
             static_cast<uint64_t>(p_scb->state), bta_ag_evt_str(previous_event), previous_event,
@@ -792,6 +803,7 @@ bool bta_ag_hdl_event(const BT_HDR_RIGID* p_msg) {
   switch (p_msg->event) {
     case BTA_AG_RING_TIMEOUT_EVT:
     case BTA_AG_SVC_TIMEOUT_EVT:
+    case BTA_AG_SILENCE_RING_EVT:
       bta_ag_sm_execute_by_handle(p_msg->layer_specific, p_msg->event, tBTA_AG_DATA::kEmpty);
       break;
     default:

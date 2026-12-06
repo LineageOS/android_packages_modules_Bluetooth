@@ -16,12 +16,14 @@
 
 #include "main/shim/acl_api.h"
 
-#include <android_bluetooth_sysprop.h>
 #include <base/location.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <com_android_bluetooth_flags.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <future>
 #include <optional>
@@ -33,9 +35,8 @@
 #include "main/shim/helpers.h"
 #include "main/shim/stack.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
-#include "stack/btm/btm_sec.h"
 #include "stack/btm/btm_device_record.h"
+#include "stack/btm/btm_sec.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/btm_log_history.h"
 #include "stack/include/main_thread.h"
@@ -55,12 +56,19 @@ void bluetooth::shim::ACL_CancelClassicConnection(const RawAddress& address) {
   Stack::GetInstance()->GetAcl()->CancelClassicConnection(address);
 }
 
-void bluetooth::shim::ACL_WriteData(uint16_t handle, BT_HDR* p_buf) {
+/**
+ * Writes the ACL PDU to controller.
+ *
+ * Returns the number of HCI Data fragments used to send the PDU to the controller.
+ */
+size_t bluetooth::shim::ACL_WriteData(uint16_t handle, BT_HDR* p_buf, bool is_le) {
   std::unique_ptr<bluetooth::packet::RawBuilder> packet =
           MakeUniquePacket(p_buf->data + p_buf->offset + HCI_DATA_PREAMBLE_SIZE,
                            p_buf->len - HCI_DATA_PREAMBLE_SIZE, IsPacketFlushable(p_buf));
-  Stack::GetInstance()->GetAcl()->WriteData(handle, std::move(packet));
+  const size_t num_segs =
+          Stack::GetInstance()->GetAcl()->WriteData(handle, std::move(packet), is_le);
   osi_free(p_buf);
+  return num_segs;
 }
 
 void bluetooth::shim::ACL_Flush(uint16_t handle) { Stack::GetInstance()->GetAcl()->Flush(handle); }
@@ -75,7 +83,8 @@ void bluetooth::shim::ACL_SendConnectionParameterUpdateRequest(
 void bluetooth::shim::ACL_ConfigureLePrivacy(bool is_le_privacy_enabled) {
   hci::LeAddressManager::AddressPolicy address_policy =
           hci::LeAddressManager::AddressPolicy::USE_PUBLIC_ADDRESS;
-  if (osi_property_get_bool(PROPERTY_BLE_PRIVACY_OWN_ADDRESS_ENABLED, is_le_privacy_enabled)) {
+  if (bluetooth::os::GetSystemPropertyBool(PROPERTY_BLE_PRIVACY_OWN_ADDRESS_ENABLED,
+                                           is_le_privacy_enabled)) {
     address_policy = hci::LeAddressManager::AddressPolicy::USE_RESOLVABLE_ADDRESS;
   }
 
@@ -93,8 +102,9 @@ void bluetooth::shim::ACL_ConfigureLePrivacy(bool is_le_privacy_enabled) {
 
 void bluetooth::shim::ACL_Disconnect(uint16_t handle, bool is_classic, tHCI_STATUS reason,
                                      std::string comment) {
-  (is_classic) ? Stack::GetInstance()->GetAcl()->DisconnectClassic(handle, reason, comment)
-               : Stack::GetInstance()->GetAcl()->DisconnectLe(handle, reason, comment);
+  (is_classic)
+          ? Stack::GetInstance()->GetAcl()->DisconnectClassic(handle, reason, std::move(comment))
+          : Stack::GetInstance()->GetAcl()->DisconnectLe(handle, reason, std::move(comment));
 }
 
 void bluetooth::shim::ACL_Shutdown() { Stack::GetInstance()->GetAcl()->Shutdown(); }
@@ -129,6 +139,10 @@ std::optional<uint8_t> bluetooth::shim::ACL_GetAdvertisingSetConnectedTo(const R
   return future.get();
 }
 
+bool bluetooth::shim::ACL_IsLeConnectionUp(const RawAddress& address) {
+  return Stack::GetInstance()->GetAcl()->IsLeConnectionUp(address);
+}
+
 void bluetooth::shim::ACL_ClearFilterAcceptList() {
   Stack::GetInstance()->GetAcl()->ClearFilterAcceptList();
 }
@@ -138,6 +152,13 @@ void bluetooth::shim::ACL_LeSubrateRequest(uint16_t hci_handle, uint16_t subrate
                                            uint16_t cont_num, uint16_t sup_tout) {
   Stack::GetInstance()->GetAcl()->LeSubrateRequest(hci_handle, subrate_min, subrate_max,
                                                    max_latency, cont_num, sup_tout);
+}
+
+void bluetooth::shim::ACL_LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max,
+                                              uint16_t max_latency, uint16_t cont_num,
+                                              uint16_t sup_tout) {
+  Stack::GetInstance()->GetAcl()->LeSetDefaultSubrate(subrate_min, subrate_max, max_latency,
+                                                      cont_num, sup_tout);
 }
 
 void bluetooth::shim::ACL_RemoteNameRequest(const RawAddress& addr, uint8_t page_scan_rep_mode,
@@ -166,7 +187,7 @@ void bluetooth::shim::ACL_RemoteNameRequest(const RawAddress& addr, uint8_t page
                       status));
             }
           }),
-          GetGdShimHandler()->BindOnce(
+          GetGdShimHandler()->Bind(
                   [](RawAddress addr, uint64_t features) {
                     static_assert(sizeof(features) == 8);
                     do_in_main_thread(base::BindOnce(btm_sec_rmt_host_support_feat_evt, addr,

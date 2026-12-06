@@ -21,21 +21,21 @@
 
 #include "bta/dm/bta_dm_int.h"
 #include "include/bluetooth/types/uuid.h"
+#include "osi/fake/fake_osi.h"
 #include "osi/include/allocator.h"
 #include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_status.h"
 #include "stack/include/main_thread.h"
 #include "stack/mock/mock_stack_app.h"
 #include "stack/mock/mock_stack_btm_interface.h"
-#include "stack/mock/mock_stack_security_client_interface.h"
 #include "stack/mock/mock_stack_gatt_api.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
 #include "stack/mock/mock_stack_rnr_interface.h"
+#include "stack/mock/mock_stack_security_client_interface.h"
 #include "test/common/mock_functions.h"
-#include "test/fake/fake_osi.h"
 #include "test/mock/mock_main_shim_entry.h"
 
-constexpr tGATT_IF kGattRegisteredIf = 5;
+constexpr AppId kGattRegisteredIf = 5;
 
 extern tBTA_DM_CB bta_dm_cb;
 
@@ -70,9 +70,8 @@ protected:
     bluetooth::testing::stack::rnr::set_interface(&mock_stack_rnr_interface_);
 
     test::mock::stack_app::appRegister.body =
-            [](const bluetooth::Uuid& /*p_app_uuid128*/, const std::string /*name*/,
-               const stack::tGATT_CBACK* /*p_cb_info*/,
-               bool /*eatt_support*/) -> tGATT_IF { return kGattRegisteredIf; };
+            [](const std::string /*name*/, const stack::AppCallbacks* /*p_cb_info*/,
+               bool /*eatt_support*/) -> AppId { return kGattRegisteredIf; };
 
     ON_CALL(mock_btm_client_interface_, BTM_GetEirSupportedServices)
             .WillByDefault(::testing::Return(0));
@@ -82,7 +81,7 @@ protected:
     });
 
     ON_CALL(mock_security_client_interface_, BTM_SecRegister(::testing::_))
-      .WillByDefault(::testing::Return(true));
+            .WillByDefault(::testing::Return(true));
   }
 
   void TearDown() override {
@@ -121,7 +120,10 @@ class BtaWithHwOnTest : public BtaWithContextTest {
 protected:
   void SetUp() override {
     BtaWithContextTest::SetUp();
-    BTA_dm_on_hw_on("test_name");
+    std::promise<void> enable_promise;
+    std::future<void> enable_future = enable_promise.get_future();
+    do_in_main_thread(base::BindOnce(&BTA_dm_on_hw_on, "test_name", std::move(enable_promise)));
+    enable_future.wait();
   }
 
   void TearDown() override {

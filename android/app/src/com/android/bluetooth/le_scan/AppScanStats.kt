@@ -20,12 +20,13 @@ import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
 import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
+import android.bluetooth.le.ScanSettings.CALLBACK_TYPE_ALL_MATCHES
 import android.bluetooth.le.ScanSettings.SCAN_MODE_AMBIENT_DISCOVERY
 import android.bluetooth.le.ScanSettings.SCAN_MODE_BALANCED
 import android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY
 import android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_POWER
 import android.bluetooth.le.ScanSettings.SCAN_MODE_OPPORTUNISTIC
-import com.android.bluetooth.Utils
+import com.android.bluetooth.Util
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.le_scan.ScanThrottler.ScanAllowanceLedger
 import com.android.bluetooth.le_scan.ScanUtil.WEIGHT_AMBIENT_DISCOVERY
@@ -33,19 +34,18 @@ import com.android.bluetooth.le_scan.ScanUtil.WEIGHT_BALANCED
 import com.android.bluetooth.le_scan.ScanUtil.WEIGHT_LOW_LATENCY
 import com.android.bluetooth.le_scan.ScanUtil.WEIGHT_LOW_POWER
 import com.android.bluetooth.le_scan.ScanUtil.WEIGHT_OPPORTUNISTIC
-import com.android.bluetooth.le_scan.ScanUtil.isBackgroundScan
-import com.android.bluetooth.le_scan.ScanUtil.isBatchScan
-import com.android.bluetooth.le_scan.ScanUtil.isOpportunisticScan
 import com.android.bluetooth.le_scan.ScanUtil.toStringWithoutNullParam
 import com.android.bluetooth.util.Column
 import com.android.bluetooth.util.TimeProvider
 import com.android.bluetooth.util.WorkSourceUtil
 import com.android.bluetooth.util.indent
+import com.android.bluetooth.util.toElapsedString
 import com.android.bluetooth.util.toTable
 import com.android.internal.annotations.VisibleForTesting
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Helps keep track of all scan-related information on a per-application basis.
@@ -76,7 +76,7 @@ class AppScanStats(
     class LastScan(
         internal val startTimestamp: Long,
         internal var endTimestamp: Long = 0,
-        internal val scannerId: Int,
+        internal val scannerId: ScannerId,
         internal val settings: ScanSettings,
         internal val scanMode: ScanMode,
         internal val callbackType: CallbackType,
@@ -102,16 +102,27 @@ class AppScanStats(
             get() = resultsScreenOn + resultsScreenOff
     }
 
-    private val lastScans: MutableList<LastScan> = ArrayList()
-    private val ongoingScans: MutableMap<Int, LastScan> = HashMap()
+    private val lastScans = mutableListOf<LastScan>()
+    private val ongoingScans = mutableMapOf<ScannerId, LastScan>()
+
+    private val maxLastScans: Int
+        get() =
+            if (name == ScanUtil.GMS_PACKAGE_NAME) {
+                maxOf(ScanUtil.GMS_MAX_LAST_SCANS_COUNT, adapterService.scanQuotaCount)
+            } else {
+                adapterService.scanQuotaCount
+            }
 
     private val consumptionStats = AppCurrentConsumptionStats(timeProvider)
+
+    private val isScanning: Boolean
+        get() = ongoingScans.isNotEmpty()
+
+    val scanAllowanceLedger = ScanAllowanceLedger(timeProvider.elapsedRealtime())
 
     var isAppDead = false
     var isRegistered = false
     var appImportance = IMPORTANCE_CACHED
-
-    var scanAllowanceLedger = ScanAllowanceLedger()
 
     private var scansStarted = 0
     private var scansStopped = 0
@@ -133,22 +144,36 @@ class AppScanStats(
     private var resultsScreenOff = 0
     private var scheduledBatchAlarmCount = 0
 
+    @VisibleForTesting val resultsScreenOnPerType = mutableMapOf(CALLBACK_TYPE_ALL_MATCHES to 0)
+    @VisibleForTesting val resultsScreenOffPerType = mutableMapOf(CALLBACK_TYPE_ALL_MATCHES to 0)
+
     @VisibleForTesting
     val results: Int
         get() = resultsScreenOn + resultsScreenOff
 
     override fun toString() = "AppScanStats(uid=$uid, name=$name)"
 
-    fun getScanFromScannerId(scannerId: Int) = ongoingScans[scannerId]
+    fun getScanFromScannerId(scannerId: ScannerId) = ongoingScans[scannerId]
 
-    fun addResults(scannerId: Int, numberOfNewResults: Int, isBatch: Boolean) {
+    fun addResults(
+        scannerId: ScannerId,
+        numberOfNewResults: Int,
+        callbackType: Int,
+        isBatch: Boolean,
+    ) {
+        // Track cumulative historical results for this app's lifecycle, split by screen state
         val isScreenOn = sIsScreenOn.get()
         if (isScreenOn) {
             resultsScreenOn += numberOfNewResults
+            resultsScreenOnPerType[callbackType] =
+                resultsScreenOnPerType.getOrDefault(callbackType, 0) + numberOfNewResults
         } else {
             resultsScreenOff += numberOfNewResults
+            resultsScreenOffPerType[callbackType] =
+                resultsScreenOffPerType.getOrDefault(callbackType, 0) + numberOfNewResults
         }
 
+        // Attribute results to the specific, active scan session tied to this ScannerId
         val scan = getScanFromScannerId(scannerId) ?: return
         val resultsBeforeUpdate = scan.resultsTotal
         if (isScreenOn) {
@@ -177,20 +202,20 @@ class AppScanStats(
         )
     }
 
-    fun isScanning() = ongoingScans.isNotEmpty()
+    fun isScanTimeout(scannerId: ScannerId) = getScanFromScannerId(scannerId)?.isTimeout ?: false
 
-    fun isScanTimeout(scannerId: Int) = getScanFromScannerId(scannerId)?.isTimeout ?: false
+    fun isScanDowngraded(scannerId: ScannerId) =
+        getScanFromScannerId(scannerId)?.isDowngraded ?: false
 
-    fun isScanDowngraded(scannerId: Int) = getScanFromScannerId(scannerId)?.isDowngraded ?: false
-
-    fun isAutoBatchScan(scannerId: Int) = getScanFromScannerId(scannerId)?.isAutoBatchScan ?: false
+    fun isAutoBatchScan(scannerId: ScannerId) =
+        getScanFromScannerId(scannerId)?.isAutoBatchScan ?: false
 
     fun recordScanStart(
         settings: ScanSettings,
         filters: List<ScanFilter>,
         isFilterScan: Boolean,
         isCallbackScan: Boolean,
-        scannerId: Int,
+        scannerId: ScannerId,
         attributionTag: String?,
     ) {
         val existingScan = getScanFromScannerId(scannerId)
@@ -205,11 +230,11 @@ class AppScanStats(
                 scanMode = ScanMode(settings.scanMode),
                 callbackType = CallbackType(settings.callbackType),
                 reportDelayMillis = settings.reportDelayMillis,
-                isBackgroundScan = isBackgroundScan(settings),
-                isBatchScan = isBatchScan(settings),
+                isBackgroundScan = settings.isBackgroundScan(),
+                isBatchScan = settings.isBatchScan(),
                 isCallbackScan = isCallbackScan,
                 isFilterScan = isFilterScan,
-                isOpportunisticScan = isOpportunisticScan(settings),
+                isOpportunisticScan = settings.scanMode == SCAN_MODE_OPPORTUNISTIC,
                 appImportanceOnStart = appImportance,
                 attributionTag = attributionTag,
             )
@@ -225,7 +250,7 @@ class AppScanStats(
             filters.forEach { scan.filterStringBuilder.appendLine(it.toStringWithoutNullParam()) }
         }
 
-        if (!isScanning()) {
+        if (!isScanning) {
             scanStartTimestamp = startTimestamp
         }
 
@@ -240,7 +265,7 @@ class AppScanStats(
         ongoingScans[scannerId] = scan
     }
 
-    fun recordScanStop(scannerId: Int) {
+    fun recordScanStop(scannerId: ScannerId) {
         val scan = getScanFromScannerId(scannerId) ?: return
         scansStopped++
         val stopTime = timeProvider.elapsedRealtime()
@@ -251,7 +276,7 @@ class AppScanStats(
             totalSuspendTime += suspendDuration
         }
         ongoingScans.remove(scannerId)
-        if (lastScans.size >= adapterService.scanQuotaCount) {
+        if (lastScans.size >= maxLastScans) {
             lastScans.removeFirst()
         }
         lastScans.add(scan)
@@ -278,17 +303,17 @@ class AppScanStats(
         )
     }
 
-    fun recordScanTimeoutCountMetrics(scannerId: Int, scanTimeoutMillis: Long) {
+    fun recordScanTimeoutCountMetrics(scannerId: ScannerId, scanTimeoutMillis: Long) {
         val scan = getScanFromScannerId(scannerId)
         scanMetricsReporter.recordScanTimeoutCount(scan, scanTimeoutMillis)
     }
 
-    fun recordHwFilterNotAvailableCountMetrics(scannerId: Int, numOfFilterSupported: Long) {
+    fun recordHwFilterNotAvailableCountMetrics(scannerId: ScannerId, numOfFilterSupported: Long) {
         val scan = getScanFromScannerId(scannerId)
         scanMetricsReporter.recordHwFilterNotAvailableCount(scan, numOfFilterSupported)
     }
 
-    fun recordScanSuspend(scannerId: Int) {
+    fun recordScanSuspend(scannerId: ScannerId) {
         val scan = getScanFromScannerId(scannerId)
         if (scan == null || scan.isSuspended) {
             return
@@ -297,7 +322,7 @@ class AppScanStats(
         scan.isSuspended = true
     }
 
-    fun recordScanResume(scannerId: Int) {
+    fun recordScanResume(scannerId: ScannerId) {
         val scan = getScanFromScannerId(scannerId)
         if (scan == null || !scan.isSuspended) {
             return
@@ -309,21 +334,21 @@ class AppScanStats(
         totalSuspendTime += suspendDuration
     }
 
-    fun setScanTimeout(scannerId: Int) {
-        if (!isScanning()) {
+    fun setScanTimeout(scannerId: ScannerId) {
+        if (!isScanning) {
             return
         }
         getScanFromScannerId(scannerId)?.isTimeout = true
     }
 
-    fun setScanDowngrade(scannerId: Int, isDowngrade: Boolean) {
-        if (!isScanning()) {
+    fun setScanDowngrade(scannerId: ScannerId, isDowngrade: Boolean) {
+        if (!isScanning) {
             return
         }
         getScanFromScannerId(scannerId)?.isDowngraded = isDowngrade
     }
 
-    fun setAutoBatchScan(scannerId: Int, isBatchScan: Boolean) {
+    fun setAutoBatchScan(scannerId: ScannerId, isBatchScan: Boolean) {
         getScanFromScannerId(scannerId)?.isAutoBatchScan = isBatchScan
     }
 
@@ -331,13 +356,14 @@ class AppScanStats(
         if (lastScans.size < adapterService.scanQuotaCount) {
             return false
         }
-        val oldestLastScanStartTimestamp = lastScans.first().startTimestamp
+        val oldestLastScanStartTimestamp =
+            lastScans[lastScans.size - adapterService.scanQuotaCount].startTimestamp
         return Duration.ofMillis(timeProvider.elapsedRealtime() - oldestLastScanStartTimestamp) <
             adapterService.scanQuotaWindow
     }
 
     fun isScanningTooLong(): Boolean {
-        if (!isScanning()) {
+        if (!isScanning) {
             return false
         }
         return Duration.ofMillis(timeProvider.elapsedRealtime() - scanStartTimestamp) >=
@@ -345,7 +371,7 @@ class AppScanStats(
     }
 
     fun hasRecentScan(): Boolean {
-        if (!isScanning() || lastScans.isEmpty()) {
+        if (!isScanning || lastScans.isEmpty()) {
             return false
         }
         val lastScan = lastScans.last()
@@ -356,10 +382,10 @@ class AppScanStats(
         scheduledBatchAlarmCount++
     }
 
-    fun getAttributionTagFromScannerId(scannerId: Int): String =
+    fun getAttributionTagFromScannerId(scannerId: ScannerId): String =
         getScanFromScannerId(scannerId)?.attributionTag ?: ""
 
-    fun dump(apps: List<ScannerApp>) = buildString {
+    fun dump(indexLabel: String, apps: List<ScannerApp>) = buildString {
         val currentTime = System.currentTimeMillis()
         val elapsedTime = timeProvider.elapsedRealtime()
         val opportunisticScan = oppScan
@@ -405,36 +431,109 @@ class AppScanStats(
                 lowLatencyScanTime * WEIGHT_LOW_LATENCY +
                 ambientDiscoveryScanTime * WEIGHT_AMBIENT_DISCOVERY) / 100
 
-        appendLine("$name${if (isRegistered) " (Registered):" else ":"}")
+        appendLine("[$indexLabel] $name${if (isRegistered) " (Registered):" else ":"}")
 
         if (isRegistered) {
             for (app in apps) {
-                fun tag() = app.attributionTag?.let { ", Tag: $it" } ?: ""
-                appendLine("  Scanner ID: ${app.scannerId}, UUID: ${app.uuid}${tag()}")
+                val scannerId = (app as? ScannerApp.Registered)?.scannerId ?: ScannerId.UNSET
+                val tag = app.attributionTag?.let { ", Tag: $it" } ?: ""
+                appendLine("  Scanner ID: $scannerId, UUID: ${app.uuid}$tag")
             }
         }
 
-        append("  LE scans               (Started/Stopped)                                   : ")
-        appendLine("$scansStarted / $scansStopped")
+        appendLine("  Scans:")
+        val scans =
+            listOf(
+                listOf(
+                    "$scansStarted",
+                    "$scansStopped",
+                    "${totalActiveTime.milliseconds.toElapsedString()} (${totalActiveTime}ms)",
+                    "${totalSuspendTime.milliseconds.toElapsedString()} (${totalSuspendTime}ms)",
+                    "${totalScanTime.milliseconds.toElapsedString()} (${totalScanTime}ms)",
+                    "$score",
+                )
+            )
+        val scansTable =
+            scans.toTable(
+                columns =
+                    listOf(
+                        Column("STARTED") { it[0] },
+                        Column("STOPPED") { it[1] },
+                        Column("ACTIVE") { it[2] },
+                        Column("SUSPEND") { it[3] },
+                        Column("TOTAL") { it[4] },
+                        Column("WEIGHTED_TOTAL_COST") { it[5] },
+                    )
+            )
+        appendLine(scansTable.indent("    "))
 
-        append("  Scan time(ms)          (Active/Suspend/Total)                              : ")
-        appendLine("$totalActiveTime / $totalSuspendTime / $totalScanTime")
+        appendLine("  Scans per mode:")
+        val scansPerMode =
+            listOf(
+                "COUNTER" to
+                    listOf(
+                        opportunisticScan,
+                        lowPowerScan,
+                        balancedScan,
+                        lowLatencyScan,
+                        ambientDiscoveryScan,
+                    ),
+                "DURATION" to
+                    listOf(
+                        "${opportunisticScanTime.milliseconds.toElapsedString()} (${opportunisticScanTime}ms)",
+                        "${lowPowerScanTime.milliseconds.toElapsedString()} (${lowPowerScanTime}ms)",
+                        "${balancedScanTime.milliseconds.toElapsedString()} (${balancedScanTime}ms)",
+                        "${lowLatencyScanTime.milliseconds.toElapsedString()} (${lowLatencyScanTime}ms)",
+                        "${ambientDiscoveryScanTime.milliseconds.toElapsedString()} (${ambientDiscoveryScanTime}ms)",
+                    ),
+            )
+        val scansPerModeTable =
+            scansPerMode.toTable(
+                columns =
+                    listOf(
+                        Column("OPPORTUNISTIC") { it.second[0] },
+                        Column("LOW_POWER") { it.second[1] },
+                        Column("BALANCED") { it.second[2] },
+                        Column("LOW_LATENCY") { it.second[3] },
+                        Column("AMBIENT_DISCOVERY") { it.second[4] },
+                    ),
+                rowHeader = { it.first },
+            )
+        appendLine(scansPerModeTable.indent("    "))
 
-        append("  Scan time per mode(ms) (Opp/LowPower/Balanced/LowLatency/AmbientDiscovery) : ")
-        append("$opportunisticScanTime / $lowPowerScanTime / $balancedScanTime / ")
-            .appendLine("$lowLatencyScanTime / $ambientDiscoveryScanTime")
+        appendLine("  Number of results:")
+        val resultsPerCallbackType =
+            (resultsScreenOffPerType.keys + resultsScreenOnPerType.keys).toSortedSet().map { type ->
+                val screenOff = resultsScreenOffPerType.getOrDefault(type, 0)
+                val screenOn = resultsScreenOnPerType.getOrDefault(type, 0)
+                listOf(
+                    CallbackType(type).toString(),
+                    "$screenOff",
+                    "$screenOn",
+                    "${screenOff + screenOn}",
+                )
+            }
 
-        append("  Scan mode counter      (Opp/LowPower/Balanced/LowLatency/AmbientDiscovery) : ")
-        append("$opportunisticScan / $lowPowerScan / $balancedScan / ")
-            .appendLine("$lowLatencyScan / $ambientDiscoveryScan")
+        // Avoid showing a redundant footer if there is only a single type of CallbackType
+        val resultsTotalFooter =
+            if (resultsPerCallbackType.size == 1) {
+                null
+            } else {
+                listOf("TOTAL", "$resultsScreenOff", "$resultsScreenOn", "$results")
+            }
 
-        appendLine(
-            "  Score                                                                      : $score"
-        )
-
-        val results = resultsScreenOff + resultsScreenOn
-        append("  Number of results      (ScreenOff/ScreenOn/Total)                          : ")
-            .appendLine("$resultsScreenOff / $resultsScreenOn / $results")
+        val resultsTable =
+            resultsPerCallbackType.toTable(
+                columns =
+                    listOf(
+                        Column("CALLBACK_TYPE") { it[0] },
+                        Column("SCREEN_OFF") { it[1] },
+                        Column("SCREEN_ON") { it[2] },
+                        Column("TOTAL") { it[3] },
+                    ),
+                footer = resultsTotalFooter,
+            )
+        appendLine(resultsTable.indent("    "))
 
         if (scheduledBatchAlarmCount > 0) {
             append("  Number of batch alarms scheduled                                         ")
@@ -461,20 +560,22 @@ class AppScanStats(
     private fun LastScan.details(currTime: Long, elapsedTime: Long, active: Boolean) = buildString {
         val bootEpochMs = currTime - elapsedTime
 
-        val start = Utils.formatInstant(Instant.ofEpochMilli(bootEpochMs + startTimestamp))
+        val start = Util.formatInstant(Instant.ofEpochMilli(bootEpochMs + startTimestamp))
         val end =
             if (active) ""
-            else " --> ${Utils.formatInstant(Instant.ofEpochMilli(bootEpochMs + endTimestamp))}"
-        append("[$start$end] (")
+            else " --> ${Util.formatInstant(Instant.ofEpochMilli(bootEpochMs + endTimestamp))}"
+        append("[$start$end] ")
 
-        val duration: Long
-        if (active) {
-            duration = elapsedTime - startTimestamp
-            appendLine("Elapsed: ${duration}ms)")
-        } else {
-            duration = endTimestamp - startTimestamp
-            appendLine("Duration: ${duration}ms)")
-        }
+        val duration =
+            if (active) {
+                elapsedTime - startTimestamp
+            } else {
+                endTimestamp - startTimestamp
+            }
+
+        val elapsed = duration.milliseconds.toElapsedString()
+        val label = if (active) "Elapsed" else "Duration"
+        appendLine("$label: $elapsed (${duration}ms)")
 
         append("  └ Info: ")
 
@@ -485,8 +586,7 @@ class AppScanStats(
         if (active && isSuspended) append("(Suspended) ")
 
         val results = resultsScreenOff + resultsScreenOn
-        append("Results: ($resultsScreenOff / $resultsScreenOn / $results) | ")
-            .append("id: ($scannerId) | ")
+        append("Results: ($resultsScreenOff / $resultsScreenOn / $results) | $scannerId | ")
 
         attributionTag?.let { append("[$it] | ") }
 
@@ -542,7 +642,6 @@ class AppScanStats(
         private const val LARGE_SCAN_TIME_GAP_MS = 24000
         private val sIsScreenOn = AtomicBoolean(false)
 
-        @JvmStatic
         fun setScreenState(isScreenOn: Boolean) {
             sIsScreenOn.set(isScreenOn)
         }

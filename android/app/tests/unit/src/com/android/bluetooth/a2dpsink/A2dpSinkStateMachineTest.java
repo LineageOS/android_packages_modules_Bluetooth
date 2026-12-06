@@ -36,16 +36,16 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.bluetooth.BluetoothDevice;
+import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
-
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.TestUtils;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.media_audio.sink.AudioSource;
 import com.android.bluetooth.media_audio.sink.MediaAudioServer;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -57,7 +57,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
 /** Test cases for {@link A2dpSinkStateMachine}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class A2dpSinkStateMachineTest {
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
@@ -65,14 +65,13 @@ public class A2dpSinkStateMachineTest {
     @Mock private A2dpSinkService mService;
     @Mock private MediaAudioServer mMediaAudioServer;
     @Mock private A2dpSinkNativeInterface mNativeInterface;
+    @Mock private AudioSource.Callback mAudioSourceCallbacks;
 
     private final BluetoothDevice mDevice = getTestDevice(11);
 
     private TestLooper mLooper;
     private A2dpSinkStateMachine mStateMachine;
-
     private AudioSource mAudioSource;
-    @Mock private AudioSource.Callback mAudioSourceCallbacks;
 
     @Before
     public void setUp() throws Exception {
@@ -270,12 +269,28 @@ public class A2dpSinkStateMachineTest {
     }
 
     @Test
-    public void testConnectionTimeoutInConnecting() {
+    @DisableFlags(Flags.FLAG_A2DP_SINK_FORCE_DISCONNECT)
+    public void testConnectionTimeoutInConnecting_withForceDisconnectFlagDisabled() {
         testConnectInDisconnected();
 
         mLooper.moveTimeForward(120_000); // Skip time so the timeout fires
         syncHandler(A2dpSinkStateMachine.MESSAGE_CONNECT_TIMEOUT);
         assertThat(mStateMachine.getState()).isEqualTo(STATE_DISCONNECTED);
+        verify(mNativeInterface, never()).disconnectA2dpSink(any());
+
+        syncHandler(A2dpSinkStateMachine.CLEANUP);
+        verify(mService).removeStateMachine(mStateMachine);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_A2DP_SINK_FORCE_DISCONNECT)
+    public void testConnectionTimeoutInConnecting_withForceDisconnectFlagEnabled() {
+        testConnectInDisconnected();
+
+        mLooper.moveTimeForward(120_000); // Skip time so the timeout fires
+        syncHandler(A2dpSinkStateMachine.MESSAGE_CONNECT_TIMEOUT);
+        assertThat(mStateMachine.getState()).isEqualTo(STATE_DISCONNECTED);
+        verify(mNativeInterface).disconnectA2dpSink(mDevice);
 
         syncHandler(A2dpSinkStateMachine.CLEANUP);
         verify(mService).removeStateMachine(mStateMachine);

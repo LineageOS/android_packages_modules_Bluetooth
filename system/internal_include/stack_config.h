@@ -18,12 +18,10 @@
 
 #pragma once
 
-#include <cstdbool>
 #include <string>
 
-#include "btcore/include/module.h"
-
-static const char STACK_CONFIG_MODULE[] = "stack_config_module";
+void stack_config_init(void);
+void stack_config_clean_up(void);
 
 typedef struct {
   bool (*get_pts_avrcp_test)(void);
@@ -36,8 +34,8 @@ typedef struct {
   bool (*get_pts_connect_eatt_unconditionally)(void);
   bool (*get_pts_connect_eatt_before_encryption)(void);
   bool (*get_pts_unencrypt_broadcast)(void);
-  bool (*get_pts_eatt_peripheral_collision_support)(void);
   bool (*get_pts_use_eatt_for_all_services)(void);
+  bool (*get_pts_gatt_use_db_out_of_sync_instead_of_service_changed)(void);
   bool (*get_pts_force_le_audio_multiple_contexts_metadata)(void);
   bool (*get_pts_l2cap_ecoc_upper_tester)(void);
   int (*get_pts_l2cap_ecoc_min_key_size)(void);
@@ -47,6 +45,7 @@ typedef struct {
   bool (*get_pts_l2cap_ecoc_reconfigure)(void);
   const std::string* (*get_pts_broadcast_audio_config_options)(void);
   bool (*get_pts_le_audio_disable_ases_before_stopping)(void);
+  bool (*get_pts_vap_notify_characteristics)(void);
 } stack_config_t;
 
 const stack_config_t* stack_config_get_interface(void);

@@ -33,11 +33,11 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothUuid;
 import android.os.SystemProperties;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.btservice.Config;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
 import org.junit.After;
@@ -50,11 +50,8 @@ import org.mockito.Mock;
 
 /** Test cases for {@link LeAudioTmapGattServer}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class LeAudioTmapGattServerTest {
-    private static final int TEST_ROLE_MASK =
-            LeAudioTmapGattServer.TMAP_ROLE_FLAG_CG | LeAudioTmapGattServer.TMAP_ROLE_FLAG_UMS;
-
     @Rule
     public final StaticMockitoRule mMockitoRule =
             new StaticMockitoRule(Config.class, SystemProperties.class);
@@ -62,6 +59,9 @@ public class LeAudioTmapGattServerTest {
     @Mock private LeAudioTmapGattServer.BluetoothGattServerProxy mGattServerProxy;
 
     private LeAudioTmapGattServer mServer;
+
+    private static final int TEST_ROLE_MASK =
+            LeAudioTmapGattServer.TMAP_ROLE_FLAG_CG | LeAudioTmapGattServer.TMAP_ROLE_FLAG_UMS;
 
     @Before
     public void setUp() {

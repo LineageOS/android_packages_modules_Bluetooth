@@ -214,10 +214,8 @@ void bta_hh_sm_execute(tBTA_HH_DEV_CB* p_cb, tBTA_HH_INT_EVT event, const tBTA_H
           bta_hh_connect_upgrade(p_cb, p_data);
           break;
         case BTA_HH_API_CANCEL_OPEN_EVT:
-          if (com_android_bluetooth_flags_hogp_cancel_gatt_if_policy_forbidden()) {
-            p_cb->state = BTA_HH_IDLE_ST;
-            bta_hh_cancel_connect(p_cb, p_data);
-          }
+          p_cb->state = BTA_HH_IDLE_ST;
+          bta_hh_cancel_connect(p_cb, p_data);
           break;
         case BTA_HH_API_CLOSE_EVT:
           p_cb->state = BTA_HH_IDLE_ST;
@@ -329,12 +327,12 @@ void bta_hh_sm_execute(tBTA_HH_DEV_CB* p_cb, tBTA_HH_INT_EVT event, const tBTA_H
   }
 
   if (unexpected_event) {
-    log::warn("Unexpected event event {}({}) in state {}({}) for {}", bta_hh_evt_code(event),
-              (int)event, bta_hh_state_code(in_state), (int)in_state, p_cb->link_spec);
+    log::error("Unexpected event event {}({}) in state {}({}) for {}", bta_hh_evt_code(event),
+               (int)event, bta_hh_state_code(in_state), (int)in_state, p_cb->link_spec);
   } else if (in_state != p_cb->state) {
-    log::debug("State Change: [{}]({}) -> [{}]({}) after Event [{}]({})",
-               bta_hh_state_code(in_state), (int)in_state, bta_hh_state_code(p_cb->state),
-               (int)p_cb->state, bta_hh_evt_code(event), (int)event);
+    log::info("State Change: [{}]({}) -> [{}]({}) after Event [{}]({})",
+              bta_hh_state_code(in_state), (int)in_state, bta_hh_state_code(p_cb->state),
+              (int)p_cb->state, bta_hh_evt_code(event), (int)event);
   }
 }
 

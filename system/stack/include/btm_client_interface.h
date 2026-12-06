@@ -31,6 +31,7 @@
 #include "stack/include/btm_ble_api_types.h"
 #include "stack/include/btm_sec_api.h"
 #include "stack/include/btm_status.h"
+#include "stack/include/hfp_ag_callbacks.h"
 #include "stack/include/security_client_callbacks.h"
 
 struct btm_client_interface_t {
@@ -49,8 +50,8 @@ struct btm_client_interface_t {
   // Acl peer and lifecycle
   struct {
     [[nodiscard]] bool (*BTM_IsAclConnectionUp)(const RawAddress& bd_addr, tBT_TRANSPORT transport);
-    [[nodiscard]] std::pair<RawAddress, RawAddress> (*BTM_GetConnectedTransportAddress)
-                                                              (RawAddress bd_addr);
+    [[nodiscard]] std::pair<RawAddress, RawAddress> (*BTM_GetConnectedTransportAddress)(
+            RawAddress bd_addr);
     [[nodiscard]] uint8_t* (*BTM_ReadRemoteFeatures)(const RawAddress&);
     DevInfo (*BTM_ReadDevInfo)(const RawAddress& bd_addr);
     [[nodiscard]] uint16_t (*BTM_GetMaxPacketSize)(const RawAddress& bd_addr);
@@ -61,10 +62,13 @@ struct btm_client_interface_t {
     [[nodiscard]] uint8_t (*BTM_GetPeerSCA)(const RawAddress& remote_bda, tBT_TRANSPORT transport);
     [[nodiscard]] bool (*BTM_IsPhy2mSupported)(const RawAddress& remote_bda,
                                                tBT_TRANSPORT transport);
+    [[nodiscard]] bool (*BTM_IsPhyHDTSupported)(const RawAddress& remote_bda,
+                                                tBT_TRANSPORT transport);
     [[nodiscard]] uint16_t (*BTM_GetHCIConnHandle)(const RawAddress& bd_addr,
                                                    tBT_TRANSPORT transport);
     [[nodiscard]] bool (*BTM_IsAclConnectionUpAndHandleValid)(const RawAddress& remote_bda,
                                                               tBT_TRANSPORT transport);
+    [[nodiscard]] bool (*BTM_IsBleConnection)(uint16_t hci_handle);
   } peer;
 
   struct {
@@ -74,7 +78,8 @@ struct btm_client_interface_t {
                                                   const tBTM_PM_PWR_MD* p_mode);
     [[nodiscard]] tBTM_STATUS (*BTM_SetSsrParams)(const RawAddress& bd_addr, uint16_t max_lat,
                                                   uint16_t min_rmt_to, uint16_t min_loc_to);
-    [[nodiscard]] tBTM_STATUS (*BTM_SwitchRoleToCentral)(const RawAddress& remote_bd_addr);
+    [[nodiscard]] tBTM_STATUS (*BTM_SwitchRole)(const RawAddress& remote_bd_addr,
+                                                tHCI_ROLE new_role);
     void (*BTM_block_role_switch_for)(const RawAddress& peer_addr);
     void (*BTM_block_sniff_mode_for)(const RawAddress& peer_addr);
     void (*BTM_unblock_role_switch_for)(const RawAddress& peer_addr);
@@ -97,9 +102,11 @@ struct btm_client_interface_t {
                                                       uint16_t tx_pdu_length,
                                                       bool is_privileged_client);
     void (*BTM_BleReadControllerFeatures)(tBTM_BLE_CTRL_FEATURES_CBACK* p_vsc_cback);
-    void (*BTM_BleSetPrefConnParams)(const RawAddress& bd_addr, uint16_t min_conn_int,
-                                     uint16_t max_conn_int, uint16_t peripheral_latency,
-                                     uint16_t supervision_tout);
+    void (*BTM_BleSetPpcp)(const RawAddress& bd_addr, uint16_t min_conn_int, uint16_t max_conn_int,
+                           uint16_t peripheral_latency, uint16_t supervision_tout);
+    void (*BTM_BleSetAppPrefConnParams)(const RawAddress& bd_addr, uint16_t min_conn_int,
+                                        uint16_t max_conn_int, uint16_t peripheral_latency,
+                                        uint16_t supervision_tout);
     [[nodiscard]] bool (*BTM_UseLeLink)(const RawAddress& bd_addr);
     [[nodiscard]] bool (*BTM_IsRemoteVersionReceived)(const RawAddress& remote_bda);
     void (*BTM_SetConsolidationCallback)(BTM_CONSOLIDATION_CB* cb);
@@ -120,6 +127,8 @@ struct btm_client_interface_t {
     [[nodiscard]] tBTM_STATUS (*BTM_SetEScoMode)(enh_esco_params_t* p_parms);
     [[nodiscard]] tBTM_SCO_DEBUG_DUMP (*BTM_GetScoDebugDump)(void);
     [[nodiscard]] bool (*BTM_IsScoActiveByBdaddr)(const RawAddress& remote_bda);
+    [[nodiscard]] bool (*BTM_IsAgSwbSupported)();
+    void (*BTM_RegisterAgCallbacks)(const tHFP_AG_CALLBACKS* callbacks);
   } sco;
 
   struct {

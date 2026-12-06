@@ -19,8 +19,10 @@
 #include <bluetooth/log.h>
 
 #include <cassert>
+#include <concepts>
 #include <iostream>
 #include <string>
+#include <type_traits>
 
 #ifndef TARGET_FLOSS
 // Exclude from the Floss build to avoid introducing unnecessary JNI code.
@@ -36,16 +38,8 @@ typedef uint16_t BtStatusCode;
 class BtStatus {
 public:
   BtStatus() = delete;
-  BtStatus(const BtStatus& other)
-      : code_(other.code_), origin_(other.origin_), toString_(other.toString_) {}
-  BtStatus& operator=(const BtStatus& other) {
-    if (this != &other) {
-      code_ = other.code_;
-      origin_ = other.origin_;
-      toString_ = other.toString_;
-    }
-    return *this;
-  }
+  BtStatus(const BtStatus& other) = default;
+  BtStatus& operator=(const BtStatus& other) = default;
 
   friend std::ostream& operator<<(std::ostream& os, const BtStatus& status);
 
@@ -68,13 +62,43 @@ public:
   // For now, BtStatus objects are for native stack use only. As a result, when
   // they are being converted to jints to be passed to the upper Java layer, only
   // pass the internal code to preserve functionality.
-  operator jint() const { return (jint)static_cast<uint32_t>(code_); }
+  operator jint() const { return (jint) static_cast<uint32_t>(code_); }
 #endif
 
-  // To compare against other statuses
-  bool operator==(const BtStatus& other) const {
-    return origin_ == other.origin_ && code_ == other.code_;
+  // To compare against other statuses (symmetric friend function avoids C++20
+  // reversed-candidate ambiguity)
+  friend bool operator==(const BtStatus& lhs, const BtStatus& rhs) {
+    return lhs.origin_ == rhs.origin_ && lhs.code_ == rhs.code_;
   }
+
+  // Prevent direct comparison against integral and enum types across all BtStatus objects
+  template <typename T>
+    requires((std::is_integral_v<T> || std::is_enum_v<T>) && !std::is_same_v<T, bool>)
+  friend bool operator==(const BtStatus&, const T&) = delete;
+
+  template <typename T>
+    requires((std::is_integral_v<T> || std::is_enum_v<T>) && !std::is_same_v<T, bool>)
+  friend bool operator==(const T&, const BtStatus&) = delete;
+
+  // Prevent direct construction or assignment from integral and enum types across all
+  // BtStatus objects
+  template <typename T>
+    requires(std::is_integral_v<T> || std::is_enum_v<T>)
+  explicit BtStatus(T) = delete;
+
+  template <typename T>
+    requires(std::is_integral_v<T> || std::is_enum_v<T>)
+  BtStatus& operator=(T) = delete;
+
+  // Automatically deduce the derived class to compare against a raw enum or integral code (C++23)
+  template <typename Self, typename Enum>
+    requires std::is_constructible_v<Self, Enum> && (!std::derived_from<Enum, BtStatus>)
+  bool equals(this const Self& self, Enum code) {
+    return self == Self(code);
+  }
+
+  // Compare against another BtStatus object
+  bool equals(const BtStatus& other) const { return *this == other; }
 
   // Used to cast to bool, true if is success, false otherwise.
   operator bool() const { return code_ == BT_UNIVERSAL_SUCCESS; }
@@ -106,6 +130,11 @@ protected:
   BtStatus(BtStatusCode c, BtStatusOrigin o, const std::string (*s)(BtStatusCode))
       : code_(c), origin_(o), toString_(s) {}
 };
+
+// We want BtStatus to be trivially copyable: the preference should be to pass the status by value
+// rather than const reference. This is important for the clang-tidy check
+// performance-unnecessary-value-param
+static_assert(std::is_trivially_copyable_v<BtStatus>, "BtStatus must be trivially copyable!");
 
 // Define the overloaded operator<<
 inline std::ostream& operator<<(std::ostream& os, const BtStatus& status) {

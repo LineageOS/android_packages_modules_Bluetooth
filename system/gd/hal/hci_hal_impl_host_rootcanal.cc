@@ -34,9 +34,10 @@
 #include "os/reactor.h"
 #include "os/thread.h"
 
-namespace {
-constexpr int INVALID_FD = -1;
+using namespace std::chrono_literals;
 
+namespace {
+using bluetooth::hal::INVALID_FD;
 constexpr uint8_t kH4Command = 0x01;
 constexpr uint8_t kH4Acl = 0x02;
 constexpr uint8_t kH4Sco = 0x03;
@@ -128,7 +129,7 @@ void HciHalImpl::sendHciCommand(HciPacket command) {
                              SnoopLogger::PacketType::CMD);
   }
   packet.insert(packet.cbegin(), kH4Command);
-  write_to_fd(packet);
+  write_to_fd(std::move(packet));
 }
 
 void HciHalImpl::sendAclData(HciPacket data) {
@@ -140,7 +141,7 @@ void HciHalImpl::sendAclData(HciPacket data) {
                              SnoopLogger::PacketType::ACL);
   }
   packet.insert(packet.cbegin(), kH4Acl);
-  write_to_fd(packet);
+  write_to_fd(std::move(packet));
 }
 
 void HciHalImpl::sendScoData(HciPacket data) {
@@ -152,7 +153,7 @@ void HciHalImpl::sendScoData(HciPacket data) {
                              SnoopLogger::PacketType::SCO);
   }
   packet.insert(packet.cbegin(), kH4Sco);
-  write_to_fd(packet);
+  write_to_fd(std::move(packet));
 }
 
 void HciHalImpl::sendIsoData(HciPacket data) {
@@ -164,7 +165,7 @@ void HciHalImpl::sendIsoData(HciPacket data) {
                              SnoopLogger::PacketType::ISO);
   }
   packet.insert(packet.cbegin(), kH4Iso);
-  write_to_fd(packet);
+  write_to_fd(std::move(packet));
 }
 
 uint16_t HciHalImpl::getMsftOpcode() { return 0; }
@@ -190,8 +191,7 @@ HciHalImpl::~HciHalImpl() {
     hci_incoming_thread_.GetReactor()->Unregister(reactable_);
     log::info("HAL is stopping, start waiting for last callback");
     // Wait up to 1 second for the last incoming packet callback to finish
-    hci_incoming_thread_.GetReactor()->WaitForUnregisteredReactable(
-            std::chrono::milliseconds(1000));
+    hci_incoming_thread_.GetReactor()->WaitForUnregisteredReactable(1000ms);
     log::info("HAL is stopping, finished waiting for last callback");
     log::assert_that(sock_fd_ != INVALID_FD, "assert failed: sock_fd_ != INVALID_FD");
   }
@@ -207,7 +207,7 @@ HciHalImpl::~HciHalImpl() {
 
 void HciHalImpl::write_to_fd(HciPacket packet) {
   // TODO: replace this with new queue when it's ready
-  hci_outgoing_queue_.emplace(packet);
+  hci_outgoing_queue_.emplace(std::move(packet));
   if (hci_outgoing_queue_.size() == 1) {
     hci_incoming_thread_.GetReactor()->ModifyRegistration(reactable_,
                                                           os::Reactor::REACT_ON_READ_WRITE);

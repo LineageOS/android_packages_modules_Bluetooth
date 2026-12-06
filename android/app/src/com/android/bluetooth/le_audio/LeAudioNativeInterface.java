@@ -30,7 +30,6 @@ import android.bluetooth.BluetoothLeAudioCodecConfig;
 import android.util.Log;
 
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.internal.annotations.VisibleForTesting;
 
@@ -56,7 +55,7 @@ public class LeAudioNativeInterface {
     }
 
     private BluetoothDevice getDevice(byte[] address) {
-        return mAdapterService.getRemoteDevice(Utils.getAddressStringFromByte(address));
+        return mAdapterService.getRemoteDevice(Util.getAddressStringFromByte(address));
     }
 
     // Callbacks from the native stack back into the Java framework.
@@ -66,7 +65,7 @@ public class LeAudioNativeInterface {
         LeAudioStackEvent event =
                 new LeAudioStackEvent(LeAudioStackEvent.EVENT_TYPE_NATIVE_INITIALIZED);
 
-        Log.d(TAG, "onInitialized: " + event);
+        Log.v(TAG, "onInitialized: " + event);
         mService.messageFromNative(event);
     }
 
@@ -77,7 +76,7 @@ public class LeAudioNativeInterface {
         event.device = getDevice(address);
         event.valueInt1 = state;
 
-        Log.d(TAG, "onConnectionStateChanged: " + event);
+        Log.v(TAG, "onConnectionStateChanged: " + event);
         mService.messageFromNative(event);
     }
 
@@ -88,7 +87,7 @@ public class LeAudioNativeInterface {
         event.valueInt1 = groupId;
         event.valueInt2 = groupStatus;
 
-        Log.d(TAG, "onGroupStatus: " + event);
+        Log.v(TAG, "onGroupStatus: " + event);
         mService.messageFromNative(event);
     }
 
@@ -100,7 +99,7 @@ public class LeAudioNativeInterface {
         event.valueInt2 = nodeStatus;
         event.device = getDevice(address);
 
-        Log.d(TAG, "onGroupNodeStatus: " + event);
+        Log.v(TAG, "onGroupNodeStatus: " + event);
         mService.messageFromNative(event);
     }
 
@@ -119,7 +118,7 @@ public class LeAudioNativeInterface {
         event.valueInt4 = sourceAudioLocation;
         event.valueInt5 = availableContexts;
 
-        Log.d(TAG, "onAudioConf: " + event);
+        Log.v(TAG, "onAudioConf: " + event);
         mService.messageFromNative(event);
     }
 
@@ -130,7 +129,7 @@ public class LeAudioNativeInterface {
         event.device = getDevice(address);
         event.valueInt1 = sinkAudioLocation;
 
-        Log.d(TAG, "onSinkAudioLocationAvailable: " + event);
+        Log.v(TAG, "onSinkAudioLocationAvailable: " + event);
         mService.messageFromNative(event);
     }
 
@@ -145,7 +144,7 @@ public class LeAudioNativeInterface {
         event.valueCodecList1 = Arrays.asList(localInputCodecCapabilities);
         event.valueCodecList2 = Arrays.asList(localOutputCodecCapabilities);
 
-        Log.d(TAG, "onAudioLocalCodecCapabilities: " + event);
+        Log.v(TAG, "onAudioLocalCodecCapabilities: " + event);
         mService.messageFromNative(event);
     }
 
@@ -162,7 +161,7 @@ public class LeAudioNativeInterface {
         event.valueCodec1 = inputCodecConfig;
         event.valueCodec2 = outputCodecConfig;
 
-        Log.d(TAG, "onAudioGroupCurrentCodecConf: " + event);
+        Log.v(TAG, "onAudioGroupCurrentCodecConf: " + event);
         mService.messageFromNative(event);
     }
 
@@ -179,7 +178,7 @@ public class LeAudioNativeInterface {
         event.valueCodecList1 = Arrays.asList(inputSelectableCodecConfig);
         event.valueCodecList2 = Arrays.asList(outputSelectableCodecConfig);
 
-        Log.d(TAG, "onAudioGroupSelectableCodecConf: " + event);
+        Log.v(TAG, "onAudioGroupSelectableCodecConf: " + event);
         mService.messageFromNative(event);
     }
 
@@ -190,7 +189,7 @@ public class LeAudioNativeInterface {
         event.device = getDevice(address);
         event.valueInt1 = action;
 
-        Log.d(TAG, "onHealthBasedRecommendationAction: " + event);
+        Log.v(TAG, "onHealthBasedRecommendationAction: " + event);
         mService.messageFromNative(event);
     }
 
@@ -202,7 +201,7 @@ public class LeAudioNativeInterface {
         event.valueInt1 = groupId;
         event.valueInt2 = action;
 
-        Log.d(TAG, "onHealthBasedGroupRecommendationAction: " + event);
+        Log.v(TAG, "onHealthBasedGroupRecommendationAction: " + event);
         mService.messageFromNative(event);
     }
 
@@ -213,7 +212,7 @@ public class LeAudioNativeInterface {
         event.valueInt1 = direction;
         event.valueInt2 = status;
 
-        Log.d(TAG, "onUnicastMonitorModeStatus: " + event);
+        Log.v(TAG, "onUnicastMonitorModeStatus: " + event);
         mService.messageFromNative(event);
     }
 
@@ -224,7 +223,7 @@ public class LeAudioNativeInterface {
         event.valueInt1 = groupId;
         event.valueInt2 = groupStreamStatus;
 
-        Log.d(TAG, "onGroupStreamStatus: " + event);
+        Log.v(TAG, "onGroupStreamStatus: " + event);
         mService.messageFromNative(event);
     }
 
@@ -323,7 +322,7 @@ public class LeAudioNativeInterface {
      * @param contextType assigned contextType
      */
     void setCcidInformation(int ccid, int contextType) {
-        Log.d(TAG, "setCcidInformation ccid: " + ccid + " context type: " + contextType);
+        Log.v(TAG, "setCcidInformation ccid: " + ccid + " context type: " + contextType);
         setCcidInformationNative(ccid, contextType);
     }
 
@@ -333,7 +332,7 @@ public class LeAudioNativeInterface {
      * @param inCall true when device in call (any state), false otherwise
      */
     void setInCall(boolean inCall) {
-        Log.d(TAG, "setInCall inCall: " + inCall);
+        Log.v(TAG, "setInCall inCall: " + inCall);
         setInCallNative(inCall);
     }
 
@@ -343,7 +342,7 @@ public class LeAudioNativeInterface {
      * @param device the remote device to check
      */
     void setAllowlistFlag(BluetoothDevice device, boolean allowed) {
-        Log.d(TAG, "setAllowlistFlag: " + allowed + " for " + device);
+        Log.v(TAG, "setAllowlistFlag: " + allowed + " for " + device);
         setAllowlistFlagNative(getByteAddress(device), allowed);
     }
 
@@ -355,7 +354,7 @@ public class LeAudioNativeInterface {
      *     stream. false otherwise
      */
     void setUnicastMonitorMode(int direction, boolean enable) {
-        Log.d(TAG, "setUnicastMonitorMode enable: " + enable + ", direction : " + direction);
+        Log.v(TAG, "setUnicastMonitorMode enable: " + enable + ", direction : " + direction);
         setUnicastMonitorModeNative(direction, enable);
     }
 
@@ -368,7 +367,7 @@ public class LeAudioNativeInterface {
      */
     void sendAudioProfilePreferences(
             int groupId, boolean isOutputPreferenceLeAudio, boolean isDuplexPreferenceLeAudio) {
-        Log.d(
+        Log.v(
                 TAG,
                 "sendAudioProfilePreferences groupId="
                         + groupId
@@ -388,7 +387,7 @@ public class LeAudioNativeInterface {
      * @param sourceContextTypes source context types that would be allowed to stream
      */
     void setGroupAllowedContextMask(int groupId, int sinkContextTypes, int sourceContextTypes) {
-        Log.d(
+        Log.v(
                 TAG,
                 "setGroupAllowedContextMask groupId="
                         + groupId
@@ -408,7 +407,7 @@ public class LeAudioNativeInterface {
      * @param groupId is the groupId that is being confirmed as active
      */
     void groupConfirmActive(int groupId) {
-        Log.d(TAG, "groupConfirmActive groupId =" + groupId);
+        Log.v(TAG, "groupConfirmActive groupId =" + groupId);
         groupConfirmActiveNative(groupId);
     }
 
@@ -418,9 +417,14 @@ public class LeAudioNativeInterface {
      * @param inGame A boolean value indicating whether the game is playing ({@code true}) or not
      *     ({@code false}).
      */
-    void setInGame(boolean inGame) {
-        Log.d(TAG, "setInGame inGame=" + inGame);
-        setInGameNative(inGame);
+    void setInGame(boolean inGame, boolean isBackground) {
+        Log.v(TAG, "setInGame inGame=" + inGame + ", isBackground=" + isBackground);
+        setInGameNative(inGame, isBackground);
+    }
+
+    void setInVoiceAssistant(boolean inVoiceAssistant) {
+        Log.v(TAG, "setInVoiceAssistant inVoiceAssistant=" + inVoiceAssistant);
+        setInVoiceAssistantNative(inVoiceAssistant);
     }
 
     // Native methods that call into the JNI interface
@@ -464,5 +468,7 @@ public class LeAudioNativeInterface {
 
     private native void groupConfirmActiveNative(int groupId);
 
-    private native void setInGameNative(boolean inGame);
+    private native void setInGameNative(boolean inGame, boolean isBackground);
+
+    private native void setInVoiceAssistantNative(boolean inVoiceAssistant);
 }

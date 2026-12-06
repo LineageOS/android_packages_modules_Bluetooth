@@ -469,7 +469,6 @@ public final class ScanRecord {
     }
 
     /** Returns Transport Discovery data, {@code null} if Transport Discovery data is not found. */
-    @Hide
     @SystemApi
     @RequiresNoPermission // Framework record can't enforce permission
     public @Nullable TransportDiscoveryData getTransportDiscoveryData() {
@@ -544,15 +543,15 @@ public final class ScanRecord {
 
         int currentPos = 0;
         int advertiseFlag = -1;
-        List<ParcelUuid> serviceUuids = new ArrayList<ParcelUuid>();
-        List<ParcelUuid> serviceSolicitationUuids = new ArrayList<ParcelUuid>();
+        List<ParcelUuid> serviceUuids = new ArrayList<>();
+        List<ParcelUuid> serviceSolicitationUuids = new ArrayList<>();
         String localName = null;
         int txPowerLevel = Integer.MIN_VALUE;
 
-        SparseArray<byte[]> manufacturerData = new SparseArray<byte[]>();
+        SparseArray<byte[]> manufacturerData = new SparseArray<>();
         SparseArray<List<Integer>> manufacturerDataBlockStartIndices = new SparseArray<>();
-        Map<ParcelUuid, byte[]> serviceData = new ArrayMap<ParcelUuid, byte[]>();
-        HashMap<Integer, byte[]> advertisingDataMap = new HashMap<Integer, byte[]>();
+        Map<ParcelUuid, byte[]> serviceData = new ArrayMap<>();
+        HashMap<Integer, byte[]> advertisingDataMap = new HashMap<>();
 
         TransportDiscoveryData transportDiscoveryData = null;
 
@@ -705,7 +704,8 @@ public final class ScanRecord {
                     advertisingDataMap,
                     transportDiscoveryData,
                     scanRecord);
-        } catch (Exception e) {
+        } catch (RuntimeException e) { // b/16979645: Protect against malformed packet.
+            // TODO properly handle malformed packet instead of global fail-safe
             Log.e(TAG, "unable to parse scan record: " + Arrays.toString(scanRecord));
             // As the record is invalid, ignore all the parsed results for this packet
             // and return an empty record with raw scanRecord bytes in results

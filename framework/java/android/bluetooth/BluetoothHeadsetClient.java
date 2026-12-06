@@ -60,7 +60,6 @@ import java.util.List;
  * <p>BluetoothHeadsetClient is a proxy object for controlling the Bluetooth HFP Client Service via
  * IPC. Use {@link BluetoothAdapter#getProfileProxy} to get the BluetoothHeadsetClient proxy object.
  */
-@Hide
 @SystemApi
 public final class BluetoothHeadsetClient implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothHeadsetClient.class.getSimpleName();
@@ -318,69 +317,15 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
     public static final String EXTRA_VENDOR_EVENT_FULL_ARGS =
             "android.bluetooth.headsetclient.extra.VENDOR_EVENT_FULL_ARGS";
 
-    /* Extras for AG_FEATURES, extras type is boolean */
-    // TODO verify if all of those are actually useful
-    /** AG feature: three way calling. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_3WAY_CALLING =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_3WAY_CALLING";
-
     /** AG feature: voice recognition. */
     @Hide
     public static final String EXTRA_AG_FEATURE_VOICE_RECOGNITION =
             "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_VOICE_RECOGNITION";
 
-    /** AG feature: fetching phone number for voice tagging procedure. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_ATTACH_NUMBER_TO_VT =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_ATTACH_NUMBER_TO_VT";
-
-    /** AG feature: ability to reject incoming call. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_REJECT_CALL =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_REJECT_CALL";
-
     /** AG feature: enhanced call handling (terminate specific call, private consultation). */
     @Hide
     public static final String EXTRA_AG_FEATURE_ECC =
             "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_ECC";
-
-    /** AG feature: response and hold. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_RESPONSE_AND_HOLD =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_RESPONSE_AND_HOLD";
-
-    /** AG call handling feature: accept held or waiting call in three way calling scenarios. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_ACCEPT_HELD_OR_WAITING_CALL =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_ACCEPT_HELD_OR_WAITING_CALL";
-
-    /** AG call handling feature: release held or waiting call in three way calling scenarios. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_RELEASE_HELD_OR_WAITING_CALL =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_RELEASE_HELD_OR_WAITING_CALL";
-
-    /**
-     * AG call handling feature: release active call and accept held or waiting call in three way
-     * calling scenarios.
-     */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_RELEASE_AND_ACCEPT =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_RELEASE_AND_ACCEPT";
-
-    /** AG call handling feature: merge two calls, held and active - multi party conference mode. */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_MERGE =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_MERGE";
-
-    /**
-     * AG call handling feature: merge calls and disconnect from multi party conversation leaving
-     * peers connected to each other. Note that this feature needs to be supported by mobile network
-     * operator as it requires connection and billing transfer.
-     */
-    @Hide
-    public static final String EXTRA_AG_FEATURE_MERGE_AND_DETACH =
-            "android.bluetooth.headsetclient.extra.EXTRA_AG_FEATURE_MERGE_AND_DETACH";
 
     /* Action result codes */
     @Hide public static final int ACTION_RESULT_OK = 0;
@@ -508,7 +453,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
      * will return default error results once close() has been called. Multiple invocations of
      * close() are ok.
      */
-    @Hide
     @Override
     public void close() {
         if (VDBG) log("close()");
@@ -543,7 +487,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
         return mAdapter;
     }
 
-    @Hide
     @SuppressWarnings("Finalize") // TODO(b/314811467)
     protected void finalize() {
         if (mCloseGuard != null) {
@@ -611,7 +554,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -634,7 +576,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -659,7 +600,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -690,7 +630,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
      * @param connectionPolicy is the connection policy to set to for this profile
      * @return true if connectionPolicy is set, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -722,7 +661,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
      * @param device Bluetooth device
      * @return connection policy of the device
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -942,9 +880,8 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
      * @param device remote device
      * @return <code>true</code> if command has been issued successfully; <code>false</code>
      *     otherwise; upon completion HFP sends {@link #ACTION_CALL_CHANGED} intent.
-     *     <p>Feature required for successful execution is being reported by: {@link
-     *     #EXTRA_AG_FEATURE_REJECT_CALL}. This method invocation will fail silently when feature is
-     *     not supported.
+     *     <p>This method invocation will fail silently when the reject call feature is not
+     *     supported.
      */
     @Hide
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -1040,9 +977,8 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
      * @param device remote device
      * @return <code>true</code> if command has been issued successfully; <code>false</code>
      *     otherwise; upon completion HFP sends {@link #ACTION_CALL_CHANGED} intent.
-     *     <p>Feature required for successful execution is being reported by: {@link
-     *     #EXTRA_AG_FEATURE_MERGE_AND_DETACH}. This method invocation will fail silently when
-     *     feature is not supported.
+     *     <p>This method invocation will fail silently when the merge and detach feature is not
+     *     supported.
      */
     @Hide
     @RequiresBluetoothConnectPermission
@@ -1281,7 +1217,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
     }
 
     /** A class that contains the network service info provided by the HFP Client profile */
-    @Hide
     @SystemApi
     public static final class NetworkServiceState implements Parcelable {
         /** The device associated with this service state */
@@ -1328,7 +1263,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
          *
          * @return a BluetoothDevice associated with this state
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @NonNull BluetoothDevice getDevice() {
@@ -1340,7 +1274,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
          *
          * @return True if there is service available, False otherwise
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public boolean isServiceAvailable() {
@@ -1353,7 +1286,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
          * @return A string representing the name of the operator the remote device is on, or null
          *     if unknown.
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @Nullable String getNetworkOperatorName() {
@@ -1374,7 +1306,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
          *
          * @return the HFP Client defined signal strength, range [0, 5]
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public @IntRange(from = 0, to = 5) int getSignalStrength() {
@@ -1386,7 +1317,6 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
          *
          * <p>* @return True if we are network roaming, False otherwise
          */
-        @Hide
         @SystemApi
         @RequiresNoPermission
         public boolean isRoaming() {
@@ -1460,29 +1390,25 @@ public final class BluetoothHeadsetClient implements BluetoothProfile, AutoClose
      *
      * @param device The {@link BluetoothDevice} you want the network service state for
      * @return A {@link NetworkServiceState} representing the network service state of the device,
-     *     or null if the device is not connected
+     *     or {@code null} if the device is not connected
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public @Nullable NetworkServiceState getNetworkServiceState(@NonNull BluetoothDevice device) {
-        if (device == null) {
-            return null;
+        log("getNetworkServiceState(device=" + device + ")");
+        final IBluetoothHeadsetClient service = getService();
+        if (service == null) {
+            Log.w(TAG, "Proxy not attached to service");
+            log(Log.getStackTraceString(new Throwable()));
+        } else if (isEnabled() && isValidDevice(device)) {
+            try {
+                return service.getNetworkServiceState(device, mAttributionSource);
+            } catch (RemoteException e) {
+                Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
+            }
         }
-
-        Bundle agEvents = getCurrentAgEvents(device);
-        if (agEvents == null) {
-            return null;
-        }
-
-        boolean isServiceAvailable = (agEvents.getInt(EXTRA_NETWORK_STATUS, 0) == 1);
-        int signalStrength = agEvents.getInt(EXTRA_NETWORK_SIGNAL_STRENGTH, 0);
-        String operatorName = agEvents.getString(EXTRA_OPERATOR_NAME, null);
-        boolean isRoaming = (agEvents.getInt(EXTRA_NETWORK_ROAMING, 0) == 1);
-
-        return new NetworkServiceState(
-                device, isServiceAvailable, operatorName, signalStrength, isRoaming);
+        return null;
     }
 
     private boolean isEnabled() {

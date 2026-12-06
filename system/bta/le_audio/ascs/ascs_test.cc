@@ -26,7 +26,11 @@
 #include "ascs_types.h"
 #include "bta/mock/bta_gatt_api_mock.h"
 #include "btm_api_mock.h"
+#include "le_audio/le_audio_types.h"
+#include "mock_btif_config.h"
 #include "stack/include/btm_client_interface.h"
+#include "stack/mock/mock_stack_btm_interface.h"
+#include "stack/mock/mock_stack_security_client_interface.h"
 
 using ::testing::_;
 using ::testing::DoAll;
@@ -62,60 +66,73 @@ public:
   std::shared_ptr<Ascs> ascs_;
 
   NiceMock<gatt::MockBtaGattServerInterface> gatt_server_interface_;
+  NiceMock<MockBtmClientInterface> mock_btm_interface_;
   MockAscsCallbacks asc_callbacks_;
 
   virtual void SetUp(void) override {
     __android_log_set_minimum_priority(ANDROID_LOG_VERBOSE);
     com_android_bluetooth_flags_reset_flags();
 
+    set_mock_btm_client_interface(&mock_btm_interface_);
+
     // Use peripheral role by default
-    get_btm_client_interface().link_policy.BTM_GetRole = [](const RawAddress& /* remote_bd_addr */,
-                                                            tBT_TRANSPORT /* transport */,
-                                                            tHCI_ROLE* p_role) -> tBTM_STATUS {
-      *p_role = HCI_ROLE_PERIPHERAL;
-      return tBTM_STATUS::BTM_SUCCESS;
-    };
+    ON_CALL(mock_btm_interface_, BTM_GetRole(_, _, _))
+            .WillByDefault([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* role) {
+              *role = HCI_ROLE_PERIPHERAL;
+              return tBTM_STATUS::BTM_SUCCESS;
+            });
 
     gatt::SetMockBtaGattServerInterface(&gatt_server_interface_);
-    ON_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _))
+    ON_CALL(gatt_server_interface_, HandleValueNotification(_, _, _))
             .WillByDefault(Return(GATT_SUCCESS));
-    ascs_ = InstantiateAscs();
+    ascs_ = Ascs::Get();
   }
 
-  virtual void TearDown(void) override { ReleaseAscs(std::move(ascs_)); }
+  virtual void TearDown(void) override {
+    ascs_.reset();
+    reset_mock_btm_client_interface();
+    gatt::SetMockBtaGattServerInterface(nullptr);
+  }
 };
 
-TEST_F(AscsTestsBase, InstantiateRelease) {
-  auto const old_ptr = ascs_.get();
-  ASSERT_NE(old_ptr, nullptr);
+TEST_F(AscsTestsBase, Get) {
+  // ascs_ is initialized in SetUp.
+  auto const old_raw_ptr = ascs_.get();
+  ASSERT_NE(old_raw_ptr, nullptr);
 
-  // Make sure destructing not-registered client has no side effect
-  EXPECT_CALL(gatt_server_interface_, AppDeregister(_)).Times(0);
-  ReleaseAscs(std::move(ascs_));
-  ASSERT_EQ(ascs_.get(), nullptr);
+  // A second Get() should return the same instance.
+  auto second_ascs_ptr = Ascs::Get();
+  ASSERT_EQ(old_raw_ptr, second_ascs_ptr.get());
 
-  // Reinstantiate
-  ascs_ = InstantiateAscs();
+  std::weak_ptr<Ascs> weak_ascs = ascs_;
+
+  // Reset all shared_ptrs to the object.
+  ascs_.reset();
+  second_ascs_ptr.reset();
+
+  ASSERT_TRUE(weak_ascs.expired());
+
+  // The instance is now destroyed. Get a new one.
+  ascs_ = Ascs::Get();
   ASSERT_NE(ascs_.get(), nullptr);
 }
 
 TEST_F(AscsTestsBase, RegisterCallbacks) {
-  const stack::tGATT_CBACK* p_gatt_event_source_cb = nullptr;
-  bluetooth::Uuid uuid;
-
+  const stack::AppCallbacks* p_gatt_event_source_cb = nullptr;
   // Check GATT server app registration
   Ascs::ServiceDescriptor service_descriptor;
-  EXPECT_CALL(gatt_server_interface_, AppRegister(uuid::kAudioStreamControlServiceUuid, _, _))
-          .WillOnce(DoAll(SaveArg<0>(&uuid), SaveArg<1>(&p_gatt_event_source_cb), Return(0xDE)));
+  EXPECT_CALL(gatt_server_interface_, AppRegister("AscsServer", _, _))
+          .WillOnce([&](const std::string&, const stack::AppCallbacks* cb, bool) {
+            p_gatt_event_source_cb = cb;
+            return 0xDE;
+          });
   EXPECT_CALL(gatt_server_interface_, AddService(_, _)).WillOnce(Return(GATT_SERVICE_STARTED));
   ascs_->RegisterGattService(service_descriptor, &asc_callbacks_);
   ASSERT_NE(nullptr, p_gatt_event_source_cb);
-  ASSERT_EQ(uuid::kAudioStreamControlServiceUuid, uuid);
   Mock::VerifyAndClearExpectations(&gatt_server_interface_);
 
   // Ignore second call to register
-  EXPECT_CALL(gatt_server_interface_, AppRegister(uuid::kAudioStreamControlServiceUuid, _, _))
-          .Times(0);
+  EXPECT_CALL(gatt_server_interface_, AppRegister("AscsServer", _, _)).Times(0);
   ascs_->RegisterGattService(service_descriptor, &asc_callbacks_);
 
   // Make sure destructing unregisters the server interface
@@ -162,9 +179,9 @@ public:
            }},
   });
 
-  const stack::tGATT_CBACK* p_gatt_event_source_cb_ = nullptr;
+  const stack::AppCallbacks* p_gatt_event_source_cb_ = nullptr;
   std::vector<btgatt_db_element_t> service_db_;
-  tGATT_IF server_if_;
+  AppId server_if_;
 
   uint32_t gatt_trans_id_ = 0x00000001;
   Ascs::ServiceDescriptor svc_desc_;
@@ -183,25 +200,30 @@ public:
 
   virtual void SetUp(void) override {
     AscsTestsBase::SetUp();
+    set_com_android_bluetooth_flags_leaudio_peripheral_persistent_storage(true);
 
     // Mock GATT application registration success
-    EXPECT_CALL(gatt_server_interface_, AppRegister(uuid::kAudioStreamControlServiceUuid, _, _))
-            .WillRepeatedly(DoAll(SaveArg<1>(&p_gatt_event_source_cb_), Return(0xDE)));
+    EXPECT_CALL(gatt_server_interface_, AppRegister("AscsServer", _, _))
+            .WillRepeatedly(
+                    [this](const std::string&, const bluetooth::stack::AppCallbacks* cb, bool) {
+                      p_gatt_event_source_cb_ = cb;
+                      return 0xDE;
+                    });
 
     // Mock GATT service registration success
     EXPECT_CALL(gatt_server_interface_, AddService(0xDE, _))
-            .WillOnce(DoAll(SaveArg<0>(&server_if_),
-                            [this](tGATT_IF /*server_if*/,
-                                   std::vector<btgatt_db_element_t>* service) -> tGATT_STATUS {
-                              // Assign some ATT handles
-                              uint16_t handle_idx = 0x2000;
-                              for (auto& el : *service) {
-                                el.attribute_handle = handle_idx++;
-                              }
-                              service_db_ = *service;  // Store for using it by mock GATT layer
-                              return service->empty() ? tGATT_STATUS::GATT_ERROR
-                                                      : tGATT_STATUS::GATT_SERVICE_STARTED;
-                            }));
+            .WillOnce([this](AppId app_id,
+                             std::vector<btgatt_db_element_t>* service) -> tGATT_STATUS {
+              server_if_ = app_id;
+              // Assign some ATT handles
+              uint16_t handle_idx = 0x2000;
+              for (auto& el : *service) {
+                el.attribute_handle = handle_idx++;
+              }
+              service_db_ = *service;  // Store for using it by mock GATT layer
+              return service->empty() ? tGATT_STATUS::GATT_ERROR
+                                      : tGATT_STATUS::GATT_SERVICE_STARTED;
+            });
 
     // Register GATT service instance providing the service descriptor
     ON_CALL(asc_callbacks_, OnAscsRegistered(_, _))
@@ -767,8 +789,11 @@ TEST_F(AscsTests, RemoteWriteAseCtpConfigCodec) {
 
   // Expect a notification on the control point
   std::vector<uint8_t> notified_value;
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _))
-          .WillOnce(DoAll(SaveArg<2>(&notified_value), Return(GATT_SUCCESS)));
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _))
+          .WillOnce([&](uint16_t, uint16_t, std::vector<uint8_t> val) {
+            notified_value = std::move(val);
+            return GATT_SUCCESS;
+          });
   ascs_->AseCtpRequestResponse(test_dev, response);
 
   // Verify the notification
@@ -807,8 +832,11 @@ TEST_F(AscsTests, UpdateAseStateNotifies) {
 
   // Expect a notification on the ASE characteristic
   std::vector<uint8_t> notified_value;
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _))
-          .WillOnce(DoAll(SaveArg<2>(&notified_value), Return(GATT_SUCCESS)));
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _))
+          .WillOnce([&](uint16_t, uint16_t, std::vector<uint8_t> val) {
+            notified_value = std::move(val);
+            return GATT_SUCCESS;
+          });
   ascs_->UpdateAseState(test_dev, sink_ase_id, new_state);
 
   // Verify the notification
@@ -872,7 +900,7 @@ TEST_F(AscsTests, UpdateAseStateNoSubscription) {
   Ascs::AseState new_state = {.state = ascs::AseState::IDLE};
 
   // Expect NO notification
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(0);
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(0);
   ascs_->UpdateAseState(test_dev, sink_ase_id, new_state);
 }
 
@@ -898,19 +926,119 @@ TEST_F(AscsTests, UpdateAseStateTwice) {
   Ascs::AseState idle_state = {.state = ascs::AseState::IDLE};
 
   // Expect one notification for the first update
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(1);
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(1);
   ascs_->UpdateAseState(test_dev, sink_ase_id, idle_state);
   Mock::VerifyAndClearExpectations(&gatt_server_interface_);
 
   // Update again with the same state - expect another notification even if value is the same
   // Note: This behavior is mandated by ASCS V1.0, Sec. 5
-  EXPECT_CALL(gatt_server_interface_, HandleValueIndication(_, _, _, _)).Times(1);
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(1);
   ascs_->UpdateAseState(test_dev, sink_ase_id, idle_state);
   Mock::VerifyAndClearExpectations(&gatt_server_interface_);
 }
 
 TEST_F(AscsTests, VerifyPersistentStorage) {
-  GTEST_SKIP() << "TODO: Persistent storage of CCCD values is not yet implemented";
+  set_com_android_bluetooth_flags_leaudio_peripheral_persistent_storage(true);
+  auto test_dev = GetTestAddress(0x10);
+
+  NiceMock<MockSecurityClientInterface> mock_btm_security;
+  set_security_client_interface(mock_btm_security);
+
+  EXPECT_CALL(mock_btm_security, BTM_IsBonded(test_dev, BT_TRANSPORT_LE)).WillOnce(Return(true));
+
+  int stored_cccd_value = GATT_CLT_CONFIG_NOTIFICATION;
+  ::test::mock::btif_config::btif_config_get_int.body = [&](const std::string& section,
+                                                            const std::string& key, int* value) {
+    if (section == test_dev.ToString() && key == (std::string("Ascs_") + Ascs::kAseCtpCccd)) {
+      *value = stored_cccd_value;
+      return true;
+    }
+    return false;
+  };
+
+  EXPECT_CALL(asc_callbacks_, OnDeviceConnected(test_dev));
+
+  InjectGattConnectedEvent(test_dev);
+
+  ::test::mock::btif_config::btif_config_get_int.body = [](const std::string&, const std::string&,
+                                                           int*) { return false; };
+  reset_mock_security_client_interface();
+}
+
+TEST_F(AscsTests, ConnectBondedWithChangedAseState) {
+  auto test_dev = GetTestAddress(0x10);
+  const uint8_t ase_id = 0x01;
+
+  NiceMock<MockSecurityClientInterface> mock_btm_security;
+  set_security_client_interface(mock_btm_security);
+  EXPECT_CALL(mock_btm_security, BTM_IsBonded(test_dev, BT_TRANSPORT_LE)).WillOnce(Return(true));
+
+  std::map<std::string, int> mock_int_storage;
+  mock_int_storage[std::string("Ascs_") + Ascs::kAseCtpCccd] = GATT_CLT_CONFIG_NOTIFICATION;
+  mock_int_storage[std::string("Ascs_") + Ascs::kSinkAseCccdPrefix + std::to_string(ase_id)] =
+          GATT_CLT_CONFIG_NOTIFICATION;
+
+  ::test::mock::btif_config::btif_config_get_int.body =
+          [&mock_int_storage](const std::string& /*section*/, const std::string& key, int* value) {
+            if (mock_int_storage.count(key)) {
+              *value = mock_int_storage[key];
+              return true;
+            }
+            return false;
+          };
+
+  std::map<std::string, std::vector<uint8_t>> mock_storage;
+  Ascs::AseState old_state = {.state = ascs::AseState::IDLE};
+  mock_storage[std::string("Ascs_") + Ascs::kLastNotifiedAseStatePrefix + std::to_string(ase_id)] =
+          ::bluetooth::ascs::AseIdleCharValueBuilder::Create(ase_id)->SerializeToBytes();
+
+  ::test::mock::btif_config::btif_config_get_bin_length.body =
+          [&mock_storage](const std::string& /*section*/, const std::string& key) -> size_t {
+    if (mock_storage.count(key)) {
+      return mock_storage[key].size();
+    }
+    return 0;
+  };
+  ::test::mock::btif_config::btif_config_get_bin.body =
+          [&mock_storage](const std::string& /*section*/, const std::string& key, uint8_t* val,
+                          size_t* length) {
+            if (mock_storage.count(key)) {
+              *length = mock_storage[key].size();
+              std::copy(mock_storage[key].begin(), mock_storage[key].end(), val);
+              return true;
+            }
+            return false;
+          };
+
+  Ascs::AseState new_state = {.state = ascs::AseState::CODEC_CONFIGURED,
+                              .state_params = kStackCodecVendor1Configuration};
+  EXPECT_CALL(asc_callbacks_, OnGetAseState(test_dev, _))
+          .WillRepeatedly(Return(Ascs::AseState{.state = ascs::AseState::IDLE}));
+  EXPECT_CALL(asc_callbacks_, OnGetAseState(test_dev, ase_id)).WillOnce(Return(new_state));
+
+  EXPECT_CALL(gatt_server_interface_, HandleValueNotification(_, _, _)).Times(testing::AnyNumber());
+
+  InjectGattConnectedEvent(test_dev);
+
+  ::test::mock::btif_config::btif_config_get_int.body = [](const std::string&, const std::string&,
+                                                           int*) { return false; };
+  reset_mock_security_client_interface();
+}
+
+TEST_F(AscsTests, DisconnectCallbacks_NoUseAfterFree) {
+  auto test_dev = GetTestAddress(0x10);
+
+  // Initially connected, Ascs holds our callbacks instance
+  InjectGattConnectedEvent(test_dev);
+
+  // Disconnect callbacks (as if ~LeAudioServerImpl is called)
+  ascs_->DisconnectCallbacks();
+
+  // Subsequent GATT events should NOT invoke our callbacks because they are disconnected
+  EXPECT_CALL(asc_callbacks_, OnGetAseState(_, _)).Times(0);
+
+  // Trigger an ASE Read Request from remote GATT client
+  InjectCharacteristicReadRequest(test_dev, uuid::kSinkAudioStreamEndpointUuid, 0);
 }
 
 }  // namespace bluetooth::le_audio::test

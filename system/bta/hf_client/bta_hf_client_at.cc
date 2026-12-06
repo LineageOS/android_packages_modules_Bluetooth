@@ -19,7 +19,11 @@
 
 #define LOG_TAG "bt_hf_client"
 
+#include "bta/hf_client/bta_hf_client_at.h"
+
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
+#include <com_android_bluetooth_flags.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -34,7 +38,6 @@
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
 #include "osi/include/compat.h"
-#include "osi/include/properties.h"
 #include "power_mode.h"
 #include "stack/include/acl_api.h"
 #include "stack/include/btm_api_types.h"
@@ -127,13 +130,13 @@ static void bta_hf_client_clear_queued_at(tBTA_HF_CLIENT_CB* client_cb) {
   tBTA_HF_CLIENT_AT_QCMD* cur = client_cb->at_cb.queued_cmd;
   tBTA_HF_CLIENT_AT_QCMD* next;
 
-  while (cur != NULL) {
+  while (cur != nullptr) {
     next = cur->next;
     osi_free(cur);
     cur = next;
   }
 
-  client_cb->at_cb.queued_cmd = NULL;
+  client_cb->at_cb.queued_cmd = nullptr;
 }
 
 static void bta_hf_client_queue_at(tBTA_HF_CLIENT_CB* client_cb, tBTA_HF_CLIENT_AT_CMD cmd,
@@ -145,13 +148,13 @@ static void bta_hf_client_queue_at(tBTA_HF_CLIENT_CB* client_cb, tBTA_HF_CLIENT_
 
   new_cmd->cmd = cmd;
   new_cmd->buf_len = buf_len;
-  new_cmd->next = NULL;
+  new_cmd->next = nullptr;
   memcpy(new_cmd->buf, buf, buf_len);
 
-  if (client_cb->at_cb.queued_cmd != NULL) {
+  if (client_cb->at_cb.queued_cmd != nullptr) {
     tBTA_HF_CLIENT_AT_QCMD* qcmd = client_cb->at_cb.queued_cmd;
 
-    while (qcmd->next != NULL) {
+    while (qcmd->next != nullptr) {
       qcmd = qcmd->next;
     }
 
@@ -223,7 +226,7 @@ static void bta_hf_client_send_queued_at(tBTA_HF_CLIENT_CB* client_cb) {
 
   log::verbose("");
 
-  if (cur != NULL) {
+  if (cur != nullptr) {
     client_cb->at_cb.queued_cmd = cur->next;
 
     bta_hf_client_send_at(client_cb, cur->cmd, cur->buf, cur->buf_len);
@@ -340,8 +343,8 @@ static void bta_hf_client_handle_error(tBTA_HF_CLIENT_CB* client_cb,
 static void bta_hf_client_handle_ring(tBTA_HF_CLIENT_CB* client_cb) {
   log::verbose("");
 
-  const bool exit_sniff_while_ring =
-          osi_property_get_bool("bluetooth.headset_client.exit_sniff_while_ring", false);
+  const bool exit_sniff_while_ring = bluetooth::os::GetSystemPropertyBool(
+          "bluetooth.headset_client.exit_sniff_while_ring", false);
 
   // Invoke mode change to active mode if feature flag is enabled and current
   // status is sniff
@@ -890,7 +893,7 @@ static char* bta_hf_client_parse_uint32(tBTA_HF_CLIENT_CB* client_cb, char* buff
 
   res = sscanf(buffer, "%u%n", &value, &offset);
   if (res < 1) {
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -935,7 +938,7 @@ static char* bta_hf_client_parse_cind_values(tBTA_HF_CLIENT_CB* client_cb, char*
     return buffer;
   }
 
-  return NULL;
+  return nullptr;
 }
 
 static char* bta_hf_client_parse_cind_list(tBTA_HF_CLIENT_CB* client_cb, char* buffer) {
@@ -949,7 +952,7 @@ static char* bta_hf_client_parse_cind_list(tBTA_HF_CLIENT_CB* client_cb, char* b
     bta_hf_client_handle_cind_list_item(client_cb, name, min, max, index);
     if (offset == 0) {
       log::error("Format Error {}", buffer);
-      return NULL;
+      return nullptr;
     }
 
     buffer += offset;
@@ -967,7 +970,7 @@ static char* bta_hf_client_parse_cind_list(tBTA_HF_CLIENT_CB* client_cb, char* b
     return buffer;
   }
 
-  return NULL;
+  return nullptr;
 }
 
 static char* bta_hf_client_parse_cind(tBTA_HF_CLIENT_CB* client_cb, char* buffer) {
@@ -984,7 +987,7 @@ static char* bta_hf_client_parse_chld(tBTA_HF_CLIENT_CB* client_cb, char* buffer
   AT_CHECK_EVENT(buffer, "+CHLD:");
 
   if (*buffer != '(') {
-    return NULL;
+    return nullptr;
   }
 
   buffer++;
@@ -1012,7 +1015,7 @@ static char* bta_hf_client_parse_chld(tBTA_HF_CLIENT_CB* client_cb, char* buffer
       bta_hf_client_handle_chld(client_cb, BTA_HF_CLIENT_CHLD_MERGE_DETACH);
       buffer++;
     } else {
-      return NULL;
+      return nullptr;
     }
 
     if (*buffer == ',') {
@@ -1025,7 +1028,7 @@ static char* bta_hf_client_parse_chld(tBTA_HF_CLIENT_CB* client_cb, char* buffer
       break;
     }
 
-    return NULL;
+    return nullptr;
   }
 
   AT_CHECK_RN(buffer);
@@ -1081,12 +1084,12 @@ static char* bta_hf_client_parse_ciev(tBTA_HF_CLIENT_CB* client_cb, char* buffer
 
   res = sscanf(buffer, "%u,%u%n", &index, &value, &offset);
   if (res < 2) {
-    return NULL;
+    return nullptr;
   }
 
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1157,12 +1160,12 @@ static char* bta_hf_client_parse_clip(tBTA_HF_CLIENT_CB* client_cb, char* buffer
   /* there might be something more after %lu but HFP doesn't care */
   res = sscanf(buffer, "\"%32[^\"]\",%u%n", number, &type, &offset);
   if (res < 2) {
-    return NULL;
+    return nullptr;
   }
 
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1188,12 +1191,12 @@ static char* bta_hf_client_parse_ccwa(tBTA_HF_CLIENT_CB* client_cb, char* buffer
   /* there might be something more after %lu but HFP doesn't care */
   res = sscanf(buffer, "\"%32[^\"]\",%u%n", number, &type, &offset);
   if (res < 2) {
-    return NULL;
+    return nullptr;
   }
 
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1219,12 +1222,12 @@ static char* bta_hf_client_parse_cops(tBTA_HF_CLIENT_CB* client_cb, char* buffer
    * inside */
   res = sscanf(buffer, "%hhi,0,\"%16[^\"]\"%n", &mode, opstr, &offset);
   if (res < 2) {
-    return NULL;
+    return nullptr;
   }
   /* Abort in case offset not set because of format error */
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1254,13 +1257,13 @@ static char* bta_hf_client_parse_binp(tBTA_HF_CLIENT_CB* client_cb, char* buffer
 
   res = sscanf(buffer, "\"%32[^\"]\"\r\n%n", numstr, &offset);
   if (res < 1) {
-    return NULL;
+    return nullptr;
   }
 
   /* Abort in case offset not set because of format error */
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1292,13 +1295,13 @@ static char* bta_hf_client_parse_clcc(tBTA_HF_CLIENT_CB* client_cb, char* buffer
 
   res = sscanf(buffer, "%hu,%hu,%hu,%hu,%hu%n", &idx, &dir, &status, &mode, &mpty, &offset);
   if (res < 5) {
-    return NULL;
+    return nullptr;
   }
 
   /* Abort in case offset not set because of format error */
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1308,13 +1311,13 @@ static char* bta_hf_client_parse_clcc(tBTA_HF_CLIENT_CB* client_cb, char* buffer
   if (*buffer == ',') {
     int res2 = sscanf(buffer, ",\"%32[^\"]\",%hu%n", numstr, &type, &offset);
     if (res2 < 0) {
-      return NULL;
+      return nullptr;
     }
 
     if (res2 == 0) {
       res2 = sscanf(buffer, ",\"\",%hu%n", &type, &offset);
       if (res2 < 0) {
-        return NULL;
+        return nullptr;
       }
 
       /* numstr is not matched in second attempt, correct this */
@@ -1327,14 +1330,14 @@ static char* bta_hf_client_parse_clcc(tBTA_HF_CLIENT_CB* client_cb, char* buffer
       /* Abort in case offset not set because of format error */
       if (offset == 0) {
         log::error("Format Error {}", buffer);
-        return NULL;
+        return nullptr;
       }
 
       buffer += offset;
     }
   }
 
-  /* Skip any remaing param,as they are not defined by BT HFP spec */
+  /* Skip any remaining param, as they are not defined by BT HFP spec */
   AT_SKIP_REST(buffer);
   AT_CHECK_RN(buffer);
 
@@ -1343,7 +1346,7 @@ static char* bta_hf_client_parse_clcc(tBTA_HF_CLIENT_CB* client_cb, char* buffer
     bta_hf_client_handle_clcc(client_cb, idx, dir, status, mode, mpty, numstr, type);
   } else {
     /* we didn't get the last two parameters */
-    bta_hf_client_handle_clcc(client_cb, idx, dir, status, mode, mpty, NULL, 0);
+    bta_hf_client_handle_clcc(client_cb, idx, dir, status, mode, mpty, nullptr, 0);
   }
 
   // check for OK response in end
@@ -1365,13 +1368,13 @@ static char* bta_hf_client_parse_cnum(tBTA_HF_CLIENT_CB* client_cb, char* buffer
 
   res = sscanf(buffer, ",\"%32[^\"]\",%hu,,%hu%n", numstr, &type, &service, &offset);
   if (res < 0) {
-    return NULL;
+    return nullptr;
   }
 
   if (res == 0) {
     res = sscanf(buffer, ",\"\",%hu,,%hu%n", &type, &service, &offset);
     if (res < 0) {
-      return NULL;
+      return nullptr;
     }
 
     /* numstr is not matched in second attempt, correct this */
@@ -1380,13 +1383,13 @@ static char* bta_hf_client_parse_cnum(tBTA_HF_CLIENT_CB* client_cb, char* buffer
   }
 
   if (res < 3) {
-    return NULL;
+    return nullptr;
   }
 
   /* Abort in case offset not set because of format error */
   if (offset == 0) {
     log::error("Format Error {}", buffer);
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1400,7 +1403,7 @@ static char* bta_hf_client_parse_cnum(tBTA_HF_CLIENT_CB* client_cb, char* buffer
   }
 
   if (service != 4 && service != 5) {
-    return NULL;
+    return nullptr;
   }
 
   bta_hf_client_handle_cnum(client_cb, numstr, type, service);
@@ -1422,7 +1425,7 @@ static char* bta_hf_client_parse_btrh(tBTA_HF_CLIENT_CB* client_cb, char* buffer
 
   res = sscanf(buffer, "%hu%n", &code, &offset);
   if (res < 1) {
-    return NULL;
+    return nullptr;
   }
 
   buffer += offset;
@@ -1483,16 +1486,16 @@ static char* bta_hf_client_skip_unknown(tBTA_HF_CLIENT_CB* /*client_cb*/, char* 
   char* tmp;
 
   tmp = strstr(buffer, "\r\n");
-  if (tmp == NULL) {
-    return NULL;
+  if (tmp == nullptr) {
+    return nullptr;
   }
 
   buffer += 2;
   start = buffer;
 
   tmp = strstr(buffer, "\r\n");
-  if (tmp == NULL) {
-    return NULL;
+  if (tmp == nullptr) {
+    return nullptr;
   }
 
   buffer = tmp + 2;
@@ -1504,14 +1507,14 @@ static char* bta_hf_client_skip_unknown(tBTA_HF_CLIENT_CB* /*client_cb*/, char* 
 
 static char* bta_hf_client_process_unknown(tBTA_HF_CLIENT_CB* client_cb, char* buffer) {
   char* start = strstr(buffer, "\r\n");
-  if (start == NULL) {
-    return NULL;
+  if (start == nullptr) {
+    return nullptr;
   }
   start += sizeof("\r\n") - 1;
 
   char* end = strstr(start, "\r\n");
-  if (end == NULL) {
-    return NULL;
+  if (end == nullptr) {
+    return nullptr;
   }
 
   int evt_size = end - start + 1;
@@ -1601,11 +1604,11 @@ static void bta_hf_client_at_parse_start(tBTA_HF_CLIENT_CB* client_cb) {
 
   while (*buf != '\0') {
     int i;
-    char* tmp = NULL;
+    char* tmp = nullptr;
 
     for (i = 0; i < bta_hf_client_parser_cb_count; i++) {
       tmp = bta_hf_client_parser_cb[i](client_cb, buf);
-      if (tmp == NULL) {
+      if (tmp == nullptr) {
         log::error("HFPCient: AT event/reply parsing failed, skipping");
         tmp = bta_hf_client_skip_unknown(client_cb, buf);
         break;
@@ -1620,7 +1623,7 @@ static void bta_hf_client_at_parse_start(tBTA_HF_CLIENT_CB* client_cb) {
     }
 
     /* could not skip unknown (received garbage?)... disconnect */
-    if (tmp == NULL) {
+    if (tmp == nullptr) {
       log::error("HFPCient: could not skip unknown AT event, disconnecting");
       bta_hf_client_at_reset(client_cb);
 
@@ -1825,7 +1828,7 @@ void bta_hf_client_send_at_bind(tBTA_HF_CLIENT_CB* client_cb, int step) {
 
   switch (step) {
     case 0:  // List HF supported indicators
-      if (osi_property_get_bool(kPropertyEnhancedDrivingIndicatorEnabled, false)) {
+      if (bluetooth::os::GetSystemPropertyBool(kPropertyEnhancedDrivingIndicatorEnabled, false)) {
         buf = "AT+BIND=1,2\r";
       } else {
         buf = "AT+BIND=2\r";
@@ -1848,7 +1851,7 @@ void bta_hf_client_send_at_bind(tBTA_HF_CLIENT_CB* client_cb, int step) {
 
 void bta_hf_client_send_at_biev(tBTA_HF_CLIENT_CB* client_cb, int indicator_id,
                                 int indicator_value) {
-  char buf[32];
+  char buf[BTA_HF_CLIENT_AT_MAX_LEN];
   tBTA_HF_CLIENT_AT_CMD cmd = BTA_HF_CLIENT_AT_BIEV;
 
   if ((client_cb->peer_features & BTA_HF_CLIENT_PEER_HF_IND) == 0) {
@@ -1863,9 +1866,13 @@ void bta_hf_client_send_at_biev(tBTA_HF_CLIENT_CB* client_cb, int indicator_id,
 
   log::verbose("");
 
-  int len = sprintf(buf, "AT+BIEV=%d,%d\r", indicator_id, indicator_value);
+  int at_len = snprintf(buf, sizeof(buf), "AT+BIEV=%d,%d\r", indicator_id, indicator_value);
+  if (at_len < 0) {
+    log::error("AT command Framing error");
+    return;
+  }
 
-  bta_hf_client_send_at(client_cb, cmd, buf, len);
+  bta_hf_client_send_at(client_cb, cmd, buf, at_len);
 }
 
 void bta_hf_client_send_at_clip(tBTA_HF_CLIENT_CB* client_cb, bool activate) {
@@ -2134,8 +2141,9 @@ void bta_hf_client_send_at_bia(tBTA_HF_CLIENT_CB* client_cb) {
 
   at_len = snprintf(buf, sizeof(buf), "AT+BIA=");
 
-  const int32_t position =
-          osi_property_get_int32("bluetooth.headset_client.disable_indicator.position", -1);
+  auto value = bluetooth::os::GetSystemPropertyUint32(
+          "bluetooth.headset_client.disable_indicator.position", UINT32_MAX);
+  const int32_t position = value > INT32_MAX ? -1 : int32_t(value);
 
   for (i = 0; i < BTA_HF_CLIENT_AT_INDICATOR_COUNT; i++) {
     int sup = client_cb->at_cb.indicator_lookup[i] == -1 ? 0 : 1;
@@ -2166,15 +2174,21 @@ static void bta_hf_client_send_at_vendor_specific_cmd(tBTA_HF_CLIENT_CB* client_
   char buf[BTA_HF_CLIENT_AT_MAX_LEN];
 
   log::verbose("");
-
-  int at_len = snprintf(buf, sizeof(buf), "AT%s", str);
-
-  if (at_len < 1) {
-    log::error("AT command Framing error");
-    return;
+  int at_len;
+  if (com_android_bluetooth_flags_hfp_vs_command_framing_bug_fix()) {
+    at_len = snprintf(buf, sizeof(buf), "AT%s\r", str);
+    if (at_len < 1) {
+      log::error("AT command Framing error");
+      return;
+    }
+  } else {
+    at_len = snprintf(buf, sizeof(buf), "AT%s", str);
+    if (at_len < 1) {
+      log::error("AT command Framing error");
+      return;
+    }
+    buf[at_len - 1] = '\r';
   }
-
-  buf[at_len - 1] = '\r';
 
   bta_hf_client_send_at(client_cb, BTA_HF_CLIENT_AT_VENDOR_SPECIFIC, buf, at_len);
 }

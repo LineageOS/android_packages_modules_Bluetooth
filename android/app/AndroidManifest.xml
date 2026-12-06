@@ -59,6 +59,7 @@
     <uses-permission android:name="android.permission.NET_TUNNELING"/>
     <uses-permission android:name="android.permission.NETWORK_FACTORY"/>
     <uses-permission android:name="android.permission.NFC_HANDOVER_STATUS"/>
+    <uses-permission android:name="android.permission.OBSERVE_GRANT_REVOKE_PERMISSIONS"/>
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.READ_COMPAT_CHANGE_CONFIG" />
@@ -69,6 +70,7 @@
     <uses-permission android:name="android.permission.READ_DEVICE_CONFIG"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.READ_PRIVILEGED_PHONE_STATE"/>
+    <uses-permission android:name="android.permission.READ_PROFILE"/> <!-- For PBAP Owner Vcard Info -->
     <uses-permission android:name="android.permission.READ_SMS"/>
     <uses-permission android:name="android.permission.REAL_GET_TASKS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -91,8 +93,10 @@
 
     <uses-sdk android:minSdkVersion="36"/>
 
-    <!-- For PBAP Owner Vcard Info -->
-    <uses-permission android:name="android.permission.READ_PROFILE"/>
+    <attribution android:tag="Bluetooth/OBEX" android:label="@string/bluetooth_obex_attribution_label" />
+    <attribution android:tag="BatteryService" android:label="@string/battery_service_attribution_label" />
+    <attribution android:tag="BassClient" android:label="@string/bass_client_attribution_label" />
+
     <application android:name="com.android.bluetooth.btservice.AdapterApp"
          android:icon="@mipmap/bt_share"
          android:persistent="false"
@@ -102,6 +106,7 @@
          android:directBootAware="true"
          android:defaultToDeviceProtectedStorage="true"
          android:memtagMode="async"
+         android:largeHeap="true"
          android:backupAgent="com.android.bluetooth.backup.BluetoothBackupAgent">
 
         <service android:process="@string/process"
@@ -162,7 +167,7 @@
             </intent-filter>
          </service>
         <service android:process="@string/process"
-             android:name="com.android.bluetooth.hfpclient.HfpClientConnectionService"
+             android:name="com.android.bluetooth.call_audio.sink.BluetoothCallingConnectionService"
              android:permission="android.permission.BIND_CONNECTION_SERVICE"
              android:enabled="true"
              android:exported="true">
@@ -176,6 +181,16 @@
              android:enabled="false"
              android:grantUriPermissions="true"
              android:exported="false">
+        </provider>
+
+        <provider android:name="androidx.core.content.FileProvider"
+             android:authorities="com.android.bluetooth.mcp.provider"
+             android:enabled="false"
+             android:exported="false"
+             android:grantUriPermissions="true">
+             <meta-data
+                 android:name="android.support.FILE_PROVIDER_PATHS"
+                 android:resource="@xml/mcp_client_file_paths" />
         </provider>
 
         <provider android:name="com.android.bluetooth.opp.BluetoothOppProvider"
@@ -209,6 +224,7 @@
                 <data android:mimeType="text/plain"/>
                 <data android:mimeType="text/html"/>
                 <data android:mimeType="text/xml"/>
+                <data android:mimeType="application/epub+zip"/>
                 <data android:mimeType="application/zip"/>
                 <data android:mimeType="application/vnd.ms-excel"/>
                 <data android:mimeType="application/msword"/>
@@ -227,6 +243,21 @@
                 <data android:mimeType="video/*"/>
                 <data android:mimeType="x-mixmedia/*"/>
                 <data android:mimeType="text/x-vcard"/>
+                <data android:mimeType="text/x-vcalendar"/>
+                <data android:mimeType="text/calendar"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="text/html"/>
+                <data android:mimeType="text/xml"/>
+                <data android:mimeType="application/epub+zip"/>
+                <data android:mimeType="application/zip"/>
+                <data android:mimeType="application/vnd.ms-excel"/>
+                <data android:mimeType="application/msword"/>
+                <data android:mimeType="application/vnd.ms-powerpoint"/>
+                <data android:mimeType="application/pdf"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation"/>
+                <data android:mimeType="application/x-hwp"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.btopp.intent.action.OPEN"/>
@@ -315,7 +346,7 @@
             <intent-filter>
                 <action android:name="android.nfc.action.NDEF_DISCOVERED" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
+                <data android:scheme="bluetooth" android:sspPrefix="UUID:184F" />
             </intent-filter>
         </activity>
     </application>

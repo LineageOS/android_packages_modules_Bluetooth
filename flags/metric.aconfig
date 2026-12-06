@@ -2,30 +2,37 @@ package: "com.android.bluetooth.flags"
 container: "com.android.bt"
 
 flag {
-    name: "bqr_common_part_unified_length"
+    name: "bqr_fix_unsupport_version"
     namespace: "bluetooth"
-    description: "Unified the BQR common part length for backward compatibility with older versions."
-    bug: "439472012"
+    description: "Fix for unsupported BQR version."
+    bug: "501011105"
     metadata {
-	purpose: PURPOSE_BUGFIX
+        purpose: PURPOSE_BUGFIX
     }
 }
 
 flag {
-    name: "bqr_lea_choppy_deliver"
+    name: "anonymize_bqr_address"
     namespace: "bluetooth"
-    description: "Prevent the LE_AUDIO_CHOPPY event from passing to the framework"
-    bug: "448295413"
+    description: "Anonymize remote device address in BluetoothQualityReport toString()"
+    bug: "516731692"
     metadata {
-    purpose: PURPOSE_BUGFIX
+        purpose: PURPOSE_BUGFIX
     }
 }
 
 flag {
-    name: "bqr_fix_energymonitor_params"
+    name: "metrics_raw_bloomfilter"
     namespace: "bluetooth"
-    description: "Fix missing parameters in energymonitor event at BQRv7."
-    bug: "474259293"
+    description: "Read metrics bloomfilter from raw resource instead of /data/misc"
+    bug: "521206792"
+}
+
+flag {
+    name: "bqr_query_energy_monitor_on_disable"
+    namespace: "bluetooth"
+    description: "Send BQR one-time query for energy monitoring before disabling BQR when turning off Bluetooth."
+    bug: "529284694"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

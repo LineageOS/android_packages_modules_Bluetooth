@@ -31,7 +31,6 @@ import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetBluetoothManager;
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
-import static com.android.bluetooth.Utils.joinUninterruptibly;
 import static com.android.bluetooth.btservice.RemoteDevices.ACL_CONNECTION_DELIVERY_GROUP_POLICY;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -40,59 +39,56 @@ import static org.hamcrest.core.AnyOf.anyOf;
 import static org.hamcrest.core.Is.isA;
 import static org.hamcrest.core.IsNull.nullValue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import android.app.BroadcastOptions;
-import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothAssignedNumbers;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothManager;
-import android.bluetooth.BluetoothProfile;
-import android.bluetooth.BluetoothSinkAudioPolicy;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.BluetoothUuid;
 import android.bluetooth.EncryptionStatus;
+import android.bluetooth.IBluetoothTakCallback;
 import android.bluetooth.State;
+import android.bluetooth.TakStatus;
 import android.companion.CompanionDeviceManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
-import android.os.HandlerThread;
-import android.os.Message;
 import android.os.ParcelUuid;
+import android.os.RemoteException;
 import android.os.SystemProperties;
-import android.os.TestLooperManager;
-import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 
 import androidx.test.filters.MediumTest;
-import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.android.bluetooth.BluetoothDeviceEventLogger;
+import com.android.bluetooth.TestLooper;
+import com.android.bluetooth.TestUtils;
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.bas.BatteryService;
-import com.android.bluetooth.btservice.RemoteDevices.DeviceProperties;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.hfp.HeadsetHalConstants;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
 import org.hamcrest.Matcher;
 import org.hamcrest.core.AllOf;
-import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -101,35 +97,37 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.BiConsumer;
 
 /** Test cases for {@link RemoteDevices}. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class RemoteDevicesTest {
+    @Rule public final SetFlagsRule mSetFlagsRule;
+
     @Rule
     public final StaticMockitoRule mMockitoRule =
             new StaticMockitoRule(Config.class, SystemProperties.class);
 
-    @Rule public final SetFlagsRule mSetFlagsRule;
-
     @Mock private AdapterService mAdapterService;
+    @Mock private ProfileManager mProfileManager;
     @Mock private PackageManager mPackageManager;
     @Mock private AdapterNativeInterface mNativeInterface;
+    @Mock private DeviceDiscovery mDeviceDiscovery;
+    @Mock private BluetoothDeviceEventLogger mMockBondingLogger;
 
     private final BluetoothDevice mDevice = getTestDevice(43);
 
     private InOrder mInOrder;
     private RemoteDevices mRemoteDevices;
-    private HandlerThread mHandlerThread;
-    private TestLooperManager mTestLooperManager;
+    private ServiceDiscovery mServiceDiscovery;
+    private TestLooper mLooper;
 
     @Parameters(name = "{0}")
     public static List<FlagsWrapper> getParams() {
@@ -143,29 +141,26 @@ public class RemoteDevicesTest {
     @Before
     public void setUp() {
         mInOrder = inOrder(mAdapterService);
-        mHandlerThread = new HandlerThread("RemoteDevicesTestHandlerThread");
-        mHandlerThread.start();
-        var instrumentation = InstrumentationRegistry.getInstrumentation();
-        mTestLooperManager = instrumentation.acquireLooperManager(mHandlerThread.getLooper());
+        mLooper = new TestLooper();
 
         mockGetBluetoothManager(mAdapterService);
         mockGetSystemService(mAdapterService, CompanionDeviceManager.class);
+        doReturn(mProfileManager).when(mAdapterService).getProfileManager();
         doReturn(mPackageManager).when(mAdapterService).getPackageManager();
         doReturn(UNCATEGORIZED).when(mAdapterService).getRemoteClass(mDevice);
+        doReturn(mDeviceDiscovery).when(mAdapterService).getDeviceDiscovery();
 
         doReturn(mNativeInterface).when(mAdapterService).getNative();
-        mRemoteDevices = new RemoteDevices(mAdapterService, mHandlerThread.getLooper());
+        mRemoteDevices = new RemoteDevices(mAdapterService, mLooper.getLooper());
+        mServiceDiscovery =
+                new ServiceDiscovery(mAdapterService, mRemoteDevices, mLooper.getLooper());
+        doReturn(mServiceDiscovery).when(mAdapterService).getServiceDiscovery();
+
+        doReturn(mMockBondingLogger).when(mAdapterService).getBondingLogger();
         verify(mAdapterService).getSystemService(BluetoothManager.class);
         verify(mAdapterService, times(2)).getPackageManager();
         verify(mAdapterService).getSystemService(CompanionDeviceManager.class);
         assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
-    }
-
-    @After
-    public void tearDown() {
-        mTestLooperManager.release();
-        mHandlerThread.quit();
-        joinUninterruptibly(mHandlerThread);
     }
 
     @Test
@@ -261,38 +256,12 @@ public class RemoteDevicesTest {
         // .BATTERY_LEVEL_UNKNOWN
         mRemoteDevices.onHeadsetConnectionStateChanged(
                 mDevice, STATE_DISCONNECTING, STATE_DISCONNECTED);
-        verify(mAdapterService).getBatteryService();
         verifyBatteryLevelUpdate(BluetoothDevice.BATTERY_LEVEL_UNKNOWN);
 
         // Verify that updating battery level triggers ACTION_BATTERY_LEVEL_CHANGED intent again
         mRemoteDevices.updateBatteryLevel(mDevice, batteryLevel, /* fromBas= */ false);
         verifyBatteryLevelUpdate(batteryLevel);
 
-        verifyNoMoreInteractions(mAdapterService);
-    }
-
-    @Test
-    public void testOnHeadsetStateChangeWithBatteryService_NotResetBatteryLevel() {
-        int batteryLevel = 10;
-
-        makeBatteryServiceAvailable(mDevice);
-        assertThat(mRemoteDevices.hasBatteryService(mDevice)).isTrue();
-        verify(mAdapterService).getBatteryService();
-
-        // Verify that updating battery level triggers ACTION_BATTERY_LEVEL_CHANGED intent
-        mRemoteDevices.updateBatteryLevel(mDevice, batteryLevel, /* fromBas= */ false);
-        verifyBatteryLevelUpdate(batteryLevel);
-
-        // Verify that battery level is not reset
-        mRemoteDevices.onHeadsetConnectionStateChanged(
-                mDevice, STATE_DISCONNECTING, STATE_DISCONNECTED);
-        verify(mAdapterService, times(2)).getBatteryService();
-
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNotNull();
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice).getBatteryLevel())
-                .isEqualTo(batteryLevel);
-
-        doReturn(Optional.empty()).when(mAdapterService).getBatteryService();
         verifyNoMoreInteractions(mAdapterService);
     }
 
@@ -499,7 +468,6 @@ public class RemoteDevicesTest {
         // .BATTERY_LEVEL_UNKNOWN
         mRemoteDevices.onHeadsetClientConnectionStateChanged(
                 mDevice, STATE_DISCONNECTING, STATE_DISCONNECTED);
-        verify(mAdapterService).getBatteryService();
         verifyBatteryLevelUpdate(BluetoothDevice.BATTERY_LEVEL_UNKNOWN);
 
         // Verify that updating battery level triggers ACTION_BATTERY_LEVEL_CHANGED intent again
@@ -510,41 +478,11 @@ public class RemoteDevicesTest {
     }
 
     @Test
-    public void testHeadsetClientDisconnectedWithBatteryService_NotResetBatteryLevel() {
-        int batteryLevel = 10;
-
-        makeBatteryServiceAvailable(mDevice);
-        assertThat(mRemoteDevices.hasBatteryService(mDevice)).isTrue();
-        verify(mAdapterService).getBatteryService();
-
-        // Verify that device property is null initially
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
-
-        // Verify that updating battery level triggers ACTION_BATTERY_LEVEL_CHANGED intent
-        mRemoteDevices.updateBatteryLevel(mDevice, batteryLevel, /* fromBas= */ false);
-        verifyBatteryLevelUpdate(batteryLevel);
-
-        // Verify that battery level is not reset.
-        mRemoteDevices.onHeadsetClientConnectionStateChanged(
-                mDevice, STATE_DISCONNECTING, STATE_DISCONNECTED);
-        verify(mAdapterService, times(2)).getBatteryService();
-
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNotNull();
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice).getBatteryLevel())
-                .isEqualTo(batteryLevel);
-
-        doReturn(Optional.empty()).when(mAdapterService).getBatteryService();
-        verifyNoMoreInteractions(mAdapterService);
-    }
-
-    @Test
     public void testUpdateBatteryLevelWithBas_overridesHfpBatteryLevel() {
         int batteryLevelHfp = 10;
         int batteryLevelBas = 15;
 
         makeBatteryServiceAvailable(mDevice);
-        assertThat(mRemoteDevices.hasBatteryService(mDevice)).isTrue();
-        verify(mAdapterService).getBatteryService();
 
         // Verify that device property is null initially
         assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
@@ -565,7 +503,7 @@ public class RemoteDevicesTest {
         mRemoteDevices.resetBatteryLevel(mDevice, /* fromBas= */ false);
         verifyBatteryLevelUpdate(BATTERY_LEVEL_UNKNOWN);
 
-        doReturn(Optional.empty()).when(mAdapterService).getBatteryService();
+        doReturn(Optional.empty()).when(mProfileManager).getBattery();
         verifyNoMoreInteractions(mAdapterService);
     }
 
@@ -576,8 +514,6 @@ public class RemoteDevicesTest {
         int batteryLevelHfp2 = 20;
 
         makeBatteryServiceAvailable(mDevice);
-        assertThat(mRemoteDevices.hasBatteryService(mDevice)).isTrue();
-        verify(mAdapterService).getBatteryService();
 
         // Verify that device property is null initially
         assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
@@ -598,7 +534,7 @@ public class RemoteDevicesTest {
         mRemoteDevices.updateBatteryLevel(mDevice, batteryLevelHfp2, /* fromBas= */ false);
         verifyBatteryLevelUpdate(batteryLevelHfp2);
 
-        doReturn(Optional.empty()).when(mAdapterService).getBatteryService();
+        doReturn(Optional.empty()).when(mProfileManager).getBattery();
         verifyNoMoreInteractions(mAdapterService);
     }
 
@@ -625,8 +561,6 @@ public class RemoteDevicesTest {
         int batteryLevel = 10;
 
         makeBatteryServiceAvailable(mDevice);
-        assertThat(mRemoteDevices.hasBatteryService(mDevice)).isTrue();
-        verify(mAdapterService).getBatteryService();
 
         // Verify that device property is null initially
         assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
@@ -645,7 +579,7 @@ public class RemoteDevicesTest {
                 .isEqualTo(batteryLevel);
         verifyNoMoreInteractions(mAdapterService);
 
-        doReturn(Optional.empty()).when(mAdapterService).getBatteryService();
+        doReturn(Optional.empty()).when(mProfileManager).getBattery();
         verifyNoMoreInteractions(mAdapterService);
     }
 
@@ -670,58 +604,6 @@ public class RemoteDevicesTest {
         DeviceProperties prop2 =
                 mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
         assertThat(prop1).isEqualTo(prop2);
-    }
-
-    @Test
-    public void testSetGetHfAudioPolicyForRemoteAg() {
-        // Verify that device property is null initially
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
-
-        mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
-
-        DeviceProperties deviceProp = mRemoteDevices.getDeviceProperties(mDevice);
-        BluetoothSinkAudioPolicy policies =
-                new BluetoothSinkAudioPolicy.Builder()
-                        .setCallEstablishPolicy(BluetoothSinkAudioPolicy.POLICY_ALLOWED)
-                        .setActiveDevicePolicyAfterConnection(
-                                BluetoothSinkAudioPolicy.POLICY_ALLOWED)
-                        .setInBandRingtonePolicy(BluetoothSinkAudioPolicy.POLICY_ALLOWED)
-                        .build();
-        deviceProp.setHfAudioPolicyForRemoteAg(policies);
-
-        // Verify that the audio policy properties are set and get properly
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice).getHfAudioPolicyForRemoteAg())
-                .isEqualTo(policies);
-    }
-
-    @Test
-    public void testIsCoordinatedSetMemberAsLeAudioEnabled() {
-        ExtendedMockito.doReturn(true)
-                .when(() -> Config.isProfileSupported(BluetoothProfile.CSIP_SET_COORDINATOR));
-
-        // Verify that device property is null initially
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
-        mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
-
-        DeviceProperties deviceProp = mRemoteDevices.getDeviceProperties(mDevice);
-        deviceProp.setIsCoordinatedSetMember(true);
-
-        assertThat(deviceProp.isCoordinatedSetMember()).isTrue();
-    }
-
-    @Test
-    public void testIsCoordinatedSetMemberAsLeAudioDisabled() {
-        ExtendedMockito.doReturn(false)
-                .when(() -> Config.isProfileSupported(BluetoothProfile.CSIP_SET_COORDINATOR));
-
-        // Verify that device property is null initially
-        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
-        mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
-
-        DeviceProperties deviceProp = mRemoteDevices.getDeviceProperties(mDevice);
-        deviceProp.setIsCoordinatedSetMember(true);
-
-        assertThat(deviceProp.isCoordinatedSetMember()).isFalse();
     }
 
     @Test
@@ -868,8 +750,7 @@ public class RemoteDevicesTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_FIX_INTENT_SELECTION_FOR_ACL)
-    public void aclStateChangeCallback_bleOnWithFixIntentFlag_sendsAclIntent() {
+    public void aclStateChangeCallback_bleOn() {
         final int transport = TRANSPORT_BREDR;
         doReturn(State.BLE_ON).when(mAdapterService).getState();
 
@@ -901,35 +782,6 @@ public class RemoteDevicesTest {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_FIX_INTENT_SELECTION_FOR_ACL)
-    public void aclStateChangeCallback_bleOnWithoutFixIntentFlag_sendsBleAclIntent() {
-        final int transport = TRANSPORT_BREDR;
-        doReturn(State.BLE_ON).when(mAdapterService).getState();
-
-        // Test ACL Connected
-        mRemoteDevices.aclStateChangeCallback(
-                AbstractionLayer.BT_STATUS_SUCCESS,
-                Util.getByteAddress(mDevice),
-                mDevice.getAddressType(),
-                transport,
-                AbstractionLayer.BT_ACL_STATE_CONNECTED,
-                0, // hciReason
-                1); // handle
-        verifyIntentSent(hasAction(BluetoothAdapter.ACTION_BLE_ACL_CONNECTED));
-
-        // Test ACL Disconnected
-        mRemoteDevices.aclStateChangeCallback(
-                AbstractionLayer.BT_STATUS_SUCCESS,
-                Util.getByteAddress(mDevice),
-                mDevice.getAddressType(),
-                transport,
-                AbstractionLayer.BT_ACL_STATE_DISCONNECTED,
-                0, // hciReason
-                1); // handle
-        verifyIntentSent(hasAction(BluetoothAdapter.ACTION_BLE_ACL_DISCONNECTED));
-    }
-
-    @Test
     public void deviceFoundCallback_callsDiscoveryResultHandler() {
         // When discovery result restriction is disabled
         ExtendedMockito.doReturn(false)
@@ -945,7 +797,9 @@ public class RemoteDevicesTest {
 
         // Then discovery result handler should be called
         mRemoteDevices.deviceFoundCallback(Util.getByteAddress(mDevice));
-        verify(mAdapterService).discoveryResultHandler(eq(deviceProp));
+        mLooper.dispatchNext();
+        verify(mAdapterService.getDeviceDiscovery())
+                .discoveryResultHandler(argThat(device -> device.equals(mDevice)), any());
     }
 
     @Test
@@ -955,7 +809,8 @@ public class RemoteDevicesTest {
 
         // Then discovery result handler should not be called
         mRemoteDevices.deviceFoundCallback(Util.getByteAddress(mDevice));
-        verify(mAdapterService, never()).discoveryResultHandler(any());
+        mLooper.dispatchNext();
+        verify(mAdapterService.getDeviceDiscovery(), never()).discoveryResultHandler(any(), any());
     }
 
     @Test
@@ -975,7 +830,8 @@ public class RemoteDevicesTest {
 
         // Then discovery result handler should not be called
         mRemoteDevices.deviceFoundCallback(Util.getByteAddress(mDevice));
-        verify(mAdapterService, never()).discoveryResultHandler(any());
+        mLooper.dispatchNext();
+        verify(mAdapterService.getDeviceDiscovery(), never()).discoveryResultHandler(any(), any());
     }
 
     @Test
@@ -994,7 +850,9 @@ public class RemoteDevicesTest {
 
         // Then discovery result handler should be called
         mRemoteDevices.deviceFoundCallback(Util.getByteAddress(mDevice));
-        verify(mAdapterService).discoveryResultHandler(eq(deviceProp));
+        mLooper.dispatchNext();
+        verify(mAdapterService.getDeviceDiscovery())
+                .discoveryResultHandler(argThat(device -> device.equals(mDevice)), any());
     }
 
     @Test
@@ -1094,99 +952,6 @@ public class RemoteDevicesTest {
                 .isEqualTo(mDevice.getAddressType());
     }
 
-    @Test
-    @EnableFlags(Flags.FLAG_BROADCAST_UUIDS_FROM_MAIN_LOOPER)
-    public void testTriggerUuidNotification() {
-        // Make sure that the device is in the remote devices list
-        mRemoteDevices.addDeviceProperties(Util.getByteAddress(mDevice), mDevice.getAddressType());
-
-        // Trigger the UUID notification
-        mRemoteDevices.triggerUuidNotification(mDevice);
-
-        // Verify that a handler message is sent by the method call
-        Message msg = mTestLooperManager.next();
-        assertThat(msg).isNotNull();
-
-        // Verify that executing that message results in a direct call to deviceUuidsUpdated
-        mTestLooperManager.execute(msg);
-        verify(mAdapterService)
-                .deviceUuidsUpdated(
-                        argThat(device -> device.equals(mDevice)),
-                        argThat(uuids -> uuids == null),
-                        eq(true));
-        verifyNoMoreInteractions(mAdapterService);
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_BROADCAST_UUIDS_FROM_MAIN_LOOPER)
-    public void devicePropertyChangedCallback_withUuids_doesNotCallUuidsUpdatedTwice() {
-        final int serviceDiscoveryTimeoutMs = RemoteDevices.SERVICE_DISCOVERY_TIMEOUT_MS;
-
-        // Call fetchUuids to queue a timeout message.
-        mRemoteDevices.fetchUuids(mDevice, BluetoothDevice.TRANSPORT_AUTO);
-        verify(mNativeInterface).getRemoteServices(any(), anyInt());
-
-        // Simulate devicePropertyChangedCallback from native stack.
-        byte[] address = Util.getByteAddress(mDevice);
-        int[] types = new int[] {AbstractionLayer.BT_PROPERTY_UUIDS};
-        ParcelUuid[] sampleUuids = new ParcelUuid[] {BluetoothUuid.A2DP_SINK};
-        byte[][] values = new byte[][] {Utils.uuidsToByteArray(sampleUuids)};
-        mRemoteDevices.devicePropertyChangedCallback(
-                address, mDevice.getAddressType(), types, values);
-
-        // Process the UUID update message.
-        Message msg = mTestLooperManager.next();
-        assertThat(msg).isNotNull();
-        mTestLooperManager.execute(msg);
-
-        // Verify deviceUuidsUpdated is called only once.
-        verify(mAdapterService, timeout(serviceDiscoveryTimeoutMs).times(1))
-                .deviceUuidsUpdated(
-                        argThat(device -> device.equals(mDevice)),
-                        argThat(uuids -> Arrays.equals(uuids, sampleUuids)),
-                        eq(true));
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_BROADCAST_UUIDS_FROM_MAIN_LOOPER)
-    public void devicePropertyChangedCallback_withoutUuids_callsUuidsUpdatedOnTimeout() {
-        final int serviceDiscoveryTimeoutMs = RemoteDevices.SERVICE_DISCOVERY_TIMEOUT_MS;
-
-        // Call fetchUuids to queue a timeout message.
-        mRemoteDevices.fetchUuids(mDevice, BluetoothDevice.TRANSPORT_AUTO);
-        verify(mNativeInterface).getRemoteServices(any(), anyInt());
-
-        // Process the UUID update message.
-        Message msg = mTestLooperManager.next();
-        assertThat(msg).isNotNull();
-        mTestLooperManager.execute(msg);
-
-        // Verify deviceUuidsUpdated is called only once.
-        verify(mAdapterService, timeout(serviceDiscoveryTimeoutMs).times(1))
-                .deviceUuidsUpdated(
-                        argThat(device -> device.equals(mDevice)),
-                        argThat(uuids -> uuids == null),
-                        eq(false));
-    }
-
-    @Test
-    public void testFetchUuids_skipsDiscoveryIfTimeoutMessageExists() {
-        // First call to fetchUuids should start discovery and queue a timeout message
-        mRemoteDevices.fetchUuids(mDevice, BluetoothDevice.TRANSPORT_AUTO);
-
-        // Verify that getRemoteServices is called
-        verify(mNativeInterface)
-                .getRemoteServices(
-                        argThat(address -> Arrays.equals(address, Util.getByteAddress(mDevice))),
-                        eq(BluetoothDevice.TRANSPORT_AUTO));
-
-        // Second call should not start another discovery because a timeout message is pending
-        mRemoteDevices.fetchUuids(mDevice, BluetoothDevice.TRANSPORT_AUTO);
-
-        // Verify that getRemoteServices is not called a second time
-        verify(mNativeInterface, times(1)).getRemoteServices(any(byte[].class), anyInt());
-    }
-
     private static Object[] getXEventArray(int batteryLevel, int numLevels) {
         ArrayList<Object> list = new ArrayList<>();
         list.add(BluetoothHeadset.VENDOR_SPECIFIC_HEADSET_EVENT_XEVENT_BATTERY_LEVEL);
@@ -1200,7 +965,7 @@ public class RemoteDevicesTest {
     private void makeBatteryServiceAvailable(BluetoothDevice device) {
         BatteryService batteryService = mock(BatteryService.class);
         doReturn(STATE_CONNECTED).when(batteryService).getConnectionState(device);
-        doReturn(Optional.of(batteryService)).when(mAdapterService).getBatteryService();
+        doReturn(Optional.of(batteryService)).when(mProfileManager).getBattery();
     }
 
     private void verifyBatteryLevelUpdate(int batteryLevel) {
@@ -1426,10 +1191,346 @@ public class RemoteDevicesTest {
 
         // Set an alias
         String testAlias = "TestAlias";
-        deviceProp.setAlias(mDevice, testAlias);
+        deviceProp.setAlias(testAlias);
 
         // Verify that getAlias returns the correctly set alias
         assertThat(mRemoteDevices.getAlias(mDevice)).isEqualTo(testAlias);
+    }
+
+    @Test
+    public void testLeAppearance_setAndGet() {
+        DeviceProperties prop =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress("11:22:33:44:55:66"));
+        assertThat(prop.getLeAppearance()).isEqualTo(0);
+
+        prop.setLeAppearance(1234);
+        assertThat(prop.getLeAppearance()).isEqualTo(1234);
+    }
+
+    @Test
+    public void devicePropertyChangedCallback_LeAppearance() {
+        DeviceProperties prop =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        assertThat(prop.getLeAppearance()).isEqualTo(0);
+        byte[] address = Util.getByteAddress(mDevice);
+        int[] types = new int[] {AbstractionLayer.BT_PROPERTY_LE_APPEARANCE};
+        byte[][] values = new byte[][] {Util.intToByteArray(1234)};
+        mRemoteDevices.devicePropertyChangedCallback(
+                address, mDevice.getAddressType(), types, values);
+        mLooper.dispatchNext();
+        assertThat(mRemoteDevices.getDeviceProperties(mDevice).getLeAppearance()).isEqualTo(1234);
+    }
+
+    @Test
+    public void devicePropertyChangedCallback_LeAppearance_zeroValue_isSkipped() {
+        DeviceProperties prop =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        prop.setLeAppearance(1234);
+        assertThat(prop.getLeAppearance()).isEqualTo(1234);
+
+        byte[] address = Util.getByteAddress(mDevice);
+        int[] types = new int[] {AbstractionLayer.BT_PROPERTY_LE_APPEARANCE};
+        byte[][] values = new byte[][] {Util.intToByteArray(0)};
+        mRemoteDevices.devicePropertyChangedCallback(
+                address, mDevice.getAddressType(), types, values);
+        mLooper.dispatchNext();
+
+        assertThat(mRemoteDevices.getDeviceProperties(mDevice).getLeAppearance()).isEqualTo(1234);
+    }
+
+    @Test
+    public void devicePropertyChangedCallback_uuidsFromExtendedInquiryResponse() {
+        DeviceProperties prop =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        byte[] address = Util.getByteAddress(mDevice);
+        int[] types =
+                new int[] {
+                    AbstractionLayer.BT_PROPERTY_UUIDS_FROM_EXTENDED_INQUIRY_RESPONSE
+                };
+        ParcelUuid[] sampleUuids = new ParcelUuid[] {BluetoothUuid.A2DP_SINK};
+        byte[][] values = new byte[][] {Util.uuidsToByteArray(sampleUuids)};
+        mRemoteDevices.devicePropertyChangedCallback(
+                address, mDevice.getAddressType(), types, values);
+        mLooper.dispatchNext();
+        assertThat(prop.getUuidsFromExtendedInquiryResponse()).isEqualTo(sampleUuids);
+    }
+
+    @Test
+    public void devicePropertyChangedCallback_uuidsFromLeAdvertisingData() {
+        DeviceProperties prop =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        byte[] address = Util.getByteAddress(mDevice);
+        int[] types =
+                new int[] {AbstractionLayer.BT_PROPERTY_UUIDS_FROM_LE_ADVERTISING_DATA};
+        ParcelUuid[] sampleUuids = new ParcelUuid[] {BluetoothUuid.HFP};
+        byte[][] values = new byte[][] {Util.uuidsToByteArray(sampleUuids)};
+        mRemoteDevices.devicePropertyChangedCallback(
+                address, mDevice.getAddressType(), types, values);
+        mLooper.dispatchNext();
+        assertThat(prop.getUuidsFromLeAdvertisingData()).isEqualTo(sampleUuids);
+    }
+
+    @Test
+    public void getLeAppearance_noDeviceProperties_returnsZero() {
+        assertThat(mRemoteDevices.getDeviceProperties(mDevice)).isNull();
+        assertThat(mRemoteDevices.getLeAppearance(mDevice)).isEqualTo(0);
+    }
+
+    @Test
+    public void getLeAppearance_devicePropertiesExist_returnsStoredAppearance() {
+        DeviceProperties prop =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        prop.setLeAppearance(5678);
+
+        assertThat(mRemoteDevices.getLeAppearance(mDevice)).isEqualTo(5678);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_NullDevice_ReturnsEarly() {
+        // Unknown address handles safely
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(TestUtils.getTestDevice(1).getAddress()),
+                AbstractionLayer.BT_TAK_STATE_NONE,
+                BluetoothStatusCodes.SUCCESS);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_NullProperties_ReturnsEarly() {
+        // Known device without properties handles safely
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_NONE,
+                BluetoothStatusCodes.SUCCESS);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_NullSession_ReturnsEarly() {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+
+        // Connected device without TAK session handles safely
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_NONE,
+                BluetoothStatusCodes.SUCCESS);
+        assertThat(deviceProp.getLeTakSession()).isNull();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_InvalidState_ReturnsEarly() {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        mRemoteDevices.aclStateChangeCallback(
+                0,
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                mDevice.getAddressType(),
+                BluetoothDevice.TRANSPORT_LE,
+                AbstractionLayer.BT_ACL_STATE_CONNECTED,
+                0,
+                1234);
+
+        TakStatus status =
+                new TakStatus(
+                        new ParcelUuid(UUID.randomUUID()),
+                        BluetoothDevice.TAK_STATE_NONE,
+                        BluetoothStatusCodes.SUCCESS);
+        DeviceProperties.TakSession session =
+                new DeviceProperties.TakSession(status, mock(IBluetoothTakCallback.class));
+        deviceProp.setLeTakSession(session);
+
+        // Invalid native enum handles safely
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()), /* invalid */
+                999,
+                BluetoothStatusCodes.SUCCESS);
+        // Assert session remained untouched
+        assertThat(deviceProp.getLeTakSession()).isEqualTo(session);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_CallbackThrowsException_ClearsSession() throws RemoteException {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        mRemoteDevices.aclStateChangeCallback(
+                0,
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                mDevice.getAddressType(),
+                BluetoothDevice.TRANSPORT_LE,
+                AbstractionLayer.BT_ACL_STATE_CONNECTED,
+                0,
+                1234);
+
+        IBluetoothTakCallback mockCallback = mock(IBluetoothTakCallback.class);
+        doThrow(new RemoteException("Test Runtime Exception"))
+                .when(mockCallback)
+                .onTakSessionStatusChanged(any(), any());
+
+        TakStatus status =
+                new TakStatus(
+                        new ParcelUuid(UUID.randomUUID()),
+                        BluetoothDevice.TAK_STATE_NONE,
+                        BluetoothStatusCodes.SUCCESS);
+        DeviceProperties.TakSession session = new DeviceProperties.TakSession(status, mockCallback);
+        deviceProp.setLeTakSession(session);
+
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_ENCRYPTING,
+                BluetoothStatusCodes.SUCCESS);
+
+        // Session cleared due to callback failure
+        assertThat(deviceProp.getLeTakSession()).isNull();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_RequireLeConnectionToSetSession() {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+
+        // Initially null
+        assertThat(deviceProp.getLeTakSession()).isNull();
+
+        // Attempting to set TAK session when LE link is not connected should do nothing
+        TakStatus status =
+                new TakStatus(
+                        new ParcelUuid(UUID.randomUUID()),
+                        BluetoothDevice.TAK_STATE_NONE,
+                        BluetoothStatusCodes.SUCCESS);
+        DeviceProperties.TakSession session =
+                new DeviceProperties.TakSession(status, mock(IBluetoothTakCallback.class));
+        deviceProp.setLeTakSession(session);
+        assertThat(deviceProp.getLeTakSession()).isNull();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_CentralStateTransitions_UpdatesSession() throws RemoteException {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        mRemoteDevices.aclStateChangeCallback(
+                0,
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                mDevice.getAddressType(),
+                BluetoothDevice.TRANSPORT_LE,
+                AbstractionLayer.BT_ACL_STATE_CONNECTED,
+                0,
+                1234);
+
+        TakStatus status =
+                new TakStatus(
+                        new ParcelUuid(UUID.randomUUID()),
+                        BluetoothDevice.TAK_STATE_NONE,
+                        BluetoothStatusCodes.SUCCESS);
+        IBluetoothTakCallback mockCallback = mock(IBluetoothTakCallback.class);
+        DeviceProperties.TakSession session = new DeviceProperties.TakSession(status, mockCallback);
+        deviceProp.setLeTakSession(session);
+
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_ENCRYPTING,
+                BluetoothStatusCodes.SUCCESS);
+        assertThat(deviceProp.getLeTakSession().getTakStatus().getState())
+                .isEqualTo(BluetoothDevice.TAK_STATE_ENCRYPTING);
+        verify(mockCallback)
+                .onTakSessionStatusChanged(
+                        argThat(d -> d.getAddress().equals(mDevice.getAddress())), any());
+
+        clearInvocations(mockCallback);
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_ENCRYPTED,
+                BluetoothStatusCodes.SUCCESS);
+        assertThat(deviceProp.getLeTakSession().getTakStatus().getState())
+                .isEqualTo(BluetoothDevice.TAK_STATE_ENCRYPTED);
+        verify(mockCallback)
+                .onTakSessionStatusChanged(
+                        argThat(d -> d.getAddress().equals(mDevice.getAddress())), any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_PeripheralStateTransitions_UpdatesSession() throws RemoteException {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        mRemoteDevices.aclStateChangeCallback(
+                0,
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                mDevice.getAddressType(),
+                BluetoothDevice.TRANSPORT_LE,
+                AbstractionLayer.BT_ACL_STATE_CONNECTED,
+                0,
+                1234);
+
+        TakStatus status =
+                new TakStatus(
+                        new ParcelUuid(UUID.randomUUID()),
+                        BluetoothDevice.TAK_STATE_NONE,
+                        BluetoothStatusCodes.SUCCESS);
+        IBluetoothTakCallback mockCallback = mock(IBluetoothTakCallback.class);
+        DeviceProperties.TakSession session = new DeviceProperties.TakSession(status, mockCallback);
+        deviceProp.setLeTakSession(session);
+
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_WAITING,
+                BluetoothStatusCodes.SUCCESS);
+        assertThat(deviceProp.getLeTakSession().getTakStatus().getState())
+                .isEqualTo(BluetoothDevice.TAK_STATE_WAITING);
+
+        verify(mockCallback)
+                .onTakSessionStatusChanged(
+                        argThat(d -> d.getAddress().equals(mDevice.getAddress())), any());
+
+        clearInvocations(mockCallback);
+
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_ENCRYPTED,
+                BluetoothStatusCodes.SUCCESS);
+        assertThat(deviceProp.getLeTakSession().getTakStatus().getState())
+                .isEqualTo(BluetoothDevice.TAK_STATE_ENCRYPTED);
+        verify(mockCallback)
+                .onTakSessionStatusChanged(
+                        argThat(d -> d.getAddress().equals(mDevice.getAddress())), any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENCRYPTION_USING_TRANSIENT_APPLICATION_KEY)
+    public void testTakSession_StateNone_ClearsSession() throws RemoteException {
+        DeviceProperties deviceProp =
+                mRemoteDevices.addDeviceProperties(Util.getBytesFromAddress(mDevice.getAddress()));
+        mRemoteDevices.aclStateChangeCallback(
+                0,
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                mDevice.getAddressType(),
+                BluetoothDevice.TRANSPORT_LE,
+                AbstractionLayer.BT_ACL_STATE_CONNECTED,
+                0,
+                1234);
+
+        TakStatus status =
+                new TakStatus(
+                        new ParcelUuid(UUID.randomUUID()),
+                        BluetoothDevice.TAK_STATE_NONE,
+                        BluetoothStatusCodes.SUCCESS);
+        IBluetoothTakCallback mockCallback = mock(IBluetoothTakCallback.class);
+        DeviceProperties.TakSession session = new DeviceProperties.TakSession(status, mockCallback);
+        deviceProp.setLeTakSession(session);
+
+        mRemoteDevices.takSessionStatusChangeCallback(
+                Util.getBytesFromAddress(mDevice.getAddress()),
+                AbstractionLayer.BT_TAK_STATE_NONE,
+                BluetoothStatusCodes.SUCCESS);
+        verify(mockCallback)
+                .onTakSessionStatusChanged(
+                        argThat(d -> d.getAddress().equals(mDevice.getAddress())), any());
+        assertThat(deviceProp.getLeTakSession()).isNull();
     }
 
     private List<BluetoothDevice> fillLruCacheWithDevices(

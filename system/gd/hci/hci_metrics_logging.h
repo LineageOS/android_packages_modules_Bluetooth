@@ -15,14 +15,14 @@
  */
 
 #pragma once
+#include <bluetooth/storage/storage_module.h>
 #include <frameworks/proto_logging/stats/enums/bluetooth/enums.pb.h>
 
 #include "hci/hci_packets.h"
-#include "storage/storage_module.h"
 
 namespace bluetooth {
 namespace hci {
-void log_hci_event(std::unique_ptr<CommandView>& command_view, EventView packet,
+void log_hci_event(std::unique_ptr<CommandView>& command_view, const EventView& packet,
                    storage::StorageModule* storage_module);
 void log_link_layer_connection_command(std::unique_ptr<CommandView>& command_view);
 void log_link_layer_connection_command_status(std::unique_ptr<CommandView>& command_view,

@@ -19,11 +19,11 @@ package com.android.bluetooth.btservice
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothDevice.TRANSPORT_BREDR
 import android.bluetooth.BluetoothDevice.TRANSPORT_LE
+import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothProfile
 import android.hardware.devicestate.DeviceStateManager
 import android.platform.test.annotations.EnableFlags
 import android.platform.test.flag.junit.SetFlagsRule
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.bluetooth.TestLooper
@@ -35,14 +35,14 @@ import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.gatt.AdvertiseManager
 import com.android.bluetooth.gatt.GattService
 import com.android.bluetooth.hid.HidHostService
+import com.android.bluetooth.mockProfiles
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
-import java.util.Optional
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.any
-import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.Mock
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.never
@@ -52,7 +52,7 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [AdapterSuspend]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class AdapterSuspendTest {
     @get:Rule val mockitoRule = MockitoRule()
     @get:Rule val setFlagsRule = SetFlagsRule()
@@ -74,10 +74,9 @@ class AdapterSuspendTest {
     @Before
     fun setUp() {
         doReturn(adapterNativeInterface).whenever(adapterService).native
-        doReturn(Optional.of(gattService)).whenever(adapterService).gattService
         doReturn(advertiseManager).whenever(gattService).advertiseManager
         doReturn(remoteDevices).whenever(adapterService).remoteDevices
-        doReturn(Optional.of(hidHostService)).whenever(adapterService).hidHostService
+        adapterService.mockProfiles(gattService, hidHostService)
 
         testLooper = TestLooper()
 
@@ -100,13 +99,7 @@ class AdapterSuspendTest {
         adapterSuspend.handleSuspend(true)
 
         verify(adapterService).setSuspendState(true)
-        if (!Flags.leHidConnectionPolicySuspend()) {
-            verify(adapterNativeInterface).setDefaultEventMaskExcept(anyLong(), anyLong())
-            verify(adapterNativeInterface).disconnectAllAcls()
-            verify(adapterNativeInterface).clearFilterAcceptList()
-        } else {
-            verify(adapterNativeInterface).setSuspendState(true)
-        }
+        verify(adapterNativeInterface).setSuspendState(true)
         verify(adapterNativeInterface).clearEventFilter()
     }
 
@@ -114,12 +107,7 @@ class AdapterSuspendTest {
     fun testResumeWithFlagSuspendDiscoverability() {
         adapterSuspend.handleResume()
 
-        if (!Flags.leHidConnectionPolicySuspend()) {
-            verify(adapterNativeInterface).setDefaultEventMaskExcept(0, 0)
-            verify(adapterNativeInterface).restoreFilterAcceptList()
-        } else {
-            verify(adapterNativeInterface).setSuspendState(false)
-        }
+        verify(adapterNativeInterface).setSuspendState(false)
         verify(adapterNativeInterface).clearEventFilter()
         verify(adapterService).setSuspendState(false)
     }
@@ -202,7 +190,6 @@ class AdapterSuspendTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LE_HID_CONNECTION_POLICY_SUSPEND)
     fun testSuspendWaitAclDisconnection() {
         val linkSpec = AclLinkSpec(bluetoothDevice, TRANSPORT_LE)
         doReturn(setOf(linkSpec)).whenever(remoteDevices).connectedDevices
@@ -226,7 +213,6 @@ class AdapterSuspendTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LE_HID_CONNECTION_POLICY_SUSPEND)
     fun testSuspendButNoAcl() {
         doReturn(emptySet<Any>()).whenever(remoteDevices).connectedDevices
 
@@ -239,7 +225,6 @@ class AdapterSuspendTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LE_HID_CONNECTION_POLICY_SUSPEND)
     fun testNotSuspendingButAclIsDisconnected() {
         doReturn(emptySet<Any>()).whenever(remoteDevices).connectedDevices
 
@@ -250,7 +235,6 @@ class AdapterSuspendTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LE_HID_CONNECTION_POLICY_SUSPEND)
     fun testNonWakeableSuspendWithLeHid() {
         val hidDevices = listOf(bluetoothDevice)
         doReturn(hidDevices)
@@ -281,7 +265,6 @@ class AdapterSuspendTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_LE_HID_CONNECTION_POLICY_SUSPEND)
     fun testWakeableSuspendWithClassicHid() {
         val hidDevices = listOf(bluetoothDevice)
         doReturn(hidDevices)
@@ -300,5 +283,35 @@ class AdapterSuspendTest {
 
         adapterSuspend.handleResume()
         verify(hidHostService).onSuspendStateChange(AWAKE)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_WAKELOCK_SCO_CONN_OPEN)
+    fun testHfpAudioStateChanged_triggersSuspendReschedule() {
+        // 1. Trigger HFP Audio Connected
+        adapterSuspend.hfpAudioStateChanged(
+            bluetoothDevice,
+            BluetoothHeadset.STATE_AUDIO_DISCONNECTED,
+            BluetoothHeadset.STATE_AUDIO_CONNECTED,
+        )
+        testLooper.dispatchAll()
+
+        // 2. Trigger Screen Off
+        adapterSuspend.onDisplayChanged(false)
+        testLooper.dispatchAll()
+
+        // Since it is busy (HFP active), it should NOT suspend.
+        verify(adapterService, never()).setSuspendState(true)
+
+        // 3. Trigger HFP Audio Disconnected
+        adapterSuspend.hfpAudioStateChanged(
+            bluetoothDevice,
+            BluetoothHeadset.STATE_AUDIO_CONNECTED,
+            BluetoothHeadset.STATE_AUDIO_DISCONNECTED,
+        )
+        testLooper.dispatchAll()
+
+        // Now it should suspend because screen is off and busy reason is cleared.
+        verify(adapterService).setSuspendState(true)
     }
 }

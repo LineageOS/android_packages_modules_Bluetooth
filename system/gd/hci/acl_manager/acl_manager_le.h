@@ -38,7 +38,6 @@ public:
   virtual void UnregisterLeCallbacks(acl_manager::LeConnectionCallbacks* callbacks,
                                      std::promise<void> promise) = 0;
 
-
   // ***!!!***WARNING***!!!***
 
   // THIS API IS JUST FOR CONNECTION MANAGER!
@@ -47,14 +46,15 @@ public:
 
   // Generates OnLeConnectSuccess if connected, or OnLeConnectFail otherwise
   virtual void CreateLeConnection(AddressWithType address_with_type, bool is_direct,
-                                  bool prefer_relax_mode) = 0;
+                                  bool prefer_relax_mode,
+                                  int8_t path_loss_threshold = kPathLossThresholdNoFiltering,
+                                  int8_t rssi_threshold = kRssiThresholdNoFiltering) = 0;
   // Cancell all attempts to connect to device
   virtual void CancelLeConnect(AddressWithType address_with_type) = 0;
   // Cancel pending direct connection. If background connection is in progress, it's preserved
   virtual void CancelDirectConnect(AddressWithType address_with_type) = 0;
 
   // ***!!!***END OF WARNING***!!!***
-
 
   virtual void SetPrivacyPolicyForInitiatorAddress(
           LeAddressManager::AddressPolicy address_policy, AddressWithType fixed_address,
@@ -83,6 +83,9 @@ public:
   virtual void OnLeSuspendInitiatedDisconnect(uint16_t handle, ErrorCode reason) = 0;
   virtual void SetSystemSuspendState(bool suspended, std::promise<void> promise) = 0;
   virtual Address HACK_GetLeAddress(uint16_t connection_handle) = 0;
+
+  virtual void LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency,
+                                   uint16_t cont_num, uint16_t sup_tout) = 0;
 };
 
 }  // namespace hci

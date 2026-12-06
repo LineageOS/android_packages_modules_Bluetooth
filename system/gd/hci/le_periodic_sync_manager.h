@@ -60,7 +60,7 @@ struct PendingPeriodicSyncRequest {
   PendingPeriodicSyncRequest(uint8_t advertiser_sid, AddressWithType address_with_type,
                              uint16_t skip, uint16_t sync_timeout, os::Handler* handler)
       : advertiser_sid(advertiser_sid),
-        address_with_type(std::move(address_with_type)),
+        address_with_type(address_with_type),
         skip(skip),
         sync_timeout(sync_timeout),
         sync_timeout_alarm(&handler->thread()) {}
@@ -214,7 +214,7 @@ public:
   }
 
   template <class View>
-  void HandlePeriodicAdvertisingCreateSyncStatus(CommandStatusView view) {
+  void HandlePeriodicAdvertisingCreateSyncStatus(const CommandStatusView& view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
@@ -248,7 +248,7 @@ public:
   }
 
   template <class View>
-  void HandlePeriodicAdvertisingCreateSyncCancelStatus(CommandCompleteView view) {
+  void HandlePeriodicAdvertisingCreateSyncCancelStatus(const CommandCompleteView& view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
@@ -271,7 +271,7 @@ public:
 
   template <class View>
   void HandlePeriodicAdvertisingSyncTransferComplete(uint16_t connection_handle,
-                                                     CommandCompleteView view) {
+                                                     const CommandCompleteView& view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
@@ -300,7 +300,7 @@ public:
   }
 
   void HandleLePeriodicAdvertisingSyncEstablished(
-          LePeriodicAdvertisingSyncEstablishedView event_view) {
+          const LePeriodicAdvertisingSyncEstablishedView& event_view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
@@ -369,7 +369,7 @@ public:
     AdvanceRequest();
   }
 
-  void HandleLePeriodicAdvertisingReport(LePeriodicAdvertisingReportView event_view) {
+  void HandleLePeriodicAdvertisingReport(const LePeriodicAdvertisingReportView& event_view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
@@ -402,7 +402,7 @@ public:
                                      complete_advertising_data.value());
   }
 
-  void HandleLePeriodicAdvertisingSyncLost(LePeriodicAdvertisingSyncLostView event_view) {
+  void HandleLePeriodicAdvertisingSyncLost(const LePeriodicAdvertisingSyncLostView& event_view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
@@ -421,7 +421,7 @@ public:
   }
 
   void HandleLePeriodicAdvertisingSyncTransferReceived(
-          LePeriodicAdvertisingSyncTransferReceivedView event_view) {
+          const LePeriodicAdvertisingSyncTransferReceivedView& event_view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
@@ -429,10 +429,8 @@ public:
     uint8_t advertiser_phy = (uint8_t)event_view.GetAdvertiserPhy();
     log::debug(
             "[PAST]: status = {}, connection_handle = {}, service_data = {}, sync_handle = {}, "
-            "adv_sid "
-            "= {}, address_type = {}, address = {}, advertiser_phy = {}, "
-            "periodic_advertising_interval "
-            "= {}, clock_accuracy = {}",
+            "adv_sid = {}, address_type = {}, address = {}, advertiser_phy = {}, "
+            "periodic_advertising_interval = {}, clock_accuracy = {}",
             status, event_view.GetConnectionHandle(), event_view.GetServiceData(),
             event_view.GetSyncHandle(), event_view.GetAdvertisingSid(),
             (uint8_t)event_view.GetAdvertiserAddressType(), event_view.GetAdvertiserAddress(),
@@ -475,16 +473,14 @@ public:
     periodic_syncs_.erase(sync);
   }
 
-  void HandleLeBigInfoAdvertisingReport(LeBigInfoAdvertisingReportView event_view) {
+  void HandleLeBigInfoAdvertisingReport(const LeBigInfoAdvertisingReportView& event_view) {
     log::assert_that(handler_->thread().IsSameThread(), "Wrong thread");
 
     log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
     log::debug(
             "[PAST]:sync_handle {}, num_bises = {}, nse = {},iso_interval = {}, bn = {}, pto = {}, "
-            "irc "
-            "= {}, max_pdu = {} sdu_interval = {}, max_sdu = {}, phy = {}, framing = {}, "
-            "encryption  = "
-            "{}",
+            "irc = {}, max_pdu = {} sdu_interval = {}, max_sdu = {}, phy = {}, framing = {}, "
+            "encryption  = {}",
             event_view.GetSyncHandle(), event_view.GetNumBis(), event_view.GetNse(),
             event_view.GetIsoInterval(), event_view.GetBn(), event_view.GetPto(),
             event_view.GetIrc(), event_view.GetMaxPdu(), event_view.GetSduInterval(),

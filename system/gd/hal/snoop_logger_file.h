@@ -49,8 +49,8 @@ public:
   void Write(const PacketHeaderType& header, const std::vector<uint8_t>& packet, size_t packet_len);
 
   // Delete log file and last log file based on log path.
-  static void DeleteBtsnoopFiles(const std::filesystem::path dir_path, bool is_filtered);
-  static void DeleteBtsnoozFiles(const std::filesystem::path dir_path);
+  static void DeleteBtsnoopFiles(const std::filesystem::path& dir_path, bool is_filtered);
+  static void DeleteBtsnoozFiles(const std::filesystem::path& dir_path);
   static std::filesystem::path AssembleFileName(const std::filesystem::path& dir_path,
                                                 bool is_snooz, bool is_filtered, bool is_last);
 
@@ -66,9 +66,4 @@ private:
   void OpenNextSnoopLogFile();
   void CloseCurrentSnoopLogFile();
 };
-
-#ifdef __ANDROID__
-bool create_log_directories(std::filesystem::path dir);
-#endif  // __ANDROID__
-
 }  // namespace bluetooth::hal

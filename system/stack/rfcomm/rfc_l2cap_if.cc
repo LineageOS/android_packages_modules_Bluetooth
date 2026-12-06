@@ -25,7 +25,6 @@
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
 #include <bluetooth/types/address.h>
-#include <com_android_bluetooth_flags.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -167,7 +166,7 @@ void RFCOMM_ConnectCnf(uint16_t lcid, tL2CAP_CONN result) {
       if (mcb == nullptr || mcb->collision_outgoing_lcid != lcid) {
         continue;
       }
-      if (result != tL2CAP_CONN::L2CAP_CONN_OK) {
+      if (result != tL2CAP_CONN::OK) {
         /* We cached the corresponding lcid but its connection failed. */
         /* We can remove from cache */
         bluetooth::metrics::LogRfcommMxEvent(mcb->bd_addr,
@@ -248,7 +247,7 @@ void RFCOMM_ConfigCnf(uint16_t lcid, uint16_t /* initiator */, tL2CAP_CFG_INFO* 
     log::error("RFCOMM_ConfigCnf no MCB LCID:0x{:x}", lcid);
     return;
   }
-  uintptr_t result_as_ptr = static_cast<unsigned>(tL2CAP_CFG_RESULT::L2CAP_CFG_OK);
+  uintptr_t result_as_ptr = static_cast<unsigned>(tL2CAP_CONN::OK);
   rfc_mx_sm_execute(p_mcb, RFC_MX_EVENT_CONF_CNF, (void*)result_as_ptr);
 }
 
@@ -347,10 +346,8 @@ void RFCOMM_BufDataInd(uint16_t lcid, BT_HDR* p_buf) {
 
     p_port = port_find_dlci_port(rfc_cb.rfc.rx_frame.dlci);
     if (p_port == nullptr) {
-      log::error(
-              "Disconnecting RFCOMM, no port for dlci {}, lcid=0x{:x}, bd_addr={}, "
-              "p_mcb={}",
-              rfc_cb.rfc.rx_frame.dlci, lcid, p_mcb->bd_addr, std::format_ptr(p_mcb));
+      log::error("Disconnecting RFCOMM, no port for dlci {}, lcid=0x{:x}, bd_addr={}, p_mcb={}",
+                 rfc_cb.rfc.rx_frame.dlci, lcid, p_mcb->bd_addr, std::format_ptr(p_mcb));
       rfc_send_dm(p_mcb, rfc_cb.rfc.rx_frame.dlci, true);
       osi_free(p_buf);
       return;
@@ -360,9 +357,7 @@ void RFCOMM_BufDataInd(uint16_t lcid, BT_HDR* p_buf) {
                  std::format_ptr(p_mcb));
     p_mcb->port_handles[rfc_cb.rfc.rx_frame.dlci] = p_port->handle;
     p_port->p_mcb = p_mcb;
-    if (com_android_bluetooth_flags_hfp_collision_fix_rfcomm_port_rx_buf_critical_error()) {
-      port_select_mtu(p_port);
-    }
+    port_select_mtu(p_port);
   }
 
   if (event == RFC_EVENT_UIH) {

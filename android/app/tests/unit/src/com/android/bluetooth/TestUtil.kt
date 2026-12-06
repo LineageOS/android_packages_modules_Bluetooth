@@ -16,21 +16,34 @@
 
 package com.android.bluetooth
 
+import android.Manifest.permission.BLUETOOTH_PRIVILEGED
 import android.annotation.IntRange
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothDevice.AddressType
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.bluetooth.btservice.AdapterService
+import com.android.bluetooth.btservice.ProfileManager
+import com.android.bluetooth.le_scan.ScannerId
+import com.android.bluetooth.profile.ProfileService
 import com.google.common.truth.Truth.assertThat
+import java.util.Optional
+import org.hamcrest.Matcher
+import org.hamcrest.core.AllOf.allOf
+import org.mockito.Mockito
 import org.mockito.Mockito.lenient
+import org.mockito.hamcrest.MockitoHamcrest
+import org.mockito.kotlin.KStubbing
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.spy
 import org.mockito.kotlin.whenever
 
 private val context: Context
@@ -82,6 +95,21 @@ internal inline fun <reified T : Any> Context.mockGetSystemService(service: T = 
     doReturn(serviceName).whenever(this).getSystemServiceName(serviceClass)
 }
 
+/** Extension property that provides a clean entry point for getSystemService stubbing. */
+internal val KStubbing<Context>.onGetSystemService: SystemServiceBuilder
+    get() = SystemServiceBuilder(this)
+
+/** Fluent builder allowing clean assignment syntax inside the mock initialization block. */
+internal class SystemServiceBuilder(private val kStubbing: KStubbing<Context>) {
+    infix fun <S : Any> doReturn(serviceInstance: S) {
+        val serviceClass = serviceInstance::class.java
+        val serviceName = context.getSystemServiceName(serviceClass)!!
+        kStubbing.on { getSystemService(serviceClass) } doReturn serviceInstance
+        kStubbing.on { getSystemService(serviceName) } doReturn serviceInstance
+        kStubbing.on { getSystemServiceName(serviceClass) } doReturn serviceName
+    }
+}
+
 internal fun Context.mockPackageManager(packageManager: PackageManager = mock<PackageManager>()) =
     doReturn(packageManager).whenever(this).packageManager
 
@@ -95,3 +123,48 @@ internal fun AdapterService.mockGetRemoteDevice(vararg devices: BluetoothDevice)
         lenient().doReturn(device).whenever(this).getRemoteDevice(eq(address))
         lenient().doReturn(device).whenever(this).getRemoteDevice(eq(address), eq(addressType))
     }
+
+internal fun Context.mockPrivilegedPermission(granted: Boolean) {
+    val res = if (granted) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+    doReturn(res).whenever(this).checkPermission(eq(BLUETOOTH_PRIVILEGED), any(), any())
+    doReturn(res).whenever(this).checkCallingOrSelfPermission(eq(BLUETOOTH_PRIVILEGED))
+}
+
+internal fun AdapterService.mockProfiles(vararg profiles: ProfileService): ProfileManager {
+    val profileManager = spy(ProfileManager())
+    doReturn(profileManager).whenever(this).profileManager
+    profiles.forEach { profile ->
+        val klass = profile.javaClass
+        doReturn(Optional.of(profile)).whenever(profileManager).findStarted(klass)
+    }
+    return profileManager
+}
+
+/**
+ * Workarounds to support equality matching of value classes in Mockito-Kotlin < 6.2.0.
+ * https://github.com/mockito/mockito-kotlin/issues/456
+ * https://github.com/mockito/mockito-kotlin/pull/569
+ */
+inline fun <Outer, reified Inner> eqValueClass(
+    expected: Outer,
+    crossinline access: (Outer) -> Inner,
+): Outer {
+    val assertion: (Any) -> Boolean = { actual ->
+        // Compare the unboxed actual value against the expected unboxed value
+        if (actual is Inner) {
+            access(expected) == actual
+        } else {
+            expected == actual
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    return org.mockito.kotlin.argWhere(assertion) as Outer? ?: expected
+}
+
+fun anyScannerId(): ScannerId {
+    Mockito.anyInt()
+    return ScannerId(0)
+}
+
+fun intentThat(vararg matchers: Matcher<Intent>) = MockitoHamcrest.argThat(allOf(*matchers))

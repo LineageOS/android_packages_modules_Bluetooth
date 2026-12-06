@@ -156,8 +156,7 @@ protected:
 
   void TearDown() override {
     hal_->unregisterIncomingPacketCallback();
-    handler_->Clear();
-    handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
+    handler_->ClearAndWaitUntilStopped();
     hal_.reset();
     link_clocker_.reset();
     delete handler_;

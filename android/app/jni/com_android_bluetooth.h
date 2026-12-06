@@ -18,6 +18,7 @@
 #pragma once
 
 #include <bluetooth/log.h>
+#include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
 
 #include <optional>
@@ -28,9 +29,9 @@
 #include "jni.h"
 #include "nativehelper/ScopedLocalRef.h"
 
-namespace log = bluetooth::log;
-
 namespace android {
+
+namespace log = bluetooth::log;
 
 JNIEnv* getCallbackEnv();
 bool isCallbackThread();
@@ -160,6 +161,19 @@ ScopedLocalRef<jstring> addressToJString(const CallbackEnv& env, RawAddress addr
 // Convert a jstring to a native string. This function will panic if the input object is null.
 std::string stringFromJstring(JNIEnv* env, const jstring object);
 
+// Convert a flattened jbyteArray into a std::vector of RawAddress.
+// Handles null/empty input by returning an empty vector.
+std::vector<RawAddress> addressListFromJByteArray(JNIEnv* env, jbyteArray flattenedAddresses);
+
+int register_com_android_bluetooth(JNIEnv* env);
+
+// Convert a Java UUID object to the UUID type used in the native stack.
+// Returns bluetooth::Uuid::kEmpty if the input object is null.
+bluetooth::Uuid uuidFromJUuid(JNIEnv* env, jobject uuid_obj);
+
+// Convert a native UUID to a scoped Java UUID object.
+ScopedLocalRef<jobject> uuidToJUuid(const CallbackEnv& env, const bluetooth::Uuid& uuid);
+
 const bt_interface_t* getBluetoothInterface();
 
 int register_com_android_bluetooth_scan(JNIEnv* env);
@@ -201,6 +215,8 @@ int register_com_android_bluetooth_le_audio_broadcaster(JNIEnv* env);
 int register_com_android_bluetooth_le_audio_peripheral(JNIEnv* env);
 
 int register_com_android_bluetooth_mcp_client(JNIEnv* env);
+
+int register_com_android_bluetooth_ccp_client(JNIEnv* env);
 
 int register_com_android_bluetooth_vc(JNIEnv* env);
 

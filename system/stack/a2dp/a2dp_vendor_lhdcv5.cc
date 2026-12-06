@@ -57,11 +57,11 @@ typedef struct {
 } tA2DP_LHDCV5_CIE;
 
 // source capabilities
-static const tA2DP_LHDCV5_CIE a2dp_lhdcv5_source_caps = {
+static tA2DP_LHDCV5_CIE a2dp_lhdcv5_source_caps = {
         .vendorId = A2DP_LHDC_VENDOR_ID,
         .codecId = A2DP_LHDCV5_CODEC_ID,
         .sampleRate = A2DP_LHDCV5_SAMPLING_FREQ_44100 | A2DP_LHDCV5_SAMPLING_FREQ_48000 |
-                      A2DP_LHDCV5_SAMPLING_FREQ_96000 | A2DP_LHDCV5_SAMPLING_FREQ_192000,
+                      A2DP_LHDCV5_SAMPLING_FREQ_96000,
         .bitsPerSample = A2DP_LHDCV5_BIT_FMT_16 | A2DP_LHDCV5_BIT_FMT_24,
         .channelMode = A2DP_LHDCV5_CHANNEL_MODE_STEREO,
         .version = A2DP_LHDCV5_VER_1,
@@ -97,12 +97,19 @@ static const tA2DP_LHDCV5_CIE a2dp_lhdcv5_source_default_caps = {
         .hasFeatureLLESS96K = false,
 };
 
+// Update the supported capabilities based on reported pcm capabilities.
+static void update_source_caps(btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates) {
+  if (supported_pcm_sample_rates & BTAV_A2DP_CODEC_SAMPLE_RATE_192000) {
+    a2dp_lhdcv5_source_caps.sampleRate |= A2DP_LHDCV5_SAMPLING_FREQ_192000;
+  }
+}
+
 // sink capabilities
 static const tA2DP_LHDCV5_CIE a2dp_lhdcv5_sink_caps = {
         .vendorId = A2DP_LHDC_VENDOR_ID,
         .codecId = A2DP_LHDCV5_CODEC_ID,
         .sampleRate = A2DP_LHDCV5_SAMPLING_FREQ_44100 | A2DP_LHDCV5_SAMPLING_FREQ_48000 |
-                      A2DP_LHDCV5_SAMPLING_FREQ_96000 | A2DP_LHDCV5_SAMPLING_FREQ_192000,
+                      A2DP_LHDCV5_SAMPLING_FREQ_96000,
         .bitsPerSample = A2DP_LHDCV5_BIT_FMT_16 | A2DP_LHDCV5_BIT_FMT_24 | A2DP_LHDCV5_BIT_FMT_32,
         .channelMode = A2DP_LHDCV5_CHANNEL_MODE_STEREO,
         .version = A2DP_LHDCV5_VER_1,
@@ -164,10 +171,6 @@ static const tA2DP_LHDC_FEATURE_POS a2dp_lhdcv5_source_spec_LL = {
         LHDCV5_FEATURE_ON_A2DP_SPECIFIC_2,
         LHDCV5_FEATURE_LL_SPEC_BIT_POS,
         0x1ULL << LHDCV5_FEATURE_LL_SPEC_BIT_POS,
-};
-
-UNUSED_ATTR static const tA2DP_LHDC_FEATURE_POS a2dp_lhdcv5_source_spec_all[] = {
-        a2dp_lhdcv5_source_spec_LL,
 };
 
 // to check if target feature bit is set in codec_user_config_
@@ -934,36 +937,24 @@ std::string A2DP_VendorCodecInfoStringLhdcV5(const uint8_t* p_codec_info) {
 const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterfaceLhdcV5(const uint8_t* p_codec_info) {
   if (p_codec_info == nullptr) {
     log::error("nullptr input");
-    return NULL;
+    return nullptr;
   }
 
   if (!A2DP_IsCodecValidLhdcV5(p_codec_info)) {
-    return NULL;
+    return nullptr;
   }
 
   return &a2dp_encoder_interface_lhdcv5;
 }
 
-bool A2DP_VendorAdjustCodecLhdcV5(uint8_t* p_codec_info) {
-  tA2DP_LHDCV5_CIE cfg_cie;
-  if (p_codec_info == nullptr) {
-    log::error("nullptr input");
-    return false;
-  }
-
-  // Nothing to do: just verify the codec info is valid
-  if (A2DP_ParseInfoLhdcV5(&cfg_cie, p_codec_info, true) != A2DP_SUCCESS) {
-    return false;
-  }
-
-  return true;
-}
-
-bool A2DP_VendorInitCodecConfigLhdcV5(AvdtpSepConfig* p_cfg) {
+bool A2DP_VendorInitCodecConfigLhdcV5(btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates,
+                                      AvdtpSepConfig* p_cfg) {
   if (p_cfg == nullptr) {
     log::error("nullptr input");
     return false;
   }
+
+  update_source_caps(supported_pcm_sample_rates);
 
   if (A2DP_BuildInfoLhdcV5(AVDT_MEDIA_TYPE_AUDIO, &a2dp_lhdcv5_source_caps, p_cfg->codec_info) !=
       A2DP_SUCCESS) {
@@ -995,53 +986,13 @@ bool A2DP_VendorInitCodecConfigLhdcV5Sink(AvdtpSepConfig* p_cfg) {
   return true;
 }
 
-UNUSED_ATTR static void build_codec_config(const tA2DP_LHDCV5_CIE& config_cie,
-                                           btav_a2dp_codec_config_t* result) {
-  if (result == nullptr) {
-    log::error("nullptr input");
-    return;
-  }
-
-  // sample rate
-  result->sample_rate = BTAV_A2DP_CODEC_SAMPLE_RATE_NONE;
-  if (config_cie.sampleRate & A2DP_LHDCV5_SAMPLING_FREQ_44100) {
-    result->sample_rate |= BTAV_A2DP_CODEC_SAMPLE_RATE_44100;
-  }
-  if (config_cie.sampleRate & A2DP_LHDCV5_SAMPLING_FREQ_48000) {
-    result->sample_rate |= BTAV_A2DP_CODEC_SAMPLE_RATE_48000;
-  }
-  if (config_cie.sampleRate & A2DP_LHDCV5_SAMPLING_FREQ_96000) {
-    result->sample_rate |= BTAV_A2DP_CODEC_SAMPLE_RATE_96000;
-  }
-  if (config_cie.sampleRate & A2DP_LHDCV5_SAMPLING_FREQ_192000) {
-    result->sample_rate |= BTAV_A2DP_CODEC_SAMPLE_RATE_192000;
-  }
-
-  // bits per sample
-  result->bits_per_sample = BTAV_A2DP_CODEC_BITS_PER_SAMPLE_NONE;
-  if (config_cie.bitsPerSample & A2DP_LHDCV5_BIT_FMT_16) {
-    result->bits_per_sample |= BTAV_A2DP_CODEC_BITS_PER_SAMPLE_16;
-  }
-  if (config_cie.bitsPerSample & A2DP_LHDCV5_BIT_FMT_24) {
-    result->bits_per_sample |= BTAV_A2DP_CODEC_BITS_PER_SAMPLE_24;
-  }
-  if (config_cie.bitsPerSample & A2DP_LHDCV5_BIT_FMT_32) {
-    result->bits_per_sample |= BTAV_A2DP_CODEC_BITS_PER_SAMPLE_32;
-  }
-
-  // channel mode
-  result->channel_mode = BTAV_A2DP_CODEC_CHANNEL_MODE_NONE;
-  if (config_cie.channelMode & A2DP_LHDCV5_CHANNEL_MODE_MONO) {
-    result->channel_mode |= BTAV_A2DP_CODEC_CHANNEL_MODE_MONO;
-  }
-  if (config_cie.channelMode & (A2DP_LHDCV5_CHANNEL_MODE_DUAL | A2DP_LHDCV5_CHANNEL_MODE_STEREO)) {
-    result->channel_mode |= BTAV_A2DP_CODEC_CHANNEL_MODE_STEREO;
-  }
-}
-
-A2dpCodecConfigLhdcV5Source::A2dpCodecConfigLhdcV5Source(btav_a2dp_codec_priority_t codec_priority)
+A2dpCodecConfigLhdcV5Source::A2dpCodecConfigLhdcV5Source(
+        btav_a2dp_codec_priority_t codec_priority,
+        btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates)
     : A2dpCodecConfigLhdcV5Base(BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV5, "LHDCv5", codec_priority,
                                 true) {
+  update_source_caps(supported_pcm_sample_rates);
+
   // Compute the local capability
   codec_local_capability_.sample_rate = BTAV_A2DP_CODEC_SAMPLE_RATE_NONE;
   if (a2dp_lhdcv5_source_caps.sampleRate & A2DP_LHDCV5_SAMPLING_FREQ_44100) {
@@ -1413,7 +1364,7 @@ tA2DP_STATUS A2dpCodecConfigLhdcV5Base::setCodecConfig(const uint8_t* p_peer_cod
   uint8_t bitRateQmode = 0;
 
   const tA2DP_LHDCV5_CIE* p_a2dp_lhdcv5_caps =
-          (is_source_) ? &a2dp_lhdcv5_source_caps : &a2dp_lhdcv5_sink_caps;
+          is_source_ ? &a2dp_lhdcv5_source_caps : &a2dp_lhdcv5_sink_caps;
 
   // Save the internal state
   btav_a2dp_codec_config_t saved_codec_config = codec_config_;
@@ -1535,10 +1486,8 @@ tA2DP_STATUS A2dpCodecConfigLhdcV5Base::setCodecConfig(const uint8_t* p_peer_cod
   } while (false);
 
   if (codec_config_.sample_rate == BTAV_A2DP_CODEC_SAMPLE_RATE_NONE) {
-    log::error(
-            "cannot match sample frequency: local caps = 0x{:02X} "
-            "peer info = 0x{:02X}",
-            p_a2dp_lhdcv5_caps->sampleRate, sink_info_cie.sampleRate);
+    log::error("cannot match sample frequency: local caps = 0x{:02X} peer info = 0x{:02X}",
+               p_a2dp_lhdcv5_caps->sampleRate, sink_info_cie.sampleRate);
     status = A2DP_NOT_SUPPORTED_SAMPLING_FREQUENCY;
     goto fail;
   }
@@ -1623,10 +1572,8 @@ tA2DP_STATUS A2dpCodecConfigLhdcV5Base::setCodecConfig(const uint8_t* p_peer_cod
   } while (false);
 
   if (codec_config_.bits_per_sample == BTAV_A2DP_CODEC_BITS_PER_SAMPLE_NONE) {
-    log::error(
-            "cannot match bits per sample: local caps = 0x{:02X} "
-            "peer info = 0x{:02X}",
-            p_a2dp_lhdcv5_caps->bitsPerSample, sink_info_cie.bitsPerSample);
+    log::error("cannot match bits per sample: local caps = 0x{:02X} peer info = 0x{:02X}",
+               p_a2dp_lhdcv5_caps->bitsPerSample, sink_info_cie.bitsPerSample);
     status = A2DP_NOT_SUPPORTED_BIT_RATE;
     goto fail;
   }
@@ -2080,4 +2027,49 @@ bool A2DP_VendorHasLLFlagLhdcV5(uint8_t* retval, const uint8_t* p_codec_info) {
   *retval = lhdc_cie.hasFeatureLL ? 1 : 0;
 
   return true;
+}
+
+A2dpBitrateRange A2DP_VendorGetBitRateRangeLhdcV5(int64_t codec_specific_1, int sample_rate_hz) {
+  if (codec_specific_1 == 0) {
+    return {0, 0};
+  }
+
+  uint8_t quality_mode = static_cast<uint8_t>(codec_specific_1 & A2DP_LHDC_QUALITY_MASK);
+
+  // Apply sample-rate specific clamping rules matching LHDCv5 stack policy:
+  // 1. If sample rate <= 48kHz, fixed bitrate must be at most 900kbps (HIGH).
+  if ((sample_rate_hz == 44100 || sample_rate_hz == 48000) &&
+      quality_mode >= A2DP_LHDC_QUALITY_HIGH1 && quality_mode != A2DP_LHDC_QUALITY_ABR) {
+    quality_mode = A2DP_LHDC_QUALITY_HIGH;
+  }
+
+  // 2. If sample rate >= 96kHz, fixed bitrate must be at least 256kbps (LOW3).
+  if ((sample_rate_hz == 96000 || sample_rate_hz == 192000) &&
+      quality_mode < A2DP_LHDC_QUALITY_LOW3 && quality_mode != A2DP_LHDC_QUALITY_ABR) {
+    quality_mode = A2DP_LHDC_QUALITY_LOW3;
+  }
+
+  switch (quality_mode) {
+    case A2DP_LHDC_QUALITY_HIGH1:
+      return {1000000, 1000000};
+    case A2DP_LHDC_QUALITY_HIGH:
+      return {900000, 900000};
+    case A2DP_LHDC_QUALITY_MID:
+      return {500000, 500000};
+    case A2DP_LHDC_QUALITY_LOW:
+      return {400000, 400000};
+    case A2DP_LHDC_QUALITY_LOW4:
+      return {320000, 320000};
+    case A2DP_LHDC_QUALITY_LOW3:
+      return {256000, 256000};
+    case A2DP_LHDC_QUALITY_LOW2:
+      return {192000, 192000};
+    case A2DP_LHDC_QUALITY_LOW1:
+      return {160000, 160000};
+    case A2DP_LHDC_QUALITY_LOW0:
+      return {64000, 64000};
+    case A2DP_LHDC_QUALITY_ABR:
+    default:
+      return {64000, 1000000};
+  }
 }

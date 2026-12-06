@@ -143,7 +143,7 @@ bool IsCodecOffloadingEnabled(const CodecConfiguration& codec_config) {
     if (codec_config.codecType != preference.codecCapabilities().codecType) {
       continue;
     }
-    auto codec_capability = preference.codecCapabilities();
+    const auto& codec_capability = preference.codecCapabilities();
     switch (codec_capability.codecType) {
       case CodecType::SBC: {
         auto sbc_capability = codec_capability.capabilities.sbcCapabilities();
@@ -490,7 +490,7 @@ bool UpdateOffloadingCapabilities(
   audio_hal_capabilities = BluetoothAudioSinkClientInterface::GetAudioCapabilities(
           SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH);
   uint32_t codec_type_masks = static_cast<uint32_t>(CodecType::UNKNOWN);
-  for (auto preference : framework_preference) {
+  for (const auto& preference : framework_preference) {
     switch (preference.codec_type) {
       case BTAV_A2DP_CODEC_INDEX_SOURCE_SBC:
         codec_type_masks |= CodecType::SBC;

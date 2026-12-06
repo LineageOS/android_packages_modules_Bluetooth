@@ -864,7 +864,7 @@ static const tSMP_SM_TBL smp_state_table[][2] = {
         {smp_central_wait_for_app_response_table, smp_peripheral_wait_for_app_response_table},
 
         /* SMP_STATE_SEC_REQ_PENDING */
-        {NULL, smp_peripheral_sec_request_table},
+        {nullptr, smp_peripheral_sec_request_table},
 
         /* SMP_STATE_PAIR_REQ_RSP */
         {smp_central_pair_request_response_table, smp_peripheral_pair_request_response_table},
@@ -959,7 +959,7 @@ tSMP_STATE smp_get_state(void) { return smp_cb.state; }
  *
  ******************************************************************************/
 bool smp_sm_event(tSMP_CB* p_cb, tSMP_EVENT event, tSMP_INT_DATA* p_data) {
-  if (event > SMP_MAX_EVT) {
+  if (event == SMP_NOP_EVT || event > SMP_MAX_EVT) {
     log::error("Invalid event:{} device:{}, state: {}", smp_get_event_name(event),
                p_cb->pairing_bda, smp_get_state_name(p_cb->state));
     return false;
@@ -1019,12 +1019,10 @@ bool smp_sm_event(tSMP_CB* p_cb, tSMP_EVENT event, tSMP_INT_DATA* p_data) {
     action_log << " -> ";
   }
 
-  log::debug(
-          "{}[{}], Event:[{}({})], Prev State:[{}({})], New State:[{}({})], "
-          "Actions: {}",
-          p_cb->pairing_bda, hci_role_text(p_cb->role), smp_get_event_name(event), event,
-          smp_get_state_name(curr_state), curr_state, smp_get_state_name(p_cb->state), p_cb->state,
-          action_log.str());
+  log::debug("{}[{}], Event:[{}({})], Prev State:[{}({})], New State:[{}({})], Actions: {}",
+             p_cb->pairing_bda, hci_role_text(p_cb->role), smp_get_event_name(event), event,
+             smp_get_state_name(curr_state), curr_state, smp_get_state_name(p_cb->state),
+             p_cb->state, action_log.str());
   return true;
 }
 
@@ -1048,7 +1046,7 @@ static const char* smp_get_state_name(tSMP_STATE state) {
 static const char* smp_get_event_name(tSMP_EVENT event) {
   const char* p_str = smp_event_name[SMP_MAX_EVT];
 
-  if (event <= SMP_MAX_EVT) {
+  if (event != SMP_NOP_EVT && event <= SMP_MAX_EVT) {
     p_str = smp_event_name[event - 1];
   }
   return p_str;

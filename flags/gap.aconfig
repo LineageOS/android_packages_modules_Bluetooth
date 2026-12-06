@@ -25,21 +25,24 @@ flag {
     }
 }
 
-flag {
-    name: "fix_private_gatt_advertisement"
-    namespace: "bluetooth"
-    description: "Fix that private GATT advertising is handled as a normal GATT"
-    bug: "406124107"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
+
 
 flag {
     name: "preload_gatt_database"
     namespace: "bluetooth"
     description: "Add API to allow apps to preload GATT databases to allow skipping service discovery on initial connection."
     bug: "407051373"
+    is_exported: true
+}
+
+flag {
+    name: "fix_preload_bugs"
+    namespace: "bluetooth"
+    description: "Fix bugs in GATT database preloading implementation."
+    bug: "533445725"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }
 
 flag {
@@ -65,46 +68,6 @@ flag {
     namespace: "bluetooth"
     description: "Update bond state check during IRK scanning to cover all identity address types"
     bug: "459303393"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "notify_unconditional_disconnect_le"
-    namespace: "bluetooth"
-    description: "Notify connecting clients of an unconditional disconnect to prevent a stuck connecting state"
-    bug: "458272298"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "rotate_address_when_connected"
-    namespace: "bluetooth"
-    description: "Rotate address whenever a BLE connection is made"
-    bug: "462281358"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "unify_device_type_verification_logic"
-    namespace: "bluetooth"
-    description: "Unify device type verification logic in GD and BTM"
-    bug: "471319424"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "use_address_type_from_batch_scan_result"
-    namespace: "bluetooth"
-    description: "Use the address type from batch scan result"
-    bug: "469914545"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -145,6 +108,79 @@ flag {
     namespace: "bluetooth"
     description: "Distinguish app-requested connection params from PPCP, and other behavior changes (go/fix-ppcp-behavior)"
     bug: "491294532"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "improve_advertise_data_parser_api"
+    namespace: "bluetooth"
+    description: "Enables a safer API (std::span) for parsing advertisement data and migrates call sites."
+    bug: "510193267"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "private_gatt_peer_address"
+    namespace: "bluetooth"
+    description: "Assign arbitrary address to peer device connected to private GATT advertisement"
+    bug: "513638138"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "rssi_threshold_for_le_conn"
+    namespace: "bluetooth"
+    description: "RSSI threshold for LE connections"
+    bug: "519732669"
+    is_exported: true
+}
+
+flag {
+    name: "rssi_threshold_for_le_conn_impl"
+    namespace: "bluetooth"
+    description: "Implementation of Proximity threshold for LE connections"
+    bug: "526890141"
+}
+
+flag {
+    name: "cache_lecoc_config_upon_connection"
+    namespace: "bluetooth"
+    description: "Cache the l2cap local configuration upon connection complete"
+    bug: "525498018"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "report_le_appearance_to_apps"
+    namespace: "bluetooth"
+    is_exported: true
+    description: "Expose LE appearance value to applications to improve audio routing"
+    bug: "529893709"
+}
+
+flag {
+    name: "le_appearance_sysprop"
+    namespace: "bluetooth"
+    description: "Support local LE appearance sysprop configuration"
+    bug: "532836649"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "rotate_nrpa_on_rpa_offload"
+    namespace: "bluetooth"
+    description: "Fix that NRPA addresses are not being rotated on RPA offload devices"
+    bug: "545936309"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

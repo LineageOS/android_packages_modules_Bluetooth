@@ -33,7 +33,6 @@
 
 using bluetooth::le_audio::GattConnectionState;
 using bluetooth::le_audio::LeAudioServerCallbacks;
-using bluetooth::le_audio::LeAudioServerCodecConfig;
 using bluetooth::le_audio::LeAudioServerInterface;
 
 namespace android {
@@ -127,7 +126,7 @@ public:
   // object, and managing exceptions.
   //
   // Usage:
-  // getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
+  // getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
   //   env->CallVoidMethod(callbacks, ...);
   // });
   template <typename Func>
@@ -137,7 +136,7 @@ public:
     if (!sCallbackEnv.valid() || mCallbacksObj_ == nullptr) {
       return;
     }
-    f(sCallbackEnv.get(), mCallbacksObj_);
+    f(sCallbackEnv, mCallbacksObj_);
   }
 
 private:
@@ -155,6 +154,8 @@ static jmethodID method_onStreamStarted;
 static jmethodID method_onSinkStreamReady;
 static jmethodID method_onSourceStreamReady;
 static jmethodID method_onStreamMetadataUpdated;
+static jmethodID method_onRestoreAvailableAudioContexts;
+static jmethodID method_onDeviceRemoved;
 static jmethodID method_onStreamStopped;
 
 static jfieldID sCallbacksField;
@@ -171,11 +172,11 @@ static JniProfile<LeAudioServerInterface, LeAudioServerCallbacks>& getJniProfile
 
 class LeAudioServerCallbacksImpl : public LeAudioServerCallbacks {
 public:
-  ~LeAudioServerCallbacksImpl() = default;
+  ~LeAudioServerCallbacksImpl() override = default;
 
   void OnInitialized(void) override {
     log::info("");
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
       env->CallVoidMethod(callbacks, method_onInitialized);
     });
   }
@@ -183,15 +184,18 @@ public:
   void OnConnectionStateChanged(const RawAddress& bd_addr, GattConnectionState state) override {
     log::info("state:{}, addr: {}", int(state), bd_addr.ToRedactedStringForLogging());
 
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&bd_addr);
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, bd_addr);
       env->CallVoidMethod(callbacks, method_onConnectionStateChanged, addr.get(), (jint)state);
+    });
+  }
+
+  void OnDeviceRemoved(const RawAddress& bd_addr) override {
+    log::info("Removed addr: {}", bd_addr.ToRedactedStringForLogging());
+
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, bd_addr);
+      env->CallVoidMethod(callbacks, method_onDeviceRemoved, addr.get());
     });
   }
 
@@ -199,13 +203,8 @@ public:
           const RawAddress& address,
           const std::vector<bluetooth::le_audio::AseEnableRequest>& requests) override {
     log::info("");
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&address);
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
 
       // Create an ArrayList of StreamStartRequestInfo objects
       jclass listClass = env->FindClass("java/util/ArrayList");
@@ -242,41 +241,23 @@ public:
   void OnStreamStarted(const RawAddress& address, uint8_t ase_id,
                        uint32_t audio_context_type) override {
     log::info("");
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&address);
-
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
       env->CallVoidMethod(callbacks, method_onStreamStarted, addr.get(), (jint)ase_id,
                           (jint)audio_context_type);
     });
   }
 
   void OnSinkStreamReady(const RawAddress& address) override {
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&address);
-
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
       env->CallVoidMethod(callbacks, method_onSinkStreamReady, addr.get());
     });
   }
 
   void OnSourceStreamReady(const RawAddress& address) override {
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&address);
-
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
       env->CallVoidMethod(callbacks, method_onSourceStreamReady, addr.get());
     });
   }
@@ -284,29 +265,27 @@ public:
   void OnStreamMetadataUpdated(const RawAddress& address, uint8_t ase_id,
                                uint32_t audio_context_type) override {
     log::info("");
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&address);
-
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
       env->CallVoidMethod(callbacks, method_onStreamMetadataUpdated, addr.get(), (jint)ase_id,
                           (jint)audio_context_type);
     });
   }
 
+  void OnRestoreAvailableAudioContexts(const RawAddress& address, uint32_t sink_audio_context_type,
+                                       uint32_t source_audio_context_type) override {
+    log::info("");
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
+      env->CallVoidMethod(callbacks, method_onRestoreAvailableAudioContexts, addr.get(),
+                          (jint)sink_audio_context_type, (jint)source_audio_context_type);
+    });
+  }
+
   void OnStreamStopped(const RawAddress& address, uint8_t ase_id) override {
     log::info("");
-    getJniProfile().withCallbackEnv(__func__, [&](JNIEnv* env, jobject callbacks) {
-      ScopedLocalRef<jbyteArray> addr(env, env->NewByteArray(sizeof(RawAddress)));
-      if (!addr.get()) {
-        log::error("Failed to new jbyteArray bd addr for connection state");
-        return;
-      }
-      env->SetByteArrayRegion(addr.get(), 0, sizeof(RawAddress), (jbyte*)&address);
-
+    getJniProfile().withCallbackEnv(__func__, [&](const CallbackEnv& env, jobject callbacks) {
+      ScopedLocalRef<jbyteArray> addr = addressToJByteArray(env, address);
       env->CallVoidMethod(callbacks, method_onStreamStopped, addr.get(), (jint)ase_id);
     });
   }
@@ -348,25 +327,29 @@ static void cleanupNative(JNIEnv* env, jobject /* object */) {
 static void confirmStreamStartRequestNative(JNIEnv* env, jobject /* object */, jbyteArray address,
                                             jboolean allowed) {
   log::info("");
-  jbyte* addr = env->GetByteArrayElements(address, nullptr);
-  RawAddress* p_addr = (RawAddress*)addr;
+  RawAddress bd_addr = addressFromJByteArray(env, address);
 
   getJniProfile().withInterface([&](LeAudioServerInterface* iface) {
-    iface->ConfirmStreamStartRequest(*p_addr, allowed);
+    iface->ConfirmStreamStartRequest(bd_addr, allowed);
   });
-
-  env->ReleaseByteArrayElements(address, addr, 0);
 }
 
 static void stopStreamNative(JNIEnv* env, jobject /* object */, jbyteArray address, jint aseId) {
   log::info("");
-  jbyte* addr = env->GetByteArrayElements(address, nullptr);
-  RawAddress* p_addr = (RawAddress*)addr;
+  RawAddress bd_addr = addressFromJByteArray(env, address);
 
   getJniProfile().withInterface(
-          [&](LeAudioServerInterface* iface) { iface->StopStream(*p_addr, (uint8_t)aseId); });
+          [&](LeAudioServerInterface* iface) { iface->StopStream(bd_addr, (uint8_t)aseId); });
+}
 
-  env->ReleaseByteArrayElements(address, addr, 0);
+static void setAvailableAudioContextsNative(JNIEnv* env, jobject /* object */, jbyteArray address,
+                                            jint contextType) {
+  log::info("");
+  RawAddress bd_addr = addressFromJByteArray(env, address);
+
+  getJniProfile().withInterface([&](LeAudioServerInterface* iface) {
+    iface->SetAvailableAudioContexts(bd_addr, (uint16_t)contextType);
+  });
 }
 
 int register_com_android_bluetooth_le_audio_peripheral(JNIEnv* env) {
@@ -376,6 +359,7 @@ int register_com_android_bluetooth_le_audio_peripheral(JNIEnv* env) {
           {"cleanupNative", "()V", (void*)cleanupNative},
           {"confirmStreamStartRequestNative", "([BZ)V", (void*)confirmStreamStartRequestNative},
           {"stopStreamNative", "([BI)V", (void*)stopStreamNative},
+          {"setAvailableAudioContextsNative", "([BI)V", (void*)setAvailableAudioContextsNative},
   };
   const int result = REGISTER_NATIVE_METHODS(
           env, "com/android/bluetooth/le_audio/LeAudioPeripheralNativeInterface", methods);
@@ -405,9 +389,7 @@ int register_com_android_bluetooth_le_audio_peripheral(JNIEnv* env) {
   ScopedLocalRef<jclass> codecIdClass(env,
                                       env->FindClass("com/android/bluetooth/le_audio/CodecId"));
   if (!codecIdClass.get()) {
-    log::error(
-            "Could not find "
-            "com/android/bluetooth/le_audio/CodecId class");
+    log::error("Could not find com/android/bluetooth/le_audio/CodecId class");
     return JNI_ERR;
   }
   sCodecIdClass = (jclass)env->NewGlobalRef(codecIdClass.get());
@@ -416,9 +398,7 @@ int register_com_android_bluetooth_le_audio_peripheral(JNIEnv* env) {
   ScopedLocalRef<jclass> aseDirectionClass(
           env, env->FindClass("com/android/bluetooth/le_audio/StreamDirection"));
   if (!aseDirectionClass.get()) {
-    log::error(
-            "Could not find "
-            "com/android/bluetooth/le_audio/StreamDirection class");
+    log::error("Could not find com/android/bluetooth/le_audio/StreamDirection class");
     return JNI_ERR;
   }
   sAseDirectionClass = (jclass)env->NewGlobalRef(aseDirectionClass.get());
@@ -434,6 +414,8 @@ int register_com_android_bluetooth_le_audio_peripheral(JNIEnv* env) {
           {"onSinkStreamReady", "([B)V", &method_onSinkStreamReady},
           {"onSourceStreamReady", "([B)V", &method_onSourceStreamReady},
           {"onStreamMetadataUpdated", "([BII)V", &method_onStreamMetadataUpdated},
+          {"onRestoreAvailableAudioContexts", "([BII)V", &method_onRestoreAvailableAudioContexts},
+          {"onDeviceRemoved", "([B)V", &method_onDeviceRemoved},
   };
   GET_JAVA_METHODS(env, "com/android/bluetooth/le_audio/LeAudioPeripheralNativeCallback",
                    javaMethods);

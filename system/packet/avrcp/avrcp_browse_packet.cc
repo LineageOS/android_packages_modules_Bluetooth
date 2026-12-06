@@ -16,7 +16,7 @@
 
 #include "avrcp_browse_packet.h"
 
-#include <base/sys_byteorder.h>
+#include <bit>
 
 #include "internal_include/bt_trace.h"
 
@@ -46,10 +46,10 @@ bool BrowsePacketBuilder::Serialize(const std::shared_ptr<::bluetooth::Packet>& 
 void BrowsePacketBuilder::PushHeader(const std::shared_ptr<::bluetooth::Packet>& pkt,
                                      uint16_t length) {
   AddPayloadOctets1(pkt, (uint8_t)pdu_);
-  AddPayloadOctets2(pkt, base::ByteSwap(length));
+  AddPayloadOctets2(pkt, std::byteswap(length));
 }
 
-std::shared_ptr<BrowsePacket> BrowsePacket::Parse(std::shared_ptr<::bluetooth::Packet> pkt) {
+std::shared_ptr<BrowsePacket> BrowsePacket::Parse(const std::shared_ptr<::bluetooth::Packet>& pkt) {
   return std::shared_ptr<BrowsePacket>(new BrowsePacket(pkt));
 }
 

@@ -47,11 +47,7 @@ class MockHalVersionManager {
 public:
   MockHalVersionManager() = default;
   MOCK_METHOD((bluetooth::audio::BluetoothAudioHalVersion), GetHalVersion, ());
-  MOCK_METHOD((bluetooth::audio::BluetoothAudioHalTransport), GetHalTransport, ());
-  MOCK_METHOD((android::sp<bluetooth::audio::IBluetoothAudioProvidersFactory_2_1>),
-              GetProvidersFactory_2_1, ());
-  MOCK_METHOD((android::sp<bluetooth::audio::IBluetoothAudioProvidersFactory_2_0>),
-              GetProvidersFactory_2_0, ());
+  MOCK_METHOD(bluetooth::audio::BluetoothAudioHalTransport, GetHalTransport, ());
 
   static void SetInstance(MockHalVersionManager* ptr) { MockHalVersionManager::instance_ptr = ptr; }
 
@@ -136,6 +132,14 @@ public:
               GetProviderInfo,
               ((bluetooth::audio::aidl::SessionType),
                (std::shared_ptr<bluetooth::audio::aidl::IBluetoothAudioProviderFactory>)));
+  MOCK_METHOD(
+          std::optional<::aidl::android::hardware::bluetooth::audio::IBluetoothAudioProvider::
+                                LeAudioAseCodecConfiguredResponse>,
+          getLeAudioAseCodecConfiguredParameters,
+          (const std::vector<::aidl::android::hardware::bluetooth::audio::LeAudioAseConfiguration>&,
+           const std::vector<
+                   ::aidl::android::hardware::bluetooth::audio::LeAudioAseConfiguration>&),
+          (const));
 
   static void SetInstance(MockBluetoothAudioClientInterfaceAidl* ptr) { instance_ptr = ptr; }
 
@@ -470,6 +474,21 @@ BluetoothAudioClientInterface::getLeAudioBroadcastConfiguration(
   return IBluetoothAudioProvider::LeAudioBroadcastConfigurationSetting();
 }
 
+std::optional<::aidl::android::hardware::bluetooth::audio::IBluetoothAudioProvider::
+                      LeAudioAseCodecConfiguredResponse>
+BluetoothAudioClientInterface::getLeAudioAseCodecConfiguredParameters(
+        const std::vector<::aidl::android::hardware::bluetooth::audio::LeAudioAseConfiguration>&
+                in_sinkAseConfiguration,
+        const std::vector<::aidl::android::hardware::bluetooth::audio::LeAudioAseConfiguration>&
+                in_sourceAseConfiguration) const {
+  auto instance = MockBluetoothAudioClientInterfaceAidl::GetInstance();
+  if (instance) {
+    return instance->getLeAudioAseCodecConfiguredParameters(in_sinkAseConfiguration,
+                                                            in_sourceAseConfiguration);
+  }
+  return std::nullopt;
+}
+
 std::ostream& operator<<(std::ostream& os, const BluetoothAudioCtrlAck& ack) {
   switch (ack) {
     case BluetoothAudioCtrlAck::SUCCESS_FINISHED:
@@ -502,10 +521,6 @@ std::ostream& operator<<(std::ostream& os, const BluetoothAudioCtrlAck& ack) {
 }  // namespace aidl
 }  // namespace bluetooth::audio
 
-namespace bluetooth::le_audio::broadcaster {
-std::ostream& operator<<(std::ostream& os, const BroadcastConfiguration&) { return os; }
-}  // namespace bluetooth::le_audio::broadcaster
-
 namespace {
 
 bluetooth::common::MessageLoopThread message_loop_thread(
@@ -520,17 +535,9 @@ static void init_message_loop_thread() {
   if (!message_loop_thread.EnableRealTimeScheduling()) {
     bluetooth::log::warn("Unable to set real time scheduling");
   }
-
-  if (!com_android_bluetooth_flags_replace_message_loop_thread_with_gd_handler()) {
-    if (message_loop_thread.message_loop() == nullptr) {
-      FAIL() << "unable to get message loop.";
-    }
-  }
 }
 
-static void cleanup_message_loop_thread() {
-  message_loop_thread.ShutDown();
-}
+static void cleanup_message_loop_thread() { message_loop_thread.ShutDown(); }
 
 class LeAudioSoftwareUnicastTest : public Test {
 protected:
@@ -539,23 +546,25 @@ protected:
     MockHalVersionManager::SetInstance(&hal_version_manager_);
 
     unicast_sink_stream_cb_.reset(new StreamCallbacks{
-            std::bind(&MockStreamCallbacks::OnResume, &sink_stream_callbacks_,
-                      std::placeholders::_1),
-            std::bind(&MockStreamCallbacks::OnSuspend, &sink_stream_callbacks_),
-            std::bind(&MockStreamCallbacks::OnSourceMetadataUpdate, &sink_stream_callbacks_,
-                      std::placeholders::_1, std::placeholders::_2),
-            std::bind(&MockStreamCallbacks::OnSinkMetadataUpdate, &sink_stream_callbacks_,
-                      std::placeholders::_1),
+            [this](bool v) { return sink_stream_callbacks_.OnResume(v); },
+            [this]() { return sink_stream_callbacks_.OnSuspend(); },
+            [this](const auto& metadata, auto direction) {
+              return sink_stream_callbacks_.OnSourceMetadataUpdate(metadata, direction);
+            },
+            [this](const auto& metadata) {
+              return sink_stream_callbacks_.OnSinkMetadataUpdate(metadata);
+            },
     });
 
     unicast_source_stream_cb_.reset(new StreamCallbacks{
-            std::bind(&MockStreamCallbacks::OnResume, &source_stream_callbacks_,
-                      std::placeholders::_1),
-            std::bind(&MockStreamCallbacks::OnSuspend, &source_stream_callbacks_),
-            std::bind(&MockStreamCallbacks::OnSourceMetadataUpdate, &source_stream_callbacks_,
-                      std::placeholders::_1, std::placeholders::_2),
-            std::bind(&MockStreamCallbacks::OnSinkMetadataUpdate, &source_stream_callbacks_,
-                      std::placeholders::_1),
+            [this](bool v) { return source_stream_callbacks_.OnResume(v); },
+            [this]() { return source_stream_callbacks_.OnSuspend(); },
+            [this](const auto& metadata, auto direction) {
+              return source_stream_callbacks_.OnSourceMetadataUpdate(metadata, direction);
+            },
+            [this](const auto& metadata) {
+              return source_stream_callbacks_.OnSinkMetadataUpdate(metadata);
+            },
     });
 
     sink_ = LeAudioClientInterface::Get()->GetSink(*unicast_sink_stream_cb_, &message_loop_thread,
@@ -571,7 +580,6 @@ protected:
       ASSERT_TRUE(LeAudioClientInterface::Get()->IsUnicastSinkAcquired());
     }
     com_android_bluetooth_flags_reset_flags();
-    set_com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix(true);
   }
 
   virtual void TearDown() override {
@@ -628,6 +636,7 @@ protected:
     ASSERT_NE((void*)mock_codec_manager_, (void*)codec_manager_);
     ASSERT_NE(mock_codec_manager_, nullptr);
     ON_CALL(*mock_codec_manager_, GetCodecLocation()).WillByDefault(Return(location));
+    ON_CALL(*mock_codec_manager_, GetBroadcastSinkCodecLocation()).WillByDefault(Return(location));
   }
 
   virtual void SetUp() override {
@@ -723,8 +732,8 @@ TEST_F(LeAudioSoftwareUnicastTestAidl, TrackListUpdate) {
           sink_metadata_v7_t({.track_count = 0, .tracks = nullptr}));
 
   // Playback tracks updates twice - with a valid track and with an empty track list
-  auto& source_transport = ::bluetooth::audio::aidl::le_audio::LeAudioSourceTransport::
-      interface_unicast_;
+  auto& source_transport =
+          ::bluetooth::audio::aidl::le_audio::LeAudioSourceTransport::interface_unicast_;
   ASSERT_NE(source_transport, nullptr);
   playback_track_metadata_v7 playback_tracks[] = {
           {
@@ -744,6 +753,100 @@ TEST_F(LeAudioSoftwareUnicastTestAidl, TrackListUpdate) {
           source_metadata_v7_t({.track_count = 1, .tracks = playback_tracks}));
   source_transport->GetTransportInstance()->SourceMetadataChanged(
           source_metadata_v7_t({.track_count = 0, .tracks = nullptr}));
+}
+
+// Test scenario: Test that when partial stream callbacks are registered (e.g.
+// on_metadata_update_ and on_sink_metadata_update_ are null/empty), sending metadata
+// updates or changing latency modes does not crash.
+TEST_F(LeAudioSoftwareUnicastTestAidl, TrackListUpdateWithPartialCallbacks) {
+  if (sink_) {
+    LeAudioClientInterface::Get()->ReleaseSink(sink_);
+    sink_ = nullptr;
+  }
+  if (source_) {
+    LeAudioClientInterface::Get()->ReleaseSource(source_);
+    source_ = nullptr;
+  }
+
+  StreamCallbacks partial_sink_callbacks{
+          .on_resume_ = [](bool) { return true; },
+          .on_suspend_ = []() { return true; },
+          .on_metadata_update_ = {},
+          .on_sink_metadata_update_ = {},
+  };
+
+  StreamCallbacks partial_source_callbacks{
+          .on_resume_ = [](bool) { return true; },
+          .on_suspend_ = []() { return true; },
+          .on_metadata_update_ = {},
+          .on_sink_metadata_update_ = {},
+  };
+
+  sink_ = LeAudioClientInterface::Get()->GetSink(partial_sink_callbacks, &message_loop_thread,
+                                                 is_broadcast_);
+  source_ = LeAudioClientInterface::Get()->GetSource(partial_source_callbacks, &message_loop_thread,
+                                                     is_broadcast_);
+
+  ASSERT_NE(nullptr, sink_);
+  ASSERT_NE(nullptr, source_);
+
+  auto& sink_transport =
+          ::bluetooth::audio::aidl::le_audio::LeAudioSinkTransport::interface_unicast_;
+  ASSERT_NE(sink_transport, nullptr);
+
+  auto& source_transport =
+          ::bluetooth::audio::aidl::le_audio::LeAudioSourceTransport::interface_unicast_;
+  ASSERT_NE(source_transport, nullptr);
+
+  playback_track_metadata_v7 playback_tracks[] = {
+          {
+                  .base =
+                          {
+                                  .usage = AUDIO_USAGE_MEDIA,
+                                  .content_type = AUDIO_CONTENT_TYPE_MOVIE,
+                                  .gain = 1.0f,
+                          },
+                  .channel_mask =
+                          audio_channel_mask_t(AUDIO_CHANNEL_IN_LEFT | AUDIO_CHANNEL_IN_RIGHT),
+                  .tags = {'t', 'a', 'g'},
+          },
+  };
+
+  // Calling SourceMetadataChanged on both transports should not crash
+  EXPECT_NO_FATAL_FAILURE(sink_transport->GetTransportInstance()->SourceMetadataChanged(
+          source_metadata_v7_t({.track_count = 1, .tracks = playback_tracks})));
+
+  EXPECT_NO_FATAL_FAILURE(source_transport->GetTransportInstance()->SourceMetadataChanged(
+          source_metadata_v7_t({.track_count = 1, .tracks = playback_tracks})));
+
+  record_track_metadata_v7 recording_tracks[] = {
+          {
+                  .base =
+                          {
+                                  .source = AUDIO_SOURCE_MIC,
+                                  .gain = 1.0f,
+                                  .dest_device = AUDIO_DEVICE_IN_DEFAULT,
+                          },
+                  .channel_mask =
+                          audio_channel_mask_t(AUDIO_CHANNEL_IN_LEFT | AUDIO_CHANNEL_IN_RIGHT),
+                  .tags = {'t', 'a', 'g'},
+          },
+  };
+
+  // Calling SinkMetadataChanged on both transports should not crash
+  EXPECT_NO_FATAL_FAILURE(sink_transport->GetTransportInstance()->SinkMetadataChanged(
+          sink_metadata_v7_t({.track_count = 1, .tracks = recording_tracks})));
+
+  EXPECT_NO_FATAL_FAILURE(source_transport->GetTransportInstance()->SinkMetadataChanged(
+          sink_metadata_v7_t({.track_count = 1, .tracks = recording_tracks})));
+
+  // Changing latency mode triggers SetLatencyMode, which also must not crash (with the guard in
+  // place)
+  EXPECT_NO_FATAL_FAILURE(sink_transport->GetTransportInstance()->SetLatencyMode(
+          bluetooth::audio::aidl::LatencyMode::LOW_LATENCY));
+
+  EXPECT_NO_FATAL_FAILURE(source_transport->GetTransportInstance()->SetLatencyMode(
+          bluetooth::audio::aidl::LatencyMode::LOW_LATENCY));
 }
 
 class LeAudioSoftwareUnicastTestHidl : public LeAudioSoftwareUnicastTest {
@@ -810,6 +913,8 @@ TEST_F(LeAudioSoftwareBroadcastTestAidl, GetSourceSoftwareDecoding) {
 
   // Set codec location to Host for software decoding
   ON_CALL(*mock_codec_manager_, GetCodecLocation())
+          .WillByDefault(Return(::bluetooth::le_audio::types::CodecLocation::HOST));
+  ON_CALL(*mock_codec_manager_, GetBroadcastSinkCodecLocation())
           .WillByDefault(Return(::bluetooth::le_audio::types::CodecLocation::HOST));
 
   // Get source for broadcast software decoding
@@ -955,6 +1060,36 @@ TEST_F(LeAudioSoftwareUnicastTestAidl, SinkStartSessionUpdateConfigFail) {
   sink_->StartSession();
 }
 
+// Test scenario: Verify that SinkStartSession populates LeAudioConfiguration
+// when the flag is enabled.
+TEST_F(LeAudioSoftwareUnicastTestAidl, SinkStartSessionPopulateLeAudioConfig) {
+  ASSERT_NE(nullptr, sink_);
+
+  set_com_android_bluetooth_flags_leaudio_populate_leaudioconfig_at_start_session(true);
+
+  LeAudioClientInterface::PcmParameters params = {.data_interval_us = 10000,
+                                                  .sample_rate = 16000,
+                                                  .bits_per_sample = 16,
+                                                  .channels_count = 1};
+  sink_->SetPcmParameters(params);
+
+  EXPECT_CALL(audio_client_interface_, UpdateAudioConfig(testing::_))
+          .WillOnce(testing::Invoke([](const bluetooth::audio::aidl::AudioConfiguration&
+                                               audio_config) {
+            EXPECT_EQ(audio_config.getTag(),
+                      bluetooth::audio::aidl::AudioConfiguration::leAudioConfig);
+            auto& le_audio_config =
+                    audio_config.get<bluetooth::audio::aidl::AudioConfiguration::leAudioConfig>();
+
+            EXPECT_EQ(le_audio_config.codecType, bluetooth::audio::aidl::CodecType::LC3);
+            EXPECT_EQ(le_audio_config.streamMap.size(), 1u);
+            EXPECT_EQ(le_audio_config.streamMap[0].audioChannelAllocation, 0);  // Mono
+            return true;
+          }));
+  EXPECT_CALL(audio_client_interface_, StartSession()).WillOnce(Return(0));
+  sink_->StartSession();
+}
+
 TEST_F(LeAudioSoftwareUnicastTestAidl, SinkStopSession) {
   ASSERT_NE(nullptr, sink_);
   EXPECT_CALL(audio_client_interface_, EndSession()).WillOnce(Return(0));
@@ -1008,6 +1143,36 @@ TEST_F(LeAudioSoftwareUnicastTestAidl, SourceStartSessionAfterCleanup) {
 TEST_F(LeAudioSoftwareUnicastTestAidl, SourceStartSessionUpdateConfigFail) {
   ASSERT_NE(nullptr, source_);
   EXPECT_CALL(audio_client_interface_, UpdateAudioConfig(testing::_)).WillOnce(Return(false));
+  source_->StartSession();
+}
+
+// Test scenario: Verify that SourceStartSession populates LeAudioConfiguration
+// when the flag is enabled.
+TEST_F(LeAudioSoftwareUnicastTestAidl, SourceStartSessionPopulateLeAudioConfig) {
+  ASSERT_NE(nullptr, source_);
+
+  set_com_android_bluetooth_flags_leaudio_populate_leaudioconfig_at_start_session(true);
+
+  LeAudioClientInterface::PcmParameters params = {.data_interval_us = 7500,
+                                                  .sample_rate = 48000,
+                                                  .bits_per_sample = 24,
+                                                  .channels_count = 2};
+  source_->SetPcmParameters(params);
+
+  EXPECT_CALL(audio_client_interface_, UpdateAudioConfig(testing::_))
+          .WillOnce(testing::Invoke([](const bluetooth::audio::aidl::AudioConfiguration&
+                                               audio_config) {
+            EXPECT_EQ(audio_config.getTag(),
+                      bluetooth::audio::aidl::AudioConfiguration::leAudioConfig);
+            auto& le_audio_config =
+                    audio_config.get<bluetooth::audio::aidl::AudioConfiguration::leAudioConfig>();
+
+            EXPECT_EQ(le_audio_config.codecType, bluetooth::audio::aidl::CodecType::LC3);
+            EXPECT_EQ(le_audio_config.streamMap.size(), 1u);
+            EXPECT_EQ(le_audio_config.streamMap[0].audioChannelAllocation, 3);  // Stereo
+            return true;
+          }));
+  EXPECT_CALL(audio_client_interface_, StartSession()).WillOnce(Return(0));
   source_->StartSession();
 }
 

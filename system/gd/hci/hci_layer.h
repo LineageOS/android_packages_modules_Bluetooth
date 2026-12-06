@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <bluetooth/storage/storage_module.h>
+
 #include <chrono>
 #include <list>
 #include <memory>
@@ -38,7 +40,7 @@
 #include "hci/le_security_interface.h"
 #include "hci/security_interface.h"
 #include "os/handler.h"
-#include "storage/storage_module.h"
+#include "os/timed_mutex.h"
 
 namespace bluetooth {
 namespace hci {
@@ -52,107 +54,110 @@ public:
   HciLayer(const HciLayer&) = delete;
   HciLayer& operator=(const HciLayer&) = delete;
 
-  virtual ~HciLayer();
+  ~HciLayer() override;
 
   void EnqueueCommand(
           std::unique_ptr<CommandBuilder> command,
-          common::ContextualOnceCallback<void(CommandCompleteView)> on_complete) override;
+          common::ContextualOnceCallback<void(const CommandCompleteView&)> on_complete) override;
+
+  void EnqueueCommand(
+          std::unique_ptr<CommandBuilder> command,
+          common::ContextualOnceCallback<void(const CommandStatusView&)> on_status) override;
 
   void EnqueueCommand(std::unique_ptr<CommandBuilder> command,
-                      common::ContextualOnceCallback<void(CommandStatusView)> on_status) override;
-
-  void EnqueueCommand(std::unique_ptr<CommandBuilder> command,
-                      common::ContextualOnceCallback<void(CommandStatusOrCompleteView)>
+                      common::ContextualOnceCallback<void(const CommandStatusOrCompleteView&)>
                               on_status_or_complete) override;
 
-  virtual common::BidiQueueEnd<AclBuilder, AclView>* GetAclQueueEnd();
+  common::BidiQueueEnd<AclBuilder, AclView>* GetAclQueueEnd() override;
 
-  virtual common::BidiQueueEnd<ScoBuilder, ScoView>* GetScoQueueEnd();
+  common::BidiQueueEnd<ScoBuilder, ScoView>* GetScoQueueEnd() override;
 
-  virtual common::BidiQueueEnd<IsoBuilder, IsoView>* GetIsoQueueEnd();
+  common::BidiQueueEnd<IsoBuilder, IsoView>* GetIsoQueueEnd() override;
 
-  virtual void RegisterEventHandler(EventCode event_code,
-                                    common::ContextualCallback<void(EventView)> event_handler);
+  void RegisterEventHandler(
+          EventCode event_code,
+          common::ContextualCallback<void(const EventView&)> event_handler) override;
 
-  virtual void UnregisterEventHandler(EventCode event_code);
+  void UnregisterEventHandler(EventCode event_code) override;
 
-  virtual void RegisterLeEventHandler(
+  void RegisterLeEventHandler(
           SubeventCode subevent_code,
-          common::ContextualCallback<void(LeMetaEventView)> event_handler);
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
-  virtual void UnregisterLeEventHandler(SubeventCode subevent_code);
+  void UnregisterLeEventHandler(SubeventCode subevent_code) override;
 
-  virtual void RegisterDevelopmentEventHandler(
+  void RegisterDevelopmentEventHandler(
           DevelopmentSubeventCode subevent_code,
-          common::ContextualCallback<void(DevelopmentEventView)> event_handler);
+          common::ContextualCallback<void(const DevelopmentEventView&)> event_handler) override;
 
-  virtual void UnregisterDevelopmentEventHandler(DevelopmentSubeventCode subevent_code);
+  void UnregisterDevelopmentEventHandler(DevelopmentSubeventCode subevent_code) override;
 
-  virtual void RegisterVendorSpecificEventHandler(
-          VseSubeventCode event, common::ContextualCallback<void(VendorSpecificEventView)> handler);
+  void RegisterVendorSpecificEventHandler(
+          VseSubeventCode event,
+          common::ContextualCallback<void(const VendorSpecificEventView&)> handler) override;
 
-  virtual void UnregisterVendorSpecificEventHandler(VseSubeventCode event);
+  void UnregisterVendorSpecificEventHandler(VseSubeventCode event) override;
 
-  virtual void RegisterDefaultVendorSpecificEventHandler(
-          common::ContextualCallback<void(VendorSpecificEventView)> handler);
+  void RegisterDefaultVendorSpecificEventHandler(
+          common::ContextualCallback<void(const VendorSpecificEventView&)> handler) override;
 
-  virtual void UnregisterDefaultVendorSpecificEventHandler();
+  void UnregisterDefaultVendorSpecificEventHandler() override;
 
-  virtual void SetVendorAclHandleRange(uint16_t min, uint16_t max);
+  void SetVendorAclHandleRange(uint16_t min, uint16_t max) override;
 
-  virtual void RegisterVendorSpecificAclHandler(
-          common::ContextualCallback<void(uint16_t, std::vector<uint8_t>)> handler);
+  void RegisterVendorSpecificAclHandler(
+          common::ContextualCallback<void(uint16_t, std::vector<uint8_t>)> handler) override;
 
-  virtual void UnregisterVendorSpecificAclHandler();
+  void UnregisterVendorSpecificAclHandler() override;
 
-  virtual void RegisterForDisconnects(
-          common::ContextualCallback<void(uint16_t, hci::ErrorCode)> on_disconnect);
+  void RegisterForDisconnects(
+          common::ContextualCallback<void(uint16_t, hci::ErrorCode)> on_disconnect) override;
 
-  virtual SecurityInterface* GetSecurityInterface(
-          common::ContextualCallback<void(EventView)> event_handler);
+  SecurityInterface* GetSecurityInterface(
+          common::ContextualCallback<void(const EventView&)> event_handler) override;
 
-  virtual LeSecurityInterface* GetLeSecurityInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler);
+  LeSecurityInterface* GetLeSecurityInterface(
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
-  virtual AclConnectionInterface* GetAclConnectionInterface(
-          common::ContextualCallback<void(EventView)> event_handler,
+  AclConnectionInterface* GetAclConnectionInterface(
+          common::ContextualCallback<void(const EventView&)> event_handler,
           common::ContextualCallback<void(uint16_t, hci::ErrorCode)> on_disconnect,
-          common::ContextualCallback<void(Address, ClassOfDevice)> on_connection_request,
+          common::ContextualCallback<void(Address, const ClassOfDevice&)> on_connection_request,
           common::ContextualCallback<void(hci::ErrorCode, uint16_t, uint8_t, uint16_t, uint16_t)>
-                  on_read_remote_version_complete);
-  virtual void PutAclConnectionInterface();
+                  on_read_remote_version_complete) override;
+  void PutAclConnectionInterface() override;
 
-  virtual LeAclConnectionInterface* GetLeAclConnectionInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler,
+  LeAclConnectionInterface* GetLeAclConnectionInterface(
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler,
           common::ContextualCallback<void(uint16_t, hci::ErrorCode)> on_disconnect,
           common::ContextualCallback<void(hci::ErrorCode, uint16_t, uint8_t, uint16_t, uint16_t)>
-                  on_read_remote_version_complete);
-  virtual void PutLeAclConnectionInterface();
+                  on_read_remote_version_complete) override;
+  void PutLeAclConnectionInterface() override;
 
-  virtual LeAdvertisingInterface* GetLeAdvertisingInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler);
+  LeAdvertisingInterface* GetLeAdvertisingInterface(
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
-  virtual void ReleaseLeAdvertisingInterface();
+  void ReleaseLeAdvertisingInterface() override;
 
-  virtual LeScanningInterface* GetLeScanningInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler);
+  LeScanningInterface* GetLeScanningInterface(
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
-  virtual void ReleaseLeScanningInterface();
+  void ReleaseLeScanningInterface() override;
 
-  virtual void RegisterForScoConnectionRequests(
-          common::ContextualCallback<void(Address, ClassOfDevice, ConnectionRequestLinkType)>
-                  on_sco_connection_request);
+  void RegisterForScoConnectionRequests(
+          common::ContextualCallback<void(Address, const ClassOfDevice&, ConnectionRequestLinkType)>
+                  on_sco_connection_request) override;
 
-  virtual LeIsoInterface* GetLeIsoInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler);
+  LeIsoInterface* GetLeIsoInterface(
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
-  virtual DistanceMeasurementInterface* GetDistanceMeasurementInterface(
-          common::ContextualCallback<void(LeMetaEventView)> event_handler);
+  DistanceMeasurementInterface* GetDistanceMeasurementInterface(
+          common::ContextualCallback<void(const LeMetaEventView&)> event_handler) override;
 
-  virtual void ReleaseDistanceMeasurementInterface();
+  void ReleaseDistanceMeasurementInterface() override;
 
   std::unique_ptr<InquiryInterface> GetInquiryInterface(
-          common::ContextualCallback<void(EventView)> event_handler) override;
+          common::ContextualCallback<void(const EventView&)> event_handler) override;
 
   void SetLeAclDataConsumer(LeAclDataConsumer* le_acl_data_consumer) override;
   void SetClassicAclDataConsumer(ClassicAclDataConsumer* classic_acl_data_consumer) override;
@@ -172,22 +177,22 @@ protected:
     explicit CommandInterfaceImpl(HciInterface* hci) : hci_(hci) {
       cleanup_ = common::BindOnce([]() {});
     }
-    ~CommandInterfaceImpl() { std::move(cleanup_).Run(); }
+    ~CommandInterfaceImpl() override { std::move(cleanup_).Run(); }
 
     void EnqueueCommand(
             std::unique_ptr<T> command,
-            common::ContextualOnceCallback<void(CommandCompleteView)> on_complete) override {
+            common::ContextualOnceCallback<void(const CommandCompleteView&)> on_complete) override {
       hci_->EnqueueCommand(std::move(command), std::move(on_complete));
     }
 
     void EnqueueCommand(
             std::unique_ptr<T> command,
-            common::ContextualOnceCallback<void(CommandStatusView)> on_status) override {
+            common::ContextualOnceCallback<void(const CommandStatusView&)> on_status) override {
       hci_->EnqueueCommand(std::move(command), std::move(on_status));
     }
 
     void EnqueueCommand(std::unique_ptr<T> command,
-                        common::ContextualOnceCallback<void(CommandStatusOrCompleteView)>
+                        common::ContextualOnceCallback<void(const CommandStatusOrCompleteView&)>
                                 on_status_or_complete) override {
       hci_->EnqueueCommand(std::move(command), std::move(on_status_or_complete));
     }
@@ -215,13 +220,14 @@ private:
   impl* impl_;
   hal_callbacks* hal_callbacks_;
 
-  std::mutex callback_handlers_guard_;
-  void on_connection_request(EventView event_view);
-  void on_disconnection_complete(EventView event_view);
-  void on_read_remote_version_complete(EventView event_view);
+  os::TimedMutex callback_handlers_guard_;
+  void on_connection_request(const EventView& event_view);
+  void on_disconnection_complete(const EventView& event_view);
+  void on_read_remote_version_complete(const EventView& event_view);
 
-  common::ContextualCallback<void(Address bd_addr, ClassOfDevice cod)> on_acl_connection_request_{};
-  common::ContextualCallback<void(Address bd_addr, ClassOfDevice cod,
+  common::ContextualCallback<void(Address bd_addr, const ClassOfDevice& cod)>
+          on_acl_connection_request_{};
+  common::ContextualCallback<void(Address bd_addr, const ClassOfDevice& cod,
                                   ConnectionRequestLinkType link_type)>
           on_sco_connection_request_{};
 

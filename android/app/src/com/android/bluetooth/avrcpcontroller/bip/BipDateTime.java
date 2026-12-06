@@ -20,10 +20,10 @@ import static java.util.Objects.requireNonNull;
 
 import android.annotation.SuppressLint;
 
-import com.android.bluetooth.Utils;
+import com.android.bluetooth.Util;
 
+import java.time.Instant;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.Objects;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
@@ -44,20 +44,22 @@ public class BipDateTime {
     private static final String TAG =
             AvrcpControllerUtils.TAG_PREFIX_AVRCP_CONTROLLER + BipDateTime.class.getSimpleName();
 
-    private Date mDate = null;
+    /*
+     * Match groups for the timestamp are numbered as follows:
+     *
+     *     YYYY MM DD T HH MM SS Z
+     *     ^^^^ ^^ ^^   ^^ ^^ ^^ ^
+     *     1    2  3    4  5  6  7
+     */
+    private static final Pattern TIMESTAMP_PATTERN =
+            Pattern.compile("(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})([Z])?");
+
+    private Instant mDate = null;
     private boolean mIsUtc = false;
 
     public BipDateTime(String time) {
         try {
-            /*
-             * Match groups for the timestamp are numbered as follows:
-             *
-             *     YYYY MM DD T HH MM SS Z
-             *     ^^^^ ^^ ^^   ^^ ^^ ^^ ^
-             *     1    2  3    4  5  6  7
-             */
-            Pattern p = Pattern.compile("(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})([Z])?");
-            Matcher m = p.matcher(time);
+            Matcher m = TIMESTAMP_PATTERN.matcher(time);
 
             if (m.matches()) {
                 /* Default to system default and assume it knows best what our local timezone is */
@@ -82,7 +84,6 @@ public class BipDateTime {
                 /* If the 7th group is matched then we have UTC based timestamp */
                 if (m.group(7) != null) {
                     TimeZone tz = TimeZone.getTimeZone("UTC");
-                    tz.setRawOffset(0);
                     builder.setTimeZone(tz);
                     mIsUtc = true;
                 } else {
@@ -90,7 +91,7 @@ public class BipDateTime {
                 }
 
                 /* Note: Java dates are UTC and any date generated will be offset by the timezone */
-                mDate = builder.build().getTime();
+                mDate = builder.build().toInstant();
                 return;
             }
         } catch (IllegalArgumentException e) {
@@ -103,21 +104,20 @@ public class BipDateTime {
         throw new ParseException("Failed to parse time '" + time + "'");
     }
 
-    public BipDateTime(Date date) {
+    public BipDateTime(Instant date) {
         mDate = requireNonNull(date);
-        mIsUtc = true; // All Java Date objects store timestamps as UTC
+        mIsUtc = true; // All Java Instant objects store timestamps as UTC
     }
 
     public boolean isUtc() {
         return mIsUtc;
     }
 
-    public Date getTime() {
+    public Instant getTime() {
         return mDate;
     }
 
     @Override
-    @SuppressWarnings("UndefinedEquals") // Related to java Date API that should be clean repo wide
     public boolean equals(Object o) {
         if (o == this) {
             return true;
@@ -137,20 +137,19 @@ public class BipDateTime {
     @Override
     @SuppressLint("ToStringReturnsNull")
     public String toString() {
-        Date d = getTime();
+        Instant d = getTime();
         if (d == null) {
             return null;
         }
 
         Calendar cal = Calendar.getInstance();
-        cal.setTime(d);
+        cal.setTimeInMillis(d.toEpochMilli());
 
         /* Note that months are numbered stating from 0 */
         if (isUtc()) {
             TimeZone utc = TimeZone.getTimeZone("UTC");
-            utc.setRawOffset(0);
             cal.setTimeZone(utc);
-            return Utils.formatSimple(
+            return Util.formatSimple(
                     "%04d%02d%02dT%02d%02d%02dZ",
                     cal.get(Calendar.YEAR),
                     cal.get(Calendar.MONTH) + 1,
@@ -160,7 +159,7 @@ public class BipDateTime {
                     cal.get(Calendar.SECOND));
         } else {
             cal.setTimeZone(TimeZone.getDefault());
-            return Utils.formatSimple(
+            return Util.formatSimple(
                     "%04d%02d%02dT%02d%02d%02d",
                     cal.get(Calendar.YEAR),
                     cal.get(Calendar.MONTH) + 1,

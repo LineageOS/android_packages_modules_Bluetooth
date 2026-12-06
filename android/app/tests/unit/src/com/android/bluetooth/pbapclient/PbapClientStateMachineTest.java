@@ -45,12 +45,13 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.SdpPseRecord;
 import android.content.Context;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.flags.Flags;
 import com.android.obex.ResponseCodes;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 import com.android.vcard.VCardEntry;
 
@@ -66,7 +67,7 @@ import java.util.List;
 
 /** Test cases for {@link PbapClientStateMachine}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class PbapClientStateMachineTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -104,14 +105,15 @@ public class PbapClientStateMachineTest {
     ArgumentCaptor<PbapClientContactsStorage.Callback> mCaptor =
             ArgumentCaptor.forClass(PbapClientContactsStorage.Callback.class);
     private PbapClientContactsStorage.Callback mStorageCallback;
-
     private PbapClientStateMachine mPbapClientStateMachine = null;
     private PbapClientStateMachine.PbapClientObexClientCallback mObexCallback;
 
     @Before
     public void setUp() throws Exception {
         doNothing().when(mMockObexClient).connectL2cap(anyInt());
+        doNothing().when(mMockObexClient).connectL2cap(anyInt(), any());
         doNothing().when(mMockObexClient).connectRfcomm(anyInt());
+        doNothing().when(mMockObexClient).connectRfcomm(anyInt(), any());
 
         // Mock Contacts Storage
         doReturn(false).when(mMockStorage).isStorageReady();
@@ -183,7 +185,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_CONNECTING);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTED), eq(STATE_CONNECTING));
     }
 
@@ -200,7 +202,11 @@ public class PbapClientStateMachineTest {
                         L2CAP_PSM, INVALID_RFCOMM, SUPPORTED_FEATURES, SUPPORTED_REPOSITORIES));
         mTestLooper.dispatchAll();
 
-        verify(mMockObexClient, times(1)).connectL2cap(eq(L2CAP_PSM));
+        if (Flags.pbapClientSdpSupportedFeatures()) {
+            verify(mMockObexClient).connectL2cap(eq(L2CAP_PSM), any());
+        } else {
+            verify(mMockObexClient).connectL2cap(eq(L2CAP_PSM));
+        }
     }
 
     @Test
@@ -212,7 +218,11 @@ public class PbapClientStateMachineTest {
                         INVALID_L2CAP, RFCOMM_CHANNEL, SUPPORTED_FEATURES, SUPPORTED_REPOSITORIES));
         mTestLooper.dispatchAll();
 
-        verify(mMockObexClient, times(1)).connectRfcomm(eq(RFCOMM_CHANNEL));
+        if (Flags.pbapClientSdpSupportedFeatures()) {
+            verify(mMockObexClient).connectRfcomm(eq(RFCOMM_CHANNEL), any());
+        } else {
+            verify(mMockObexClient).connectRfcomm(eq(RFCOMM_CHANNEL));
+        }
     }
 
     @Test
@@ -224,7 +234,11 @@ public class PbapClientStateMachineTest {
                         L2CAP_PSM, RFCOMM_CHANNEL, SUPPORTED_FEATURES, SUPPORTED_REPOSITORIES));
         mTestLooper.dispatchAll();
 
-        verify(mMockObexClient, times(1)).connectL2cap(eq(L2CAP_PSM));
+        if (Flags.pbapClientSdpSupportedFeatures()) {
+            verify(mMockObexClient).connectL2cap(eq(L2CAP_PSM), any());
+        } else {
+            verify(mMockObexClient).connectL2cap(eq(L2CAP_PSM));
+        }
     }
 
     @Test
@@ -242,7 +256,9 @@ public class PbapClientStateMachineTest {
 
         // Verify that no attempt was made to connect the OBEX client.
         verify(mMockObexClient, never()).connectL2cap(anyInt());
+        verify(mMockObexClient, never()).connectL2cap(anyInt(), any());
         verify(mMockObexClient, never()).connectRfcomm(anyInt());
+        verify(mMockObexClient, never()).connectRfcomm(anyInt(), any());
 
         // Verify that no state changes occurred.
         verifyNoMoreInteractions(mMockCallback);
@@ -257,10 +273,11 @@ public class PbapClientStateMachineTest {
                         L2CAP_PSM, RFCOMM_CHANNEL, SUPPORTED_FEATURES, SUPPORTED_REPOSITORIES));
         mTestLooper.dispatchAll();
 
-        verify(mMockObexClient, never()).connectL2cap(eq(L2CAP_PSM));
-        verify(mMockCallback, times(1))
+        verify(mMockObexClient, never()).connectL2cap(anyInt());
+        verify(mMockObexClient, never()).connectL2cap(anyInt(), any());
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -285,7 +302,11 @@ public class PbapClientStateMachineTest {
                         L2CAP_PSM, RFCOMM_CHANNEL, SUPPORTED_FEATURES, SUPPORTED_REPOSITORIES));
         mTestLooper.dispatchAll();
 
-        verify(mMockObexClient, times(1)).connectL2cap(eq(L2CAP_PSM));
+        if (Flags.pbapClientSdpSupportedFeatures()) {
+            verify(mMockObexClient).connectL2cap(eq(L2CAP_PSM), any());
+        } else {
+            verify(mMockObexClient).connectL2cap(eq(L2CAP_PSM));
+        }
     }
 
     @Test
@@ -297,10 +318,11 @@ public class PbapClientStateMachineTest {
                         L2CAP_PSM, RFCOMM_CHANNEL, SUPPORTED_FEATURES, SUPPORTED_REPOSITORIES));
         mTestLooper.dispatchAll();
 
-        verify(mMockObexClient, never()).connectL2cap(eq(L2CAP_PSM));
-        verify(mMockCallback, times(1))
+        verify(mMockObexClient, never()).connectL2cap(anyInt());
+        verify(mMockObexClient, never()).connectL2cap(anyInt(), any());
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -313,8 +335,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_CONNECTED);
-        verify(mMockCallback, times(1))
-                .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_CONNECTED));
+        verify(mMockCallback).onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_CONNECTED));
     }
 
     @Test
@@ -323,9 +344,9 @@ public class PbapClientStateMachineTest {
         mTestLooper.moveTimeForward(PbapClientStateMachine.CONNECT_TIMEOUT_MS);
         mTestLooper.dispatchAll();
 
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -336,9 +357,9 @@ public class PbapClientStateMachineTest {
         mPbapClientStateMachine.disconnect();
         mTestLooper.dispatchAll();
 
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
     }
@@ -351,9 +372,9 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
     }
 
@@ -364,7 +385,7 @@ public class PbapClientStateMachineTest {
     @Test
     public void testConnected_storageNotReady_downloadNotInitiated() {
         testConnecting_receivedObexConnection_transitionToConnected();
-        verify(mMockStorage, times(1)).registerCallback(mCaptor.capture());
+        verify(mMockStorage).registerCallback(mCaptor.capture());
         mStorageCallback = mCaptor.getValue();
 
         verifyNoMoreInteractions(mMockObexClient);
@@ -383,7 +404,7 @@ public class PbapClientStateMachineTest {
     public void testConnected_storageReadyImmediatelyWithoutAccountReady_accountAdded() {
         doReturn(true).when(mMockStorage).isStorageReady();
         testConnecting_receivedObexConnection_transitionToConnected();
-        verify(mMockStorage, times(1)).registerCallback(mCaptor.capture());
+        verify(mMockStorage).registerCallback(mCaptor.capture());
         mStorageCallback = mCaptor.getValue();
         mTestLooper.dispatchAll();
 
@@ -395,7 +416,7 @@ public class PbapClientStateMachineTest {
         mMockedAccounts.add(getAccountForDevice(mDevice));
         doReturn(true).when(mMockStorage).isStorageReady();
         testConnecting_receivedObexConnection_transitionToConnected();
-        verify(mMockStorage, times(1)).registerCallback(mCaptor.capture());
+        verify(mMockStorage).registerCallback(mCaptor.capture());
         mStorageCallback = mCaptor.getValue();
         mTestLooper.dispatchAll();
 
@@ -424,7 +445,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTING);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
     }
 
@@ -436,9 +457,9 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
     }
 
@@ -449,7 +470,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTING);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_CONNECTED), eq(STATE_DISCONNECTING));
     }
 
@@ -475,11 +496,11 @@ public class PbapClientStateMachineTest {
         testConnecting_receivedObexConnection_transitionToConnected();
         mTestLooper.dispatchAll();
 
-        verify(mMockStorage, times(1)).insertFavorites(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertLocalContacts(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertMissedCallHistory(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertIncomingCallHistory(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertOutgoingCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertFavorites(any(Account.class), anyList());
+        verify(mMockStorage).insertLocalContacts(any(Account.class), anyList());
+        verify(mMockStorage).insertMissedCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertIncomingCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertOutgoingCallHistory(any(Account.class), anyList());
     }
 
     @Test
@@ -500,7 +521,7 @@ public class PbapClientStateMachineTest {
         setAndNotifyObexClientStatus(STATE_CONNECTING, STATE_CONNECTED);
         mTestLooper.dispatchAll();
 
-        verify(mMockStorage, times(1)).insertFavorites(any(Account.class), anyList());
+        verify(mMockStorage).insertFavorites(any(Account.class), anyList());
     }
 
     @Test
@@ -525,7 +546,7 @@ public class PbapClientStateMachineTest {
         setAndNotifyObexClientStatus(STATE_CONNECTING, STATE_CONNECTED);
         mTestLooper.dispatchAll();
 
-        verify(mMockStorage, times(1)).insertLocalContacts(any(Account.class), anyList());
+        verify(mMockStorage).insertLocalContacts(any(Account.class), anyList());
     }
 
     @Test
@@ -551,9 +572,9 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         verify(mMockStorage, never()).insertLocalContacts(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertMissedCallHistory(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertIncomingCallHistory(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertOutgoingCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertMissedCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertIncomingCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertOutgoingCallHistory(any(Account.class), anyList());
     }
 
     @Test
@@ -578,7 +599,7 @@ public class PbapClientStateMachineTest {
         setAndNotifyObexClientStatus(STATE_CONNECTING, STATE_CONNECTED);
         mTestLooper.dispatchAll();
 
-        verify(mMockStorage, times(1)).insertSimContacts(any(Account.class), anyList());
+        verify(mMockStorage).insertSimContacts(any(Account.class), anyList());
     }
 
     @Test
@@ -603,9 +624,9 @@ public class PbapClientStateMachineTest {
         setAndNotifyObexClientStatus(STATE_CONNECTING, STATE_CONNECTED);
         mTestLooper.dispatchAll();
 
-        verify(mMockStorage, times(1)).insertMissedCallHistory(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertIncomingCallHistory(any(Account.class), anyList());
-        verify(mMockStorage, times(1)).insertOutgoingCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertMissedCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertIncomingCallHistory(any(Account.class), anyList());
+        verify(mMockStorage).insertOutgoingCallHistory(any(Account.class), anyList());
     }
 
     @Test
@@ -646,8 +667,7 @@ public class PbapClientStateMachineTest {
 
         // Verify we're connected
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_CONNECTED);
-        verify(mMockCallback, times(1))
-                .onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_CONNECTED));
+        verify(mMockCallback).onConnectionStateChanged(eq(STATE_CONNECTING), eq(STATE_CONNECTED));
 
         // Verify storage not hit
         verify(mMockStorage, never()).insertFavorites(any(Account.class), anyList());
@@ -676,7 +696,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         // Get storage callback
-        verify(mMockStorage, times(1)).registerCallback(mCaptor.capture());
+        verify(mMockStorage).registerCallback(mCaptor.capture());
         mStorageCallback = mCaptor.getValue();
         mStorageCallback.onStorageReady();
         mTestLooper.dispatchAll();
@@ -687,7 +707,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         // Make sure download happened and then clear invocations.
-        verify(mMockStorage, times(1)).insertFavorites(any(Account.class), anyList());
+        verify(mMockStorage).insertFavorites(any(Account.class), anyList());
         clearInvocations(mMockStorage);
         clearInvocations(mMockObexClient);
 
@@ -696,7 +716,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         // No interactions should happen on the client or storage, besides the account check
-        verify(mMockStorage, times(1)).getStorageAccounts();
+        verify(mMockStorage).getStorageAccounts();
         verifyNoMoreInteractions(mMockStorage);
         verifyNoMoreInteractions(mMockObexClient);
     }
@@ -708,7 +728,7 @@ public class PbapClientStateMachineTest {
     @Test
     public void testEnterDisconnecting_clientConnected_disconnectIssued() {
         testConnected_receivedDisconnect_transitionToDisconnecting();
-        verify(mMockObexClient, times(1)).disconnect();
+        verify(mMockObexClient).disconnect();
     }
 
     @Test
@@ -719,7 +739,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
     }
 
@@ -730,7 +750,7 @@ public class PbapClientStateMachineTest {
         mTestLooper.dispatchAll();
 
         assertThat(mPbapClientStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED);
-        verify(mMockCallback, times(1))
+        verify(mMockCallback)
                 .onConnectionStateChanged(eq(STATE_DISCONNECTING), eq(STATE_DISCONNECTED));
     }
 

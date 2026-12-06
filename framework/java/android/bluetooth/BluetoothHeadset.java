@@ -74,7 +74,7 @@ public final class BluetoothHeadset implements BluetoothProfile {
     /**
      * Intent used to broadcast the change in connection state of the Headset profile.
      *
-     * <p>This intent will have 3 extras:
+     * <p>This intent will have the following extras:
      *
      * <ul>
      *   <li>{@link #EXTRA_STATE} - The current state of the profile.
@@ -82,6 +82,10 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *   <li>{@link BluetoothDevice#EXTRA_DEVICE} - The remote device.
      *   <li>{@link #EXTRA_DISCONNECTED_REASON} - A disconnection reason if moved from {@link
      *       #STATE_CONNECTING} to {@link #STATE_DISCONNECTED}.
+     *   <li>{@link BluetoothDevice#EXTRA_CLASS} - The class of the remote device, if available,
+     *       when the new state is {@link #STATE_CONNECTED}.
+     *   <li>{@link BluetoothDevice#EXTRA_LE_APPEARANCE} - The LE appearance of the remote device,
+     *       if available, when the new state is {@link #STATE_CONNECTED}.
      * </ul>
      *
      * <p>{@link #EXTRA_STATE} or {@link #EXTRA_PREVIOUS_STATE} can be any of {@link
@@ -126,7 +130,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *       is active.
      * </ul>
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -300,7 +303,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *   <li>{@link BluetoothStatusCodes#ERROR_RFCOMM_CONNECTION_FAILED}
      * </ul>
      */
-    @FlaggedApi(Flags.FLAG_A2DP_DISCONNECT_REASON_API)
     @SuppressLint("ActionValue")
     public static final String EXTRA_DISCONNECTED_REASON =
             "android.bluetooth.headset.extra.DISCONNECTED_REASON";
@@ -369,15 +371,29 @@ public final class BluetoothHeadset implements BluetoothProfile {
     @FlaggedApi(Flags.FLAG_HFP_GET_CODEC_API)
     public static final int CODEC_TYPE_VENDOR_SPECIFIC = 0;
 
-    /** HFP codec type CVSD */
+    /**
+     * HFP codec type CVSD.
+     *
+     * <p>Continuous Variable Slope Delta modulation (CVSD) as defined by the Bluetooth SIG in the
+     * HFP Specification.
+     */
     @FlaggedApi(Flags.FLAG_HFP_GET_CODEC_API)
     public static final int CODEC_TYPE_CVSD = 1;
 
-    /** HFP codec type mSBC */
+    /**
+     * HFP codec type mSBC.
+     *
+     * <p>Modified Sub-Band Codec (mSBC) as defined by the Bluetooth SIG in the HFP Specification.
+     */
     @FlaggedApi(Flags.FLAG_HFP_GET_CODEC_API)
     public static final int CODEC_TYPE_MSBC = 2;
 
-    /** HFP codec type LC3 SWB */
+    /**
+     * HFP codec type LC3 SWB.
+     *
+     * <p>Low Complexity Communication Codec (LC3) for Super Wideband (SWB) as defined by the
+     * Bluetooth SIG in the HFP Specification.
+     */
     @FlaggedApi(Flags.FLAG_HFP_GET_CODEC_API)
     public static final int CODEC_TYPE_LC3_SWB = 3;
 
@@ -429,7 +445,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
         return mAdapter;
     }
 
-    @Hide
     @Override
     @SuppressWarnings("Finalize") // empty finalize for api signature
     protected void finalize() throws Throwable {
@@ -446,20 +461,24 @@ public final class BluetoothHeadset implements BluetoothProfile {
      * <p>This API returns false in scenarios like the profile on the device is already connected or
      * Bluetooth is not turned on. When this API returns true, it is guaranteed that connection
      * state intent for the profile will be broadcasted with the state. Users can get the connection
-     * state of the profile from this intent.
+     * state of the profile from this intent. For applications targeting above {@link
+     * android.os.Build.VERSION_CODES#CINAMON_BUN} this API will always enforce
+     * BLUETOOTH_PRIVILEGED.
      *
      * @param device Remote Bluetooth Device
      * @return false on immediate error, true otherwise
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothConnectPermission
+    @FlaggedApi(Flags.FLAG_ENFORCE_BLUETOOTH_PRIVILEGED_FOR_HEADSET)
     @RequiresPermission(
             allOf = {
                 BLUETOOTH_CONNECT,
                 MODIFY_PHONE_STATE,
-            })
+                BLUETOOTH_PRIVILEGED,
+            },
+            conditional = true)
     public boolean connect(BluetoothDevice device) {
         if (DBG) log("connect(" + device + ")");
         final IBluetoothHeadset service = getService();
@@ -488,16 +507,23 @@ public final class BluetoothHeadset implements BluetoothProfile {
      * {@link #STATE_CONNECTED} to {@link #STATE_DISCONNECTED}. If the disconnect is initiated by
      * the host (local) device the state will transition from {@link #STATE_CONNECTED} to state
      * {@link #STATE_DISCONNECTING} to state {@link #STATE_DISCONNECTED}. The transition to {@link
-     * #STATE_DISCONNECTING} can be used to distinguish between the two scenarios.
+     * #STATE_DISCONNECTING} can be used to distinguish between the two scenarios. For applications
+     * targeting above {@link android.os.Build.VERSION_CODES#CINAMON_BUN} this API will always
+     * enforce BLUETOOTH_PRIVILEGED.
      *
      * @param device Remote Bluetooth Device
      * @return false on immediate error, true otherwise
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(BLUETOOTH_CONNECT)
+    @FlaggedApi(Flags.FLAG_ENFORCE_BLUETOOTH_PRIVILEGED_FOR_HEADSET)
+    @RequiresPermission(
+            allOf = {
+                BLUETOOTH_CONNECT,
+                BLUETOOTH_PRIVILEGED,
+            },
+            conditional = true)
     public boolean disconnect(BluetoothDevice device) {
         if (DBG) log("disconnect(" + device + ")");
         final IBluetoothHeadset service = getService();
@@ -587,7 +613,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      * @param connectionPolicy is the connection policy to set to for this profile
      * @return true if connectionPolicy is set, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -624,7 +649,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      * @param device Bluetooth device
      * @return connection policy of the device
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -803,7 +827,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      * @return the audio state of the device or an error code
      * @throws NullPointerException if the device is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -860,7 +883,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      * @return {@link BluetoothStatusCodes#SUCCESS} upon successful setting, otherwise an error
      *     code.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -893,7 +915,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *     BluetoothStatusCodes#NOT_ALLOWED} if audio routing is not allowed, or an error code if an
      *     error occurs. see {@link #setAudioRouteAllowed(boolean)}.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(
@@ -955,7 +976,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *     should use {@link android.telecom.InCallService#requestBluetoothAudio(BluetoothDevice)}
      */
     @Hide
-    @FlaggedApi(Flags.FLAG_DEPRECATE_CONNECT_AUDIO)
     @Deprecated
     @SystemApi
     @RequiresBluetoothConnectPermission
@@ -1009,7 +1029,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *     should use {@link android.telecom.InCallService#requestBluetoothAudio(BluetoothDevice)}
      */
     @Hide
-    @FlaggedApi(Flags.FLAG_DEPRECATE_CONNECT_AUDIO)
     @Deprecated
     @SystemApi
     @RequiresBluetoothConnectPermission
@@ -1057,7 +1076,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *     android.media.AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)} instead
      */
     @Hide
-    @FlaggedApi(Flags.FLAG_DEPRECATE_CONNECT_AUDIO)
     @Deprecated
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
@@ -1097,7 +1115,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *     android.media.AudioManager#setCommunicationDevice(android.media.AudioDeviceInfo)} instead
      */
     @Hide
-    @FlaggedApi(Flags.FLAG_DEPRECATE_CONNECT_AUDIO)
     @Deprecated
     @SystemApi
     @RequiresLegacyBluetoothAdminPermission
@@ -1248,7 +1265,6 @@ public final class BluetoothHeadset implements BluetoothProfile {
      *
      * @return true if in-band ringing is enabled, false if in-band ringing is disabled
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission

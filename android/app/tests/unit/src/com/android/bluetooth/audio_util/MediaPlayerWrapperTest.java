@@ -33,15 +33,17 @@ import android.media.MediaDescription;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Message;
 import android.os.TestLooperManager;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.TestUtils;
 import com.android.bluetooth.tests.R;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -61,7 +63,7 @@ import java.util.List;
 
 /** Test cases for {@link MediaPlayerWrapper}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class MediaPlayerWrapperTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -183,17 +185,25 @@ public class MediaPlayerWrapperTest {
      */
     @Test
     public void testIsReady() {
+        ArgumentCaptor<MediaController.Callback> controllerCbs =
+                ArgumentCaptor.forClass(MediaController.Callback.class);
         MediaPlayerWrapper wrapper =
                 MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
+        wrapper.registerCallback(mTestCbs);
+        verify(mMockController).registerCallback(controllerCbs.capture(), any());
+        MediaController.Callback callback = controllerCbs.getValue();
+
         assertThat(wrapper.isPlaybackStateReady()).isTrue();
         assertThat(wrapper.isMetadataReady()).isTrue();
 
         // Test isPlaybackStateReady() is false when the playback state is null
         doReturn(null).when(mMockController).getPlaybackState();
+        callback.onPlaybackStateChanged(null);
         assertThat(wrapper.isPlaybackStateReady()).isFalse();
 
         // Restore the old playback state
         doReturn(mTestState.build()).when(mMockController).getPlaybackState();
+        callback.onPlaybackStateChanged(mTestState.build());
         assertThat(wrapper.isPlaybackStateReady()).isTrue();
 
         // Test isMetadataReady() is false when the metadata is null
@@ -211,8 +221,14 @@ public class MediaPlayerWrapperTest {
      */
     @Test
     public void testIsSynced() {
+        ArgumentCaptor<MediaController.Callback> controllerCbs =
+                ArgumentCaptor.forClass(MediaController.Callback.class);
         MediaPlayerWrapper wrapper =
                 MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
+        wrapper.registerCallback(mTestCbs);
+        verify(mMockController).registerCallback(controllerCbs.capture(), any());
+        MediaController.Callback callback = controllerCbs.getValue();
+
         assertThat(wrapper.isPlaybackStateReady()).isTrue();
         assertThat(wrapper.isMetadataReady()).isTrue();
 
@@ -228,22 +244,25 @@ public class MediaPlayerWrapperTest {
 
         // Test isMetadataSynced() is true when the playback state is null
         doReturn(null).when(mMockController).getPlaybackState();
+        callback.onPlaybackStateChanged(null);
         assertThat(wrapper.isMetadataSynced()).isTrue();
         assertThat(wrapper.isMetadataSynced(wrapper.getCurrentMediaData())).isTrue();
         doReturn(mTestState.build()).when(mMockController).getPlaybackState();
+        callback.onPlaybackStateChanged(mTestState.build());
 
         // Test isMetadataSynced() is false when the playback state points
         // to a song that's not in the queue
-        doReturn(
-                        new PlaybackState.Builder()
-                                .setActiveQueueItemId(200)
-                                .setState(PlaybackState.STATE_PAUSED, 0, 1.0f)
-                                .build())
-                .when(mMockController)
-                .getPlaybackState();
+        PlaybackState invalidState =
+                new PlaybackState.Builder()
+                        .setActiveQueueItemId(200)
+                        .setState(PlaybackState.STATE_PAUSED, 0, 1.0f)
+                        .build();
+        doReturn(invalidState).when(mMockController).getPlaybackState();
+        callback.onPlaybackStateChanged(invalidState);
         assertThat(wrapper.isMetadataSynced()).isFalse();
         assertThat(wrapper.isMetadataSynced(wrapper.getCurrentMediaData())).isFalse();
         doReturn(mTestState.build()).when(mMockController).getPlaybackState();
+        callback.onPlaybackStateChanged(mTestState.build());
 
         // Test isMetadataSynced() is false when the current metadata is null
         doReturn(null).when(mMockController).getMetadata();
@@ -916,5 +935,91 @@ public class MediaPlayerWrapperTest {
                 MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
 
         assertThat(wrapper.toString()).isNotEmpty();
+    }
+
+    @Test
+    public void cleanup_methodsReturnNullOrDoNotCrash() {
+        MediaPlayerWrapper wrapper =
+                MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
+
+        wrapper.cleanup();
+
+        assertThat(wrapper.getMetadata()).isNull();
+        assertThat(wrapper.getQueue()).isNull();
+        assertThat(wrapper.getSessionToken()).isNull();
+
+        wrapper.playCurrent();
+        wrapper.pauseCurrent();
+        wrapper.stopCurrent();
+        wrapper.seekTo(0);
+        wrapper.fastForward();
+        wrapper.rewind();
+        wrapper.skipToPrevious();
+        wrapper.skipToNext();
+        wrapper.setPlaybackSpeed(1.0f);
+        wrapper.playItemFromQueue(1);
+
+        assertThat(wrapper.toString()).isNotEmpty();
+    }
+
+    @Test
+    public void cleanup_callbacksIgnoredAfterCleanup() {
+        ArgumentCaptor<MediaController.Callback> controllerCbs =
+                ArgumentCaptor.forClass(MediaController.Callback.class);
+        MediaPlayerWrapper wrapper =
+                MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
+        wrapper.registerCallback(mTestCbs);
+        verify(mMockController).registerCallback(controllerCbs.capture(), any());
+        MediaController.Callback callback = controllerCbs.getValue();
+
+        wrapper.cleanup();
+
+        callback.onPlaybackStateChanged(mTestState.build());
+        callback.onMetadataChanged(mTestMetadata.build());
+        callback.onQueueChanged(getQueueFromDescriptions(mTestQueue));
+        callback.onSessionDestroyed();
+
+        verify(mTestCbs, never()).mediaUpdatedCallback(any());
+        verify(mTestCbs, never()).sessionUpdatedCallback(any());
+    }
+
+    @Test
+    public void cleanup_timeoutHandlerMessageIgnoredAfterCleanup() {
+        MediaPlayerWrapper wrapper =
+                MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
+        wrapper.registerCallback(mTestCbs);
+        Handler timeoutHandler = wrapper.getTimeoutHandler();
+        assertThat(timeoutHandler).isNotNull();
+
+        wrapper.cleanup();
+
+        // Simulate MSG_TIMEOUT dispatched after cleanup
+        Message msg = timeoutHandler.obtainMessage(0 /* MSG_TIMEOUT */);
+        timeoutHandler.handleMessage(msg);
+
+        verify(mTestCbs, never()).mediaUpdatedCallback(any());
+    }
+
+    @Test
+    public void onSessionDestroyed_clearsControllerAndPreventsUnregisterCallback() {
+        ArgumentCaptor<MediaController.Callback> controllerCbs =
+                ArgumentCaptor.forClass(MediaController.Callback.class);
+        MediaPlayerWrapper wrapper =
+                MediaPlayerWrapperFactory.wrap(mMockContext, mMockController, mThread.getLooper());
+        wrapper.registerCallback(mTestCbs);
+        verify(mMockController).registerCallback(controllerCbs.capture(), any());
+        MediaController.Callback callback = controllerCbs.getValue();
+
+        callback.onSessionDestroyed();
+
+        verify(mTestCbs).sessionUpdatedCallback(wrapper.getPackageName());
+
+        // In production, MediaPlayerList calls wrapper.cleanup() inside sessionUpdatedCallback
+        wrapper.cleanup();
+
+        assertThat(wrapper.getMetadata()).isNull();
+        assertThat(wrapper.getQueue()).isNull();
+        assertThat(wrapper.getSessionToken()).isNull();
+        verify(mMockController, never()).unregisterCallback(callback);
     }
 }

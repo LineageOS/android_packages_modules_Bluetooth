@@ -106,7 +106,7 @@ public class TestActivity extends Activity {
              */
 
             String type = intent.getType();
-            Uri stream = (Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            Uri stream = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
 
             if (stream != null && type != null) {
                 /*
@@ -632,7 +632,6 @@ class TestTcpSessionNotifier {
     }
 
     public ServerSession acceptAndOpen(ServerRequestHandler handler) throws IOException {
-
         return acceptAndOpen(handler, null);
     }
 }

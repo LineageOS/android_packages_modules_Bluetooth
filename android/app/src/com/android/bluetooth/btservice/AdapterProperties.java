@@ -18,17 +18,15 @@
 package com.android.bluetooth.btservice;
 
 import static android.Manifest.permission.BLUETOOTH_CONNECT;
-import static android.Manifest.permission.BLUETOOTH_SCAN;
 import static android.bluetooth.BluetoothProfile.STATE_CONNECTED;
 import static android.bluetooth.BluetoothProfile.STATE_CONNECTING;
 import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTED;
 import static android.bluetooth.BluetoothProfile.STATE_DISCONNECTING;
 
-import static com.android.bluetooth.Utils.BD_ADDR_LEN;
-import static com.android.bluetooth.Utils.TYPED_BD_ADDR_LEN;
+import static com.android.bluetooth.Util.BD_ADDR_LEN;
+import static com.android.bluetooth.Util.TYPED_BD_ADDR_LEN;
 
 import android.annotation.NonNull;
-import android.app.BroadcastOptions;
 import android.bluetooth.BluetoothA2dp;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
@@ -41,7 +39,6 @@ import android.bluetooth.BluetoothUtils;
 import android.bluetooth.BufferConstraint;
 import android.bluetooth.BufferConstraints;
 import android.content.Intent;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
@@ -49,11 +46,7 @@ import android.os.SystemProperties;
 import android.util.Log;
 import android.util.Pair;
 
-import androidx.annotation.VisibleForTesting;
-
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
-import com.android.bluetooth.btservice.RemoteDevices.DeviceProperties;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.metrics.MetricsLogger;
 
@@ -80,12 +73,8 @@ public class AdapterProperties {
     private static final String A2DP_OFFLOAD_DISABLED_PROPERTY =
             "persist.bluetooth.a2dp_offload.disabled";
 
-    private static final long DEFAULT_DISCOVERY_TIMEOUT_MS = 12800;
-    @VisibleForTesting static final int BLUETOOTH_NAME_MAX_LENGTH_BYTES = 248;
-
     private volatile byte[] mAddress;
     private volatile BluetoothClass mBluetoothClass;
-    private volatile int mScanMode;
     private volatile int mDiscoverableTimeout;
     private volatile ParcelUuid[] mUuids;
 
@@ -107,8 +96,6 @@ public class AdapterProperties {
     private final RemoteDevices mRemoteDevices;
     private final Handler mHandler;
 
-    private boolean mNativeDiscovering;
-    private long mDiscoveryEndMs; // < Time (ms since epoch) that discovery ended or will end.
     // TODO - all hw capabilities to be exposed as a class
     private int mNumOfAdvertisementInstancesSupported;
     private int mNumOfOffloadedScanFilterSupported;
@@ -137,6 +124,7 @@ public class AdapterProperties {
     private boolean mIsLeConnectedIsochronousStreamPeripheralSupported;
     private boolean mIsLeIsochronousBroadcasterSupported;
     private boolean mIsLeChannelSoundingSupported;
+    private boolean mIsLeRssiDistanceMeasurementSupported;
 
     private int mNumberOfSupportedOffloadedLeCocSockets;
     private int mNumberOfSupportedOffloadedRfcommSockets;
@@ -230,6 +218,10 @@ public class AdapterProperties {
         BluetoothSap.invalidateBluetoothGetConnectionStateCache();
     }
 
+    String getAddress() {
+        return Util.getAddressStringFromByte(mAddress);
+    }
+
     public ParcelUuid[] getUuids() {
         return mUuids;
     }
@@ -306,6 +298,10 @@ public class AdapterProperties {
         return mIsLeChannelSoundingSupported;
     }
 
+    boolean isLeRssiDistanceMeasurementSupported() {
+        return mIsLeRssiDistanceMeasurementSupported;
+    }
+
     int getLeMaximumAdvertisingDataLength() {
         return mLeMaximumAdvertisingDataLength;
     }
@@ -371,48 +367,41 @@ public class AdapterProperties {
         return Collections.unmodifiableSet(mBondedDevices);
     }
 
-    // This function shall be invoked from BondStateMachine whenever the bond
-    // state changes.
-    @VisibleForTesting
+    // This function shall be invoked from BondStateMachine whenever the bond state changes.
     void onBondStateChanged(BluetoothDevice device, int state) {
         if (device == null) {
             Log.w(TAG, "onBondStateChanged, device is null");
             return;
         }
-        try {
-            byte[] addrByte = Util.getByteAddress(device);
-            DeviceProperties prop = mRemoteDevices.getDeviceProperties(device);
-            if (prop == null) {
-                prop = mRemoteDevices.addDeviceProperties(addrByte, device.getAddressType());
-            }
-            device = prop.getDevice();
-            prop.setBondState(state);
-
-            if (state == BluetoothDevice.BOND_BONDED) {
-                // add if not already in list
-                if (mBondedDevices.add(device)) {
-                    debugLog("Adding bonded device:" + device);
-                    cleanupPrevBondRecordsFor(device);
-                }
-            } else if (state == BluetoothDevice.BOND_NONE) {
-                // remove device from list
-                if (mBondedDevices.remove(device)) {
-                    debugLog("Removing bonded device:" + device);
-                } else {
-                    debugLog("Failed to remove device: " + device);
-                }
-            }
-            invalidateGetBondStateCache();
-        } catch (Exception ee) {
-            Log.w(TAG, "onBondStateChanged: Exception ", ee);
+        byte[] addrByte = Util.getByteAddress(device);
+        DeviceProperties prop = mRemoteDevices.getDeviceProperties(device);
+        if (prop == null) {
+            prop = mRemoteDevices.addDeviceProperties(addrByte, device.getAddressType());
         }
+        device = prop.getDevice();
+        prop.setBondState(state);
+
+        if (state == BluetoothDevice.BOND_BONDED) {
+            // add if not already in list
+            if (mBondedDevices.add(device)) {
+                debugLog("Adding bonded device:" + device);
+                cleanupPrevBondRecordsFor(device);
+            }
+        } else if (state == BluetoothDevice.BOND_NONE
+                && !(Flags.manageBondsByTransport() && mRemoteDevices.isBonded(device))) {
+            // remove device from list
+            if (mBondedDevices.remove(device)) {
+                debugLog("Removing bonded device:" + device);
+            } else {
+                debugLog("Failed to remove device: " + device);
+            }
+        }
+        invalidateGetBondStateCache();
     }
 
     void cleanupPrevBondRecordsFor(BluetoothDevice device) {
-        String address = device.getAddress();
         String identityAddress = mService.getBrEdrAddress(device);
         int deviceType = mRemoteDevices.getDeviceProperties(device).getDeviceType();
-        debugLog("cleanupPrevBondRecordsFor: " + device + ", device type: " + deviceType);
         if (identityAddress == null) {
             return;
         }
@@ -424,14 +413,12 @@ public class AdapterProperties {
         Iterator<BluetoothDevice> iterator = mBondedDevices.iterator();
         while (iterator.hasNext()) {
             BluetoothDevice existingDevice = iterator.next();
-            String existingAddress = existingDevice.getAddress();
             String existingIdentityAddress = mService.getBrEdrAddress(existingDevice);
             int existingDeviceType =
                     mRemoteDevices.getDeviceProperties(existingDevice).getDeviceType();
 
             boolean removeExisting = false;
-            if (identityAddress.equals(existingIdentityAddress)
-                    && !address.equals(existingAddress)) {
+            if (identityAddress.equals(existingIdentityAddress) && !device.equals(existingDevice)) {
                 // Existing device record should be removed only if the device type is LE-only
                 removeExisting = (existingDeviceType == BluetoothDevice.DEVICE_TYPE_LE);
             }
@@ -439,7 +426,8 @@ public class AdapterProperties {
             if (removeExisting) {
                 // Found an existing LE-only device with the same identity address but different
                 // pseudo address
-                if (mService.getNative().removeBond(Util.getBytesFromAddress(existingAddress))) {
+                int status = mService.getNative().removeBond(existingDevice);
+                if (status == AbstractionLayer.BT_STATUS_SUCCESS) {
                     iterator.remove();
                     infoLog(
                             "Removing old bond"
@@ -448,7 +436,9 @@ public class AdapterProperties {
                 } else {
                     Log.e(
                             TAG,
-                            "Unexpected error while removing old bond"
+                            "Error ("
+                                    + status
+                                    + ") while removing old bond"
                                     + (" record:" + existingDevice)
                                     + (" for the device: " + device));
                 }
@@ -463,10 +453,14 @@ public class AdapterProperties {
 
     boolean setDiscoverableTimeout(int timeout) {
         synchronized (mObject) {
+            if (mDiscoverableTimeout == timeout) {
+                Log.d(TAG, "setDiscoverableTimeout(" + timeout + "): value is already set");
+                return true;
+            }
             return mService.getNative()
                     .setAdapterProperty(
                             AbstractionLayer.BT_PROPERTY_ADAPTER_DISCOVERABLE_TIMEOUT,
-                            Utils.intToByteArray(timeout));
+                            Util.intToByteArray(timeout));
         }
     }
 
@@ -481,11 +475,8 @@ public class AdapterProperties {
     }
 
     long discoveryEndMillis() {
-        return mDiscoveryEndMs;
-    }
-
-    boolean isNativeDiscovering() {
-        return mNativeDiscovering;
+        DeviceDiscovery deviceDiscovery = mService.getDeviceDiscovery();
+        return deviceDiscovery != null ? deviceDiscovery.getDiscoveryEndMillis() : 0;
     }
 
     void updateOnProfileConnectionChanged(
@@ -691,7 +682,7 @@ public class AdapterProperties {
                             break;
                         }
                         mAddress = val;
-                        String address = Utils.getAddressStringFromByte(mAddress);
+                        String address = Util.getAddressStringFromByte(mAddress);
                         mService.updateAdapterAddress(address);
                     }
                     case AbstractionLayer.BT_PROPERTY_CLASS_OF_DEVICE -> {
@@ -707,12 +698,12 @@ public class AdapterProperties {
                         debugLog("BT Class:" + mBluetoothClass);
                     }
                     case AbstractionLayer.BT_PROPERTY_UUIDS -> {
-                        mUuids = Utils.byteArrayToUuid(val);
+                        mUuids = Util.byteArrayToUuid(val);
                     }
                     case AbstractionLayer.BT_PROPERTY_ADAPTER_BONDED_DEVICES ->
                             updateBondedDevices(val);
                     case AbstractionLayer.BT_PROPERTY_ADAPTER_DISCOVERABLE_TIMEOUT -> {
-                        mDiscoverableTimeout = Utils.byteArrayToInt(val, 0);
+                        mDiscoverableTimeout = Util.byteArrayToInt(val, 0);
                         debugLog("Discoverable Timeout:" + mDiscoverableTimeout);
                     }
                     case AbstractionLayer.BT_PROPERTY_LOCAL_LE_FEATURES -> {
@@ -736,7 +727,7 @@ public class AdapterProperties {
         for (int j = 0; j < number; j++) {
             System.arraycopy(val, j * TYPED_BD_ADDR_LEN, addrByte, 0, BD_ADDR_LEN);
             addressType = val[(j * TYPED_BD_ADDR_LEN) + BD_ADDR_LEN];
-            String address = Utils.getAddressStringFromByte(addrByte);
+            String address = Util.getAddressStringFromByte(addrByte);
 
             debugLog(
                     "updateBondedDevices: Add device: "
@@ -781,6 +772,7 @@ public class AdapterProperties {
         mIsLeHighDataThroughputPhySupported = ((0xFF & ((int) val[31])) != 0);
         mIsLeConnectedIsochronousStreamPeripheralSupported = ((0xFF & ((int) val[32])) != 0);
         mIsLeBigSetChannelClassificationSupported = ((0xFF & ((int) val[33])) != 0);
+        mIsLeRssiDistanceMeasurementSupported = ((0xFF & ((int) val[34])) != 0);
 
         debugLog(
                 "BT_PROPERTY_LOCAL_LE_FEATURES: update from BT controller"
@@ -823,7 +815,9 @@ public class AdapterProperties {
                         + (", isLeHighDataThroughputPhySupported = "
                                 + mIsLeHighDataThroughputPhySupported)
                         + (", isLeBigSetChannelClassificationSupported = "
-                                + mIsLeBigSetChannelClassificationSupported));
+                                + mIsLeBigSetChannelClassificationSupported)
+                        + (", isLeRssiDistanceMeasurementSupported = "
+                                + mIsLeRssiDistanceMeasurementSupported));
         invalidateIsOffloadedFilteringSupportedCache();
     }
 
@@ -893,7 +887,7 @@ public class AdapterProperties {
     }
 
     void onBluetoothReady() {
-        debugLog("onBluetoothReady ScanMode=" + mScanMode);
+        debugLog("onBluetoothReady");
 
         synchronized (mObject) {
             // Reset adapter and profile connection states
@@ -903,39 +897,7 @@ public class AdapterProperties {
             mProfilesConnected = 0;
             mProfilesConnecting = 0;
             mProfilesDisconnecting = 0;
-            // This keeps NV up-to date on first-boot after flash.
-            setDiscoverableTimeout(mDiscoverableTimeout);
         }
-    }
-
-    void discoveryStateChangeCallback(int state) {
-        infoLog("Callback:discoveryStateChangeCallback with state:" + state);
-        synchronized (mObject) {
-            Intent intent;
-            if (state == AbstractionLayer.BT_DISCOVERY_STOPPED) {
-                mNativeDiscovering = false;
-                mService.clearDiscoveryData();
-                mDiscoveryEndMs = System.currentTimeMillis();
-                intent = new Intent(BluetoothAdapter.ACTION_DISCOVERY_FINISHED);
-                mService.sendBroadcast(
-                        intent, BLUETOOTH_SCAN, getBroadcastOptionsForDiscoveryFinished());
-            } else if (state == AbstractionLayer.BT_DISCOVERY_STARTED) {
-                mNativeDiscovering = true;
-                mDiscoveryEndMs = System.currentTimeMillis() + DEFAULT_DISCOVERY_TIMEOUT_MS;
-                intent = new Intent(BluetoothAdapter.ACTION_DISCOVERY_STARTED);
-                mService.sendBroadcast(intent, BLUETOOTH_SCAN, Util.getTempBroadcastBundle());
-            }
-        }
-    }
-
-    /**
-     * @return broadcast options for ACTION_DISCOVERY_FINISHED broadcast
-     */
-    private static @NonNull Bundle getBroadcastOptionsForDiscoveryFinished() {
-        final BroadcastOptions options = Util.getTempBroadcastOptions();
-        options.setDeliveryGroupPolicy(BroadcastOptions.DELIVERY_GROUP_POLICY_MOST_RECENT);
-        options.setDeferralPolicy(BroadcastOptions.DEFERRAL_POLICY_UNTIL_ACTIVE);
-        return options.toBundle();
     }
 
     protected void dump(PrintWriter writer) {
@@ -945,8 +907,9 @@ public class AdapterProperties {
         writer.println("  " + "ConnectionState: " + dumpConnectionState(getConnectionState()));
         writer.println("  " + "MaxConnectedAudioDevices: " + getMaxConnectedAudioDevices());
         writer.println("  " + "A2dpOffloadEnabled: " + mA2dpOffloadEnabled);
-        writer.println("  " + "Discovering: " + mService.isDiscovering());
-        writer.println("  " + "DiscoveryEndMs: " + mDiscoveryEndMs);
+        if (mService.getDeviceDiscovery() != null) {
+            mService.getDeviceDiscovery().dump(writer);
+        }
         writer.println();
     }
 

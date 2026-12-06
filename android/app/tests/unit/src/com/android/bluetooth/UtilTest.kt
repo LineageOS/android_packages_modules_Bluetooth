@@ -24,22 +24,34 @@ import android.content.AttributionSource
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import android.os.ParcelUuid
 import android.os.UserHandle
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import androidx.test.platform.app.InstrumentationRegistry
+import com.android.bluetooth.PermissionUtil.blockedByLocationOff
+import com.android.bluetooth.PermissionUtil.callerHasCoarseLocation
+import com.android.bluetooth.PermissionUtil.callerHasCoarseOrFineLocation
+import com.android.bluetooth.PermissionUtil.callerHasFineLocation
+import com.android.bluetooth.PermissionUtil.callerHasWriteSms
+import com.android.bluetooth.PermissionUtil.callerIsSystemOrActiveOrManagedUser
+import com.android.bluetooth.PermissionUtil.enforceAdvertiseForDataDelivery
+import com.android.bluetooth.PermissionUtil.enforceConnectForPreflight
+import com.android.bluetooth.PermissionUtil.hasDisavowedLocationForScan
 import com.android.bluetooth.TestUtils.getTestDevice
-import com.android.bluetooth.Util.blockedByLocationOff
-import com.android.bluetooth.Util.callerIsSystemOrActiveOrManagedUser
-import com.android.bluetooth.Util.checkCallerHasCoarseLocation
-import com.android.bluetooth.Util.checkCallerHasCoarseOrFineLocation
-import com.android.bluetooth.Util.checkCallerHasFineLocation
-import com.android.bluetooth.Util.checkCallerIsSystemOrActiveOrManagedUser
 import com.android.bluetooth.Util.checkProfileAvailable
+import com.android.bluetooth.Util.formatSimple
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.profile.ProfileService
+import com.android.bluetooth.util.truncateUtf8String
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
+import com.google.common.truth.Expect
 import com.google.common.truth.Truth.assertThat
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,9 +66,11 @@ private const val TAG = "UtilTest"
 
 /** Test cases for [Util]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class UtilTest {
     @get:Rule val mockitoRule = MockitoRule()
+
+    @get:Rule val expect = Expect.create()
 
     @Mock private lateinit var adapterService: AdapterService
     @Mock private lateinit var packageManager: PackageManager
@@ -64,6 +78,157 @@ class UtilTest {
     private val context = InstrumentationRegistry.getInstrumentation().context
 
     private val device = getTestDevice(1)
+
+    @Test
+    fun byteArrayToLong() {
+        val valueBuf =
+            byteArrayOf(
+                0x01.toByte(),
+                0x02.toByte(),
+                0x03.toByte(),
+                0x04.toByte(),
+                0x05.toByte(),
+                0x06.toByte(),
+                0x07.toByte(),
+                0x08.toByte(),
+            )
+        assertThat(Util.byteArrayToLong(valueBuf)).isEqualTo(0x0807060504030201L)
+    }
+
+    @Test
+    fun uuidsToByteArray() {
+        val uuids = arrayOf(ParcelUuid(UUID(10, 20)), ParcelUuid(UUID(30, 40)))
+        val converter = ByteBuffer.allocate(uuids.size * 16)
+        converter.order(ByteOrder.BIG_ENDIAN)
+        converter.putLong(0, 10)
+        converter.putLong(8, 20)
+        converter.putLong(16, 30)
+        converter.putLong(24, 40)
+        assertThat(Util.uuidsToByteArray(uuids)).isEqualTo(converter.array())
+    }
+
+    @Test
+    fun checkPermissionMethod_doesNotCrash() {
+        try {
+            val source = context.attributionSource
+            context.enforceAdvertiseForDataDelivery(source, "message")
+            context.callerHasWriteSms()
+            context.enforceConnectForPreflight(source)
+        } catch (e: SecurityException) {
+            // SecurityException could happen.
+        }
+    }
+
+    @Test
+    fun truncateUtf8_toZeroLength_isEmpty() {
+        assertThat("abc".truncateUtf8String(0)).isEmpty()
+    }
+
+    @Test
+    fun truncateUtf8_longCase_isExpectedResult() {
+        val builder = StringBuilder()
+
+        val n = 50
+        for (i in 0 until 2 * n) {
+            builder.append("哈")
+        }
+        val initial = builder.toString()
+        val result = initial.truncateUtf8String(n)
+
+        // Result should be the beginning of initial
+        assertThat(initial.startsWith(result)).isTrue()
+
+        // Result should take less than n bytes in UTF-8
+        assertThat(result.toByteArray(StandardCharsets.UTF_8).size).isAtMost(n)
+
+        // result + the next codePoint should take strictly more than n bytes in UTF-8
+        assertThat(
+                initial
+                    .substring(0, initial.offsetByCodePoints(result.length, 1))
+                    .toByteArray(StandardCharsets.UTF_8)
+                    .size
+            )
+            .isGreaterThan(n)
+    }
+
+    @Test
+    fun truncateUtf8_untruncatedString_isEqual() {
+        val s = "sf\u20ACgk\u00E9ls\u00E9fg"
+        assertThat(s.truncateUtf8String(100)).isEqualTo(s)
+    }
+
+    @Test
+    fun truncateUtf8_inMiddleOfSurrogate_isStillUtf8() {
+        val builder = StringBuilder()
+        val beginning = "a"
+        builder.append(beginning)
+        builder.append(Character.toChars(0x1D11E))
+
+        // \u1D11E is a surrogate and needs 4 bytes in UTF-8. beginning == "a" uses only 1 bytes in
+        // UTF8. As we allow only 3 bytes for the whole string, so just 2 for this codePoint, there
+        // is not enough place and the string will be truncated just before it
+        assertThat(builder.toString().truncateUtf8String(3)).isEqualTo(beginning)
+    }
+
+    @Test
+    fun truncateUtf8_inMiddleOfChar_isStillUtf8() {
+        val builder = StringBuilder()
+        val beginning = "a"
+        builder.append(beginning)
+        builder.append(Character.toChars(0x20AC))
+
+        // Like above, \u20AC uses 3 bytes in UTF-8, with "beginning", that makes
+        // 4 bytes so it is too big and should be truncated
+        assertThat(builder.toString().truncateUtf8String(3)).isEqualTo(beginning)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun truncateUtf8_toNegativeSize_ThrowsException() {
+        "abc".truncateUtf8String(-1)
+    }
+
+    @Test
+    fun testFormatSimple_Types() {
+        expect.that(formatSimple("%b", true)).isEqualTo("true")
+        expect.that(formatSimple("%b", false)).isEqualTo("false")
+        expect.that(formatSimple("%b", this)).isEqualTo("true")
+        expect.that(formatSimple("%b", null)).isEqualTo("false")
+
+        expect.that(formatSimple("%c", '!')).isEqualTo("!")
+
+        expect.that(formatSimple("%d", 42)).isEqualTo("42")
+        expect.that(formatSimple("%d", 281474976710656L)).isEqualTo("281474976710656")
+
+        expect.that(formatSimple("%f", 3.14159)).isEqualTo("3.14159")
+        expect.that(formatSimple("%f", Float.NaN)).isEqualTo("NaN")
+
+        expect.that(formatSimple("%s", "example")).isEqualTo("example")
+        expect.that(formatSimple("%s", null)).isEqualTo("null")
+
+        expect.that(formatSimple("%x", 42)).isEqualTo("2a")
+        expect.that(formatSimple("%x", 281474976710656L)).isEqualTo("1000000000000")
+        val myByte: Byte = 0x42
+        expect.that(formatSimple("%x", myByte)).isEqualTo("42")
+
+        expect.that(formatSimple("%%")).isEqualTo("%")
+    }
+
+    @Test
+    fun testFormatSimple_Empty() {
+        expect.that(formatSimple("")).isEqualTo("")
+    }
+
+    @Test
+    fun testFormatSimple_Typical() {
+        assertThat(formatSimple("String %s%s and %%%% number %d%d together", "foo", "bar", -4, 2))
+            .isEqualTo("String foobar and %% number -42 together")
+    }
+
+    @Test
+    fun testFormatSimple_Mismatch() {
+        assertThrows(IllegalArgumentException::class.java) { formatSimple("%s") }
+        assertThrows(IllegalArgumentException::class.java) { formatSimple("%s", "foo", "bar") }
+    }
 
     @Test
     fun checkProfileAvailable() {
@@ -108,12 +273,12 @@ class UtilTest {
         doReturn(packageInfo).whenever(packageManager).getPackageInfo(eq(packageName), any<Int>())
 
         // The flag REQUESTED_PERMISSION_NEVER_FOR_LOCATION has not yet been set
-        assertThat(Util.hasDisavowedLocationForScan(adapterService, sourceStart, false)).isFalse()
+        assertThat(adapterService.hasDisavowedLocationForScan(sourceStart, false)).isFalse()
 
         // Set the flag for BLUETOOTH_SCAN (Index 1)
         packageInfo.requestedPermissionsFlags =
             intArrayOf(0, PackageInfo.REQUESTED_PERMISSION_NEVER_FOR_LOCATION, 0)
-        assertThat(Util.hasDisavowedLocationForScan(adapterService, sourceStart, false)).isTrue()
+        assertThat(adapterService.hasDisavowedLocationForScan(sourceStart, false)).isTrue()
     }
 
     @Test
@@ -210,10 +375,10 @@ class UtilTest {
         val source = context.attributionSource
 
         locationManager.setLocationEnabledForUser(false, userHandle)
-        assertThat(context.checkCallerHasCoarseLocation(source, userHandle)).isFalse()
+        assertThat(context.callerHasCoarseLocation(source, userHandle)).isFalse()
 
         locationManager.setLocationEnabledForUser(true, userHandle)
-        context.checkCallerHasCoarseLocation(source, userHandle)
+        context.callerHasCoarseLocation(source, userHandle)
         if (!enableStatus) {
             locationManager.setLocationEnabledForUser(false, userHandle)
         }
@@ -227,10 +392,10 @@ class UtilTest {
         val source = context.attributionSource
 
         locationManager.setLocationEnabledForUser(false, userHandle)
-        assertThat(context.checkCallerHasCoarseOrFineLocation(source, userHandle)).isFalse()
+        assertThat(context.callerHasCoarseOrFineLocation(source, userHandle)).isFalse()
 
         locationManager.setLocationEnabledForUser(true, userHandle)
-        context.checkCallerHasCoarseOrFineLocation(source, userHandle)
+        context.callerHasCoarseOrFineLocation(source, userHandle)
         if (!enableStatus) {
             locationManager.setLocationEnabledForUser(false, userHandle)
         }
@@ -244,10 +409,10 @@ class UtilTest {
         val source = context.attributionSource
 
         locationManager.setLocationEnabledForUser(false, userHandle)
-        assertThat(context.checkCallerHasFineLocation(source, userHandle)).isFalse()
+        assertThat(context.callerHasFineLocation(source, userHandle)).isFalse()
 
         locationManager.setLocationEnabledForUser(true, userHandle)
-        context.checkCallerHasFineLocation(source, userHandle)
+        context.callerHasFineLocation(source, userHandle)
         if (!enableStatus) {
             locationManager.setLocationEnabledForUser(false, userHandle)
         }
@@ -256,7 +421,7 @@ class UtilTest {
     @Test
     fun checkCallerIsSystemOrActiveOrManagedUser() {
         // In Instrumentation mode, this is expected to return true
-        assertThat(context.checkCallerIsSystemOrActiveOrManagedUser(TAG)).isTrue()
+        assertThat(context.callerIsSystemOrActiveOrManagedUser(TAG)).isTrue()
         assertThat(context.callerIsSystemOrActiveOrManagedUser(TAG, "testMethod")).isTrue()
     }
 }

@@ -16,6 +16,7 @@
 
 #include "hci/acl_manager/classic_acl_connection.h"
 
+#include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -118,7 +119,7 @@ class TestAclConnectionInterface : public hci::AclConnectionInterface {
 private:
   void EnqueueCommand(
           std::unique_ptr<hci::AclCommandBuilder> command,
-          common::ContextualOnceCallback<void(hci::CommandStatusView)> on_status) override {
+          common::ContextualOnceCallback<void(const hci::CommandStatusView&)> on_status) override {
     const std::lock_guard<std::mutex> lock(command_queue_mutex_);
     command_queue_.push(std::move(command));
     command_status_callbacks.push_back(std::move(on_status));
@@ -129,9 +130,9 @@ private:
     }
   }
 
-  void EnqueueCommand(
-          std::unique_ptr<hci::AclCommandBuilder> command,
-          common::ContextualOnceCallback<void(hci::CommandCompleteView)> on_complete) override {
+  void EnqueueCommand(std::unique_ptr<hci::AclCommandBuilder> command,
+                      common::ContextualOnceCallback<void(const hci::CommandCompleteView&)>
+                              on_complete) override {
     const std::lock_guard<std::mutex> lock(command_queue_mutex_);
     command_queue_.push(std::move(command));
     command_complete_callbacks.push_back(std::move(on_complete));
@@ -144,8 +145,8 @@ private:
 
   void EnqueueCommand(
           std::unique_ptr<hci::AclCommandBuilder> /* command */,
-          common::ContextualOnceCallback<
-                  void(hci::CommandStatusOrCompleteView)> /* on_status_or_complete */) override {
+          common::ContextualOnceCallback<void(
+                  const hci::CommandStatusOrCompleteView&)> /* on_status_or_complete */) override {
     FAIL();
   }
 
@@ -178,9 +179,10 @@ public:
   }
 
 private:
-  std::list<common::ContextualOnceCallback<void(hci::CommandCompleteView)>>
+  std::list<common::ContextualOnceCallback<void(const hci::CommandCompleteView&)>>
           command_complete_callbacks;
-  std::list<common::ContextualOnceCallback<void(hci::CommandStatusView)>> command_status_callbacks;
+  std::list<common::ContextualOnceCallback<void(const hci::CommandStatusView&)>>
+          command_status_callbacks;
   std::queue<std::unique_ptr<hci::CommandBuilder>> command_queue_;
   mutable std::mutex command_queue_mutex_;
   std::unique_ptr<std::promise<void>> command_promise_;
@@ -212,13 +214,13 @@ public:
   void OnRoleDiscoveryComplete(hci::Role /* current_role */) override {}
   void OnReadLinkPolicySettingsComplete(uint16_t /* link_policy_settings */) override {}
   void OnReadAutomaticFlushTimeoutComplete(uint16_t /* flush_timeout */) override {}
-  void OnReadTransmitPowerLevelComplete(uint8_t /* transmit_power_level */) override {}
+  void OnReadTransmitPowerLevelComplete(int8_t /* transmit_power_level */) override {}
   void OnReadLinkSupervisionTimeoutComplete(uint16_t /* link_supervision_timeout */) override {}
   void OnReadFailedContactCounterComplete(uint16_t /* failed_contact_counter */) override {}
   void OnReadLinkQualityComplete(uint8_t /* link_quality */) override {}
   void OnReadAfhChannelMapComplete(hci::AfhMode /* afh_mode */,
                                    std::array<uint8_t, 10> /* afh_channel_map */) override {}
-  void OnReadRssiComplete(uint8_t /* rssi */) override {}
+  void OnReadRssiComplete(int8_t /* rssi */) override {}
   void OnReadClockComplete(uint32_t /* clock */, uint16_t /* accuracy */) override {}
   void OnCentralLinkKeyComplete(hci::KeyFlag /* key_flag */) override {}
   void OnRoleChange(hci::ErrorCode /* hci_status */, hci::Role /* new_role */) override {}
@@ -252,7 +254,7 @@ protected:
   }
 
   void TearDown() override {
-    handler_->Clear();
+    handler_->ClearAndWaitUntilStopped();
     delete handler_;
     delete thread_;
   }
@@ -324,10 +326,10 @@ TEST_F(ClassicAclConnectionWithCallbacksTest, OnDisconnection) {
   for (const auto& error_code : error_code_vector) {
     SetUpConnection();
     connection_management_callbacks_->OnDisconnection(error_code);
+    sync_handler();
     CleanConnection();
   }
 
-  sync_handler();
   ASSERT_TRUE(!callbacks_.on_disconnection_error_code_queue_.empty());
 
   for (const auto& error_code : error_code_vector) {

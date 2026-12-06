@@ -36,6 +36,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -51,7 +53,6 @@
 #include "btif/include/btif_storage.h"
 #include "crypto_toolbox/crypto_toolbox.h"
 #include "csis_types.h"
-#include "gatt/database.h"
 #include "internal_include/bt_target.h"
 #include "internal_include/bt_trace.h"
 #include "main/shim/le_scanning_manager.h"
@@ -68,6 +69,7 @@
 #include "stack/include/btm_status.h"
 #include "stack/include/gap_api.h"
 #include "stack/include/gatt_api.h"
+#include "stack/include/gatt_database.h"
 #include "stack/include/gattdefs.h"
 
 using base::OnceClosure;
@@ -86,6 +88,7 @@ using bluetooth::csis::kCsisRankUuid;
 using bluetooth::csis::kCsisServiceUuid;
 using bluetooth::csis::kCsisSirkUuid;
 using bluetooth::csis::kCsisSizeUuid;
+using bluetooth::stack::APP_ID_INVALID;
 
 using bluetooth::groups::DeviceGroups;
 using bluetooth::groups::DeviceGroupsCallbacks;
@@ -97,6 +100,8 @@ class CsisClientImpl;
 CsisClientImpl* instance;
 std::mutex instance_mutex;
 DeviceGroupsCallbacks* device_group_callbacks;
+
+extern const tBTA_GATTC_CBACK csis_callbacks;
 
 /**
  * -----------------------------------------------------------------------------
@@ -135,31 +140,13 @@ class CsisClientImpl : public CsisClient {
           sizeof(uint8_t) /* rank */ + Octet16().size() + sizeof(uint8_t) /* is_unsafe */;
 
 public:
-  CsisClientImpl(bluetooth::csis::CsisClientCallbacks* callbacks, OnceClosure initCb)
-      : gatt_if_(0), callbacks_(callbacks) {
-    BTA_GATTC_AppRegister(
-            "csis",
-            [](tBTA_GATTC_EVT event, tBTA_GATTC* p_data) {
-              if (instance && p_data) {
-                instance->GattcCallback(event, p_data);
-              }
-            },
-            base::BindOnce(
-                    [](OnceClosure initCb, uint8_t client_id, uint8_t status) {
-                      if (status != GATT_SUCCESS) {
-                        log::error(
-                                "Can't start Coordinated Set Service client profile - no "
-                                "gatt clients left!");
-                        return;
-                      }
-                      instance->gatt_if_ = client_id;
-                      std::move(initCb).Run();
-
-                      DeviceGroups::Initialize(device_group_callbacks);
-                      instance->dev_groups_ = DeviceGroups::Get();
-                    },
-                    std::move(initCb)),
-            true);
+  CsisClientImpl(bluetooth::csis::CsisClientCallbacks* callbacks)
+      : app_id_(0), callbacks_(callbacks) {
+    app_id_ = BTA_GATTC_AppRegister("csis", &csis_callbacks, true);
+    if (app_id_ == APP_ID_INVALID) {
+      log::fatal("Can't start Coordinated Set Service client profile - no gatt clients left!");
+      return;
+    }
 
     BTA_DmSirkSecCbRegister([](tBTA_DM_SEC_EVT event, tBTA_DM_SEC* p_data) {
       if (event != BTA_DM_SIRK_VERIFICATION_REQ_EVT) {
@@ -182,7 +169,7 @@ public:
       }
     });
 
-    log::debug("Background scan enabled");
+    log::verbose("Background scan enabled");
     CsisObserverSetBackground(true);
   }
 
@@ -295,11 +282,7 @@ public:
   }
 
   bool isCsisServerSafe(std::shared_ptr<CsisDevice>& csis_device) {
-    if (!com_android_bluetooth_flags_leaudio_csis_handle_misconfigured_sets()) {
-      return true;
-    }
-
-    log::debug("{}", csis_device->addr);
+    log::verbose("{}", csis_device->addr);
     for (const auto& csis_group : csis_groups_) {
       if (!csis_group->IsDeviceInTheGroup(csis_device)) {
         continue;
@@ -337,8 +320,9 @@ public:
        */
       mode = BTM_BLE_OPPORTUNISTIC;
       device->connecting_actively = true;
+      device->is_autoconnect_allowed = true;
     }
-    BTA_GATTC_Open(gatt_if_, address, mode);
+    BTA_GATTC_Open(app_id_, address, mode);
   }
 
   void Disconnect(const RawAddress& addr) override {
@@ -351,14 +335,16 @@ public:
       return;
     }
 
+    device->is_autoconnect_allowed = false;
+
     /* Removes all active connections or registrations for connection */
     if (device->IsConnected()) {
       BTA_GATTC_Close(device->conn_id);
     } else {
       if (com_android_bluetooth_flags_leaudio_cancel_open_with_direct_flag_when_connecting()) {
-        BTA_GATTC_CancelOpen(gatt_if_, addr, true);
+        BTA_GATTC_CancelOpen(app_id_, addr, true);
       } else {
-        BTA_GATTC_CancelOpen(gatt_if_, addr, false);
+        BTA_GATTC_CancelOpen(app_id_, addr, false);
       }
       DoDisconnectCleanUp(device);
       callbacks_->OnConnectionState(addr, ConnectionState::DISCONNECTED);
@@ -383,10 +369,6 @@ public:
   }
 
   bool ShallCsisBeUsedForTheDevice(const RawAddress& addr) override {
-    if (!com_android_bluetooth_flags_csis_quirk_for_single_device_with_sirk_all_zeros()) {
-      return true;
-    }
-
     auto device = FindDeviceByAddress(addr);
     if (device == nullptr) {
       return false;
@@ -394,17 +376,13 @@ public:
 
     /* In case remote device has CSIS service BUT something went wrong with connecting this device,
      * LeAudio code need to make a decision if LeAudio should be connected or not.
-     * If the CSIS is not connected because of the missconfiguration i.e. Sirk is 0x00 and group
+     * If the CSIS is not connected because of the misconfiguration i.e. Sirk is 0x00 and group
      * size is 1, that means we can just treat device as it does not have CSIS. If there are other
      * reasons for device being not connected, we consider it as Valid CSIS device and in case of
      * error it will not be connected. */
 
     if (device->sirk_all_zeros_size_one) {
       return false;
-    }
-
-    if (!com_android_bluetooth_flags_leaudio_csis_handle_misconfigured_sets()) {
-      return true;
     }
 
     return isCsisServerSafe(device);
@@ -464,8 +442,8 @@ public:
 
     CsisLockState target_lock_state = csis_group->GetTargetLockState();
 
-    log::debug("Device {}, target lock: {}, status: 0x{:02x}", device->addr, (int)target_lock_state,
-               (int)status);
+    log::verbose("Device {}, target lock: {}, status: 0x{:02x}", device->addr,
+                 (int)target_lock_state, (int)status);
     if (target_lock_state == CsisLockState::CSIS_STATE_UNSET) {
       return;
     }
@@ -604,9 +582,10 @@ public:
     if (csis_group->GetTargetLockState() != CsisLockState::CSIS_STATE_UNSET) {
       /* CSIS operation ongoing */
 
-      log::debug("Lock operation ongoing: group id: {}, target state {}", group_id,
-                 (csis_group->GetTargetLockState() == CsisLockState::CSIS_STATE_LOCKED ? "lock"
-                                                                                       : "unlock"));
+      log::verbose(
+              "Lock operation ongoing: group id: {}, target state {}", group_id,
+              (csis_group->GetTargetLockState() == CsisLockState::CSIS_STATE_LOCKED ? "lock"
+                                                                                    : "unlock"));
       return;
     }
 
@@ -614,14 +593,14 @@ public:
             lock ? CsisLockState::CSIS_STATE_LOCKED : CsisLockState::CSIS_STATE_UNLOCKED;
 
     if (csis_group->GetCurrentLockState() == new_lock_state) {
-      log::debug("Nothing to do as requested lock is there");
+      log::verbose("Nothing to do as requested lock is there");
       NotifyGroupStatus(group_id, lock, CsisGroupLockStatus::SUCCESS, std::move(cb));
       return;
     }
 
 #if CSIP_UPPER_TESTER_FORCE_TO_SEND_LOCK == FALSE
     if (lock && !csis_group->IsAvailableForCsisLockOperation()) {
-      log::debug("Group {} locked by other", group_id);
+      log::verbose("Group {} locked by other", group_id);
       NotifyGroupStatus(group_id, false, CsisGroupLockStatus::FAILED_LOCKED_BY_OTHER,
                         std::move(cb));
       return;
@@ -664,7 +643,7 @@ public:
   int GetDesiredSize(int group_id) const override {
     auto csis_group = FindCsisGroup(group_id);
     if (!csis_group) {
-      log::info("Unknown group {}", group_id);
+      log::verbose("Unknown group {}", group_id);
       return -1;
     }
 
@@ -683,7 +662,7 @@ public:
       return false;
     }
 
-    log::debug(": device= {}", device->addr);
+    log::verbose(": device= {}", device->addr);
 
     auto num_sets = device->GetNumberOfCsisInstances();
     if ((num_sets == 0) || (num_sets > std::numeric_limits<uint8_t>::max())) {
@@ -778,13 +757,13 @@ public:
 
   void StartOpportunisticConnect(const RawAddress& address) {
     log::info(": {}", address);
-    BTA_GATTC_Open(gatt_if_, address, BTM_BLE_OPPORTUNISTIC);
+    BTA_GATTC_Open(app_id_, address, BTM_BLE_OPPORTUNISTIC);
   }
 
   void AddFromStorage(const RawAddress& addr, const std::vector<uint8_t>& in) {
     auto group_rank_map = DeserializeSets(addr, in);
 
-    log::debug("{}, number of groups {}", addr, static_cast<int>(csis_groups_.size()));
+    log::verbose("{}, number of groups {}", addr, static_cast<int>(csis_groups_.size()));
 
     auto device = FindDeviceByAddress(addr);
     if (device == nullptr) {
@@ -817,7 +796,7 @@ public:
       }
     }
 
-    if (com_android_bluetooth_flags_leaudio_csis_handle_misconfigured_sets() && is_unsafe) {
+    if (is_unsafe) {
       log::info("CSIS Server not safe on device: {}, skip connecting", addr);
       return;
     }
@@ -827,9 +806,9 @@ public:
   }
 
   void CleanUp() {
-    log::debug("");
+    log::verbose("");
 
-    BTA_GATTC_AppDeregister(gatt_if_);
+    BTA_GATTC_AppDeregister(app_id_);
     for (auto& device : devices_) {
       if (device->IsConnected()) {
         BTA_GATTC_Close(device->conn_id);
@@ -847,7 +826,7 @@ public:
   void Dump(int fd) {
     std::stringstream stream;
 
-    stream << "  APP ID: " << +gatt_if_ << "\n"
+    stream << "  APP ID: " << +app_id_ << "\n"
            << "  Groups:\n";
     for (const auto& g : csis_groups_) {
       stream << "    == id: " << g->GetGroupId() << " ==\n"
@@ -917,7 +896,7 @@ private:
       if (!csis_group) {
         /* This could happen when remove device is called when bonding is
          * removed */
-        log::info("group not found {}", group_id);
+        log::verbose("group not found {}", group_id);
         return;
       }
 
@@ -985,7 +964,7 @@ private:
 
   /* Handle encryption */
   void OnEncrypted(std::shared_ptr<CsisDevice>& device) {
-    log::debug("{}", device->addr);
+    log::verbose("{}", device->addr);
 
     if (device->is_gatt_service_valid) {
       NotifyCsisDeviceValidAndStoreIfNeeded(device);
@@ -1023,16 +1002,16 @@ private:
 
       int group_id = csis_group->GetGroupId();
       auto csis_instance = device->GetCsisInstanceByGroupId(group_id);
-      log::debug("group id {}", group_id);
+      log::verbose("group id {}", group_id);
 
       if (!csis_instance) {
         /* This can happen when some other user added device to group in the
          * context which is not existing on the peer side. e.g. LeAudio added it
          * in the CAP context, but CSIS exist on the peer device without a
-         * context. We will endup in having device in 2 groups. One in generic
+         * context. We will end up in having device in 2 groups. One in generic
          * context with valid csis_instance, and one in CAP context without csis
          * instance */
-        log::info("csis_instance does not exist for group {}", group_id);
+        log::verbose("csis_instance does not exist for group {}", group_id);
         continue;
       }
 
@@ -1048,18 +1027,18 @@ private:
     if (notify_connected) {
       callbacks_->OnConnectionState(device->addr, ConnectionState::CONNECTED);
 
-      log::debug("group_id {}", group_id_to_discover);
+      log::verbose("group_id {}", group_id_to_discover);
       if (group_id_to_discover != bluetooth::groups::kGroupUnknown) {
         /* Start active search for the other device
          * b/281120322
          */
         auto g = FindCsisGroup(group_id_to_discover);
-        log::debug("Group size  {}  target size {}", g->GetDesiredSize(), g->GetCurrentSize());
+        log::verbose("Group size  {}  target size {}", g->GetDesiredSize(), g->GetCurrentSize());
 
         auto dev_waiting_for_bonding_cnt =
                 GetNumOfKnownExpectedDevicesWaitingForBonding(g->GetGroupId());
-        log::debug("Group size: {}, desired size: {}, waiting for bonding: {}", g->GetCurrentSize(),
-                   g->GetDesiredSize(), dev_waiting_for_bonding_cnt);
+        log::verbose("Group size: {}, desired size: {}, waiting for bonding: {}",
+                     g->GetCurrentSize(), g->GetDesiredSize(), dev_waiting_for_bonding_cnt);
 
         if (g->GetDesiredSize() > g->GetCurrentSize() + dev_waiting_for_bonding_cnt) {
           CsisActiveDiscovery(g);
@@ -1071,7 +1050,7 @@ private:
   void OnGattWriteCcc(tCONN_ID conn_id, tGATT_STATUS status, uint16_t handle, void* /*user_data*/) {
     auto device = FindDeviceByConnId(conn_id);
     if (device == nullptr) {
-      log::info("unknown conn_id= 0x{:04x}", conn_id);
+      log::verbose("unknown conn_id= 0x{:04x}", conn_id);
       BtaGattQueue::Clean(conn_id);
       return;
     }
@@ -1083,7 +1062,7 @@ private:
     }
 
     if (status == GATT_SUCCESS) {
-      log::info("Successfully registered on ccc: 0x{:04x}, device: {}", handle, device->addr);
+      log::verbose("Successfully registered on ccc: 0x{:04x}, device: {}", handle, device->addr);
       return;
     }
 
@@ -1097,7 +1076,7 @@ private:
     }
 
     if (val_handle != GAP_INVALID_HANDLE) {
-      BTA_GATTC_DeregisterForNotifications(gatt_if_, device->addr, val_handle);
+      BTA_GATTC_DeregisterForNotifications(app_id_, device->addr, val_handle);
     }
   }
 
@@ -1140,7 +1119,8 @@ private:
 
   void CsisLockCompleted(std::shared_ptr<CsisGroup>& csis_group, bool lock,
                          CsisGroupLockStatus status) {
-    log::debug("group id: {}, target state {}", csis_group->GetGroupId(), lock ? "lock" : "unlock");
+    log::verbose("group id: {}, target state {}", csis_group->GetGroupId(),
+                 lock ? "lock" : "unlock");
 
     NotifyGroupStatus(csis_group->GetGroupId(), lock, status, csis_group->GetLockCb());
     csis_group->SetTargetLockState(CsisLockState::CSIS_STATE_UNSET);
@@ -1208,7 +1188,7 @@ private:
       return;
     }
 
-    log::debug("{}, status: 0x{:02x}", device->addr, status);
+    log::verbose("{}, status: 0x{:02x}", device->addr, status);
 
     if (status != GATT_SUCCESS) {
       if (status == GATT_DATABASE_OUT_OF_SYNC) {
@@ -1306,7 +1286,7 @@ private:
       return;
     }
 
-    log::debug("{}, status: 0x{:02x}, rank: {}", device->addr, status, value[0]);
+    log::verbose("{}, status: 0x{:02x}, rank: {}", device->addr, status, value[0]);
     if (status != GATT_SUCCESS) {
       if (status == GATT_DATABASE_OUT_OF_SYNC) {
         log::info("Database out of sync for {}", device->addr);
@@ -1428,22 +1408,41 @@ private:
   }
 
   std::vector<RawAddress> GetAllRsiFromAdvertising(const tBTA_DM_INQ_RES* result) {
-    const uint8_t* p_service_data = result->p_eir;
     std::vector<RawAddress> devices;
-    uint8_t service_data_len = 0;
+    if (result->p_eir == nullptr) {
+      return devices;
+    }
 
-    while ((p_service_data = AdvertiseDataParser::GetFieldByType(
-                    p_service_data + service_data_len,
-                    result->eir_len - (p_service_data - result->p_eir) - service_data_len,
-                    BTM_BLE_AD_TYPE_RSI, &service_data_len))) {
-      RawAddress bda;
-      const uint8_t* p_bda = p_service_data;
-      if (service_data_len < RawAddress::kLength) {
-        continue;
+    if (com_android_bluetooth_flags_improve_advertise_data_parser_api()) {
+      std::span<const uint8_t> ad(result->p_eir, result->eir_len);
+      AdvertiseDataParser::ForEachField(ad, BTM_BLE_AD_TYPE_RSI,
+                                        [&devices](std::span<const uint8_t> fieldData) -> bool {
+                                          if (fieldData.size() < RawAddress::kLength) {
+                                            return true;  // Continue
+                                          }
+                                          RawAddress bda;
+                                          const uint8_t* p_data = fieldData.data();
+                                          STREAM_TO_BDADDR(bda, p_data);
+                                          devices.push_back(bda);
+                                          return true;  // Continue
+                                        });
+    } else {
+      const uint8_t* p_service_data = nullptr;
+      uint8_t service_data_len = 0;
+      size_t position = 0;
+
+      while ((p_service_data = AdvertiseDataParser::GetFieldByType(result->p_eir, result->eir_len,
+                                                                   BTM_BLE_AD_TYPE_RSI,
+                                                                   &service_data_len, &position))) {
+        RawAddress bda;
+        const uint8_t* p_bda = p_service_data;
+        if (service_data_len < RawAddress::kLength) {
+          continue;
+        }
+
+        STREAM_TO_BDADDR(bda, p_bda);
+        devices.push_back(bda);
       }
-
-      STREAM_TO_BDADDR(bda, p_bda);
-      devices.push_back(std::move(bda));
     }
 
     return devices;
@@ -1474,7 +1473,7 @@ private:
   void OnActiveScanResult(const tBTA_DM_INQ_RES* result) {
     auto csis_device = FindDeviceByAddress(result->bd_addr);
     if (csis_device) {
-      log::debug("Drop same device .. {}", result->bd_addr);
+      log::verbose("Drop same device .. {}", result->bd_addr);
       return;
     }
 
@@ -1510,7 +1509,7 @@ private:
             std::find_if(all_rsi.cbegin(), all_rsi.cend(),
                          [&csis_group](const auto& rsi) { return csis_group->IsRsiMatching(rsi); });
     if (discovered_group_rsi != all_rsi.cend()) {
-      log::debug("Found set member {}", result->bd_addr);
+      log::verbose("Found set member {}", result->bd_addr);
 
       CacheAndAdvertiseExpectedMember(result->bd_addr, csis_group->GetGroupId());
 
@@ -1547,7 +1546,7 @@ private:
       }
 
       if (event == BTA_DM_OBSERVE_CMPL_EVT) {
-        log::info("BLE observe complete. Num Resp: {}", p_data->observe_cmpl.num_resps);
+        log::verbose("BLE observe complete. Num Resp: {}", p_data->observe_cmpl.num_resps);
         csis_ad_type_filter_set(false);
         instance->OnCsisObserveCompleted();
         instance->CsisObserverSetBackground(true);
@@ -1594,7 +1593,7 @@ private:
     }
   }
 
-  void CsisActiveDiscovery(std::shared_ptr<CsisGroup> csis_group) {
+  void CsisActiveDiscovery(const std::shared_ptr<CsisGroup>& csis_group) {
     if (csis_group->GetDiscoveryState() != CsisDiscoveryState::CSIS_DISCOVERY_IDLE) {
       log::error("Incorrect ase group: {}, state 0x{:02x}", csis_group->GetGroupId(),
                  static_cast<int>(csis_group->GetDiscoveryState()));
@@ -1614,7 +1613,7 @@ private:
 
     auto csis_device = FindDeviceByAddress(result->bd_addr);
     if (csis_device) {
-      log::debug("Drop known device {}", result->bd_addr);
+      log::verbose("Drop known device {}", result->bd_addr);
       return;
     }
 
@@ -1635,12 +1634,13 @@ private:
     /* Notify all the groups this device belongs to. */
     for (auto& group : csis_groups_) {
       if (group->GetDiscoveryState() == CsisDiscoveryState::CSIS_DISCOVERY_BLOCKED) {
-        log::info("Group {} under destroying, set member should be blocked.", group->GetGroupId());
+        log::verbose("Group {} under destroying, set member should be blocked.",
+                     group->GetGroupId());
         continue;
       }
       for (auto& rsi : all_rsi) {
         if (group->IsRsiMatching(rsi)) {
-          log::info("Device {} match to group id {}", result->bd_addr, group->GetGroupId());
+          log::verbose("Device {} match to group id {}", result->bd_addr, group->GetGroupId());
           if (group->GetDesiredSize() > 0 && (group->GetCurrentSize() == group->GetDesiredSize())) {
             log::warn("Group is already completed. Some other device use same SIRK");
             break;
@@ -1655,7 +1655,7 @@ private:
   }
 
   void CsisObserverSetBackground(bool enable) {
-    log::debug("CSIS Discovery background: {}", enable);
+    log::verbose("CSIS Discovery background: {}", enable);
 
     BTA_DmBleCsisObserve(enable, [](tBTA_DM_SEARCH_EVT event, tBTA_DM_SEARCH* p_data) {
       /* If there's no instance we are most likely shutting
@@ -1680,9 +1680,6 @@ private:
   }
 
   void DisconnectGroupDevices(int group_id) {
-    if (!com_android_bluetooth_flags_leaudio_csis_handle_misconfigured_sets()) {
-      return;
-    }
     const auto addr_device_list = GetDeviceList(group_id);
     for (const auto& addr : addr_device_list) {
       log::verbose("{}", addr);
@@ -1697,7 +1694,7 @@ private:
         BTA_GATTC_Close(dev->conn_id);
       } else {
         log::info("Removing {} from opportunistic connect due to group being disabled", dev->addr);
-        BTA_GATTC_CancelOpen(gatt_if_, dev->addr, true);
+        BTA_GATTC_CancelOpen(app_id_, dev->addr, true);
       }
 
       DoDisconnectCleanUp(dev);
@@ -1706,11 +1703,7 @@ private:
   }
 
   void SetUnsafeGroupsWithSirk(Octet16& sirk) {
-    if (!com_android_bluetooth_flags_leaudio_csis_handle_misconfigured_sets()) {
-      return;
-    }
-
-    log::info("");
+    log::verbose("");
     for (auto& g : csis_groups_) {
       if (g->IsSirkBelongsToGroup(sirk)) {
         log::info("Disabling group_id: {:#x}", g->GetGroupId());
@@ -1727,7 +1720,7 @@ private:
       return;
     }
 
-    log::debug("{}, status: 0x{:02x}", device->addr, status);
+    log::verbose("{}, status: 0x{:02x}", device->addr, status);
 
     if (status != GATT_SUCCESS) {
       /* TODO handle error codes:
@@ -1758,15 +1751,14 @@ private:
     }
 
     uint8_t sirk_type = value[0];
-    log::info("SIRK Type: 0x{:02x}", sirk_type);
+    log::verbose("SIRK Type: 0x{:02x}", sirk_type);
 
     /* Verify if sirk is not all zeros */
     Octet16 zero{};
     if (memcmp(zero.data(), value + 1, 16) == 0) {
       log::error("Received invalid zero SIRK for {}, conn_id: {:#x}.", device->addr,
                  device->conn_id);
-      if (!com_android_bluetooth_flags_csis_quirk_for_single_device_with_sirk_all_zeros() ||
-          device->is_gatt_service_valid ||
+      if (device->is_gatt_service_valid ||
           (csis_instance->svc_data.size_handle.val_hdl == GAP_INVALID_HANDLE)) {
         log::error("Disconnecting out of spec device {}", device->addr);
         BTA_GATTC_Close(device->conn_id);
@@ -1852,7 +1844,7 @@ private:
 
       /*
        * Remove devices which are expected members but are not connected and
-       * group is already completed. Those devices are cached ivalid devices
+       * group is already completed. Those devices are cached invalid devices
        * kept on list to not trigger "new device" found every time advertising
        * event is received.
        */
@@ -1882,7 +1874,7 @@ private:
     });
   }
 
-  void DoDisconnectCleanUp(std::shared_ptr<CsisDevice> device) {
+  void DoDisconnectCleanUp(const std::shared_ptr<CsisDevice>& device) {
     log::info("{}", device->addr);
 
     DeregisterNotifications(device);
@@ -1893,7 +1885,7 @@ private:
     }
   }
 
-  bool OnCsisServiceFound(std::shared_ptr<CsisDevice> device, const gatt::Service* service,
+  bool OnCsisServiceFound(const std::shared_ptr<CsisDevice>& device, const gatt::Service* service,
                           const bluetooth::Uuid& context_uuid, bool is_last_instance) {
     log::debug("service handle: 0x{:04x}, end handle: 0x{:04x}, uuid: {}", service->handle,
                service->end_handle, context_uuid.ToString());
@@ -1924,14 +1916,14 @@ private:
 
         SubscribeForNotifications(device->conn_id, device->addr, charac.value_handle, ccc_handle);
 
-        log::debug("Lock UUID found handle: 0x{:04x}, ccc handle: 0x{:04x}, device: {}",
-                   csis_inst->svc_data.lock_handle.val_hdl, csis_inst->svc_data.lock_handle.ccc_hdl,
-                   device->addr);
+        log::verbose("Lock UUID found handle: 0x{:04x}, ccc handle: 0x{:04x}, device: {}",
+                     csis_inst->svc_data.lock_handle.val_hdl,
+                     csis_inst->svc_data.lock_handle.ccc_hdl, device->addr);
       } else if (charac.uuid == kCsisRankUuid) {
         csis_inst->svc_data.rank_handle = charac.value_handle;
 
-        log::debug("Rank UUID found handle: 0x{:04x}, device: {}", csis_inst->svc_data.rank_handle,
-                   device->addr);
+        log::verbose("Rank UUID found handle: 0x{:04x}, device: {}",
+                     csis_inst->svc_data.rank_handle, device->addr);
       } else if (charac.uuid == kCsisSirkUuid) {
         /* Find the optional CCC descriptor */
         uint16_t ccc_handle = FindCccHandle(device->conn_id, charac.value_handle);
@@ -1942,9 +1934,9 @@ private:
           SubscribeForNotifications(device->conn_id, device->addr, charac.value_handle, ccc_handle);
         }
 
-        log::debug("SIRK UUID found handle: 0x{:04x}, ccc handle: 0x{:04x}, device: {}",
-                   csis_inst->svc_data.sirk_handle.val_hdl, csis_inst->svc_data.sirk_handle.ccc_hdl,
-                   device->addr);
+        log::verbose("SIRK UUID found handle: 0x{:04x}, ccc handle: 0x{:04x}, device: {}",
+                     csis_inst->svc_data.sirk_handle.val_hdl,
+                     csis_inst->svc_data.sirk_handle.ccc_hdl, device->addr);
       } else if (charac.uuid == kCsisSizeUuid) {
         /* Find the optional CCC descriptor */
         uint16_t ccc_handle = FindCccHandle(device->conn_id, charac.value_handle);
@@ -1955,9 +1947,9 @@ private:
           SubscribeForNotifications(device->conn_id, device->addr, charac.value_handle, ccc_handle);
         }
 
-        log::debug("Size UUID found handle: 0x{:04x}, ccc handle: 0x{:04x}, device: {}",
-                   csis_inst->svc_data.size_handle.val_hdl, csis_inst->svc_data.size_handle.ccc_hdl,
-                   device->addr);
+        log::verbose("Size UUID found handle: 0x{:04x}, ccc handle: 0x{:04x}, device: {}",
+                     csis_inst->svc_data.size_handle.val_hdl,
+                     csis_inst->svc_data.size_handle.ccc_hdl, device->addr);
       }
     }
 
@@ -2044,93 +2036,43 @@ private:
     return true;
   }
 
-  /* These are all generic GATT event handlers calling HAS specific code. */
-  void GattcCallback(tBTA_GATTC_EVT event, tBTA_GATTC* p_data) {
-    log::info("event = 0x{:02x}", event);
+public:
+  void OnGattConnected(tCONN_ID conn_id, tGATT_STATUS status, [[maybe_unused]] AppId app_id,
+                       const RawAddress& remote_bda, tBT_TRANSPORT transport) {
+    log::info("{}, conn_id=0x{:04x}, transport={}, status={}(0x{:02x})", remote_bda, conn_id,
+              bt_transport_text(transport), gatt_status_text(status), status);
 
-    /* This is in case Csis CleanUp is already done
-     * while GATT is still up and could send events
-     */
-    if (!instance) {
+    if (transport != BT_TRANSPORT_LE) {
+      log::warn("Only LE connection is allowed (transport {})", bt_transport_text(transport));
+      BTA_GATTC_Close(conn_id);
       return;
     }
 
-    switch (event) {
-      case BTA_GATTC_OPEN_EVT:
-        OnGattConnected(p_data->open);
-        break;
-
-      case BTA_GATTC_CLOSE_EVT:
-        OnGattDisconnected(p_data->close);
-        break;
-
-      case BTA_GATTC_SEARCH_CMPL_EVT:
-        OnGattServiceSearchComplete(p_data->search_cmpl);
-        break;
-
-      case BTA_GATTC_NOTIF_EVT:
-        OnGattNotification(p_data->notify);
-        break;
-
-      case BTA_GATTC_ENC_CMPL_CB_EVT: {
-        tBTM_STATUS encryption_status;
-        if (get_security_client_interface().BTM_IsEncrypted(p_data->enc_cmpl.remote_bda,
-                                                                BT_TRANSPORT_LE)) {
-          encryption_status = tBTM_STATUS::BTM_SUCCESS;
-        } else {
-          encryption_status = tBTM_STATUS::BTM_FAILED_ON_SECURITY;
-        }
-        OnLeEncryptionComplete(p_data->enc_cmpl.remote_bda, encryption_status);
-      } break;
-
-      case BTA_GATTC_SRVC_CHG_EVT:
-        OnGattServiceChangeEvent(p_data->service_changed.remote_bda);
-        break;
-
-      case BTA_GATTC_SRVC_DISC_DONE_EVT:
-        OnGattServiceDiscoveryDoneEvent(p_data->service_discovery_done.remote_bda);
-        break;
-
-      default:
-        break;
-    }
-  }
-
-  void OnGattConnected(const tBTA_GATTC_OPEN& evt) {
-    log::info("{}, conn_id=0x{:04x}, transport={}, status={}(0x{:02x})", evt.remote_bda,
-              evt.conn_id, bt_transport_text(evt.transport), gatt_status_text(evt.status),
-              evt.status);
-
-    if (evt.transport != BT_TRANSPORT_LE) {
-      log::warn("Only LE connection is allowed (transport {})", bt_transport_text(evt.transport));
-      BTA_GATTC_Close(evt.conn_id);
-      return;
-    }
-
-    auto device = FindDeviceByAddress(evt.remote_bda);
+    auto device = FindDeviceByAddress(remote_bda);
     if (device == nullptr) {
-      log::debug("Skipping unknown device, address= {}", evt.remote_bda);
-      BTA_GATTC_Close(evt.conn_id);
+      log::verbose("Skipping unknown device, address= {}", remote_bda);
+      BTA_GATTC_Close(conn_id);
       return;
     }
 
-    if (evt.status != GATT_SUCCESS) {
-      log::error("Failed to connect to server device {}", evt.remote_bda);
+    if (status != GATT_SUCCESS) {
+      log::error("Failed to connect to server device {}", remote_bda);
       if (device->connecting_actively) {
-        callbacks_->OnConnectionState(evt.remote_bda, ConnectionState::DISCONNECTED);
+        callbacks_->OnConnectionState(remote_bda, ConnectionState::DISCONNECTED);
       }
       DoDisconnectCleanUp(device);
-      StartOpportunisticConnect(evt.remote_bda);
+      if (device->is_autoconnect_allowed && isCsisServerSafe(device)) {
+        StartOpportunisticConnect(remote_bda);
+      }
       return;
     }
 
     device->connecting_actively = false;
-    device->conn_id = evt.conn_id;
-    BtaGattQueue::Clean(evt.conn_id);
+    device->conn_id = conn_id;
+    BtaGattQueue::Clean(conn_id);
     /* Verify bond */
     if (get_security_client_interface().BTM_SecIsLeSecurityPending(device->addr)) {
-      /* if security collision happened, wait for encryption done
-       * (BTA_GATTC_ENC_CMPL_CB_EVT) */
+      /* if security collision happened, wait for encryption done (p_enc_cmpl_cb) */
       return;
     }
 
@@ -2152,20 +2094,22 @@ private:
     }
   }
 
-  void OnGattDisconnected(const tBTA_GATTC_CLOSE& evt) {
-    auto device = FindDeviceByAddress(evt.remote_bda);
+  void OnGattDisconnected(tCONN_ID conn_id, [[maybe_unused]] tGATT_STATUS status,
+                          [[maybe_unused]] AppId app_id, const RawAddress& remote_bda,
+                          tGATT_DISCONN_REASON reason) {
+    auto device = FindDeviceByAddress(remote_bda);
     if (device == nullptr) {
-      log::warn("Skipping unknown device disconnect, conn_id= 0x{:04x}", evt.conn_id);
+      log::warn("Skipping unknown device disconnect, conn_id= 0x{:04x}", conn_id);
       return;
     }
 
-    log::debug("device={}", device->addr);
+    log::verbose("device={}", device->addr);
 
-    callbacks_->OnConnectionState(evt.remote_bda, ConnectionState::DISCONNECTED);
+    callbacks_->OnConnectionState(remote_bda, ConnectionState::DISCONNECTED);
 
     // Unlock others only if device was locked by us but has disconnected
     // unexpectedly.
-    if ((evt.reason == GATT_CONN_TIMEOUT) || (evt.reason == GATT_CONN_TERMINATE_PEER_USER)) {
+    if ((reason == GATT_CONN_TIMEOUT) || (reason == GATT_CONN_TERMINATE_PEER_USER)) {
       device->ForEachCsisInstance([&](const std::shared_ptr<CsisInstance>& csis_inst) {
         auto csis_group = FindCsisGroup(csis_inst->GetGroupId());
         if (csis_group == nullptr) {
@@ -2179,13 +2123,17 @@ private:
     }
 
     DoDisconnectCleanUp(device);
+
+    if (device->is_autoconnect_allowed && isCsisServerSafe(device)) {
+      StartOpportunisticConnect(remote_bda);
+    }
   }
 
-  void OnGattServiceSearchComplete(const tBTA_GATTC_SEARCH_CMPL& evt) {
-    auto device = FindDeviceByConnId(evt.conn_id);
+  void OnGattServiceSearchComplete(tCONN_ID conn_id, tGATT_STATUS status) {
+    auto device = FindDeviceByConnId(conn_id);
 
     if (device == nullptr) {
-      log::warn("Skipping unknown device, conn_id= 0x{:4x}", evt.conn_id);
+      log::warn("Skipping unknown device, conn_id= 0x{:4x}", conn_id);
       return;
     }
 
@@ -2198,7 +2146,7 @@ private:
     /* Ignore if our service data is valid (discovery initiated by someone
      * else?) */
     if (!device->is_gatt_service_valid) {
-      if (evt.status != GATT_SUCCESS) {
+      if (status != GATT_SUCCESS) {
         log::error("Service discovery failed");
         BTA_GATTC_Close(device->conn_id);
         DoDisconnectCleanUp(device);
@@ -2208,6 +2156,13 @@ private:
       log::verbose("");
 
       const std::list<gatt::Service>* all_services = BTA_GATTC_GetServices(device->conn_id);
+
+      if (all_services == nullptr) {
+        log::error("No services found");
+        BTA_GATTC_Close(device->conn_id);
+        RemoveCsisDevice(device, bluetooth::groups::kGroupUnknown);
+        return;
+      }
 
       std::vector<uint16_t> all_csis_start_handles;
 
@@ -2220,7 +2175,7 @@ private:
       }
 
       if (all_csis_start_handles.size() == 0) {
-        log::debug("No Csis instances found");
+        log::verbose("No Csis instances found");
         BTA_GATTC_Close(device->conn_id);
         RemoveCsisDevice(device, bluetooth::groups::kGroupUnknown);
         return;
@@ -2253,8 +2208,8 @@ private:
        * As per spec, there can be only one service like this.
        */
       if (all_csis_start_handles.size()) {
-        log::debug("there is {} primary services without a context",
-                   static_cast<int>(all_csis_start_handles.size()));
+        log::verbose("there is {} primary services without a context",
+                     static_cast<int>(all_csis_start_handles.size()));
         auto csis_svrc = BTA_GATTC_GetOwningService(device->conn_id, all_csis_start_handles[0]);
         instance->OnCsisServiceFound(device, csis_svrc, bluetooth::groups::kGenericContextUuid,
                                      true);
@@ -2264,19 +2219,22 @@ private:
       /* This might be set already if there is no optional attributes to read
        * or write.
        */
-      if (evt.status == GATT_SUCCESS) {
+      if (status == GATT_SUCCESS) {
         NotifyCsisDeviceValidAndStoreIfNeeded(device);
       }
     }
   }
 
-  void OnGattNotification(const tBTA_GATTC_NOTIFY& evt) {
+  void OnGattNotification(tCONN_ID conn_id, const RawAddress& /*remote_bda*/, uint16_t handle,
+                          uint16_t len, const uint8_t* value, bool is_notify, uint16_t /*cid*/,
+                          bool /*maybe_truncated*/) {
     /* Reject invalid lengths and indications as they are not supported */
-    if (!evt.is_notify || evt.len > GATT_MAX_ATTR_LEN) {
-      log::error(": rejected BTA_GATTC_NOTIF_EVT. is_notify = {}, len= {}", evt.is_notify, evt.len);
+    if (!is_notify || len > GATT_MAX_ATTR_LEN) {
+      log::error(": rejected is_notify = {}, len= {}", is_notify, len);
+      return;
     }
 
-    OnCsisNotification(evt.conn_id, evt.handle, evt.len, evt.value);
+    OnCsisNotification(conn_id, handle, len, value);
   }
 
   void OnLeEncryptionComplete(const RawAddress& address, tBTM_STATUS status) {
@@ -2284,6 +2242,11 @@ private:
     auto device = FindDeviceByAddress(address);
     if (device == nullptr) {
       log::warn("Skipping unknown device {}", address);
+      return;
+    }
+
+    if (device->conn_id == GATT_INVALID_CONN_ID) {
+      log::warn("Device is disconnected, skipping encryption completion");
       return;
     }
 
@@ -2301,11 +2264,11 @@ private:
     }
   }
 
-  void ClearDeviceInformationAndStartSearch(std::shared_ptr<CsisDevice> device,
+  void ClearDeviceInformationAndStartSearch(const std::shared_ptr<CsisDevice>& device,
                                             bool search_request = true) {
-    log::info("{}", device->addr);
+    log::verbose("{}", device->addr);
     if (device->is_gatt_service_valid == false) {
-      log::debug("Device database already invalidated.");
+      log::verbose("Device database already invalidated.");
       return;
     }
 
@@ -2336,7 +2299,7 @@ private:
       return;
     }
 
-    log::debug("address={}", address);
+    log::verbose("address={}", address);
 
     if (!device->is_gatt_service_valid) {
       BTA_GATTC_ServiceSearchRequest(device->conn_id);
@@ -2363,9 +2326,11 @@ private:
                                  uint16_t ccc_handle) {
     if (value_handle != GAP_INVALID_HANDLE) {
       tGATT_STATUS register_status =
-              BTA_GATTC_RegisterForNotifications(gatt_if_, address, value_handle);
-      log::debug("BTA_GATTC_RegisterForNotifications, status=0x{:02x}, value=0x{:x}, ccc=0x{:04x}",
-                 register_status, value_handle, ccc_handle);
+              BTA_GATTC_RegisterForNotifications(app_id_, address, value_handle);
+      log::verbose(
+              "BTA_GATTC_RegisterForNotifications, status=0x{:02x}, "
+              "value=0x{:x}, ccc=0x{:04x}",
+              register_status, value_handle, ccc_handle);
 
       if (register_status != GATT_SUCCESS) {
         return;
@@ -2390,9 +2355,9 @@ private:
                                uint16_t value_handle) {
     if (value_handle != GAP_INVALID_HANDLE) {
       tGATT_STATUS register_status =
-              BTA_GATTC_DeregisterForNotifications(gatt_if_, address, value_handle);
-      log::debug("DisableGattNotification, status=0x{:02x}, value_handle=0x{:04x}", register_status,
-                 value_handle);
+              BTA_GATTC_DeregisterForNotifications(app_id_, address, value_handle);
+      log::verbose("DisableGattNotification, status=0x{:02x}, value_handle=0x{:04x}",
+                   register_status, value_handle);
 
       if (register_status != GATT_SUCCESS) {
         return;
@@ -2402,7 +2367,7 @@ private:
 
   void SirkValueReadCompleteDuringPairing(tGATT_STATUS status, const RawAddress& address,
                                           uint8_t sirk_type, Octet16& received_sirk) {
-    log::info("{}, status: 0x{:02x}", address, status);
+    log::verbose("{}, status: 0x{:02x}", address, status);
 
     auto device = FindDeviceByAddress(address);
     if (device == nullptr) {
@@ -2498,7 +2463,7 @@ private:
     device->SetPairingSirkReadFlag(true);
   }
 
-  uint8_t gatt_if_;
+  uint8_t app_id_;
   bluetooth::csis::CsisClientCallbacks* callbacks_;
   std::list<std::shared_ptr<CsisDevice>> devices_;
   std::list<std::shared_ptr<CsisGroup>> csis_groups_;
@@ -2548,9 +2513,63 @@ public:
 class DeviceGroupsCallbacksImpl;
 DeviceGroupsCallbacksImpl deviceGroupsCallbacksImpl;
 
+const tBTA_GATTC_CBACK csis_callbacks = {
+        .p_open_cb =
+                [](tCONN_ID conn_id, tGATT_STATUS status, AppId app_id,
+                   const RawAddress& remote_bda, tBT_TRANSPORT transport) {
+                  if (instance) {
+                    instance->OnGattConnected(conn_id, status, app_id, remote_bda, transport);
+                  }
+                },
+        .p_close_cb =
+                [](tCONN_ID conn_id, tGATT_STATUS status, AppId app_id,
+                   const RawAddress& remote_bda, tBT_TRANSPORT /*transport*/,
+                   tGATT_DISCONN_REASON reason) {
+                  if (instance) {
+                    instance->OnGattDisconnected(conn_id, status, app_id, remote_bda, reason);
+                  }
+                },
+        .p_search_cmpl_cb =
+                [](tCONN_ID conn_id, tGATT_STATUS status) {
+                  if (instance) {
+                    instance->OnGattServiceSearchComplete(conn_id, status);
+                  }
+                },
+        .p_srvc_disc_done_cb =
+                [](const RawAddress& remote_bda) {
+                  if (instance) {
+                    instance->OnGattServiceDiscoveryDoneEvent(remote_bda);
+                  }
+                },
+        .p_notif_cb =
+                [](tCONN_ID conn_id, const RawAddress& remote_bda, uint16_t handle, uint16_t len,
+                   const uint8_t* value, bool is_notify, uint16_t cid, bool maybe_truncated) {
+                  if (instance) {
+                    instance->OnGattNotification(conn_id, remote_bda, handle, len, value, is_notify,
+                                                 cid, maybe_truncated);
+                  }
+                },
+        .p_srvc_chg_cb =
+                [](const RawAddress& remote_bda, tCONN_ID /*conn_id*/) {
+                  if (instance) {
+                    instance->OnGattServiceChangeEvent(remote_bda);
+                  }
+                },
+        .p_enc_cmpl_cb =
+                [](AppId /*app_id*/, const RawAddress& remote_bda) {
+                  if (instance) {
+                    tBTM_STATUS encryption_status = get_security_client_interface().BTM_IsEncrypted(
+                                                            remote_bda, BT_TRANSPORT_LE)
+                                                            ? tBTM_STATUS::BTM_SUCCESS
+                                                            : tBTM_STATUS::BTM_FAILED_ON_SECURITY;
+                    instance->OnLeEncryptionComplete(remote_bda, encryption_status);
+                  }
+                },
+};
+
 }  // namespace
 
-void CsisClient::Initialize(bluetooth::csis::CsisClientCallbacks* callbacks, OnceClosure initCb) {
+void CsisClient::Initialize(bluetooth::csis::CsisClientCallbacks* callbacks) {
   std::scoped_lock<std::mutex> lock(instance_mutex);
   if (instance) {
     log::info("Already initialized!");
@@ -2558,7 +2577,9 @@ void CsisClient::Initialize(bluetooth::csis::CsisClientCallbacks* callbacks, Onc
   }
 
   device_group_callbacks = &deviceGroupsCallbacksImpl;
-  instance = new CsisClientImpl(callbacks, std::move(initCb));
+  instance = new CsisClientImpl(callbacks);
+  DeviceGroups::Initialize(device_group_callbacks);
+  instance->dev_groups_ = DeviceGroups::Get();
 }
 
 bool CsisClient::IsCsisClientRunning() { return instance; }

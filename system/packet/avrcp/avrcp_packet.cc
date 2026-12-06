@@ -16,8 +16,7 @@
 
 #include "avrcp_packet.h"
 
-#include <base/sys_byteorder.h>
-
+#include <bit>
 #include <iomanip>
 #include <sstream>
 #include <type_traits>
@@ -61,7 +60,7 @@ void PacketBuilder::PushHeader(const std::shared_ptr<::bluetooth::Packet>& pkt) 
 
 bool PacketBuilder::PushCompanyId(const std::shared_ptr<::bluetooth::Packet>& pkt,
                                   uint32_t company_id) {
-  company_id = base::ByteSwap(company_id);
+  company_id = std::byteswap(company_id);
   for (int i = 0; i < 3; i++) {
     company_id >>= 8;
     AddPayloadOctets1(pkt, company_id & 0xFF);
@@ -70,7 +69,7 @@ bool PacketBuilder::PushCompanyId(const std::shared_ptr<::bluetooth::Packet>& pk
   return true;
 }
 
-std::shared_ptr<Packet> Packet::Parse(std::shared_ptr<::bluetooth::Packet> pkt) {
+std::shared_ptr<Packet> Packet::Parse(const std::shared_ptr<::bluetooth::Packet>& pkt) {
   return std::shared_ptr<Packet>(new Packet(pkt));
 }
 

@@ -21,6 +21,7 @@
 #include <list>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "bta_gatt_server_queue.h"
 
@@ -28,6 +29,7 @@ using gatts_operation = BtaGattServerQueue::gatts_operation;
 using namespace bluetooth;
 
 constexpr uint8_t GATT_NOTIFY = 1;
+constexpr uint8_t GATT_INDICATE = 2;
 
 std::unordered_map<tCONN_ID, std::list<gatts_operation>> BtaGattServerQueue::gatts_op_queue;
 std::unordered_set<tCONN_ID> BtaGattServerQueue::gatts_op_queue_executing;
@@ -77,7 +79,10 @@ void BtaGattServerQueue::gatts_execute_next_op(tCONN_ID conn_id) {
   log::verbose("op.type={}, attr_id={}", op.type, op.attr_id);
 
   if (op.type == GATT_NOTIFY) {
-    BTA_GATTS_HandleValueIndication(conn_id, op.attr_id, op.value, op.need_confirm);
+    BTA_GATTS_HandleValueNotification(conn_id, op.attr_id, op.value);
+    gatts_op_queue_executing.insert(conn_id);
+  } else if (op.type == GATT_INDICATE) {
+    BTA_GATTS_HandleValueIndication(conn_id, op.attr_id, op.value);
     gatts_op_queue_executing.insert(conn_id);
   }
 }
@@ -87,12 +92,20 @@ void BtaGattServerQueue::Clean(tCONN_ID conn_id) {
 
   gatts_op_queue.erase(conn_id);
   gatts_op_queue_executing.erase(conn_id);
+  congestion_queue.erase(conn_id);
+}
+
+void BtaGattServerQueue::SendIndication(tCONN_ID conn_id, uint16_t handle,
+                                        std::vector<uint8_t> value) {
+  gatts_op_queue[conn_id].emplace_back(
+          gatts_operation{.type = GATT_INDICATE, .attr_id = handle, .value = std::move(value)});
+  gatts_execute_next_op(conn_id);
 }
 
 void BtaGattServerQueue::SendNotification(tCONN_ID conn_id, uint16_t handle,
-                                          std::vector<uint8_t> value, bool need_confirm) {
-  gatts_op_queue[conn_id].emplace_back(gatts_operation{
-          .type = GATT_NOTIFY, .attr_id = handle, .value = value, .need_confirm = need_confirm});
+                                          std::vector<uint8_t> value) {
+  gatts_op_queue[conn_id].emplace_back(
+          gatts_operation{.type = GATT_NOTIFY, .attr_id = handle, .value = std::move(value)});
   gatts_execute_next_op(conn_id);
 }
 

@@ -84,10 +84,15 @@ public:
    * Initialize the state.
    *
    * @param codec_priorities the codec priorities to use for the initialization
+   * @param supported_pcm_sample_rates bitmap of the supported sample rates
+   * @param optional_codecs_disabled_devices devices with optional codecs disabled
+   * @param offload_enabled true if offload is enabled
    * @param supported_codecs return the list of supported codecs
    */
   void Init(const std::vector<btav_a2dp_codec_config_t>& codec_priorities,
-            std::vector<btav_a2dp_codec_info_t>* supported_codecs);
+            btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates,
+            std::vector<RawAddress> optional_codecs_disabled_devices, bool offload_enabled,
+            bool offload_v2_supported, std::vector<btav_a2dp_codec_info_t>* supported_codecs);
 
   /**
    * Checks whether a codec is supported.
@@ -202,7 +207,7 @@ public:
    */
   void ProcessSetConfig(tBTA_AV_HNDL bta_av_handle, const RawAddress& peer_address,
                         const uint8_t* p_codec_info, uint8_t seid, uint8_t num_protect,
-                        const uint8_t* p_protect_info, uint8_t t_local_sep, uint8_t avdt_handle);
+                        const uint8_t* p_protect_info, tAVDT_TSEP t_local_sep, uint8_t avdt_handle);
 
   /**
    * Process AVDTP Open when the stream connection is opened.
@@ -279,7 +284,7 @@ public:
    * @param t_local_sep update the active peer for the profile type.
    * @return true on success, otherwise false
    */
-  bool SetActivePeer(const RawAddress& peer_address, const uint8_t t_local_sep);
+  bool SetActivePeer(const RawAddress& peer_address, const tAVDT_TSEP t_local_sep);
 
   /**
    * Save the reconfig codec
@@ -392,6 +397,22 @@ public:
   }
 
   /**
+   * Check if optional codecs are enabled for device.
+   *
+   * @param peer_address device address
+   * @return true if optional codecs are enabled for device
+   */
+  bool OptionalCodecsEnabled(const RawAddress& peer_address);
+
+  /**
+   * Set optional codecs state for device.
+   *
+   * @param peer_address device address
+   * @param enabled true if optional codecs are enabled for device
+   */
+  void SetOptionalCodecsEnabled(const RawAddress& peer_address, bool enabled);
+
+  /**
    * Dump debug-related information.
    *
    * @param fd the file descritor to use for writing the ASCII formatted
@@ -445,7 +466,7 @@ private:
    * saved.
    */
   void SaveNewCodecConfig(BtaAvCoPeer* p_peer, const uint8_t* new_codec_config, uint8_t num_protect,
-                          const uint8_t* p_protect_info, const uint8_t t_local_sep);
+                          const uint8_t* p_protect_info, const tAVDT_TSEP t_local_sep);
 
   /**
    * Set the Over-The-Air preferred codec configuration.
@@ -466,7 +487,7 @@ private:
    */
   tA2DP_STATUS SetCodecOtaConfig(BtaAvCoPeer* p_peer, const uint8_t* p_ota_codec_config,
                                  uint8_t num_protect, const uint8_t* p_protect_info,
-                                 const uint8_t t_local_sep);
+                                 const tAVDT_TSEP t_local_sep);
 
   /**
    * Update all selectable Source codecs with the corresponding codec
@@ -556,12 +577,13 @@ private:
    * @param t_local_sep local sep type
    * @return state of the profile.
    */
-  BtaAvCoState* getStateFromLocalProfile(const uint8_t t_local_sep);
+  BtaAvCoState* getStateFromLocalProfile(const tAVDT_TSEP t_local_sep);
 
   bool ContentProtectEnabled() const { return content_protect_enabled_; }
 
   const bool content_protect_enabled_;  // True if Content Protect is enabled
   uint8_t content_protect_flag_;        // Content Protect flag
-  BtaAvCoState bta_av_source_state_;    // Source profile state
-  BtaAvCoState bta_av_sink_state_;      // Sink profile state
+  btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates_;
+  BtaAvCoState bta_av_source_state_;  // Source profile state
+  BtaAvCoState bta_av_sink_state_;    // Sink profile state
 };

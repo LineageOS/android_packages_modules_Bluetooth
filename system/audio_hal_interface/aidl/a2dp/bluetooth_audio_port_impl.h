@@ -47,14 +47,13 @@ public:
   ndk::ScopedAStatus updateSinkLatency(int64_t in_latency_ms) override;
 
 protected:
-  virtual ~BluetoothAudioPortImpl();
+  ~BluetoothAudioPortImpl() override;
 
   // Using weak_ptr here as BluetoothAudioPortImpl instance is shared with the BT Audio HAL and can
   // outlive the BluetoothAudioClientInterface and by extension this A2dpTransport instance.
   std::weak_ptr<A2dpTransport> transport_instance_;
   const std::shared_ptr<IBluetoothAudioProvider> provider_;
 
-private:
   ndk::SpAIBinder createBinder() override;
 };
 

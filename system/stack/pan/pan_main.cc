@@ -384,7 +384,7 @@ static void pan_data_buf_ind_cb(uint16_t handle, const RawAddress& src, const Ra
 
   /* Check if it is broadcast or multicast packet */
   if (pcb->src_uuid != UUID_SERVCLASS_PANU) {
-    if (dst.address[0] & 0x01) {
+    if (dst.IsMulticast()) {
       log::verbose("PAN received broadcast packet on handle {}, src uuid 0x{:x}", handle,
                    pcb->src_uuid);
       for (i = 0; i < MAX_PAN_CONNS; i++) {
@@ -530,7 +530,7 @@ void pan_register_with_bnep(void) {
   reg_info.p_conn_ind_cb = pan_conn_ind_cb;
   reg_info.p_conn_state_cb = pan_connect_state_cb;
   reg_info.p_data_buf_cb = pan_data_buf_ind_cb;
-  reg_info.p_data_ind_cb = NULL;
+  reg_info.p_data_ind_cb = nullptr;
   reg_info.p_tx_data_flow_cb = pan_tx_data_flow_cb;
   reg_info.p_filter_ind_cb = pan_proto_filt_ind_cb;
   reg_info.p_mfilter_ind_cb = pan_mcast_filt_ind_cb;

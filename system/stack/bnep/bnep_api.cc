@@ -33,13 +33,13 @@
 #include <cstdint>
 
 #include "bnep_int.h"
-#include "bta/include/bta_sec_api.h"
 #include "internal_include/bt_target.h"
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
 #include "osi/include/fixed_queue.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_psm_types.h"
+#include "stack/include/btm_sec_api_types.h"
 #include "stack/include/l2cap_interface.h"
 
 using namespace bluetooth;
@@ -109,12 +109,12 @@ tBNEP_RESULT BNEP_Register(tBNEP_REGISTER* p_reg_info) {
  ******************************************************************************/
 void BNEP_Deregister(void) {
   /* Clear all the call backs registered */
-  bnep_cb.p_conn_ind_cb = NULL;
-  bnep_cb.p_conn_state_cb = NULL;
-  bnep_cb.p_data_ind_cb = NULL;
-  bnep_cb.p_data_buf_cb = NULL;
-  bnep_cb.p_filter_ind_cb = NULL;
-  bnep_cb.p_mfilter_ind_cb = NULL;
+  bnep_cb.p_conn_ind_cb = nullptr;
+  bnep_cb.p_conn_state_cb = nullptr;
+  bnep_cb.p_data_ind_cb = nullptr;
+  bnep_cb.p_data_buf_cb = nullptr;
+  bnep_cb.p_filter_ind_cb = nullptr;
+  bnep_cb.p_mfilter_ind_cb = nullptr;
 
   bnep_cb.profile_registered = false;
   stack::l2cap::get_interface().L2CA_Deregister(BT_PSM_BNEP);
@@ -150,7 +150,7 @@ tBNEP_RESULT BNEP_Connect(const RawAddress& p_rem_bda, const Uuid& src_uuid, con
 
   if (!p_bcb) {
     p_bcb = bnepu_allocate_bcb(p_rem_bda);
-    if (p_bcb == NULL) {
+    if (p_bcb == nullptr) {
       return BNEP_NO_RESOURCES;
     }
   } else if (p_bcb->con_state != BNEP_STATE_CONNECTED) {
@@ -181,7 +181,7 @@ tBNEP_RESULT BNEP_Connect(const RawAddress& p_rem_bda, const Uuid& src_uuid, con
     p_bcb->con_state = BNEP_STATE_CONN_START;
 
     cid = stack::l2cap::get_interface().L2CA_ConnectReqWithSecurity(
-            BT_PSM_BNEP, p_bcb->rem_bda, BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT);
+            BT_PSM_BNEP, p_bcb->rem_bda, BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT);
     if (cid != 0) {
       p_bcb->l2cap_cid = cid;
 

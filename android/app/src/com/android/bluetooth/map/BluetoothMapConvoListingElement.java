@@ -18,7 +18,7 @@ package com.android.bluetooth.map;
 import android.util.Log;
 
 import com.android.bluetooth.SignedLongLong;
-import com.android.bluetooth.Utils;
+import com.android.bluetooth.Util;
 import com.android.bluetooth.map.BluetoothMapUtils.TYPE;
 
 import org.xmlpull.v1.XmlPullParser;
@@ -27,9 +27,10 @@ import org.xmlpull.v1.XmlSerializer;
 
 import java.io.IOException;
 import java.text.ParseException;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -136,11 +137,12 @@ public class BluetoothMapConvoListingElement
         return mLastActivity;
     }
 
-    @SuppressWarnings("JavaUtilDate") // TODO: b/365629730 -- prefer Instant or LocalDate
     public String getLastActivityString() {
-        SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.ROOT);
-        Date date = new Date(mLastActivity);
-        return format.format(date); // Format to YYYYMMDDTHHMMSS local time
+        DateTimeFormatter format =
+                DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                        .withZone(ZoneId.systemDefault());
+        return format.format(
+                Instant.ofEpochMilli(mLastActivity)); // Format to YYYYMMDDTHHMMSS local time
     }
 
     public void setLastActivity(long last) {
@@ -148,12 +150,16 @@ public class BluetoothMapConvoListingElement
         this.mLastActivity = last;
     }
 
-    @SuppressWarnings("JavaUtilDate") // TODO: b/365629730 -- prefer Instant or LocalDate
     public void setLastActivity(String lastActivity) throws ParseException {
         // TODO: Encode with time-zone if MCE requests it
-        SimpleDateFormat format = new SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.ROOT);
-        Date date = format.parse(lastActivity);
-        this.mLastActivity = date.getTime();
+        DateTimeFormatter format =
+                DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.ROOT)
+                        .withZone(ZoneId.systemDefault());
+        try {
+            this.mLastActivity = Instant.from(format.parse(lastActivity)).toEpochMilli();
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new ParseException(e.getMessage(), e.getErrorIndex());
+        }
     }
 
     public String getRead() {
@@ -242,7 +248,6 @@ public class BluetoothMapConvoListingElement
      * amount of data to be transferred over BT. */
     public void encode(XmlSerializer xmlConvoElement)
             throws IllegalArgumentException, IllegalStateException, IOException {
-
         // construct the XML tag for a single conversation in the convolisting
         xmlConvoElement.startTag(null, XML_TAG_CONVERSATION);
         xmlConvoElement.attribute(null, XML_ATT_ID, mId.toHexString());
@@ -314,7 +319,7 @@ public class BluetoothMapConvoListingElement
                 newElement.addContact(BluetoothMapConvoContactElement.createFromXml(parser));
             } else {
                 Log.w(TAG, "Unknown XML tag: " + name);
-                Utils.skipCurrentTag(parser);
+                Util.skipCurrentTag(parser);
             }
         }
         // As we have extracted all attributes, we should expect an end-tag

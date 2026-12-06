@@ -111,7 +111,7 @@ public class BluetoothPbapVcardManager {
             vcardType = VCardConfig.VCARD_TYPE_V30_GENERIC;
         }
 
-        if (!BluetoothPbapConfig.includePhotosInVcard()) {
+        if (!BluetoothPbapConfig.getIncludePhotosInVcard()) {
             vcardType |= VCardConfig.FLAG_REFRAIN_IMAGE_EXPORT;
         }
 
@@ -120,7 +120,7 @@ public class BluetoothPbapVcardManager {
 
     public final String getOwnerPhoneNumberVcard(final boolean vcardType21, final byte[] filter) {
         // Owner vCard enhancement: Use "ME" profile if configured
-        if (BluetoothPbapConfig.useProfileForOwnerVcard()) {
+        if (BluetoothPbapConfig.getUseProfileForOwnerVcard()) {
             String vcard = getOwnerPhoneNumberVcardFromProfile(vcardType21, filter);
             if (vcard != null && vcard.length() != 0) {
                 return vcard;
@@ -273,7 +273,7 @@ public class BluetoothPbapVcardManager {
         List<String> nameList = new ArrayList<>();
         // Owner vCard enhancement. Use "ME" profile if configured
         String ownerName = null;
-        if (BluetoothPbapConfig.useProfileForOwnerVcard()) {
+        if (BluetoothPbapConfig.getUseProfileForOwnerVcard()) {
             ownerName = BluetoothPbapUtils.getProfileName(mContext);
         }
         if (ownerName == null || ownerName.length() == 0) {
@@ -307,7 +307,7 @@ public class BluetoothPbapVcardManager {
             }
         } catch (CursorWindowAllocationException e) {
             Log.e(TAG, "CursorWindowAllocationException while getting phonebook name list");
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             Log.e(TAG, "Exception while getting phonebook name list", e);
         } finally {
             if (contactCursor != null) {
@@ -345,7 +345,7 @@ public class BluetoothPbapVcardManager {
 
         // Owner vCard enhancement. Use "ME" profile if configured
         String ownerName = null;
-        if (BluetoothPbapConfig.useProfileForOwnerVcard()) {
+        if (BluetoothPbapConfig.getUseProfileForOwnerVcard()) {
             ownerName = BluetoothPbapUtils.getProfileName(mContext);
         }
         if (ownerName == null || ownerName.length() == 0) {
@@ -388,10 +388,17 @@ public class BluetoothPbapVcardManager {
                 int i = 0;
                 contactCursor.moveToFirst();
                 while (!contactCursor.isAfterLast()) {
+                    long contactId = contactCursor.getLong(idColumn);
+                    String nameId =
+                            Flags.pbapCorrectFilteredIndex()
+                                    ? createDistinctNameId(
+                                            defaultName, idColumn, nameColumn, contactCursor)
+                                    : null;
+
                     String vcard =
                             composer.buildVCard(
-                                    RawContactsEntity.queryRawContactEntity(
-                                            mResolver, contactCursor.getLong(idColumn)));
+                                    RawContactsEntity.queryRawContactEntity(mResolver, contactId));
+
                     if (!contactCursor.moveToNext()) {
                         Log.i(TAG, "Cursor#moveToNext() returned false");
                     }
@@ -406,14 +413,11 @@ public class BluetoothPbapVcardManager {
 
                     if (!vcardselector.checkVCardSelector(vcard, vCardSelectorOperator)) {
                         Log.e(TAG, "vcard selector check fail");
-                        vcard = null;
                         pbSize--;
                         continue;
                     } else {
                         if (Flags.pbapCorrectFilteredIndex()) {
-                            nameList.add(
-                                    createDistinctNameId(
-                                            defaultName, idColumn, nameColumn, contactCursor));
+                            nameList.add(nameId);
                         } else {
                             nameList.add(contactNameIdList.get(i));
                         }
@@ -495,7 +499,7 @@ public class BluetoothPbapVcardManager {
             while (callCursor != null && callCursor.moveToNext()) {
                 count = count + 1;
             }
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             Log.e(TAG, "exception while fetching callHistory pvc");
         } finally {
             if (callCursor != null) {
@@ -837,7 +841,6 @@ public class BluetoothPbapVcardManager {
                 VCardComposer.PhotoOptions highResPhotoOptions = null;
                 if (mShouldAttemptHighResPhoto
                         && highResPhotoTrialsCount < HIGH_RES_PHOTO_CONTACTS_TRIAL_LIMIT) {
-
                     int starredColumn = contactIdStarredCursor.getColumnIndex(Phone.STARRED);
                     long starred = contactIdStarredCursor.getLong(starredColumn);
 
@@ -961,7 +964,6 @@ public class BluetoothPbapVcardManager {
                 VCardComposer.PhotoOptions highResPhotoOptions = null;
                 if (mShouldAttemptHighResPhoto
                         && highResPhotoTrialsCount < HIGH_RES_PHOTO_CONTACTS_TRIAL_LIMIT) {
-
                     int starredColumn = contactIdStarredCursor.getColumnIndex(Phone.STARRED);
                     long starred = contactIdStarredCursor.getLong(starredColumn);
 
@@ -1213,7 +1215,7 @@ public class BluetoothPbapVcardManager {
                 // and determine if the current property is filtered in.
                 if (!Character.isWhitespace(line.charAt(0))
                         && !line.startsWith("=")
-                        && (!Flags.pbapCorrectVcardFilter() || !line.startsWith(";"))) {
+                        && !line.startsWith(";")) {
                     String currentProp = PROPERTY_PATTERN.split(line, 2)[0];
                     filteredIn = true;
 
@@ -1350,7 +1352,7 @@ public class BluetoothPbapVcardManager {
                 previousContactId = contactId;
             }
         }
-        Log.v(TAG, "getDistinctContactIdSize result: " + count);
+        Log.d(TAG, "getDistinctContactIdSize result: " + count);
         return count;
     }
 

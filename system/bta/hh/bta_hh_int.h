@@ -132,6 +132,11 @@ typedef struct {
   uint16_t scan_win;
 } tBTA_HH_SCPP_UPDATE;
 
+typedef struct {
+  AppId app_id;
+  RawAddress remote_bda;
+} tBTA_HH_ENC_CMPL_CB;
+
 /* union of all event data types */
 typedef union {
   BT_HDR_RIGID hdr;
@@ -145,7 +150,7 @@ typedef union {
   tBTA_HH_LE_CLOSE le_close;
   tBTA_GATTC_OPEN le_open;
   tBTA_HH_SCPP_UPDATE le_scpp_update;
-  tBTA_GATTC_ENC_CMPL_CB le_enc_cmpl;
+  tBTA_HH_ENC_CMPL_CB le_enc_cmpl;
 } tBTA_HH_DATA;
 
 typedef struct {
@@ -249,10 +254,10 @@ typedef struct {
                                           map to dev handle */
   uint8_t le_cb_index[BTA_HH_LE_MAX_KNOWN]; /* maintain a CB index map to LE dev
                                              handle */
-  tGATT_IF gatt_if;
+  AppId app_id;
   tBTA_HH_CBACK* p_cback; /* Application callbacks */
-  uint8_t cnt_num; /* connected device number */
-  bool w4_disable; /* w4 disable flag */
+  uint8_t cnt_num;        /* connected device number */
+  bool w4_disable;        /* w4 disable flag */
 } tBTA_HH_CB;
 
 extern tBTA_HH_CB bta_hh_cb;

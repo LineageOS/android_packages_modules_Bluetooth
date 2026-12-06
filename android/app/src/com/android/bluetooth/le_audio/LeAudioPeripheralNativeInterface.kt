@@ -21,23 +21,19 @@ import com.android.bluetooth.Util.getByteAddress
 class LeAudioPeripheralNativeInterface
 internal constructor(internal val nativeCallback: LeAudioPeripheralNativeCallback) {
 
-    fun init() {
-        initNative()
-    }
+    fun init() = initNative()
 
-    fun cleanup() {
-        cleanupNative()
-    }
+    fun cleanup() = cleanupNative()
 
-    fun confirmStreamStartRequest(device: android.bluetooth.BluetoothDevice, allowed: Boolean) {
+    fun confirmStreamStartRequest(device: android.bluetooth.BluetoothDevice, allowed: Boolean) =
         confirmStreamStartRequestNative(device.getByteAddress(), allowed)
-    }
 
-    fun stopStream(device: android.bluetooth.BluetoothDevice, streamId: Int) {
+    fun stopStream(device: android.bluetooth.BluetoothDevice, streamId: Int) =
         stopStreamNative(device.getByteAddress(), streamId)
-    }
 
-    // Native methods that call into the JNI interface
+    fun setAvailableAudioContexts(device: android.bluetooth.BluetoothDevice, contextType: Int) =
+        setAvailableAudioContextsNative(device.getByteAddress(), contextType)
+
     private external fun initNative()
 
     private external fun cleanupNative()
@@ -45,4 +41,6 @@ internal constructor(internal val nativeCallback: LeAudioPeripheralNativeCallbac
     private external fun confirmStreamStartRequestNative(address: ByteArray, allowed: Boolean)
 
     private external fun stopStreamNative(address: ByteArray, streamId: Int)
+
+    private external fun setAvailableAudioContextsNative(address: ByteArray, contextType: Int)
 }

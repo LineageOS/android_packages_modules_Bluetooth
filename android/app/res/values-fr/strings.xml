@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"Le fichier n\'a pas été envoyé à <xliff:g id="RECIPIENT">%1$s</xliff:g>."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"Fichier : <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"Fermer"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"Partage OBEX via le Bluetooth"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"Service de batterie"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"Service BassClient"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"OK"</string>
     <string name="unknown_file" msgid="3719981572107052685">"Fichier inconnu"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"Aucune application ne permet de gérer ce type de fichier. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE Audio"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"Connectez un appareil LE Audio pour commencer à écouter"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"Écoutez le flux audio <xliff:g id="STREAM_NAME">%1$s</xliff:g> sur vos <xliff:g id="DEVICE_NAME">%2$s</xliff:g>"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"Ouvrir les flux audio disponibles"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"Sélectionnez un flux audio à écouter sur votre appareil (<xliff:g id="DEVICE_NAME">%1$s</xliff:g>)"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"Connecter"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"Échec de la connexion au flux audio <xliff:g id="STREAM_NAME">%1$s</xliff:g> sur vos <xliff:g id="DEVICE_NAME">%2$s</xliff:g>."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"Flux audio déconnecté en raison d\'un signal faible"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"Flux audio potentiellement instable en raison d\'un signal faible"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"À proximité"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"Flux inconnu"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"appareils"</string>
 </resources>

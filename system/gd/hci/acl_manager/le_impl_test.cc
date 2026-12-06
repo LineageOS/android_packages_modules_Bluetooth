@@ -17,6 +17,7 @@
 #include "hci/acl_manager/le_impl.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/storage/storage_module.h>
 #include <bluetooth/types/bt_octets.h>
 #include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
@@ -71,8 +72,8 @@ constexpr uint16_t kHciHandle = 123;
 [[maybe_unused]] constexpr bool kIsDirectConnection = true;
 [[maybe_unused]] constexpr bool kIsBackgroundConnection = !kIsDirectConnection;
 constexpr Octet16 kRotationIrk = {};
-constexpr std::chrono::milliseconds kMinimumRotationTime(14 * 1000);
-constexpr std::chrono::milliseconds kMaximumRotationTime(16 * 1000);
+constexpr std::chrono::milliseconds kMinimumRotationTime = 14s;
+constexpr std::chrono::milliseconds kMaximumRotationTime = 16s;
 constexpr uint16_t kIntervalMax = 0x40;
 constexpr uint16_t kIntervalMin = 0x20;
 constexpr uint16_t kLatency = 0x60;
@@ -243,7 +244,7 @@ protected:
     controller_ = std::make_unique<TestController>();
     round_robin_scheduler_ =
             std::make_unique<RoundRobinScheduler>(handler_, *controller_, hci_queue_.GetUpEnd());
-    test_storage_ = std::make_unique<storage::StorageModule>(handler_);
+    test_storage_ = storage::StorageModule::Create(handler_);
 
     hci_queue_.GetDownEnd()->RegisterDequeue(
             handler_, common::Bind(&LeImplTest::HciDownEndDequeue, common::Unretained(this)));
@@ -271,8 +272,8 @@ protected:
     hci::Address address = Address::FromString("D0:05:04:03:02:01").value();
     hci::AddressWithType address_with_type(address, hci::AddressType::RANDOM_DEVICE_ADDRESS);
     Octet16 rotation_irk{};
-    auto minimum_rotation_time = std::chrono::milliseconds(7 * 60 * 1000);
-    auto maximum_rotation_time = std::chrono::milliseconds(15 * 60 * 1000);
+    std::chrono::milliseconds minimum_rotation_time = 7min;
+    std::chrono::milliseconds maximum_rotation_time = 15min;
     le_impl_->set_privacy_policy_for_initiator_address(
             LeAddressManager::AddressPolicy::USE_STATIC_ADDRESS, address_with_type, rotation_irk,
             minimum_rotation_time, maximum_rotation_time);
@@ -373,7 +374,7 @@ protected:
 
     test_storage_.reset();
 
-    handler_->Clear();
+    handler_->ClearAndWaitUntilStopped();
     delete handler_;
     delete thread_;
   }
@@ -633,7 +634,6 @@ TEST_F(LeImplTest, connection_complete_with_central_role) {
 
 TEST_F(LeImplTest, connection_complete_with_central_role__ADDRESS_ROTATION) {
   ON_CALL(*controller_, IsRpaGenerationSupported()).WillByDefault(Return(false));
-  set_com_android_bluetooth_flags_rotate_address_when_connected(true);
 
   set_resolvable_address_policy();
 
@@ -706,7 +706,6 @@ TEST_F(LeImplTest, enhanced_connection_complete_with_central_role) {
 
 TEST_F(LeImplTest, enhanced_connection_complete_with_central_role__ADDRESS_ROTATION) {
   ON_CALL(*controller_, IsRpaGenerationSupported()).WillByDefault(Return(false));
-  set_com_android_bluetooth_flags_rotate_address_when_connected(true);
 
   set_resolvable_address_policy();
 
@@ -1117,17 +1116,20 @@ TEST_F(LeImplTest, add_device_to_resolving_list__SupportsBlePrivacy) {
   ASSERT_FALSE(le_impl_->pause_connection);
 
   ASSERT_EQ(0UL, le_impl_->le_address_manager_->NumberCachedCommands());
+
+  // Manually register and synchronize to avoid race condition between Register (posted) and
+  // AddDeviceToResolvingList (direct)
+  le_impl_->register_with_address_manager();
+  sync_handler();
+
   // Acknowledge that the le_impl has quiesced all relevant controller state
   le_impl_->add_device_to_resolving_list(remote_public_address_with_type_,
                                          kPeerIdentityResolvingKey, kLocalIdentityResolvingKey);
-  ASSERT_LE(4UL, le_impl_->le_address_manager_->NumberCachedCommands());
-
-  sync_handler();  // Let |LeAddressManager::register_client| execute on handler
   ASSERT_TRUE(le_impl_->address_manager_registered);
   ASSERT_TRUE(le_impl_->pause_connection);
 
   le_impl_->le_address_manager_->AckPause(le_impl_.get());
-  sync_handler();  // Allow |LeAddressManager::ack_pause| to complete
+  sync_handler();  // Allow |LeAddressManager::ack_pause| to complete and execute the first command
 
   {
     // Inform controller to disable address resolution
@@ -1290,16 +1292,18 @@ TEST_F(LeImplWithConnectionTest, on_le_event__DATA_LENGTH_CHANGE) {
   uint16_t tx_time{0};
   uint16_t rx_octets{0};
   uint16_t rx_time{0};
+  uint8_t phys{0};
 
   // Send a data length event
   {
-    EXPECT_CALL(connection_management_callbacks_, OnDataLengthChange(_, _, _, _))
+    EXPECT_CALL(connection_management_callbacks_, OnDataLengthChange(_, _, _, _, _))
             .WillOnce([&](uint16_t _tx_octets, uint16_t _tx_time, uint16_t _rx_octets,
-                          uint16_t _rx_time) {
+                          uint16_t _rx_time, uint8_t _phys) {
               tx_octets = _tx_octets;
               tx_time = _tx_time;
               rx_octets = _rx_octets;
               rx_time = _rx_time;
+              phys = _phys;
             });
     auto command = LeDataLengthChangeBuilder::Create(kHciHandle, 0x1234, 0x5678, 0x9abc, 0xdef0);
     auto bytes = Serialize<LeDataLengthChangeBuilder>(std::move(command));
@@ -1313,6 +1317,40 @@ TEST_F(LeImplWithConnectionTest, on_le_event__DATA_LENGTH_CHANGE) {
   ASSERT_EQ(0x5678, tx_time);
   ASSERT_EQ(0x9abc, rx_octets);
   ASSERT_EQ(0xdef0, rx_time);
+}
+
+TEST_F(LeImplWithConnectionTest, on_le_event__DATA_LENGTH_CHANGE_V2) {
+  uint16_t tx_octets{0};
+  uint16_t tx_time{0};
+  uint16_t rx_octets{0};
+  uint16_t rx_time{0};
+  uint8_t phys{0};
+
+  // Send a V2 data length event
+  {
+    EXPECT_CALL(connection_management_callbacks_, OnDataLengthChange(_, _, _, _, _))
+            .WillOnce([&](uint16_t _tx_octets, uint16_t _tx_time, uint16_t _rx_octets,
+                          uint16_t _rx_time, uint8_t _phys) {
+              tx_octets = _tx_octets;
+              tx_time = _tx_time;
+              rx_octets = _rx_octets;
+              rx_time = _rx_time;
+              phys = _phys;
+            });
+    auto event =
+            LeDataLengthChangeV2Builder::Create(kHciHandle, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x01);
+    auto bytes = Serialize<LeDataLengthChangeV2Builder>(std::move(event));
+    auto view = CreateLeEventView<hci::LeDataLengthChangeV2View>(bytes);
+    ASSERT_TRUE(view.IsValid());
+    le_impl_->on_le_event(view);
+  }
+
+  sync_handler();
+  ASSERT_EQ(0x1234, tx_octets);
+  ASSERT_EQ(0x5678, tx_time);
+  ASSERT_EQ(0x9abc, rx_octets);
+  ASSERT_EQ(0xdef0, rx_time);
+  ASSERT_EQ(0x01, phys);
 }
 
 TEST_F(LeImplWithConnectionTest, on_le_event__REMOTE_CONNECTION_PARAMETER_REQUEST) {
@@ -1332,7 +1370,7 @@ TEST_F(LeImplWithConnectionTest, on_le_event__REMOTE_CONNECTION_PARAMETER_REQUES
     le_impl_->on_le_event(view);
   }
 
-  ASSERT_EQ(std::future_status::ready, request.wait_for(std::chrono::seconds(1)));
+  ASSERT_EQ(std::future_status::ready, request.wait_for(1s));
 }
 
 // b/260920739
@@ -1396,25 +1434,6 @@ TEST_F(LeImplTest, on_le_connection_canceled_on_pause) {
   le_impl_->on_le_connection_canceled_on_pause();
   ASSERT_TRUE(le_impl_->arm_on_resume_);
   ASSERT_EQ(ConnectabilityState::DISARMED, le_impl_->connectability_state_);
-}
-
-// TODO: delete with gd_conn_mgr_one_timeout
-TEST_F(LeImplTest, on_create_connection_timeout) {
-  if (com_android_bluetooth_flags_gd_conn_mgr_one_timeout()) {
-    GTEST_SKIP() << "Skipping test because gd_conn_mgr_one_timeout flag is enabled.";
-  }
-
-  EXPECT_CALL(mock_le_connection_callbacks_,
-              OnLeConnectFail(_, ErrorCode::CONNECTION_ACCEPT_TIMEOUT))
-          .Times(1);
-  le_impl_->create_connection_timeout_alarms_.emplace(
-          std::piecewise_construct,
-          std::forward_as_tuple(remote_public_address_with_type_.GetAddress(),
-                                remote_public_address_with_type_.GetAddressType()),
-          std::forward_as_tuple(&handler_->thread()));
-  le_impl_->on_create_connection_timeout(remote_public_address_with_type_);
-  sync_handler();
-  ASSERT_TRUE(le_impl_->create_connection_timeout_alarms_.empty());
 }
 
 // b/260917913
@@ -1587,14 +1606,8 @@ TEST_F(LeImplTest, direct_connection_after_background_connection) {
   ASSERT_EQ(ConnectabilityState::ARMED, le_impl_->connectability_state_);
 
   // Simulate upper layer timeout on direct connect. Verify background connect is still in place
-  if (!com_android_bluetooth_flags_gd_conn_mgr_one_timeout()) {
-    EXPECT_CALL(mock_le_connection_callbacks_,
-                OnLeConnectFail(_, ErrorCode::CONNECTION_ACCEPT_TIMEOUT))
-            .Times(1);
-    le_impl_->on_create_connection_timeout(address);
-  } else {
-    le_impl_->direct_connect_remove(address);
-  }
+  le_impl_->cancel_direct_connect(address);
+
   sync_handler();
   cancel_connection = hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
   hci_layer_->IncomingEvent(
@@ -1657,15 +1670,9 @@ TEST_F(LeImplTest, direct_connection_after_direct_connection) {
 
   log::info("Simulate timeout");
 
-  if (!com_android_bluetooth_flags_gd_conn_mgr_one_timeout()) {
-    EXPECT_CALL(mock_le_connection_callbacks_,
-                OnLeConnectFail(_, ErrorCode::CONNECTION_ACCEPT_TIMEOUT))
-            .Times(1);
-    le_impl_->on_create_connection_timeout(address);
-  } else {
-    // upper layer requesting removal on timeout
-    le_impl_->direct_connect_remove(address);
-  }
+  // upper layer requesting removal on timeout
+  le_impl_->cancel_direct_connect(address);
+
   sync_handler();
   cancel_connection = hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
   EXPECT_TRUE(cancel_connection.IsValid());
@@ -1738,6 +1745,344 @@ TEST_F(LeImplTest, direct_connection_cancel_but_connected) {
   sync_handler();
 }
 
+TEST_F(LeImplTest, direct_connect_then_timeout_then_background_connect_scenario) {
+  set_com_android_bluetooth_flags_move_conn_mgr_callbacks(false);
+  set_random_device_address_policy();
+  AddressWithType address = remote_public_address_with_type_;
+
+  // --- 1. Direct connection attempt ---
+  le_impl_->create_le_connection(address, true /* add_to_accept_list */, true /* is_direct */,
+                                 false /* prefer_relax_mode */);
+
+  // We expect: Add to accept list
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Create connection
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Device is in accept list, and in direct_connections_
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_NE(le_impl_->direct_connections_.find(address), le_impl_->direct_connections_.end());
+  ASSERT_EQ(le_impl_->background_connections_.find(address),
+            le_impl_->background_connections_.end());
+  ASSERT_EQ(ConnectabilityState::ARMED, le_impl_->connectability_state_);
+
+  // --- 2. Timeout (Cancel direct connection) ---
+  le_impl_->cancel_direct_connect(address);
+
+  // 1. Expect: Cancel connection
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
+  // 2. Feed back: Cancel complete
+  hci_layer_->IncomingEvent(
+          LeCreateConnectionCancelCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // 3. Feed back: Connection complete with error (cancelled) -> triggers AckPause
+  hci_layer_->IncomingLeMetaEvent(LeConnectionCompleteBuilder::Create(
+          ErrorCode::UNKNOWN_CONNECTION, kHciHandle, Role::CENTRAL,
+          AddressType::PUBLIC_DEVICE_ADDRESS, Address::kEmpty, 0x0000, 0x0000, 0x0000,
+          ClockAccuracy::PPM_30));
+
+  // 4. Expect: Remove from accept list (sent after AckPause)
+  hci_layer_->GetCommand(OpCode::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST);
+  // 5. Feed back: Remove complete
+  hci_layer_->IncomingEvent(
+          LeRemoveDeviceFromFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+  sync_handler();
+
+  // Verify: Device is NOT in accept list, and NOT in direct_connections_
+  ASSERT_FALSE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_EQ(le_impl_->direct_connections_.find(address), le_impl_->direct_connections_.end());
+  ASSERT_EQ(ConnectabilityState::DISARMED, le_impl_->connectability_state_);
+
+  // --- 3. Background connection attempt ---
+  le_impl_->add_device_to_background_connection_list(address);
+  le_impl_->create_le_connection(address, true /* add_to_accept_list */, false /* is_direct */,
+                                 false /* prefer_relax_mode */);
+
+  // We expect: Add to accept list
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Create connection (background parameters)
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Device is in accept list, NOT in direct_connections_, and IN background_connections_
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_EQ(le_impl_->direct_connections_.find(address), le_impl_->direct_connections_.end());
+  ASSERT_NE(le_impl_->background_connections_.find(address),
+            le_impl_->background_connections_.end());
+  ASSERT_EQ(ConnectabilityState::ARMED, le_impl_->connectability_state_);
+
+  // --- 4. Another background connect (should be a no-op for HCI) ---
+  le_impl_->add_device_to_background_connection_list(address);
+  le_impl_->create_le_connection(address, true, false, false);
+  sync_handler();
+
+  // Verify: Still in accept list and background_connections_
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_NE(le_impl_->background_connections_.find(address),
+            le_impl_->background_connections_.end());
+  ASSERT_EQ(ConnectabilityState::ARMED, le_impl_->connectability_state_);
+
+  // --- 5. Cancel background connection ---
+  le_impl_->remove_device_from_background_connection_list(address);
+  le_impl_->cancel_connect(address);
+
+  // 1. Expect: Cancel connection (since we are ARMED and we remove the device)
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
+  // 2. Feed back: Cancel complete
+  hci_layer_->IncomingEvent(
+          LeCreateConnectionCancelCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // 3. Feed back: Connection complete with error -> triggers AckPause
+  hci_layer_->IncomingLeMetaEvent(LeConnectionCompleteBuilder::Create(
+          ErrorCode::UNKNOWN_CONNECTION, kHciHandle, Role::CENTRAL,
+          AddressType::PUBLIC_DEVICE_ADDRESS, Address::kEmpty, 0x0000, 0x0000, 0x0000,
+          ClockAccuracy::PPM_30));
+
+  // 4. Expect: Remove from accept list (sent after AckPause)
+  hci_layer_->GetCommand(OpCode::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST);
+  // 5. Feed back: Remove complete
+  hci_layer_->IncomingEvent(
+          LeRemoveDeviceFromFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+  sync_handler();
+
+  // Verify: Removed from accept list and background_connections_
+  ASSERT_FALSE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_EQ(le_impl_->background_connections_.find(address),
+            le_impl_->background_connections_.end());
+  ASSERT_EQ(ConnectabilityState::DISARMED, le_impl_->connectability_state_);
+
+  // --- 6. Another background connect ---
+  le_impl_->add_device_to_background_connection_list(address);
+  le_impl_->create_le_connection(address, true, false, false);
+
+  // We expect: Add to accept list
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Create connection
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Back in accept list and background_connections_
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_NE(le_impl_->background_connections_.find(address),
+            le_impl_->background_connections_.end());
+  ASSERT_EQ(ConnectabilityState::ARMED, le_impl_->connectability_state_);
+}
+
+TEST_F(LeImplTest, background_connection_threshold_updates) {
+  // Enable the flag for the test!
+  set_com_android_bluetooth_flags_rssi_threshold_for_le_conn_impl(true);
+  // Enable proximity thresholds support in the fake controller!
+  controller_->AddSupported(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST_WITH_PROXIMITY_THRESHOLD);
+  // Reset (destruct) the old le_impl first, so its destructor's unregistration
+  // does not wipe out the new le_impl's registrations!
+  le_impl_.reset();
+  le_impl_ = std::make_unique<le_impl>(*hci_layer_, *controller_, handler_, *round_robin_scheduler_,
+                                       *test_storage_, kCrashOnUnknownHandle,
+                                       *classic_acl_count_provider_);
+  le_impl_->handle_register_le_callbacks(&mock_le_connection_callbacks_, handler_);
+  set_random_device_address_policy();
+  AddressWithType address = remote_public_address_with_type_;
+
+  // Test Case 1: Device not connected, not in accept list
+  // Add background connection with thresholds T1 (50, -70)
+  int8_t path_loss_1 = 50;
+  int8_t rssi_1 = -70;
+  handler_->CallOn(le_impl_.get(), &le_impl::add_device_to_background_connection_list, address,
+                   path_loss_1, rssi_1);
+  handler_->CallOn(le_impl_.get(), &le_impl::create_le_connection, address,
+                   true /* add_to_accept_list */, false /* is_direct */,
+                   false /* prefer_relax_mode */, path_loss_1, rssi_1);
+  sync_handler();
+
+  // We expect: Add to accept list with T1 (using proximity thresholds)
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST_WITH_PROXIMITY_THRESHOLD);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListWithProximityThresholdCompleteBuilder::Create(
+                  0x01, ErrorCode::SUCCESS));
+  // We expect: Create connection
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Device is in accept list and background_connections_ with T1
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_EQ(le_impl_->background_connections_[address].path_loss_threshold, path_loss_1);
+  ASSERT_EQ(le_impl_->background_connections_[address].rssi_threshold, rssi_1);
+
+  // Test Case 2: Device not connected, in accept list, thresholds are same
+  // Add background connection with SAME thresholds T1 (50, -70)
+  // Since they are same, no HCI commands should be sent!
+  handler_->CallOn(le_impl_.get(), &le_impl::add_device_to_background_connection_list, address,
+                   path_loss_1, rssi_1);
+  handler_->CallOn(le_impl_.get(), &le_impl::create_le_connection, address,
+                   true /* add_to_accept_list */, false /* is_direct */,
+                   false /* prefer_relax_mode */, path_loss_1, rssi_1);
+  sync_handler();
+  hci_layer_->AssertNoQueuedCommand();
+
+  // Test Case 3: Device not connected, in accept list, thresholds differ (Background -> Background)
+  // Add background connection with DIFFERENT thresholds T2 (70, -90)
+  int8_t path_loss_2 = 70;
+  int8_t rssi_2 = -90;
+  handler_->CallOn(le_impl_.get(), &le_impl::add_device_to_background_connection_list, address,
+                   path_loss_2, rssi_2);
+  handler_->CallOn(le_impl_.get(), &le_impl::create_le_connection, address,
+                   true /* add_to_accept_list */, false /* is_direct */,
+                   false /* prefer_relax_mode */, path_loss_2, rssi_2);
+  sync_handler();
+
+  // Since we are modifying the accept list of an active background connection,
+  // it must disarm the connection first (Cancel).
+  auto cancel_connection_bg = hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
+  if (cancel_connection_bg.IsValid()) {
+    hci_layer_->IncomingEvent(
+            LeCreateConnectionCancelCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+    // Connection complete with error (cancelled) -> triggers AckPause -> triggers Accept List
+    // update
+    hci_layer_->IncomingLeMetaEvent(LeConnectionCompleteBuilder::Create(
+            ErrorCode::UNKNOWN_CONNECTION, kHciHandle, Role::CENTRAL,
+            AddressType::PUBLIC_DEVICE_ADDRESS, Address::kEmpty, 0x0000, 0x0000, 0x0000,
+            ClockAccuracy::PPM_30));
+  }
+
+  // We expect: Remove from accept list first (to allow overwriting)
+  hci_layer_->GetCommand(OpCode::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeRemoveDeviceFromFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Add to accept list with T2
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST_WITH_PROXIMITY_THRESHOLD);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListWithProximityThresholdCompleteBuilder::Create(
+                  0x01, ErrorCode::SUCCESS));
+
+  // We expect: Create connection (re-arm background connection after update)
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Device is in accept list and background_connections_ with T2
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_EQ(le_impl_->background_connections_[address].path_loss_threshold, path_loss_2);
+  ASSERT_EQ(le_impl_->background_connections_[address].rssi_threshold, rssi_2);
+
+  // Test Case 4: Device not connected, in accept list, thresholds differ (Background -> Direct)
+  // Add DIRECT connection (uses defaults: 127, 127)
+  handler_->CallOn(le_impl_.get(), &le_impl::create_le_connection, address,
+                   true /* add_to_accept_list */, true /* is_direct */,
+                   false /* prefer_relax_mode */, kPathLossThresholdNoFiltering,
+                   kRssiThresholdNoFiltering);
+  sync_handler();
+
+  // Since it is transition to direct, it will disarm the background connection first.
+  auto cancel_connection = hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
+  if (cancel_connection.IsValid()) {
+    hci_layer_->IncomingEvent(
+            LeCreateConnectionCancelCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+    // Connection complete with error (cancelled) -> triggers AckPause -> triggers Accept List
+    // update
+    hci_layer_->IncomingLeMetaEvent(LeConnectionCompleteBuilder::Create(
+            ErrorCode::UNKNOWN_CONNECTION, kHciHandle, Role::CENTRAL,
+            AddressType::PUBLIC_DEVICE_ADDRESS, Address::kEmpty, 0x0000, 0x0000, 0x0000,
+            ClockAccuracy::PPM_30));
+  }
+
+  // We expect: Remove from accept list first (to allow overwriting)
+  hci_layer_->GetCommand(OpCode::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeRemoveDeviceFromFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Add to accept list with defaults (fallback to legacy!)
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Create connection (for direct connect)
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Device is in accept list, and tracked as direct connect
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_NE(le_impl_->direct_connections_.find(address), le_impl_->direct_connections_.end());
+  // background_connections_ still has T2 (direct connect doesn't overwrite it)
+  ASSERT_EQ(le_impl_->background_connections_[address].path_loss_threshold, path_loss_2);
+
+  // Test Case 5: Device not connected, in accept list due to direct connect
+  // While direct connect is pending, add background connection with T3 (60, -80)
+  // Since direct connect is pending, thresholds MUST remain defaults. No HCI commands should be
+  // sent!
+  int8_t path_loss_3 = 60;
+  int8_t rssi_3 = -80;
+  handler_->CallOn(le_impl_.get(), &le_impl::add_device_to_background_connection_list, address,
+                   path_loss_3, rssi_3);
+  handler_->CallOn(le_impl_.get(), &le_impl::create_le_connection, address,
+                   true /* add_to_accept_list */, false /* is_direct */,
+                   false /* prefer_relax_mode */, path_loss_3, rssi_3);
+
+  // Sync handler. No HCI commands expected!
+  sync_handler();
+  hci_layer_->AssertNoQueuedCommand();
+
+  // Verify: background_connections_ is updated to T3, but controller remains defaults (implied by
+  // no HCI commands)
+  ASSERT_EQ(le_impl_->background_connections_[address].path_loss_threshold, path_loss_3);
+  ASSERT_EQ(le_impl_->background_connections_[address].rssi_threshold, rssi_3);
+
+  // Test Case 6: Cancel direct connection, restoring background thresholds T3 (60, -80)
+  handler_->CallOn(le_impl_.get(), &le_impl::cancel_direct_connect, address);
+  sync_handler();
+
+  // Since we are restoring background thresholds, it must disarm the active connection first
+  // (Cancel).
+  auto cancel_connection_restore = hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION_CANCEL);
+  if (cancel_connection_restore.IsValid()) {
+    hci_layer_->IncomingEvent(
+            LeCreateConnectionCancelCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+    // Connection complete with error (cancelled) -> triggers AckPause -> triggers Accept List
+    // update
+    hci_layer_->IncomingLeMetaEvent(LeConnectionCompleteBuilder::Create(
+            ErrorCode::UNKNOWN_CONNECTION, kHciHandle, Role::CENTRAL,
+            AddressType::PUBLIC_DEVICE_ADDRESS, Address::kEmpty, 0x0000, 0x0000, 0x0000,
+            ClockAccuracy::PPM_30));
+  }
+
+  // We expect: Remove from accept list first (to allow overwriting)
+  hci_layer_->GetCommand(OpCode::LE_REMOVE_DEVICE_FROM_FILTER_ACCEPT_LIST);
+  hci_layer_->IncomingEvent(
+          LeRemoveDeviceFromFilterAcceptListCompleteBuilder::Create(0x01, ErrorCode::SUCCESS));
+
+  // We expect: Add to accept list with T3
+  hci_layer_->GetCommand(OpCode::LE_ADD_DEVICE_TO_FILTER_ACCEPT_LIST_WITH_PROXIMITY_THRESHOLD);
+  hci_layer_->IncomingEvent(
+          LeAddDeviceToFilterAcceptListWithProximityThresholdCompleteBuilder::Create(
+                  0x01, ErrorCode::SUCCESS));
+
+  // We expect: Create connection (re-arm background connection with T3)
+  hci_layer_->GetCommand(OpCode::LE_CREATE_CONNECTION);
+  hci_layer_->IncomingEvent(LeCreateConnectionStatusBuilder::Create(ErrorCode::SUCCESS, 0x01));
+  sync_handler();
+
+  // Verify: Device is still in accept list, but NOT in direct_connections_ anymore
+  ASSERT_TRUE(le_impl_->is_device_in_accept_list(address));
+  ASSERT_EQ(le_impl_->direct_connections_.find(address), le_impl_->direct_connections_.end());
+  ASSERT_EQ(le_impl_->background_connections_[address].path_loss_threshold, path_loss_3);
+  ASSERT_EQ(le_impl_->background_connections_[address].rssi_threshold, rssi_3);
+}
+// Force rebuild after CR fixes and restoring REMOVE.
 }  // namespace acl_manager
 }  // namespace hci
 }  // namespace bluetooth

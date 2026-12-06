@@ -40,14 +40,25 @@ public:
           const std::vector<::bluetooth::audio::le_audio::AudioHalCapability>& recording_capa);
   virtual Ascs::ServiceDescriptor GetAscsDescriptor();
   virtual LeAudioCodecConfiguration GetAudioSessionConfig();
-  virtual std::map<uint8_t,
-                   std::variant<ascs::DataPathConfiguration,
-                                std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
-  VerifyQosParameters(std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
-                                                   ascs::AseStateQosConfiguration>>
-                              params);
+  virtual std::map<uint8_t, std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>
+  VerifyQosParameters(
+          const std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
+                                             ascs::AseStateQosConfiguration,
+                                             std::optional<ascs::AseStateCodecConfiguration>>>&
+                  params);
+
   virtual le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>
   GetAvailableAudioContexts(const RawAddress& address);
+
+  virtual void SetAvailableAudioContexts(
+          const RawAddress& address,
+          const le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>& contexts);
+
+  virtual void EraseAvailableAudioContexts(const RawAddress& address);
+
+private:
+  std::map<RawAddress, le_audio::types::BidirectionalPair<le_audio::types::AudioContexts>>
+          available_contexts_map_;
 };
 
 }  // namespace le_audio

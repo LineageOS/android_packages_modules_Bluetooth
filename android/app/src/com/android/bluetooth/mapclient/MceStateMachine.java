@@ -61,12 +61,12 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.SystemProperties;
 import android.provider.Telephony;
+import android.sysprop.bluetooth.Core;
 import android.telecom.PhoneAccount;
 import android.telephony.SmsManager;
 import android.util.Log;
 
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.map.BluetoothMapbMessageMime;
@@ -81,6 +81,7 @@ import com.android.vcard.VCardProperty;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -151,6 +152,7 @@ class MceStateMachine extends StateMachine {
             "persist.bluetooth.pts.mapclient.excludedmessagetypes";
     private static final String SEND_MESSAGE_TYPE =
             "persist.bluetooth.pts.mapclient.sendmessagetype";
+    private static final String MAS_INSTANCE_ID = "persist.bluetooth.pts.mapclient.mas_instance_id";
 
     private final State mDisconnected = new Disconnected();
     private final State mConnecting = new Connecting();
@@ -344,7 +346,14 @@ class MceStateMachine extends StateMachine {
             String message,
             PendingIntent sentIntent,
             PendingIntent deliveredIntent) {
-        Log.d(TAG, mDevice + ": Send, message=" + message);
+        Log.d(
+                TAG,
+                "["
+                        + mDevice
+                        + "] sendMapMessage: message="
+                        + message
+                        + ", to="
+                        + Arrays.toString(contacts));
         if (contacts == null || contacts.length <= 0) {
             return false;
         }
@@ -356,11 +365,24 @@ class MceStateMachine extends StateMachine {
 
             for (Uri contact : contacts) {
                 // Who to send the message to.
-                Log.v(TAG, "Scheme " + contact.getScheme());
+                Log.v(
+                        TAG,
+                        ("[" + mDevice + "] sendMapMessage: ")
+                                + ("try scheme=" + contact.getScheme())
+                                + (" uri=" + contact));
                 if (PhoneAccount.SCHEME_TEL.equals(contact.getScheme())) {
                     String path = contact.getPath();
                     if (path != null && path.contains(Telephony.Threads.CONTENT_URI.toString())) {
-                        mDatabase.addThreadContactsToEntries(bmsg, contact.getLastPathSegment());
+                        boolean threadResolutionSucceeded =
+                                mDatabase.addThreadContactsToEntries(
+                                        bmsg, contact.getLastPathSegment());
+                        if (!threadResolutionSucceeded) {
+                            Log.w(
+                                    TAG,
+                                    ("[" + mDevice + "] sendMapMessage: ")
+                                            + "Could not resolve thread, abort");
+                            return false;
+                        }
                     } else {
                         VCardEntry destEntry = new VCardEntry();
                         VCardProperty destEntryPhone = new VCardProperty();
@@ -368,7 +390,10 @@ class MceStateMachine extends StateMachine {
                         destEntryPhone.addValues(contact.getSchemeSpecificPart());
                         destEntry.addProperty(destEntryPhone);
                         bmsg.addRecipient(destEntry);
-                        Log.v(TAG, "Sending to phone numbers " + destEntryPhone.getValueList());
+                        Log.v(
+                                TAG,
+                                ("[" + mDevice + "] sendMapMessage: ")
+                                        + ("Add number=" + destEntryPhone.getValueList()));
                     }
                 } else if (SCHEME_MAILTO.equals(contact.getScheme())) {
                     VCardEntry destEntry = new VCardEntry();
@@ -377,12 +402,27 @@ class MceStateMachine extends StateMachine {
                     destEntryContact.addValues(contact.getSchemeSpecificPart());
                     destEntry.addProperty(destEntryContact);
                     bmsg.addRecipient(destEntry);
-                    Log.d(TAG, "SPECIFIC: " + contact.getSchemeSpecificPart());
-                    Log.d(TAG, "Sending to emails " + destEntryContact.getValueList());
+                    Log.v(
+                            TAG,
+                            ("[" + mDevice + "] sendMapMessage: ")
+                                    + "Add email="
+                                    + destEntryContact.getValueList());
                 } else {
-                    Log.w(TAG, "Scheme " + contact.getScheme() + " not supported.");
+                    Log.w(
+                            TAG,
+                            ("[" + mDevice + "] sendMapMessage: ")
+                                    + ("Unknown scheme=" + contact.getScheme() + ", abort"));
                     return false;
                 }
+            }
+
+            // Check if any valid recipients were resolved and added to the message
+            if (bmsg.getRecipients().isEmpty()) {
+                Log.w(
+                        TAG,
+                        ("[" + mDevice + "] sendMapMessage: ")
+                                + "No valid recipients for contacts, abort");
+                return false;
             }
 
             // Message of the body.
@@ -474,7 +514,7 @@ class MceStateMachine extends StateMachine {
     @SuppressWarnings("EnumOrdinal")
     Bmessage.Type getDefaultMessageType() {
         synchronized (mLock) {
-            if (Utils.isPtsTestMode()) {
+            if (Core.IsPtsModeEnabled()) {
                 int messageType = SystemProperties.getInt(SEND_MESSAGE_TYPE, -1);
                 if (messageType > 0 && messageType < Bmessage.Type.values().length) {
                     return Bmessage.Type.values()[messageType];
@@ -533,8 +573,11 @@ class MceStateMachine extends StateMachine {
     }
 
     class Connecting extends State {
+        private SdpMasRecord mSdpMasRecord = null;
+
         @Override
         public void enter() {
+            mSdpMasRecord = null;
             Log.d(
                     TAG,
                     mDevice
@@ -556,20 +599,44 @@ class MceStateMachine extends StateMachine {
             switch (message.what) {
                 case MSG_MAS_SDP_DONE -> {
                     Log.i(TAG, mDevice + " [Connecting]: SDP Complete");
-                    if (mMasClient == null) {
-                        SdpMasRecord record = (SdpMasRecord) message.obj;
-                        if (record == null) {
-                            Log.e(TAG, mDevice + " [Connecting]: SDP record is null");
-                            return NOT_HANDLED;
+                    if (mSdpMasRecord != null) {
+                        Log.d(
+                                TAG,
+                                mDevice
+                                        + " [Connecting]: Already selected an SDP record, ignoring"
+                                        + " subsequent record");
+                        return HANDLED;
+                    }
+
+                    SdpMasRecord record = (SdpMasRecord) message.obj;
+                    if (record == null) {
+                        Log.e(TAG, mDevice + " [Connecting]: SDP record is null");
+                        return NOT_HANDLED;
+                    }
+
+                    if (Core.IsPtsModeEnabled()) {
+                        int selectedMasInstanceId = SystemProperties.getInt(MAS_INSTANCE_ID, -1);
+                        if (selectedMasInstanceId != -1
+                                && record.getMasInstanceId() != selectedMasInstanceId) {
+                            Log.i(
+                                    TAG,
+                                    mDevice
+                                            + " [Connecting]: PTS Mode: skipping SDP record"
+                                            + " that doesn't match target MAS Instance ID: "
+                                            + record.getMasInstanceId());
+                            return HANDLED;
                         }
+                    }
 
-                        Log.i(TAG, mDevice + " [Connecting]: SDP record=" + record);
+                    Log.i(TAG, mDevice + " [Connecting]: SDP record=" + record);
+                    mSdpMasRecord = record;
 
+                    if (mMasClient == null) {
                         mMasClient =
                                 new MasClient(
                                         mAdapterService, mDevice, MceStateMachine.this, record);
-                        setDefaultMessageType(record);
                     }
+                    setDefaultMessageType(record);
                 }
                 case MSG_MAS_SDP_UNSUCCESSFUL -> {
                     int sdpStatus = message.arg1;
@@ -629,7 +696,6 @@ class MceStateMachine extends StateMachine {
                 mDatabase = new MapClientContent(mAdapterService, callbacks, mDevice);
             }
             onConnectionStateChanged(mPreviousState, STATE_CONNECTED);
-            if (Utils.isPtsTestMode()) return;
 
             mMasClient.makeRequest(new RequestSetPath(FOLDER_TELECOM));
             mMasClient.makeRequest(new RequestSetPath(FOLDER_MSG));
@@ -689,7 +755,7 @@ class MceStateMachine extends StateMachine {
                     // bit mask - excludedMessageType filters out unsupported message types
                     byte excludedMessageTypes =
                             MessagesFilter.MESSAGE_TYPE_EMAIL | MessagesFilter.MESSAGE_TYPE_IM;
-                    if (Utils.isPtsTestMode()) {
+                    if (Core.IsPtsModeEnabled()) {
                         excludedMessageTypes =
                                 (byte)
                                         SystemProperties.getInt(
@@ -701,7 +767,7 @@ class MceStateMachine extends StateMachine {
                                     (String) message.obj,
                                     0,
                                     new MessagesFilter.Builder()
-                                            .setPeriod(calendar.getTime(), null)
+                                            .setPeriod(calendar.toInstant(), null)
                                             .setExcludedMessageTypes(excludedMessageTypes)
                                             .build(),
                                     0,
@@ -869,7 +935,6 @@ class MceStateMachine extends StateMachine {
          *
          * @param request - A request object that has been resolved and returned with a message list
          */
-        @SuppressWarnings("JavaUtilDate") // TODO: b/365629730 -- prefer Instant or LocalDate
         private void processMessageListing(RequestGetMessagesListing request) {
             Log.i(
                     TAG,
@@ -896,7 +961,7 @@ class MceStateMachine extends StateMachine {
                         msg.getHandle(),
                         new MessageMetadata(
                                 msg.getHandle(),
-                                msg.getDateTime().getTime(),
+                                msg.getDateTime().toEpochMilli(),
                                 msg.isRead(),
                                 MESSAGE_SEEN));
                 getMessage(msg.getHandle());

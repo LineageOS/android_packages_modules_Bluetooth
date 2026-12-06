@@ -24,10 +24,10 @@
 
 #define LOG_TAG "bt_btm_ble"
 
-#include <android_bluetooth_sysprop.h>
 #include <base/functional/bind.h>
 #include <base/strings/string_number_conversions.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <com_android_bluetooth_flags.h>
@@ -36,18 +36,21 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include "ble_appearance.h"
 #include "bta/include/bta_api.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/btif_dm.h"
+#include "btif/include/stack_manager.h"
 #include "common/time_util.h"
 #include "hci/controller.h"
+#include "hci/le_scanning_manager.h"
 #include "main/shim/acl_api.h"
 #include "main/shim/entry.h"
 #include "main/shim/le_scanning_manager.h"
-#include "osi/include/properties.h"
-
 #include "stack/btm/btm_ble_int.h"
 #include "stack/btm/btm_ble_int_types.h"
 #include "stack/btm/btm_dev.h"
@@ -80,10 +83,6 @@ using namespace bluetooth;
 #define BTM_VSC_CHIP_CAPABILITY_RSP_LEN_L_RELEASE BTM_VSC_CHIP_CAPABILITY_RSP_LEN
 #define BTM_VSC_CHIP_CAPABILITY_RSP_LEN_M_RELEASE 15
 #define BTM_VSC_CHIP_CAPABILITY_RSP_LEN_S_RELEASE 25
-
-/* Sysprop paths for scan parameters */
-static const char kPropertyInquiryScanInterval[] = "bluetooth.core.le.inquiry_scan_interval";
-static const char kPropertyInquiryScanWindow[] = "bluetooth.core.le.inquiry_scan_window";
 
 /* Error codes for toggling MSFT-based scanning */
 const uint8_t MSFT_FILTER_ENABLE_SUCCESS = 0x00;
@@ -174,7 +173,7 @@ private:
     std::vector<uint8_t> data;
 
     Item(uint8_t addr_type, const RawAddress& addr, std::vector<uint8_t> data)
-        : addr_type(addr_type), addr(addr), data(data) {}
+        : addr_type(addr_type), addr(addr), data(std::move(data)) {}
   };
 
   std::list<Item>::iterator Find(uint8_t addr_type, const RawAddress& addr) {
@@ -217,7 +216,6 @@ typedef enum {
   PERIODIC_SYNC_LOST,
 } tBTM_BLE_PERIODIC_SYNC_STATE;
 
-static struct alarm_t* sync_timeout_alarm;
 typedef struct {
   uint8_t sid;
   RawAddress remote_bda;
@@ -267,7 +265,7 @@ static tBTM_BLE_PA_SYNC_TX_CB btm_ble_pa_sync_cb;
 static void btm_ble_stop_observe(void);
 static void btm_ble_inquiry_timer_timeout(void* data);
 static void btm_ble_observer_timer_timeout(void* data);
-static DEV_CLASS btm_ble_appearance_to_cod(uint16_t appearance);
+static DEV_CLASS btm_ble_appearance_to_cod(LeAppearance appearance);
 static void btm_ble_msft_adv_mon_enable(bool enable, bool restart_scan);
 static void btm_update_scanner_filter_policy(uint8_t policy);
 static bool use_msft_filtering();
@@ -290,9 +288,7 @@ static bool ble_evt_type_is_scan_resp(uint16_t evt_type) {
   return evt_type & BLE_EVT_SCAN_RESPONSE_MASK;
 }
 
-static bool ble_evt_type_is_legacy(uint16_t evt_type) {
-  return evt_type & BLE_EVT_LEGACY_MASK;
-}
+static bool ble_evt_type_is_legacy(uint16_t evt_type) { return evt_type & BLE_EVT_LEGACY_MASK; }
 
 static uint8_t ble_evt_type_data_status(uint16_t evt_type) { return (evt_type >> 5) & 3; }
 
@@ -300,7 +296,7 @@ void BTM_BleOpportunisticObserve(bool enable, tBTM_INQ_RESULTS_CB* p_results_cb)
   if (enable) {
     btm_cb.ble_ctr_cb.p_opportunistic_obs_results_cb = p_results_cb;
   } else {
-    btm_cb.ble_ctr_cb.p_opportunistic_obs_results_cb = NULL;
+    btm_cb.ble_ctr_cb.p_opportunistic_obs_results_cb = nullptr;
   }
 }
 
@@ -308,15 +304,15 @@ void BTM_BleTargetAnnouncementObserve(bool enable, tBTM_INQ_RESULTS_CB* p_result
   if (enable) {
     btm_cb.ble_ctr_cb.p_target_announcement_obs_results_cb = p_results_cb;
   } else {
-    btm_cb.ble_ctr_cb.p_target_announcement_obs_results_cb = NULL;
+    btm_cb.ble_ctr_cb.p_target_announcement_obs_results_cb = nullptr;
   }
 }
 
 static std::pair<uint16_t /* interval */, uint16_t /* window */> get_low_latency_scan_params() {
-  uint16_t scan_interval =
-          osi_property_get_int32(kPropertyInquiryScanInterval, BTM_BLE_LOW_LATENCY_SCAN_INT);
-  uint16_t scan_window =
-          osi_property_get_int32(kPropertyInquiryScanWindow, BTM_BLE_LOW_LATENCY_SCAN_WIN);
+  uint16_t scan_interval = android::sysprop::bluetooth::Core::getLeInquiryScanInterval().value_or(
+          BTM_BLE_LOW_LATENCY_SCAN_INT);
+  uint16_t scan_window = android::sysprop::bluetooth::Core::getLeInquiryScanWindow().value_or(
+          BTM_BLE_LOW_LATENCY_SCAN_WIN);
 
   return std::make_pair(scan_interval, scan_window);
 }
@@ -352,89 +348,102 @@ tBTM_STATUS BTM_BleObserve(bool start, uint8_t duration, tBTM_INQ_RESULTS_CB* p_
     return tBTM_STATUS::BTM_ILLEGAL_VALUE;
   }
 
-  if (start) {
-    /* shared inquiry database, do not allow observe if any inquiry is active.
-     * except we are doing CSIS active scanning
-     */
-    if (btm_cb.ble_ctr_cb.is_ble_observe_active()) {
-      if (duration == 0) {
-        if (alarm_is_scheduled(btm_cb.ble_ctr_cb.observer_timer)) {
-          alarm_cancel(btm_cb.ble_ctr_cb.observer_timer);
+  if (com_android_bluetooth_flags_migrate_btm_scan_to_gd()) {
+    if (start) {
+      btm_cb.ble_ctr_cb.p_obs_results_cb = p_results_cb;
+      btm_cb.ble_ctr_cb.p_obs_cmpl_cb = p_cmpl_cb;
+      bluetooth::shim::GetScanning()->StartCsisScan(duration);
+    } else {
+      btm_cb.ble_ctr_cb.p_obs_results_cb = nullptr;
+      btm_cb.ble_ctr_cb.p_obs_cmpl_cb = nullptr;
+      bluetooth::shim::GetScanning()->StopCsisScan();
+    }
+    return tBTM_STATUS::BTM_CMD_STARTED;
+  } else {
+    if (start) {
+      /* shared inquiry database, do not allow observe if any inquiry is active.
+       * except we are doing CSIS active scanning
+       */
+      if (btm_cb.ble_ctr_cb.is_ble_observe_active()) {
+        if (duration == 0) {
+          if (alarm_is_scheduled(btm_cb.ble_ctr_cb.observer_timer)) {
+            alarm_cancel(btm_cb.ble_ctr_cb.observer_timer);
+          } else {
+            log::error("Scan with no duration started twice!");
+          }
+        }
+        /*
+         * we stop current observation request for below scenarios
+         * 1. current ongoing scanning on 1m phy is low latency
+         */
+        bool is_ongoing_low_latency =
+                btm_cb.ble_ctr_cb.inq_var.is_1m_phy_configured() &&
+                btm_cb.ble_ctr_cb.inq_var.scan_interval_1m == ll_scan_interval &&
+                btm_cb.ble_ctr_cb.inq_var.scan_window_1m == ll_scan_window;
+        if (is_ongoing_low_latency) {
+          log::warn("Observer was already active, is_low_latency: {}", is_ongoing_low_latency);
+          return tBTM_STATUS::BTM_CMD_STARTED;
+        }
+        // stop any scan without low latency config
+        btm_ble_stop_observe();
+      }
+
+      btm_cb.ble_ctr_cb.p_obs_results_cb = p_results_cb;
+      btm_cb.ble_ctr_cb.p_obs_cmpl_cb = p_cmpl_cb;
+      status = tBTM_STATUS::BTM_CMD_STARTED;
+
+      /* scan is not started */
+      if (!btm_cb.ble_ctr_cb.is_ble_scan_active()) {
+        /* allow config of scan type */
+        cache.ClearAll();
+        btm_cb.ble_ctr_cb.inq_var.scan_type =
+                (btm_cb.ble_ctr_cb.inq_var.scan_type == BTM_BLE_SCAN_MODE_NONE)
+                        ? BTM_BLE_SCAN_MODE_ACTI
+                        : btm_cb.ble_ctr_cb.inq_var.scan_type;
+        btm_send_hci_set_scan_params(
+                btm_cb.ble_ctr_cb.inq_var.scan_type, (uint16_t)ll_scan_interval,
+                (uint8_t)ll_scan_window, btm_cb.ble_ctr_cb.inq_var.scan_interval_coded,
+                btm_cb.ble_ctr_cb.inq_var.scan_window_coded, (uint16_t)scan_phy,
+                btm_cb.ble_ctr_cb.addr_mgnt_cb.own_addr_type, BTM_BLE_DEFAULT_SFP);
+        if (use_msft_filtering()) {
+          btm_ble_msft_adv_mon_enable(/*enable=*/false, /*restart_scan=*/true);
         } else {
-          log::error("Scan with no duration started twice!");
+          btm_ble_start_scan();
         }
       }
-      /*
-       * we stop current observation request for below scenarios
-       * 1. current ongoing scanning on 1m phy is low latency
-       */
-      bool is_ongoing_low_latency =
-              btm_cb.ble_ctr_cb.inq_var.is_1m_phy_configured() &&
-              btm_cb.ble_ctr_cb.inq_var.scan_interval_1m == ll_scan_interval &&
-              btm_cb.ble_ctr_cb.inq_var.scan_window_1m == ll_scan_window;
-      if (is_ongoing_low_latency) {
-        log::warn("Observer was already active, is_low_latency: {}", is_ongoing_low_latency);
-        return tBTM_STATUS::BTM_CMD_STARTED;
+
+      btm_cb.neighbor.le_observe = {
+              .start_time_ms = timestamper_in_milliseconds.GetTimestamp(),
+              .results = 0,
+      };
+
+      BTM_LogHistory(kBtmLogTag, RawAddress::kEmpty, "Le observe started",
+                     "low latency scanning enabled");
+
+      if (status == tBTM_STATUS::BTM_CMD_STARTED) {
+        btm_cb.ble_ctr_cb.set_ble_observe_active();
+        if (duration != 0) {
+          /* start observer timer */
+          uint64_t duration_ms = duration * 1000;
+          alarm_set_on_mloop(btm_cb.ble_ctr_cb.observer_timer, duration_ms,
+                             btm_ble_observer_timer_timeout, nullptr);
+        }
       }
-      // stop any scan without low latency config
+    } else if (btm_cb.ble_ctr_cb.is_ble_observe_active()) {
+      const uint64_t duration_timestamp =
+              timestamper_in_milliseconds.GetTimestamp() - btm_cb.neighbor.le_observe.start_time_ms;
+      BTM_LogHistory(
+              kBtmLogTag, RawAddress::kEmpty, "Le observe stopped",
+              std::format("duration_s:{:6.3f} results:{:<3}", (double)duration_timestamp / 1000.0,
+                          btm_cb.neighbor.le_observe.results));
+      status = tBTM_STATUS::BTM_CMD_STARTED;
       btm_ble_stop_observe();
+    } else {
+      log::error("Observe not active");
     }
 
-    btm_cb.ble_ctr_cb.p_obs_results_cb = p_results_cb;
-    btm_cb.ble_ctr_cb.p_obs_cmpl_cb = p_cmpl_cb;
-    status = tBTM_STATUS::BTM_CMD_STARTED;
-
-    /* scan is not started */
-    if (!btm_cb.ble_ctr_cb.is_ble_scan_active()) {
-      /* allow config of scan type */
-      cache.ClearAll();
-      btm_cb.ble_ctr_cb.inq_var.scan_type =
-              (btm_cb.ble_ctr_cb.inq_var.scan_type == BTM_BLE_SCAN_MODE_NONE)
-                      ? BTM_BLE_SCAN_MODE_ACTI
-                      : btm_cb.ble_ctr_cb.inq_var.scan_type;
-      btm_send_hci_set_scan_params(
-              btm_cb.ble_ctr_cb.inq_var.scan_type, (uint16_t)ll_scan_interval,
-              (uint8_t)ll_scan_window, btm_cb.ble_ctr_cb.inq_var.scan_interval_coded,
-              btm_cb.ble_ctr_cb.inq_var.scan_window_coded, (uint16_t)scan_phy,
-              btm_cb.ble_ctr_cb.addr_mgnt_cb.own_addr_type, BTM_BLE_DEFAULT_SFP);
-      if (use_msft_filtering()) {
-        btm_ble_msft_adv_mon_enable(/*enable=*/false, /*restart_scan=*/true);
-      } else {
-        btm_ble_start_scan();
-      }
-    }
-
-    btm_cb.neighbor.le_observe = {
-            .start_time_ms = timestamper_in_milliseconds.GetTimestamp(),
-            .results = 0,
-    };
-
-    BTM_LogHistory(kBtmLogTag, RawAddress::kEmpty, "Le observe started",
-                   "low latency scanning enabled");
-
-    if (status == tBTM_STATUS::BTM_CMD_STARTED) {
-      btm_cb.ble_ctr_cb.set_ble_observe_active();
-      if (duration != 0) {
-        /* start observer timer */
-        uint64_t duration_ms = duration * 1000;
-        alarm_set_on_mloop(btm_cb.ble_ctr_cb.observer_timer, duration_ms,
-                           btm_ble_observer_timer_timeout, NULL);
-      }
-    }
-  } else if (btm_cb.ble_ctr_cb.is_ble_observe_active()) {
-    const uint64_t duration_timestamp =
-            timestamper_in_milliseconds.GetTimestamp() - btm_cb.neighbor.le_observe.start_time_ms;
-    BTM_LogHistory(
-            kBtmLogTag, RawAddress::kEmpty, "Le observe stopped",
-            std::format("duration_s:{:6.3f} results:{:<3}", (double)duration_timestamp / 1000.0,
-                        btm_cb.neighbor.le_observe.results));
-    status = tBTM_STATUS::BTM_CMD_STARTED;
-    btm_ble_stop_observe();
-  } else {
-    log::error("Observe not active");
+    return status;
   }
-
-  return status;
 }
 
 /*******************************************************************************
@@ -443,13 +452,13 @@ tBTM_STATUS BTM_BleObserve(bool start, uint8_t duration, tBTM_INQ_RESULTS_CB* p_
  *
  * Description      This function reads local LE features
  *
- * Parameters       p_cmn_vsc_cb : Locala LE capability structure
+ * Parameters       p_cmn_vsc_cb : Local LE capability structure
  *
  * Returns          void
  *
  ******************************************************************************/
 void BTM_BleGetVendorCapabilities(tBTM_BLE_VSC_CB* p_cmn_vsc_cb) {
-  if (NULL != p_cmn_vsc_cb) {
+  if (nullptr != p_cmn_vsc_cb) {
     *p_cmn_vsc_cb = btm_cb.cmn_ble_vsc_cb;
   }
 }
@@ -457,7 +466,7 @@ void BTM_BleGetVendorCapabilities(tBTM_BLE_VSC_CB* p_cmn_vsc_cb) {
 void BTM_BleGetDynamicAudioBuffer(tBTM_BT_DYNAMIC_AUDIO_BUFFER_CB p_dynamic_audio_buffer_cb[]) {
   log::verbose("BTM_BleGetDynamicAudioBuffer");
 
-  if (NULL != p_dynamic_audio_buffer_cb) {
+  if (nullptr != p_dynamic_audio_buffer_cb) {
     for (int i = 0; i < 32; i++) {
       p_dynamic_audio_buffer_cb[i] = btm_cb.dynamic_audio_buffer_cb[i];
     }
@@ -552,7 +561,7 @@ void BTM_BleReadControllerFeatures(tBTM_BLE_CTRL_FEATURES_CBACK* p_vsc_cback) {
     btm_ble_resolving_list_init(btm_cb.cmn_ble_vsc_cb.max_irk_list_sz);
   }
 
-  if (p_vsc_cback != NULL) {
+  if (p_vsc_cback != nullptr) {
     p_vsc_cback(tHCI_STATUS::HCI_SUCCESS);
   }
 }
@@ -584,18 +593,20 @@ bool BTM_BleConfigPrivacy(bool privacy_mode) {
     btm_cb.ble_ctr_cb.addr_mgnt_cb.own_addr_type = BLE_ADDR_PUBLIC;
     /* Allow host use random address when privacy
      * mode is not enabled by setting the sysprop true */
-    if (osi_property_get_bool(PROPERTY_BLE_PRIVACY_OWN_ADDRESS_ENABLED, privacy_mode)) {
+    if (bluetooth::os::GetSystemPropertyBool(PROPERTY_BLE_PRIVACY_OWN_ADDRESS_ENABLED,
+                                             privacy_mode)) {
       btm_cb.ble_ctr_cb.addr_mgnt_cb.own_addr_type = BLE_ADDR_RANDOM;
     }
     btm_cb.ble_ctr_cb.privacy_mode = BTM_PRIVACY_NONE;
   } else /* privacy is turned on*/
   {
-    /* always set host random address, used when privacy 1.1 or priavcy 1.2 is
+    /* always set host random address, used when privacy 1.1 or privacy 1.2 is
      * disabled */
     btm_cb.ble_ctr_cb.addr_mgnt_cb.own_addr_type = BLE_ADDR_RANDOM;
     /* Allow host use public address when privacy
      * mode is enabled by setting the sysprop false */
-    if (!osi_property_get_bool(PROPERTY_BLE_PRIVACY_OWN_ADDRESS_ENABLED, privacy_mode)) {
+    if (!bluetooth::os::GetSystemPropertyBool(PROPERTY_BLE_PRIVACY_OWN_ADDRESS_ENABLED,
+                                              privacy_mode)) {
       btm_cb.ble_ctr_cb.addr_mgnt_cb.own_addr_type = BLE_ADDR_PUBLIC;
     }
 
@@ -799,7 +810,7 @@ tBTM_STATUS btm_ble_start_inquiry(uint8_t duration) {
     /* start inquiry timer */
     uint64_t duration_ms = duration * 1280;
     alarm_set_on_mloop(btm_cb.ble_ctr_cb.inq_var.inquiry_timer, duration_ms,
-                       btm_ble_inquiry_timer_timeout, NULL);
+                       btm_ble_inquiry_timer_timeout, nullptr);
   }
 
   btm_cb.neighbor.le_inquiry = {
@@ -883,7 +894,7 @@ tBTM_STATUS btm_ble_read_remote_name(const RawAddress& remote_bda, tBTM_NAME_CMP
   btm_cb.rnr.remname_dev_type = BT_DEVICE_TYPE_BLE;
 
   alarm_set_on_mloop(btm_cb.rnr.remote_name_timer, BTM_EXT_BLE_RMT_NAME_TIMEOUT_MS,
-                     btm_inq_remote_name_timer_timeout, NULL);
+                     btm_inq_remote_name_timer_timeout, nullptr);
 
   return tBTM_STATUS::BTM_CMD_STARTED;
 }
@@ -908,7 +919,10 @@ static void btm_ble_read_remote_appearance_cmpl(bool status, const RawAddress& b
     return;
   }
 
-  uint16_t appearance = data[0] + (data[1] << 8);
+  LeAppearance appearance = static_cast<LeAppearance>(data[0] + (data[1] << 8));
+  if (com_android_bluetooth_flags_report_le_appearance_to_apps()) {
+    btif_dm_update_appearance(bda, appearance);
+  }
   DEV_CLASS cod = btm_ble_appearance_to_cod(appearance);
   log::info("Appearance 0x{:04x}, Class of Device {} found for {}", appearance, dev_class_text(cod),
             bda);
@@ -921,7 +935,7 @@ static void btm_ble_read_remote_appearance_cmpl(bool status, const RawAddress& b
 
 /*******************************************************************************
  *
- * Function         btm_ble_read_remote_cod
+ * Function         btm_ble_read_appearance
  *
  * Description      Finds Class of Device by reading GATT appearance characteristic
  *
@@ -930,7 +944,7 @@ static void btm_ble_read_remote_appearance_cmpl(bool status, const RawAddress& b
  * Returns          void
  *
  ******************************************************************************/
-tBTM_STATUS btm_ble_read_remote_cod(const RawAddress& remote_bda) {
+tBTM_STATUS btm_ble_read_appearance(const RawAddress& remote_bda) {
   if (!bluetooth::shim::GetController()->SupportsBle()) {
     return tBTM_STATUS::BTM_ERR_PROCESSING;
   }
@@ -982,12 +996,22 @@ static uint8_t btm_ble_is_discoverable(const RawAddress& /* bda */,
 
   if (!adv_data.empty()) {
     uint8_t flag = 0;
-    uint8_t data_len;
-    const uint8_t* p_flag =
-            AdvertiseDataParser::GetFieldByType(adv_data, BTM_BLE_AD_TYPE_FLAG, &data_len);
-    if (p_flag != NULL && data_len != 0) {
-      flag = *p_flag;
+    if (com_android_bluetooth_flags_improve_advertise_data_parser_api()) {
+      std::span<const uint8_t> ad(adv_data.data(), adv_data.size());
+      auto flag_field = AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_FLAG);
+      if (flag_field.has_value() && !flag_field->empty()) {
+        flag = flag_field->data()[0];
+      }
+    } else {
+      uint8_t data_len;
+      const uint8_t* p_flag =
+              AdvertiseDataParser::GetFieldByType(adv_data, BTM_BLE_AD_TYPE_FLAG, &data_len);
+      if (p_flag != nullptr && data_len != 0) {
+        flag = *p_flag;
+      }
+    }
 
+    if (flag != 0) {
       /* Set inquiry bit to 1 when inquiry is active, and GENERAL DISCOVERABLE or LIMITED
        * DISCOVERABLE is true */
       if ((btm_cb.btm_inq_vars.inq_active & BTM_BLE_GENERAL_INQUIRY) &&
@@ -1004,7 +1028,14 @@ static uint8_t btm_ble_is_discoverable(const RawAddress& /* bda */,
  * Note: To add mapping for a new BLE appearance value for a category, add the
  *  mapping under the appropriate APPEARANCE_TO_COD_XXXX macro.
  */
-static DEV_CLASS btm_ble_appearance_to_cod(uint16_t appearance) {
+static DEV_CLASS btm_ble_appearance_to_cod(LeAppearance appearance) {
+  if (com_android_bluetooth_flags_add_hearing_aid_class_of_device()) {
+    switch (appearance) {
+      // Mapping for New Hearing Aid CoD based on add_hearing_aid_class_of_device flag.
+      APPEARANCE_TO_COD_HEARING_AID_NEW(ADD_APPEARANCE_TO_COD_CASE);
+    }
+  }
+
   switch (appearance) {
     APPEARANCE_TO_COD(ADD_APPEARANCE_TO_COD_CASE);
     // No need of adding default case
@@ -1019,27 +1050,55 @@ DEV_CLASS btm_ble_get_appearance_as_cod(std::vector<uint8_t> const& data) {
    * device value Fluoride can use. Otherwise fall back to trying to infer if
    * it is a HID device based on the service class.
    */
-  uint8_t len;
-  const uint8_t* p_uuid16 =
-          AdvertiseDataParser::GetFieldByType(data, BTM_BLE_AD_TYPE_APPEARANCE, &len);
-  if (p_uuid16 && len == 2) {
-    return btm_ble_appearance_to_cod((uint16_t)p_uuid16[0] | (p_uuid16[1] << 8));
-  }
+  if (com_android_bluetooth_flags_improve_advertise_data_parser_api()) {
+    std::span<const uint8_t> ad(data.data(), data.size());
+    auto app_field = AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_APPEARANCE);
+    if (app_field.has_value() && app_field->size() == 2) {
+      return btm_ble_appearance_to_cod(
+              static_cast<LeAppearance>(app_field->data()[0] | (app_field->data()[1] << 8)));
+    }
 
-  p_uuid16 = AdvertiseDataParser::GetFieldByType(data, BTM_BLE_AD_TYPE_16SRV_CMPL, &len);
-  if (p_uuid16 == NULL) {
-    return kDevClassUnclassified;
-  }
+    auto srv_field = AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_16SRV_CMPL);
+    if (!srv_field.has_value()) {
+      return kDevClassUnclassified;
+    }
 
-  for (uint8_t i = 0; i + 2 <= len; i = i + 2) {
-    /* if this BLE device supports HID over LE, set HID Major in class of
-     * device */
-    if ((p_uuid16[i] | (p_uuid16[i + 1] << 8)) == UUID_SERVCLASS_LE_HID) {
-      DEV_CLASS dev_class;
-      dev_class[0] = 0;
-      dev_class[1] = BTM_COD_MAJOR_PERIPHERAL;
-      dev_class[2] = 0;
-      return dev_class;
+    const uint8_t* p_uuid16 = srv_field->data();
+    size_t len = srv_field->size();
+    for (size_t i = 0; i + 2 <= len; i = i + 2) {
+      /* if this BLE device supports HID over LE, set HID Major in class of
+       * device */
+      if ((p_uuid16[i] | (p_uuid16[i + 1] << 8)) == UUID_SERVCLASS_LE_HID) {
+        DEV_CLASS dev_class;
+        dev_class[0] = 0;
+        dev_class[1] = BTM_COD_MAJOR_PERIPHERAL;
+        dev_class[2] = 0;
+        return dev_class;
+      }
+    }
+  } else {
+    uint8_t len;
+    const uint8_t* p_uuid16 =
+            AdvertiseDataParser::GetFieldByType(data, BTM_BLE_AD_TYPE_APPEARANCE, &len);
+    if (p_uuid16 && len == 2) {
+      return btm_ble_appearance_to_cod(static_cast<LeAppearance>(p_uuid16[0] | (p_uuid16[1] << 8)));
+    }
+
+    p_uuid16 = AdvertiseDataParser::GetFieldByType(data, BTM_BLE_AD_TYPE_16SRV_CMPL, &len);
+    if (p_uuid16 == nullptr) {
+      return kDevClassUnclassified;
+    }
+
+    for (uint8_t i = 0; i + 2 <= len; i = i + 2) {
+      /* if this BLE device supports HID over LE, set HID Major in class of
+       * device */
+      if ((p_uuid16[i] | (p_uuid16[i + 1] << 8)) == UUID_SERVCLASS_LE_HID) {
+        DEV_CLASS dev_class;
+        dev_class[0] = 0;
+        dev_class[1] = BTM_COD_MAJOR_PERIPHERAL;
+        dev_class[2] = 0;
+        return dev_class;
+      }
     }
   }
 
@@ -1088,10 +1147,52 @@ static void btm_ble_update_inq_result(tINQ_DB_ENT* p_i, uint8_t addr_type,
   p_i->inq_count = btm_cb.btm_inq_vars.inq_counter; /* Mark entry for current inquiry */
 
   bool has_advertising_flags = false;
-  if (!data.empty()) {
-    uint8_t local_flag = 0;
+  if (data.empty()) {
+    return;
+  }
+
+  uint8_t local_flag = 0;
+  if (com_android_bluetooth_flags_improve_advertise_data_parser_api()) {
+    std::span<const uint8_t> ad(data.data(), data.size());
+    auto flag_field = AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_FLAG);
+    if (flag_field.has_value() && !flag_field->empty()) {
+      has_advertising_flags = true;
+      p_cur->flag = flag_field->data()[0];
+      local_flag = flag_field->data()[0];
+    }
+
+    // CoD received from inquiry response should not be overwritten by the appearance value. So
+    // update it only if it is not known.
+    if (p_cur->dev_class == kDevClassUnclassified || p_cur->dev_class == kDevClassEmpty) {
+      p_cur->dev_class = btm_ble_get_appearance_as_cod(data);
+    }
+
+    auto rsi_field = AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_RSI);
+    if (rsi_field.has_value() && rsi_field->size() == 6) {
+      const uint8_t* p_rsi = rsi_field->data();
+      STREAM_TO_BDADDR(p_cur->ble_ad_rsi, p_rsi);
+    }
+
+    AdvertiseDataParser::ForEachField(
+            ad, BTM_BLE_AD_TYPE_SERVICE_DATA_TYPE,
+            [&p_cur](std::span<const uint8_t> fieldData) -> bool {
+              if (fieldData.size() < 2) {
+                return true;  // Continue
+              }
+              uint16_t uuid = fieldData[0] | (fieldData[1] << 8);
+              if (uuid == 0x184E /* Audio Stream Control service */ ||
+                  uuid == 0x184F /* Broadcast Audio Scan service */ ||
+                  uuid == 0x1850 /* Published Audio Capabilities service */ ||
+                  uuid == 0x1853 /* Common Audio service */) {
+                p_cur->ble_ad_is_le_audio_capable = true;
+                return false;  // Break
+              }
+              return true;  // Continue
+            });
+
+  } else {
     const uint8_t* p_flag = AdvertiseDataParser::GetFieldByType(data, BTM_BLE_AD_TYPE_FLAG, &len);
-    if (p_flag != NULL && len != 0) {
+    if (p_flag != nullptr && len != 0) {
       has_advertising_flags = true;
       p_cur->flag = *p_flag;
       local_flag = *p_flag;
@@ -1108,13 +1209,12 @@ static void btm_ble_update_inq_result(tINQ_DB_ENT* p_i, uint8_t addr_type,
       STREAM_TO_BDADDR(p_cur->ble_ad_rsi, p_rsi);
     }
 
-    const uint8_t* p_service_data = data.data();
+    const uint8_t* p_service_data = nullptr;
     uint8_t service_data_len = 0;
+    size_t position = 0;
 
     while ((p_service_data = AdvertiseDataParser::GetFieldByType(
-                    p_service_data + service_data_len,
-                    data.size() - (p_service_data - data.data()) - service_data_len,
-                    BTM_BLE_AD_TYPE_SERVICE_DATA_TYPE, &service_data_len))) {
+                    data, BTM_BLE_AD_TYPE_SERVICE_DATA_TYPE, &service_data_len, &position))) {
       uint16_t uuid;
       const uint8_t* p_uuid = p_service_data;
       if (service_data_len < 2) {
@@ -1130,26 +1230,21 @@ static void btm_ble_update_inq_result(tINQ_DB_ENT* p_i, uint8_t addr_type,
         break;
       }
     }
-    // Non-connectable packets may omit flags entirely, in which case nothing
-    // should be assumed about their values (CSSv10, 1.3.1). Thus, do not
-    // interpret the device type unless this packet has the flags set or is
-    // connectable.
-    if (ble_evt_type_is_connectable(evt_type) && !has_advertising_flags) {
-      // Assume that all-zero flags were received
-      has_advertising_flags = true;
-      local_flag = 0;
-    }
-    if (has_advertising_flags && (local_flag & BTM_BLE_BREDR_NOT_SPT) == 0) {
-      if (com_android_bluetooth_flags_unify_device_type_verification_logic() ||
-          p_cur->ble_addr_type != BLE_ADDR_RANDOM) {
-        log::verbose("NOT_BR_EDR support bit not set, treat device as DUMO");
-        p_cur->device_type |= BT_DEVICE_TYPE_DUMO;
-      } else {
-        log::verbose("Random address, treat device as LE only");
-      }
-    } else {
-      log::verbose("NOT_BR/EDR support bit set, treat device as LE only");
-    }
+  }
+  // Non-connectable packets may omit flags entirely, in which case nothing
+  // should be assumed about their values (CSSv10, 1.3.1). Thus, do not
+  // interpret the device type unless this packet has the flags set or is
+  // connectable.
+  if (ble_evt_type_is_connectable(evt_type) && !has_advertising_flags) {
+    // Assume that all-zero flags were received
+    has_advertising_flags = true;
+    local_flag = 0;
+  }
+  if (has_advertising_flags && (local_flag & BTM_BLE_BREDR_NOT_SPT) == 0) {
+    log::verbose("NOT_BR_EDR support bit not set, treat device as DUMO");
+    p_cur->device_type |= BT_DEVICE_TYPE_DUMO;
+  } else {
+    log::verbose("NOT_BR/EDR support bit set, treat device as LE only");
   }
 }
 
@@ -1159,7 +1254,7 @@ void btm_ble_process_adv_addr(RawAddress& bda, tBLE_ADDR_TYPE* addr_type) {
 
   log::verbose("bda={}", bda);
   /* always do RRA resolution on host */
-  if (!match && BTM_BLE_IS_RESOLVE_BDA(bda)) {
+  if (!match && bda.IsRpa()) {
     BtmDevice* match_dev = btm_ble_resolve_random_addr(bda);
     if (match_dev) {
       match_dev->ble.active_addr_type = BTM_BLE_ADDR_RRA;
@@ -1240,9 +1335,16 @@ void btm_ble_process_adv_pkt_cont(uint16_t evt_type, tBLE_ADDR_TYPE addr_type,
   }
 
   bool include_rsi = false;
-  uint8_t len;
-  if (AdvertiseDataParser::GetFieldByType(adv_data, BTM_BLE_AD_TYPE_RSI, &len)) {
-    include_rsi = true;
+  if (com_android_bluetooth_flags_improve_advertise_data_parser_api()) {
+    std::span<const uint8_t> ad(adv_data.data(), adv_data.size());
+    if (AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_RSI).has_value()) {
+      include_rsi = true;
+    }
+  } else {
+    uint8_t len;
+    if (AdvertiseDataParser::GetFieldByType(adv_data, BTM_BLE_AD_TYPE_RSI, &len)) {
+      include_rsi = true;
+    }
   }
 
   tINQ_DB_ENT* p_i = btm_inq_db_find(bda);
@@ -1264,9 +1366,9 @@ void btm_ble_process_adv_pkt_cont(uint16_t evt_type, tBLE_ADDR_TYPE addr_type,
   }
   /* If existing entry, use that, else get  a new one (possibly reusing the
    * oldest) */
-  if (p_i == NULL) {
+  if (p_i == nullptr) {
     p_i = btm_inq_db_new(bda, true);
-    if (p_i != NULL) {
+    if (p_i != nullptr) {
       btm_cb.btm_inq_vars.inq_cmpl_info.num_resp++;
       p_i->time_of_resp = bluetooth::common::time_get_os_boottime_ms();
     } else {
@@ -1343,17 +1445,36 @@ void btm_ble_process_adv_pkt_cont_for_inquiry(uint16_t evt_type, tBLE_ADDR_TYPE 
   bool update = true;
   bool include_rsi = false;
 
-  uint8_t len;
-  const uint8_t* p_flag =
-          AdvertiseDataParser::GetFieldByType(advertising_data, BTM_BLE_AD_TYPE_FLAG, &len);
+  const uint8_t* p_flag = nullptr;
 
-  if (len > 1) {
-    log::warn("Dropping bad advertising packet from {}: len={}", bda, len);
-    return;
-  }
+  if (com_android_bluetooth_flags_improve_advertise_data_parser_api()) {
+    std::span<const uint8_t> ad(advertising_data.data(), advertising_data.size());
+    auto flag_field = AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_FLAG);
+    if (flag_field.has_value()) {
+      if (flag_field->size() > 1) {
+        log::warn("Dropping bad advertising packet from {}: len={}", bda, flag_field->size());
+        return;
+      }
+      if (!flag_field->empty()) {
+        p_flag = flag_field->data();
+      }
+    }
 
-  if (AdvertiseDataParser::GetFieldByType(advertising_data, BTM_BLE_AD_TYPE_RSI, &len)) {
-    include_rsi = true;
+    if (AdvertiseDataParser::GetField(ad, BTM_BLE_AD_TYPE_RSI).has_value()) {
+      include_rsi = true;
+    }
+  } else {
+    uint8_t len;
+    p_flag = AdvertiseDataParser::GetFieldByType(advertising_data, BTM_BLE_AD_TYPE_FLAG, &len);
+
+    if (len > 1) {
+      log::warn("Dropping bad advertising packet from {}: len={}", bda, len);
+      return;
+    }
+
+    if (AdvertiseDataParser::GetFieldByType(advertising_data, BTM_BLE_AD_TYPE_RSI, &len)) {
+      include_rsi = true;
+    }
   }
 
   tINQ_DB_ENT* p_i = btm_inq_db_find(bda);
@@ -1361,11 +1482,15 @@ void btm_ble_process_adv_pkt_cont_for_inquiry(uint16_t evt_type, tBLE_ADDR_TYPE 
   /* Check if this address has already been processed for this inquiry */
   if (btm_inq_find_bdaddr(bda)) {
     /* never been reported as an LE device */
-    if (p_i && (!(p_i->inq_info.results.device_type & BT_DEVICE_TYPE_BLE) ||
-                /* scan response to be updated */
-                (!p_i->scan_rsp) || (!p_i->inq_info.results.include_rsi && include_rsi) ||
-                /* previous report had null flag and current report has flag value */
-                (!p_i->inq_info.results.flag && p_flag && *p_flag))) {
+    if (p_i &&
+        (!(p_i->inq_info.results.device_type & BT_DEVICE_TYPE_BLE) ||
+         /* scan response to be updated */
+         (!p_i->scan_rsp) || (!p_i->inq_info.results.include_rsi && include_rsi) ||
+         /* previous report had null flag and current report has flag value */
+         (!p_i->inq_info.results.flag && p_flag && *p_flag) ||
+         /* previous report had non null flag and current report has different flag value */
+         (com_android_bluetooth_flags_track_ad_type_flag_change() && p_i->inq_info.results.flag &&
+          p_flag && (*p_flag != p_i->inq_info.results.flag)))) {
       update = true;
     } else if (btm_cb.ble_ctr_cb.is_ble_observe_active()) {
       btm_cb.neighbor.le_observe.results++;
@@ -1379,9 +1504,9 @@ void btm_ble_process_adv_pkt_cont_for_inquiry(uint16_t evt_type, tBLE_ADDR_TYPE 
 
   /* If existing entry, use that, else get a new one (possibly reusing the
    * oldest) */
-  if (p_i == NULL) {
+  if (p_i == nullptr) {
     p_i = btm_inq_db_new(bda, true);
-    if (p_i != NULL) {
+    if (p_i != nullptr) {
       btm_cb.btm_inq_vars.inq_cmpl_info.num_resp++;
       p_i->time_of_resp = bluetooth::common::time_get_os_boottime_ms();
       btm_cb.neighbor.le_inquiry.results++;
@@ -1597,8 +1722,8 @@ static void btm_ble_stop_observe(void) {
 
   btm_cb.ble_ctr_cb.reset_ble_observe();
 
-  btm_cb.ble_ctr_cb.p_obs_results_cb = NULL;
-  btm_cb.ble_ctr_cb.p_obs_cmpl_cb = NULL;
+  btm_cb.ble_ctr_cb.p_obs_results_cb = nullptr;
+  btm_cb.ble_ctr_cb.p_obs_cmpl_cb = nullptr;
 
   if (!btm_cb.ble_ctr_cb.is_ble_scan_active()) {
     btm_ble_stop_scan();
@@ -1657,12 +1782,10 @@ void btm_ble_read_remote_features_complete(uint8_t* p, uint8_t length) {
       return;
     }
 
-    if (com_android_bluetooth_flags_le_subrate_manager()) {
-      const BtmDevice* p_device = btm_find_dev_by_handle(handle);
-      if (p_device) {
-          // init when acl connected & remote_feature received
-          gatt_init_subrate_cb(p_device->ble.pseudo_addr);
-      }
+    const BtmDevice* p_device = btm_find_dev_by_handle(handle);
+    if (p_device) {
+      // init when acl connected & remote_feature received
+      gatt_init_subrate_cb(p_device->ble.pseudo_addr);
     }
   }
 
@@ -1714,9 +1837,22 @@ void btm_ble_init(void) {
   btm_cb.ble_ctr_cb.addr_mgnt_cb.refresh_raddr_timer =
           alarm_new("btm_ble_addr.refresh_raddr_timer");
   btm_ble_pa_sync_cb = {};
-  sync_timeout_alarm = alarm_new("btm.sync_start_task");
   if (!android::sysprop::bluetooth::Ble::vnd_included()) {
     btm_ble_adv_filter_init();
+  }
+  if (bluetooth::shim::GetController()->SupportsBleConnectionSubrating()) {
+    uint16_t subrate_min =
+            static_cast<uint16_t>(android::sysprop::bluetooth::Ble::default_subrate_min());
+    uint16_t subrate_max =
+            static_cast<uint16_t>(android::sysprop::bluetooth::Ble::default_subrate_max());
+    uint16_t max_latency =
+            static_cast<uint16_t>(android::sysprop::bluetooth::Ble::default_subrate_max_latency());
+    uint16_t cont_num =
+            static_cast<uint16_t>(android::sysprop::bluetooth::Ble::default_subrate_cont_num());
+    uint16_t sup_tout =
+            static_cast<uint16_t>(android::sysprop::bluetooth::Ble::default_subrate_sup_tout());
+    bluetooth::shim::ACL_LeSetDefaultSubrate(subrate_min, subrate_max, max_latency, cont_num,
+                                             sup_tout);
   }
 }
 

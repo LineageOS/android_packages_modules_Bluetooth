@@ -19,8 +19,13 @@ package android.bluetooth;
 import static android.bluetooth.BluetoothDevice.Transport;
 
 import android.annotation.FlaggedApi;
+import android.annotation.Hide;
+import android.annotation.IntRange;
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.annotation.RequiresNoPermission;
+import android.os.Parcel;
+import android.os.Parcelable;
 
 import com.android.bluetooth.flags.Flags;
 
@@ -34,39 +39,34 @@ import com.android.bluetooth.flags.Flags;
  *
  * @see BluetoothDevice#connectGatt
  */
-@FlaggedApi(Flags.FLAG_GATT_CONN_SETTINGS)
 public final class BluetoothGattConnectionSettings {
-    /**
-     * Setting this to true, would enable the automatic connection to remote device when It is
-     * available, false would trigger direction LE connection to remote device
-     */
-    private final boolean mAutoConnectEnabled;
+    /** Value for not using pathloss threshold for triggering the connection. */
+    @FlaggedApi(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN)
+    public static final int PATHLOSS_THRESHOLD_NOT_SET = -1;
 
-    /** Determine if this GATT client connection is opportunistic or not */
-    private final boolean mOpportunisticEnabled;
+    /** Value for not using RSSI threshold for triggering the connection. */
+    @FlaggedApi(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN)
+    public static final int RSSI_THRESHOLD_NOT_SET = -128;
 
-    /** Negotiate MTU at the beginning of the connection, using Android's default MTU value */
-    private final boolean mAutomaticMtuEnabled;
-
-    /** Transport to be used for GATT connection. */
-    private final @Transport int mTransport;
+    /** Internal representation of the BluetoothGattConnectionSettings parameters. */
+    private final InnerParcel mParcel;
 
     /** Returns true if auto connection enabled or false otherwise. */
     @RequiresNoPermission
     public boolean isAutoConnectEnabled() {
-        return mAutoConnectEnabled;
+        return !mParcel.isDirectConnection();
     }
 
     /** Returns if the GATT connection is opportunistic or not. */
     @RequiresNoPermission
     public boolean isOpportunisticEnabled() {
-        return mOpportunisticEnabled;
+        return mParcel.isOpportunistic();
     }
 
     /** Returns the transport to be used for GATT connection. */
     @RequiresNoPermission
     public @Transport int getTransport() {
-        return mTransport;
+        return mParcel.getTransport();
     }
 
     /**
@@ -74,7 +74,33 @@ public final class BluetoothGattConnectionSettings {
      */
     @RequiresNoPermission
     public boolean isAutomaticMtuEnabled() {
-        return mAutomaticMtuEnabled;
+        return mParcel.isAutoMtuEnabled();
+    }
+
+    /**
+     * Returns the Pathloss threshold (upper bound) in dB for initiating connection.
+     *
+     * @see Builder#setPathlossThresholdDb(int)
+     *     <p>Return {@link #PATHLOSS_THRESHOLD_NOT_SET} if pathloss threshold is not set or a value
+     *     in range 0 to +100.
+     */
+    @RequiresNoPermission
+    @FlaggedApi(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN)
+    public @IntRange(from = -1, to = 100) int getPathlossThresholdDb() {
+        return mParcel.getPathlossThresholdDb();
+    }
+
+    /**
+     * Returns the RSSI threshold (lower bound) in dBm for initiating connection.
+     *
+     * @see Builder#setRssiThresholdDbm(int)
+     *     <p>Return {@link #RSSI_THRESHOLD_NOT_SET} if rssi threshold is not set or a value in
+     *     range -127 to +20.
+     */
+    @RequiresNoPermission
+    @FlaggedApi(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN)
+    public @IntRange(from = -128, to = 20) int getRssiThresholdDbm() {
+        return mParcel.getRssiThresholdDbm();
     }
 
     /**
@@ -84,35 +110,52 @@ public final class BluetoothGattConnectionSettings {
     @Override
     public String toString() {
         StringBuilder builder = new StringBuilder("BluetoothGattConnectionSettings{");
-        builder.append(", mIsAutoConnectEnabled=")
-                .append(mAutoConnectEnabled)
-                .append(", mIsOpportunisticEnabled=")
-                .append(mOpportunisticEnabled)
-                .append(", mTransport=")
-                .append(mTransport)
-                .append(", mAutomaticMtuEnabled=")
-                .append(mAutomaticMtuEnabled)
+        builder.append(", IsAutoConnectEnabled=")
+                .append(isAutoConnectEnabled())
+                .append(", IsOpportunisticEnabled=")
+                .append(isOpportunisticEnabled())
+                .append(", Transport=")
+                .append(getTransport())
+                .append(", AutomaticMtuEnabled=")
+                .append(isAutomaticMtuEnabled())
+                .append(", PathlossThresholdDb=")
+                .append(getPathlossThresholdDb())
+                .append(", RssiThresholdDbm=")
+                .append(getRssiThresholdDbm())
                 .append("}");
         return builder.toString();
     }
 
-    private BluetoothGattConnectionSettings(
-            boolean isAutoConnectEnabled,
-            boolean isOpportunisticEnabled,
-            @Transport int transport,
-            boolean automaticMtuEnabled) {
-        mAutoConnectEnabled = isAutoConnectEnabled;
-        mOpportunisticEnabled = isOpportunisticEnabled;
-        mTransport = transport;
-        mAutomaticMtuEnabled = automaticMtuEnabled;
+    private BluetoothGattConnectionSettings(InnerParcel parcel) {
+        mParcel = parcel;
+    }
+
+    /**
+     * Get the underlying parcel for this settings.
+     *
+     * @return The parcel for this settings.
+     */
+    @Hide
+    @RequiresNoPermission
+    public InnerParcel getParcel() {
+        return mParcel;
+    }
+
+    /**
+     * @return the {@link BluetoothGattConnectionSettings} associated with this parcel
+     */
+    @Hide
+    @RequiresNoPermission
+    public static @Nullable BluetoothGattConnectionSettings fromParcel(InnerParcel parcel) {
+        if (parcel == null) {
+            return null;
+        }
+        return new BluetoothGattConnectionSettings(parcel);
     }
 
     /** Builder for {@link BluetoothGattConnectionSettings}. */
     public static final class Builder {
-        private boolean mAutoConnectEnabled = false;
-        private boolean mOpportunisticEnabled = false;
-        private @Transport int mTransport = BluetoothDevice.TRANSPORT_LE;
-        private boolean mAutomaticMtuEnabled = true;
+        private final InnerParcel mParcel = new InnerParcel();
 
         /** Creates a new Builder for {@link BluetoothGattConnectionSettings}. */
         public Builder() {}
@@ -127,7 +170,7 @@ public final class BluetoothGattConnectionSettings {
         @NonNull
         @RequiresNoPermission
         public Builder setAutoConnectEnabled(boolean autoConnectEnabled) {
-            mAutoConnectEnabled = autoConnectEnabled;
+            mParcel.mIsDirectConnection = !autoConnectEnabled;
             return this;
         }
 
@@ -142,7 +185,7 @@ public final class BluetoothGattConnectionSettings {
         @NonNull
         @RequiresNoPermission
         public Builder setOpportunisticEnabled(boolean opportunisticEnabled) {
-            mOpportunisticEnabled = opportunisticEnabled;
+            mParcel.mOpportunistic = opportunisticEnabled;
             return this;
         }
 
@@ -155,7 +198,7 @@ public final class BluetoothGattConnectionSettings {
         @NonNull
         @RequiresNoPermission
         public Builder setTransport(@Transport int transport) {
-            mTransport = transport;
+            mParcel.mTransport = transport;
             return this;
         }
 
@@ -173,7 +216,91 @@ public final class BluetoothGattConnectionSettings {
         @NonNull
         @RequiresNoPermission
         public Builder setAutomaticMtuEnabled(boolean automaticMtuEnabled) {
-            mAutomaticMtuEnabled = automaticMtuEnabled;
+            mParcel.mAutoMtuEnabled = automaticMtuEnabled;
+            return this;
+        }
+
+        /**
+         * Sets the Pathloss threshold for initiating a connection. If the device is already
+         * connected, then the GATT connection will succeed regardless of the Pathloss Threshold.
+         *
+         * <p>The Pathloss threshold is used to initiate an LE connection to a remote device when
+         * autoConnect is enabled. When autoConnect is enabled, the Bluetooth controller will add
+         * the remote device to the accept list and initiate the connection when the device is in
+         * range and has minimal pathloss. The Bluetooth controller will initiate the connection if
+         * the Pathloss is lower than the given Pathloss threshold value.
+         *
+         * <p>This is just a preference for the Bluetooth controller; the controller may or may not
+         * use this pathloss threshold value to initiate the connection.
+         *
+         * <p>When multiple applications request connections with different pathloss threshold
+         * values, the Bluetooth system will use the maximum of pathloss threshold among all active
+         * requests when initiating the next LE connection based on pathloss threshold.
+         *
+         * <p>Default pathloss threshold will be set to {@link #PATHLOSS_THRESHOLD_NOT_SET} which
+         * indicates that pathloss based LE connection trigger is not enabled.
+         *
+         * <p>When the Pathloss is not available, or this value is {@link
+         * #PATHLOSS_THRESHOLD_NOT_SET}, then system will fall back to the RSSI threshold based
+         * connection trigger if RSSI threshold is set using {@link #setRssiThresholdDbm}
+         *
+         * @param pathlossThresholdDb the pathloss threshold in dB for initiating connection.
+         * @return This builder.
+         */
+        @NonNull
+        @RequiresNoPermission
+        @FlaggedApi(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN)
+        public Builder setPathlossThresholdDb(
+                @IntRange(from = -1, to = 100) int pathlossThresholdDb) {
+            if (pathlossThresholdDb < -1 || pathlossThresholdDb > 100) {
+                throw new IllegalArgumentException(
+                        "Invalid pathlossThresholdDb: "
+                                + pathlossThresholdDb
+                                + ". Must be between -1 and 100");
+            }
+            mParcel.mPathlossThresholdDb = pathlossThresholdDb;
+            return this;
+        }
+
+        /**
+         * Sets the RSSI threshold for initiating a connection. If the device is already connected,
+         * then the GATT connection will succeed regardless of the RSSI.
+         *
+         * <p>The RSSI threshold is used to initiate an LE connection to a remote device when
+         * autoConnect is enabled. When autoConnect is enabled, the Bluetooth controller will add
+         * the remote device to the accept list and initiate the connection when the device is in
+         * range and has a strong signal. The Bluetooth controller will initiate the connection if
+         * the RSSI is greater than the given RSSI threshold value.
+         *
+         * <p>This is just a preference for the Bluetooth controller; the controller may or may not
+         * use this threshold to initiate the connection.
+         *
+         * <p>When multiple applications request connections with different RSSI threshold values,
+         * the Bluetooth system will use the lowest (least stringent) RSSI threshold among all
+         * active requests when initiating the next LE connection based on signal strength, allowing
+         * connections to be initiated at weaker signal levels if any app requests it.
+         *
+         * <p>Default RSSI threshold will be set to {@link #RSSI_THRESHOLD_NOT_SET} which indicates
+         * that RSSI based LE connection trigger is not enabled.
+         *
+         * <p>Pathloss threshold set using {@link #setPathlossThresholdDb} will be prioritized over
+         * RSSI threshold for triggering LE connection. RSSI threshold will be used for triggering
+         * LE connection only if pathloss threshold is not set.
+         *
+         * @param rssiThresholdDbm the RSSI threshold in dBm for initiating connection.
+         * @return This builder.
+         */
+        @NonNull
+        @RequiresNoPermission
+        @FlaggedApi(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN)
+        public Builder setRssiThresholdDbm(@IntRange(from = -128, to = 20) int rssiThresholdDbm) {
+            if (rssiThresholdDbm < -128 || rssiThresholdDbm > 20) {
+                throw new IllegalArgumentException(
+                        "Invalid rssiThresholdDbm: "
+                                + rssiThresholdDbm
+                                + ". Must be between -128 and 20");
+            }
+            mParcel.mRssiThresholdDbm = rssiThresholdDbm;
             return this;
         }
 
@@ -187,8 +314,140 @@ public final class BluetoothGattConnectionSettings {
         @NonNull
         @RequiresNoPermission
         public BluetoothGattConnectionSettings build() {
-            return new BluetoothGattConnectionSettings(
-                    mAutoConnectEnabled, mOpportunisticEnabled, mTransport, mAutomaticMtuEnabled);
+            return new BluetoothGattConnectionSettings(mParcel);
         }
+    }
+
+    @Hide
+    public static final class InnerParcel implements Parcelable {
+        boolean mIsDirectConnection = true;
+        int mTransport = BluetoothDevice.TRANSPORT_LE;
+        boolean mOpportunistic = false;
+        boolean mAutoMtuEnabled = true;
+        int mPathlossThresholdDb = PATHLOSS_THRESHOLD_NOT_SET;
+        int mRssiThresholdDbm = RSSI_THRESHOLD_NOT_SET;
+
+        InnerParcel() {}
+
+        public InnerParcel(@NonNull Parcel in) {
+            this(
+                    in.readBoolean(),
+                    in.readInt(),
+                    in.readBoolean(),
+                    in.readBoolean(),
+                    in.readInt(),
+                    in.readInt());
+        }
+
+        public InnerParcel(
+                boolean isDirectConnection,
+                int transport,
+                boolean opportunistic,
+                boolean autoMtuEnabled) {
+            this(
+                    isDirectConnection,
+                    transport,
+                    opportunistic,
+                    autoMtuEnabled,
+                    PATHLOSS_THRESHOLD_NOT_SET,
+                    RSSI_THRESHOLD_NOT_SET);
+        }
+
+        public InnerParcel(
+                boolean isDirectConnection,
+                int transport,
+                boolean opportunistic,
+                boolean autoMtuEnabled,
+                int pathlossThresholdDb,
+                int rssiThresholdDbm) {
+            mIsDirectConnection = isDirectConnection;
+            mTransport = transport;
+            mOpportunistic = opportunistic;
+            mAutoMtuEnabled = autoMtuEnabled;
+            mPathlossThresholdDb = pathlossThresholdDb;
+            mRssiThresholdDbm = rssiThresholdDbm;
+        }
+
+        @RequiresNoPermission
+        public boolean isDirectConnection() {
+            return mIsDirectConnection;
+        }
+
+        @RequiresNoPermission
+        public int getTransport() {
+            return mTransport;
+        }
+
+        @RequiresNoPermission
+        public boolean isOpportunistic() {
+            return mOpportunistic;
+        }
+
+        @RequiresNoPermission
+        public boolean isAutoMtuEnabled() {
+            return mAutoMtuEnabled;
+        }
+
+        @RequiresNoPermission
+        public int getPathlossThresholdDb() {
+            return mPathlossThresholdDb;
+        }
+
+        @RequiresNoPermission
+        public int getRssiThresholdDbm() {
+            return mRssiThresholdDbm;
+        }
+
+        @Override
+        public int describeContents() {
+            return 0;
+        }
+
+        @Override
+        public void writeToParcel(@NonNull Parcel out, int flags) {
+            out.writeBoolean(mIsDirectConnection);
+            out.writeInt(mTransport);
+            out.writeBoolean(mOpportunistic);
+            out.writeBoolean(mAutoMtuEnabled);
+            out.writeInt(mPathlossThresholdDb);
+            out.writeInt(mRssiThresholdDbm);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (o == null || getClass() != o.getClass()) return false;
+            InnerParcel that = (InnerParcel) o;
+            return mIsDirectConnection == that.mIsDirectConnection
+                    && mTransport == that.mTransport
+                    && mOpportunistic == that.mOpportunistic
+                    && mAutoMtuEnabled == that.mAutoMtuEnabled
+                    && mPathlossThresholdDb == that.mPathlossThresholdDb
+                    && mRssiThresholdDbm == that.mRssiThresholdDbm;
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(
+                    mIsDirectConnection,
+                    mTransport,
+                    mOpportunistic,
+                    mAutoMtuEnabled,
+                    mPathlossThresholdDb,
+                    mRssiThresholdDbm);
+        }
+
+        public static final @NonNull Parcelable.Creator<InnerParcel> CREATOR =
+                new Creator<>() {
+                    @Override
+                    public InnerParcel createFromParcel(Parcel in) {
+                        return new InnerParcel(in);
+                    }
+
+                    @Override
+                    public InnerParcel[] newArray(int size) {
+                        return new InnerParcel[size];
+                    }
+                };
     }
 }

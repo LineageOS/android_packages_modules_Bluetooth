@@ -41,6 +41,12 @@ namespace bluetooth::le_audio {
  */
 class Ascs {
 public:
+  static constexpr char const* kAseCtpCccd = "AseCtpCccd";
+  static constexpr char const* kSinkAseCccdPrefix = "SinkAseCccd_";
+  static constexpr char const* kSourceAseCccdPrefix = "SourceAseCccd_";
+
+  static constexpr char const* kLastNotifiedAseStatePrefix = "LastNotified_AseState_";
+
   /**
    * @brief Represents the state of a single Audio Stream Endpoint (ASE).
    */
@@ -163,6 +169,11 @@ public:
   virtual void RegisterGattService(const ServiceDescriptor& service_descriptor,
                                    Callbacks* callbacks);
   /**
+   * @brief Disconnects the callbacks.
+   */
+  virtual void DisconnectCallbacks();
+
+  /**
    * @brief Updates the state of an ASE and notifies the client if subscribed.
    * @param pseudo_addr The address of the client.
    * @param ase_id The ID of the ASE to update.
@@ -189,6 +200,16 @@ public:
    */
   virtual uint16_t GetConnectionId(const RawAddress& pseudo_addr) const;
 
+  /**
+   * @brief Factory method to get a shared instance of the Ascs.
+   *
+   * This is required to manage a single static (but shared) instance, needed by
+   * the static GATT callback API.
+   *
+   * @return A shared pointer to the Ascs instance.
+   */
+  static std::shared_ptr<Ascs> Get();
+
 protected:
   /**
    * @brief Constructs an Ascs instance.
@@ -206,22 +227,5 @@ private:
   struct service_impl;
   std::unique_ptr<service_impl> service_impl_;
 };
-
-/**
- * @brief Factory method to get a shared instance of the Ascs.
- *
- * This is required to manage a single static (but shared) instance, needed by
- * the static GATT callback API.
- *
- * @return A shared pointer to the Ascs instance.
- */
-std::shared_ptr<Ascs> InstantiateAscs();
-/**
- * @brief Releases the shared instance of the Ascs.
- *
- * @param shared_instance The shared pointer obtained from
- * `InstantiateAscs`.
- */
-void ReleaseAscs(const std::shared_ptr<Ascs> shared_instance);
 
 }  // namespace bluetooth::le_audio

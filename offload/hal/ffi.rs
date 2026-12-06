@@ -14,7 +14,7 @@
 
 use crate::{HciHal, HciHalStatus, HciProxyCallbacks};
 
-use core::ffi::{c_int, c_void, CStr};
+use core::ffi::{CStr, c_int, c_void};
 use core::slice;
 use std::fs::File;
 use std::io::Write;
@@ -56,7 +56,7 @@ pub struct CInterface {
 }
 
 //SAFETY: CInterface is safe to send between threads because we require the C code
-//        which initialises it to only use pointers to functions which are safe
+//        which initializes it to only use pointers to functions which are safe
 //        to call from any thread.
 unsafe impl Send for CInterface {}
 
@@ -211,10 +211,13 @@ impl CCallbacks {
 
         // SAFETY: The `handle` points the `RwLock<Option<T>>` wrapper object; it was allocated
         //         at the creation of the `Ffi` object and remain alive until its destruction.
-        if let Some(client) = unsafe { &*(*wrapper).read().unwrap() } {
-            f(client);
-        } else {
-            log::error!("FFI Callback called in bad state");
+        match unsafe { &*(*wrapper).read().unwrap() } {
+            Some(client) => {
+                f(client);
+            }
+            _ => {
+                log::error!("FFI Callback called in bad state");
+            }
         }
     }
 

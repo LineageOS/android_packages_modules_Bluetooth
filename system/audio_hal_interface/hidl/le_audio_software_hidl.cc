@@ -94,12 +94,12 @@ bool is_sink_hal_enabled() { return LeAudioSinkTransport::interface != nullptr; 
 
 LeAudioTransport::LeAudioTransport(void (*flush)(void), StreamCallbacks stream_cb,
                                    PcmParameters pcm_config)
-    : flush_(std::move(flush)),
+    : flush_(flush),
       stream_cb_(std::move(stream_cb)),
       remote_delay_report_ms_(0),
       total_bytes_processed_(0),
       data_position_({}),
-      pcm_config_(std::move(pcm_config)),
+      pcm_config_(pcm_config),
       start_request_state_(BluetoothRequestState::IDLE) {}
 
 BluetoothAudioCtrlAck LeAudioTransport::StartRequest() {
@@ -125,11 +125,7 @@ BluetoothAudioCtrlAck LeAudioTransport::StartRequest() {
   }
 
   log::error("Start request failed.");
-  if (com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    SetBluetoothRequestState(BluetoothRequest::RESUME, BluetoothRequestState::IDLE);
-  } else {
-    SetBluetoothRequestStateUnsafe(BluetoothRequest::RESUME, BluetoothRequestState::IDLE);
-  }
+  SetBluetoothRequestState(BluetoothRequest::RESUME, BluetoothRequestState::IDLE);
   return BluetoothAudioCtrlAck::FAILURE;
 }
 
@@ -193,7 +189,11 @@ void LeAudioTransport::MetadataChanged(const source_metadata_t& source_metadata)
   const source_metadata_v7_t source_metadata_v7 = {.track_count = tracks_vec.size(),
                                                    .tracks = tracks_vec.data()};
 
-  stream_cb_.on_metadata_update_(source_metadata_v7, DsaMode::DISABLED);
+  if (stream_cb_.on_metadata_update_) {
+    stream_cb_.on_metadata_update_(source_metadata_v7, DsaMode::DISABLED);
+  } else {
+    log::warn("on_metadata_update_ is not set");
+  }
 }
 
 void LeAudioTransport::ResetPresentationPosition() {
@@ -250,9 +250,6 @@ bool LeAudioTransport::IsRequestCompletedAfterUpdate(
 }
 
 BluetoothRequestState LeAudioTransport::GetBluetoothRequestState(BluetoothRequest request) {
-  if (!com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    return GetBluetoothRequestStateUnsafe(request);
-  }
   switch (request) {
     case BluetoothRequest::RESUME: {
       std::lock_guard<std::mutex> guard(start_request_state_mutex_);
@@ -270,10 +267,6 @@ BluetoothRequestState LeAudioTransport::GetBluetoothRequestStateUnsafe(Bluetooth
 }
 
 void LeAudioTransport::ClearBluetoothRequestState(BluetoothRequest request) {
-  if (!com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    ClearBluetoothRequestStateUnsafe(request);
-    return;
-  }
   switch (request) {
     case BluetoothRequest::RESUME: {
       std::lock_guard<std::mutex> guard(start_request_state_mutex_);
@@ -292,11 +285,6 @@ void LeAudioTransport::ClearBluetoothRequestStateUnsafe(BluetoothRequest request
 
 void LeAudioTransport::SetBluetoothRequestState(BluetoothRequest request,
                                                 BluetoothRequestState state) {
-  if (!com_android_bluetooth_flags_leaudio_software_bt_request_lock_fix()) {
-    SetBluetoothRequestStateUnsafe(request, state);
-    return;
-  }
-
   switch (request) {
     case BluetoothRequest::RESUME: {
       std::lock_guard<std::mutex> guard(start_request_state_mutex_);

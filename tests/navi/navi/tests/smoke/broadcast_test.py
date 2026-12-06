@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -146,6 +146,10 @@ class BroadcastTest(navi_test_base.TwoDevicesTestBase):
     @override
     async def async_setup_test(self) -> None:
         await super().async_setup_test()
+        if self._broadcast_enabled:
+            self.dut.bt.waitForProfileReady(android_constants.Profile.LE_AUDIO_BROADCAST)
+        if self._bass_enabled:
+            self.dut.bt.waitForProfileReady(android_constants.Profile.LE_AUDIO_BROADCAST_ASSISTANT)
         self._ref_bass_service = _BroadcastAudioScanService()
 
     @override

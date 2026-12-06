@@ -152,6 +152,7 @@ void a2dp_vendor_opus_encoder_init(const tA2DP_ENCODER_INIT_PEER_PARAMS* p_peer_
             "chs {}, error {})",
             size, A2DP_OPUS_CODEC_DEFAULT_SAMPLERATE, A2DP_OPUS_CODEC_OUTPUT_CHS, error_val);
     osi_free(a2dp_opus_encoder_cb.opus_handle);
+    a2dp_opus_encoder_cb.opus_handle = nullptr;
     return;
   } else {
     a2dp_opus_encoder_cb.has_opus_handle = true;
@@ -174,7 +175,7 @@ static bool a2dp_vendor_opus_encoder_update(uint16_t peer_mtu, A2dpCodecConfig* 
   *p_restart_output = false;
   *p_config_updated = false;
 
-  if (!a2dp_opus_encoder_cb.has_opus_handle || a2dp_opus_encoder_cb.opus_handle == NULL) {
+  if (!a2dp_opus_encoder_cb.has_opus_handle || a2dp_opus_encoder_cb.opus_handle == nullptr) {
     log::error("Cannot get Opus encoder handle");
     return false;
   }
@@ -353,7 +354,7 @@ static void a2dp_opus_encode_frames(uint8_t nb_frame) {
         bytes_read += temp_bytes_read;
         packet = (unsigned char*)(p_buf + 1) + p_buf->offset + p_buf->len;
 
-        if (a2dp_opus_encoder_cb.opus_handle == NULL) {
+        if (a2dp_opus_encoder_cb.opus_handle == nullptr) {
           log::error("invalid OPUS handle");
           a2dp_opus_encoder_cb.stats.media_read_total_dropped_packets++;
           osi_free(p_buf);
@@ -453,19 +454,13 @@ void A2dpCodecConfigOpusSource::debug_codec_dump(int fd) {
 
   A2dpCodecConfig::debug_codec_dump(fd);
 
-  dprintf(fd,
-          "  Packet counts (expected/dropped)                        : %zu / "
-          "%zu\n",
+  dprintf(fd, "  Packet counts (expected/dropped)                        : %zu / %zu\n",
           stats->media_read_total_expected_packets, stats->media_read_total_dropped_packets);
 
-  dprintf(fd,
-          "  PCM read counts (expected/actual)                       : %zu / "
-          "%zu\n",
+  dprintf(fd, "  PCM read counts (expected/actual)                       : %zu / %zu\n",
           stats->media_read_total_expected_reads_count, stats->media_read_total_actual_reads_count);
 
-  dprintf(fd,
-          "  PCM read bytes (expected/actual)                        : %zu / "
-          "%zu\n",
+  dprintf(fd, "  PCM read bytes (expected/actual)                        : %zu / %zu\n",
           stats->media_read_total_expected_read_bytes, stats->media_read_total_actual_read_bytes);
 
   dprintf(fd, "  OPUS transmission bitrate (Kbps)                        : %d\n",

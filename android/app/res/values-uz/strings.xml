@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"Fayl “<xliff:g id="RECIPIENT">%1$s</xliff:g>” qurilmasiga yuborilmadi."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"Fayl: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"Yopish"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"Bluetooth OBEX ulashuv"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"Akkumulyator bilan ishlash"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"BassClient xizmati"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"OK"</string>
     <string name="unknown_file" msgid="3719981572107052685">"Noma’lum fayl"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"Ushbu turdagi faylni ochadigan ilova yo‘q. \n"</string>
@@ -115,7 +118,7 @@
     <string name="transfer_menu_clear" msgid="7213491281898188730">"Ro‘yxatdan o‘chirish"</string>
     <string name="transfer_clear_dlg_title" msgid="128904516163257225">"Tozalash"</string>
     <string name="bluetooth_media_audio_app_name" msgid="2389937877819723460">"Bluetooth Audio"</string>
-    <string name="bluetooth_media_audio_queue_name" msgid="2327164681598379428">"Hozir ijro etilmoqda"</string>
+    <string name="bluetooth_media_audio_queue_name" msgid="2327164681598379428">"Hozir ijroda"</string>
     <string name="bluetooth_map_settings_app_icon" msgid="3501432663809664982">"Ilova ikonkasi"</string>
     <string name="bluetooth_disconnected" msgid="6841396291728343534">"Bluetooth orqali ovoz o‘chirildi"</string>
     <string name="bluetooth_opp_file_limit_exceeded" msgid="6612109860149473930">"4 GBdan katta hajmli videolar o‘tkazilmaydi"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE Audio"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"Tinglashni boshlash uchun LE Audio qurilmasini ulang"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"<xliff:g id="DEVICE_NAME">%2$s</xliff:g> qurilmangizdagi <xliff:g id="STREAM_NAME">%1$s</xliff:g> audio oqimini tinglang"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"Mavjud audio oqimlarni ochish"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"<xliff:g id="DEVICE_NAME">%1$s</xliff:g> orqali tinglash uchun audio oqimni tanlang"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"Ulanish"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"<xliff:g id="DEVICE_NAME">%2$s</xliff:g> qurilmangizdagi <xliff:g id="STREAM_NAME">%1$s</xliff:g> audio oqimiga ulanmadi."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"Signal kuchi pastligi sababli audio striming uzildi"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"Signal kuchi pastligi sababli audio oqim beqaror boʻlishi mumkin"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"Yaqin-atrofda"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"Nomaʼlum strim"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"qurilmalar"</string>
 </resources>

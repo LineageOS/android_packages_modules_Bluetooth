@@ -17,44 +17,44 @@
 #include <base/functional/bind.h>
 #include <base/location.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <com_android_bluetooth_flags.h>
 #include <flag_macros.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <format>
+#include <future>
 #include <string>
 
+#include "bta/dm/bta_dm_act.h"
 #include "bta/dm/bta_dm_device_search.h"
 #include "bta/dm/bta_dm_device_search_int.h"
 #include "bta/dm/bta_dm_disc.h"
 #include "bta/dm/bta_dm_disc_int.h"
 #include "bta/dm/bta_dm_int.h"
-#include "bta/dm/bta_dm_pm.cc"
 #include "bta/dm/bta_dm_sec_int.h"
 #include "bta/hf_client/bta_hf_client_int.h"
 #include "bta/include/bta_api.h"
 #include "bta/test/bta_test_fixtures.h"
 #include "hci/controller_mock.h"
 #include "hci/le_rand_callback.h"
+#include "osi/mock/mock_osi_alarm.h"
 #include "stack/include/btm_status.h"
 #include "stack/mock/mock_stack_acl.h"
+#include "stack/mock/mock_stack_btm_dev.h"
 #include "stack/mock/mock_stack_btm_interface.h"
 #include "stack/mock/mock_stack_l2cap_interface.h"
 #include "test/common/mock_functions.h"
 #include "test/common/sync_main_handler.h"
 #include "test/mock/mock_main_shim_entry.h"
-#include "test/mock/mock_osi_alarm.h"
-#include "test/mock/mock_osi_allocator.h"
-#include "test/mock/mock_osi_properties.h"
-
-#define TEST_BT com::android::bluetooth::flags
 
 using ::testing::NiceMock;
 
 using namespace std::chrono_literals;
 using namespace bluetooth;
 using ::testing::_;
+using ::testing::AtLeast;
 using ::testing::Return;
 
 namespace {
@@ -62,12 +62,18 @@ constexpr uint8_t kUnusedTimer = BTA_ID_MAX;
 const RawAddress kRawAddress("11:22:33:44:55:66");
 const RawAddress kRawAddress2("12:34:56:78:9a:bc");
 constexpr char kRemoteName[] = "TheRemoteName";
+
+void dummy_on_gatt_results(RawAddress, std::vector<bluetooth::Uuid>&, bool) {}
+void dummy_on_did_received(RawAddress, uint8_t, uint16_t, uint16_t, uint16_t) {}
+void dummy_on_service_discovery_results(RawAddress, const std::vector<bluetooth::Uuid>&,
+                                        tBTA_STATUS) {}
 }  // namespace
 
 class BtaDmTest : public BtaWithContextTest {
 protected:
   void SetUp() override {
     BtaWithContextTest::SetUp();
+    test::mock::stack_acl::SetInstance(&mock_stack_acl_);
     bluetooth::hci::testing::mock_controller_ =
             std::make_unique<NiceMock<bluetooth::hci::testing::MockController>>();
     ON_CALL(*bluetooth::hci::testing::mock_controller_, LeRand)
@@ -83,10 +89,13 @@ protected:
     }
   }
   void TearDown() override {
+    bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
     bluetooth::legacy::testing::bta_dm_deinit_cb();
     BtaWithContextTest::TearDown();
     bluetooth::hci::testing::mock_controller_.reset();
+    test::mock::stack_acl::SetInstance(nullptr);
   }
+  test::mock::stack_acl::MockStackAcl mock_stack_acl_;
 };
 
 class BtaDmCustomAlarmTest : public BtaDmTest {
@@ -118,64 +127,70 @@ TEST_F(BtaDmCustomAlarmTest, disable_no_acl_links) {
 
   bta_dm_cb.disabling = true;
 
-  bta_dm_disable();  // Waiting for all ACL connections to drain
-  ASSERT_EQ(0, get_func_call_count("btm_remove_acl"));
+  EXPECT_CALL(mock_stack_acl_, btm_remove_acl(_, _)).Times(0);
+  std::promise<void> disable_promise;
+  std::future<void> disable_future = disable_promise.get_future();
+  bta_dm_disable(std::move(disable_promise));  // Waiting for all ACL connections to drain
   ASSERT_EQ(1, get_func_call_count("alarm_set_on_mloop"));
 
   // Execute timer callback
   alarm_callback(this->alarm_data);
   ASSERT_EQ(1, get_func_call_count("alarm_set_on_mloop"));
   ASSERT_EQ(0, get_func_call_count("BTIF_dm_disable"));
-  ASSERT_EQ(1, get_func_call_count("future_ready"));
+  ASSERT_EQ(disable_future.wait_for(0s), std::future_status::ready);
   ASSERT_TRUE(!bta_dm_cb.disabling);
 }
 
 TEST_F(BtaDmCustomAlarmTest, disable_first_pass_with_acl_links) {
   EXPECT_CALL(mock_l2cap_interface_, L2CA_SetIdleTimeoutByBdAddr(_, _, _)).Times(2);
 
-  test::mock::stack_acl::BTM_GetNumAclLinks.body = []() { return 1; };
+  ON_CALL(mock_stack_acl_, BTM_GetNumAclLinks()).WillByDefault(Return(1));
   bta_dm_cb.disabling = true;
   // ACL link is open
   bta_dm_cb.link_db.count = 1;
 
-  bta_dm_disable();  // Waiting for all ACL connections to drain
+  std::promise<void> disable_promise;
+  std::future<void> disable_future = disable_promise.get_future();
+  bta_dm_disable(std::move(disable_promise));  // Waiting for all ACL connections to drain
   ASSERT_EQ(1, get_func_call_count("alarm_set_on_mloop"));
   ASSERT_EQ(0, get_func_call_count("BTIF_dm_disable"));
 
-  test::mock::stack_acl::BTM_GetNumAclLinks.body = []() { return 0; };
+  ON_CALL(mock_stack_acl_, BTM_GetNumAclLinks()).WillByDefault(Return(0));
   // First disable pass
   alarm_callback(this->alarm_data);
   ASSERT_EQ(1, get_func_call_count("alarm_set_on_mloop"));
   ASSERT_EQ(1, get_func_call_count("BTIF_dm_disable"));
+  ASSERT_EQ(disable_future.wait_for(0s), std::future_status::ready);
   ASSERT_TRUE(!bta_dm_cb.disabling);
-
-  test::mock::stack_acl::BTM_GetNumAclLinks = {};
 }
 
 TEST_F(BtaDmCustomAlarmTest, disable_second_pass_with_acl_links) {
   EXPECT_CALL(mock_l2cap_interface_, L2CA_SetIdleTimeoutByBdAddr(_, _, _)).Times(2);
 
-  test::mock::stack_acl::BTM_GetNumAclLinks.body = []() { return 1; };
+  ON_CALL(mock_stack_acl_, BTM_GetNumAclLinks()).WillByDefault(Return(1));
   bta_dm_cb.disabling = true;
   // ACL link is open
   bta_dm_cb.link_db.count = 1;
 
-  bta_dm_disable();  // Waiting for all ACL connections to drain
+  std::promise<void> disable_promise;
+  std::future<void> disable_future = disable_promise.get_future();
+  bta_dm_disable(std::move(disable_promise));  // Waiting for all ACL connections to drain
   ASSERT_EQ(1, get_func_call_count("alarm_set_on_mloop"));
   ASSERT_EQ(0, get_func_call_count("BTIF_dm_disable"));
 
   // First disable pass
+  EXPECT_CALL(mock_stack_acl_, btm_remove_acl(_, _))
+          .Times(AtLeast(1))
+          .WillRepeatedly(Return(tBTM_STATUS::BTM_SUCCESS));
   alarm_callback(alarm_data);
   ASSERT_EQ(2, get_func_call_count("alarm_set_on_mloop"));
   ASSERT_EQ(0, get_func_call_count("BTIF_dm_disable"));
-  ASSERT_EQ(1, get_func_call_count("btm_remove_acl"));
 
   // Second disable pass
   alarm_callback(alarm_data);
   ASSERT_EQ(1, get_func_call_count("BTIF_dm_disable"));
+  ASSERT_EQ(disable_future.wait_for(0s), std::future_status::ready);
   ASSERT_TRUE(!bta_dm_cb.disabling);
-
-  test::mock::stack_acl::BTM_GetNumAclLinks = {};
 }
 
 namespace {
@@ -221,7 +236,7 @@ TEST_F(BtaDmTest, bta_dm_set_encryption) {
 
   // Setup a device that fails encryption
   EXPECT_CALL(mock_security_client_interface_, BTM_SetEncryption(_, _, _, _, _))
-    .WillOnce(::testing::Return(tBTM_STATUS::BTM_MODE_UNSUPPORTED));
+          .WillOnce(::testing::Return(tBTM_STATUS::BTM_MODE_UNSUPPORTED));
 
   bta_dm_set_encryption(kRawAddress, transport, BTA_DM_ENCRYPT_CBACK, sec_act);
   ASSERT_EQ(0UL, BTA_DM_ENCRYPT_CBACK_queue.size());
@@ -229,7 +244,7 @@ TEST_F(BtaDmTest, bta_dm_set_encryption) {
 
   // Setup a device that successfully starts encryption
   EXPECT_CALL(mock_security_client_interface_, BTM_SetEncryption(_, _, _, _, _))
-    .WillOnce(::testing::Return(tBTM_STATUS::BTM_CMD_STARTED));
+          .WillOnce(::testing::Return(tBTM_STATUS::BTM_CMD_STARTED));
 
   bta_dm_set_encryption(kRawAddress, transport, BTA_DM_ENCRYPT_CBACK, sec_act);
   ASSERT_EQ(0UL, BTA_DM_ENCRYPT_CBACK_queue.size());
@@ -410,6 +425,8 @@ TEST_F(BtaDmTest, bta_dm_disc_start__false) { bta_dm_disc_start(false); }
 
 TEST_F(BtaDmTest, bta_dm_disc_stop) { bta_dm_disc_stop(); }
 
+TEST_F(BtaDmTest, bta_dm_bond_cancel) { bta_dm_bond_cancel(kRawAddress); }
+
 TEST_F(BtaDmCustomAlarmTest, bta_dm_sniff_cback) {
   // Setup a connected device
   const tBT_TRANSPORT transport{BT_TRANSPORT_BR_EDR};
@@ -431,15 +448,23 @@ TEST_F(BtaDmCustomAlarmTest, bta_dm_sniff_cback) {
 TEST_F(BtaWithContextTest, sniff_offload_feature__test_sysprop) {
   // Expect not to trigger bta_dm_init_pm due to sysprop enabled
   // and reset the value of .srvc_id.
-  test::mock::osi_properties::osi_property_get_bool.return_value = true;
-  BTA_dm_on_hw_on("test_name");
+  bluetooth::os::SetSystemProperty("persist.bluetooth.sniff_offload.enabled", "true");
+
+  std::promise<void> enable_promise;
+  std::future<void> enable_future = enable_promise.get_future();
+  do_in_main_thread(base::BindOnce(&BTA_dm_on_hw_on, "test_name", std::move(enable_promise)));
+  enable_future.wait();
   EXPECT_EQ(0, bta_dm_cb.pm_timer[0].srvc_id[0]);
   BTA_dm_on_hw_off();
 
   // Expect to trigger bta_dm_init_pm and init the value of .srvc_id to
   // BTA_ID_MAX due to sysprop disabled.
-  test::mock::osi_properties::osi_property_get_bool.return_value = false;
-  BTA_dm_on_hw_on("test_name");
+  bluetooth::os::SetSystemProperty("persist.bluetooth.sniff_offload.enabled", "false");
+
+  std::promise<void> enable_promise2;
+  std::future<void> enable_future2 = enable_promise2.get_future();
+  do_in_main_thread(base::BindOnce(&BTA_dm_on_hw_on, "test_name", std::move(enable_promise2)));
+  enable_future2.wait();
   EXPECT_EQ((uint8_t)BTA_ID_MAX, bta_dm_cb.pm_timer[0].srvc_id[0]);
   BTA_dm_on_hw_off();
 
@@ -448,4 +473,996 @@ TEST_F(BtaWithContextTest, sniff_offload_feature__test_sysprop) {
   bta_dm_cb.pm_timer[0].in_use = false;
   bta_dm_cb.pm_timer[0].srvc_id[0] = kUnusedTimer;
   bta_dm_disable_pm();
+}
+
+TEST_F(BtaDmTest, bta_dm_ble_set_data_length_v2_supported) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(true);
+
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, IsLeHdtSupported())
+          .WillByDefault(Return(true));
+  ON_CALL(*bluetooth::hci::testing::mock_controller_,
+          IsSupported(bluetooth::hci::OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2))
+          .WillByDefault(Return(true));
+
+  bluetooth::hci::LeMaximumDataLengthV2 max_data_length_v2;
+  max_data_length_v2.supported_max_tx_octets_ = 100;
+  ON_CALL(*bluetooth::hci::testing::mock_controller_,
+          GetLeMaximumDataLengthV2(bluetooth::hci::Controller::kNoPhySelected))
+          .WillByDefault(Return(max_data_length_v2));
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SetBleDataLength(kRawAddress, 100, _))
+          .WillOnce(Return(tBTM_STATUS::BTM_SUCCESS));
+
+  bta_dm_ble_set_data_length(kRawAddress);
+
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
+}
+
+TEST_F(BtaDmTest, bta_dm_ble_set_data_length_v1_fallback) {
+  set_com_android_bluetooth_flags_leaudio_hdt_control_path_improvements(false);
+
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, IsLeHdtSupported())
+          .WillByDefault(Return(false));
+
+  bluetooth::hci::LeMaximumDataLength max_data_length;
+  max_data_length.supported_max_tx_octets_ = 50;
+  ON_CALL(*bluetooth::hci::testing::mock_controller_, GetLeMaximumDataLength())
+          .WillByDefault(Return(max_data_length));
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SetBleDataLength(kRawAddress, 50, _))
+          .WillOnce(Return(tBTM_STATUS::BTM_SUCCESS));
+
+  bta_dm_ble_set_data_length(kRawAddress);
+}
+
+TEST_F(BtaDmTest, PPCP_Read_When_Flag_Disabled) {
+  set_com_android_bluetooth_flags_fix_ppcp_behavior(false);
+
+  // Mock btm_find_dev to return a device with valid PPCP
+  BtmDevice fake_device;
+  fake_device.ppcp.min_conn_int = 0x0010;
+  fake_device.ppcp.max_conn_int = 0x0020;
+  test::mock::stack_btm_dev::btm_find_dev.body = [&](const RawAddress&) -> const BtmDevice* {
+    return &fake_device;
+  };
+
+  // Override GATT performer to do nothing
+  bta_dm_disc_override_gatt_performer_for_testing(base::BindRepeating([](const RawAddress&) {}));
+
+  reset_mock_function_count_map();
+
+  // Start service discovery
+  service_discovery_callbacks cbacks = {
+          .on_gatt_results = dummy_on_gatt_results,
+          .on_did_received = dummy_on_did_received,
+          .on_service_discovery_results = dummy_on_service_discovery_results,
+  };
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    bta_dm_disc_start_service_discovery(cbacks, kRawAddress, BT_TRANSPORT_LE);
+    bta_dm_gatt_finished(kRawAddress, BTA_SUCCESS);
+    EXPECT_EQ(1, get_func_call_count("GAP_BleReadPeerPrefConnParams"));
+    promise.set_value();
+  });
+  future.wait();
+
+  // Clean up
+  test::mock::stack_btm_dev::btm_find_dev.body = [](const RawAddress&) { return nullptr; };
+  bta_dm_disc_override_gatt_performer_for_testing({});
+}
+
+TEST_F(BtaDmTest, PPCP_Read_When_Flag_Enabled_And_No_Cached_Params) {
+  set_com_android_bluetooth_flags_fix_ppcp_behavior(true);
+
+  // Mock btm_find_dev to return nullptr (no cached params)
+  test::mock::stack_btm_dev::btm_find_dev.body = [](const RawAddress&) -> const BtmDevice* {
+    return nullptr;
+  };
+
+  // Override GATT performer to do nothing
+  bta_dm_disc_override_gatt_performer_for_testing(base::BindRepeating([](const RawAddress&) {}));
+
+  reset_mock_function_count_map();
+
+  // Start service discovery
+  service_discovery_callbacks cbacks = {
+          .on_gatt_results = dummy_on_gatt_results,
+          .on_did_received = dummy_on_did_received,
+          .on_service_discovery_results = dummy_on_service_discovery_results,
+  };
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    bta_dm_disc_start_service_discovery(cbacks, kRawAddress, BT_TRANSPORT_LE);
+    bta_dm_gatt_finished(kRawAddress, BTA_SUCCESS);
+    EXPECT_EQ(1, get_func_call_count("GAP_BleReadPeerPrefConnParams"));
+    promise.set_value();
+  });
+  future.wait();
+
+  // Clean up
+  test::mock::stack_btm_dev::btm_find_dev.body = [](const RawAddress&) { return nullptr; };
+  bta_dm_disc_override_gatt_performer_for_testing({});
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmTest, PPCP_No_Read_When_Flag_Enabled_And_Cached_Params) {
+  set_com_android_bluetooth_flags_fix_ppcp_behavior(true);
+
+  // Mock btm_find_dev to return a device with valid PPCP
+  BtmDevice fake_device;
+  fake_device.ppcp.min_conn_int = 0x0010;
+  fake_device.ppcp.max_conn_int = 0x0020;
+  test::mock::stack_btm_dev::btm_find_dev.body = [&](const RawAddress&) -> const BtmDevice* {
+    return &fake_device;
+  };
+
+  // Override GATT performer to do nothing
+  bta_dm_disc_override_gatt_performer_for_testing(base::BindRepeating([](const RawAddress&) {}));
+
+  reset_mock_function_count_map();
+
+  // Start service discovery
+  service_discovery_callbacks cbacks = {
+          .on_gatt_results = dummy_on_gatt_results,
+          .on_did_received = dummy_on_did_received,
+          .on_service_discovery_results = dummy_on_service_discovery_results,
+  };
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    bta_dm_disc_start_service_discovery(cbacks, kRawAddress, BT_TRANSPORT_LE);
+    bta_dm_gatt_finished(kRawAddress, BTA_SUCCESS);
+    EXPECT_EQ(0, get_func_call_count("GAP_BleReadPeerPrefConnParams"));
+    promise.set_value();
+  });
+  future.wait();
+
+  // Clean up
+  test::mock::stack_btm_dev::btm_find_dev.body = [](const RawAddress&) { return nullptr; };
+  bta_dm_disc_override_gatt_performer_for_testing({});
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_force_preferred_role_flag_disabled) {
+  set_com_android_bluetooth_flags_force_preferred_role(false);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // When flag is disabled, peripheral preferred role is ignored -> NO BTM_SwitchRole call
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_force_preferred_peripheral_role_when_mismatched) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Mock BTM_GetRole to return HCI_ROLE_CENTRAL
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  // Initial role CENTRAL does not match preferred role PERIPHERAL
+  // -> EXPECT BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL)
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_no_switch_when_initial_role_matches_preferred_role) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, false);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Mock BTM_GetRole to return HCI_ROLE_PERIPHERAL
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_PERIPHERAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  // Initial role PERIPHERAL matches preferred role PERIPHERAL
+  // -> EXPECT NO BTM_SwitchRole call
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_force_central_role_when_mismatched) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(BTA_CENTRAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Mock BTM_GetRole to return HCI_ROLE_PERIPHERAL
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_PERIPHERAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  // Initial role PERIPHERAL does not match preferred role CENTRAL
+  // -> EXPECT BTM_SwitchRole(kRawAddress, HCI_ROLE_CENTRAL)
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_CENTRAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_single_link_any_role_no_switch) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(BTA_ANY_ROLE);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Single link with ANY_ROLE target role is HCI_ROLE_UNKNOWN
+  // -> EXPECT NO BTM_SwitchRole calls
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_multiple_links_any_role_switches_to_central) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(BTA_ANY_ROLE);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec1 = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    const AclLinkSpec link_spec2 = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress2},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec1, 1, true);
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec2, 2, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // For multiple connections with ANY_ROLE, target role is CENTRAL.
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_PERIPHERAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress2, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_PERIPHERAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_CENTRAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress2, HCI_ROLE_CENTRAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_btm_get_role_failure_no_switch) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Mock BTM_GetRole to fail
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce(Return(tBTM_STATUS::BTM_UNKNOWN_ADDR));
+
+  // Should NOT call BTM_SwitchRole when BTM_GetRole fails
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_dual_connection_same_device_skips_switch) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  // When preferred role is NOT peripheral, 2 links to same device (1 BR/EDR, 1 LE) skips switch
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(BTA_ANY_ROLE);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec bredr_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    const AclLinkSpec le_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_LE,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(bredr_spec, 1, true);
+    bluetooth::legacy::testing::bta_dm_acl_up(le_spec, 2, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Both connections are to same device and preferred role is not peripheral -> skipped
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, acl_up_dual_connection_allows_switch_when_peripheral_only) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  // When preferred role IS peripheral, dual connection to same device does NOT skip switch
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec bredr_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    const AclLinkSpec le_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_LE,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(bredr_spec, 1, true);
+    bluetooth::legacy::testing::bta_dm_acl_up(le_spec, 2, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_cancels_scheduled_timer) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Directly calling bta_dm_adjust_roles cancels the switch_delay_timer alarm and triggers switch
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_skips_inactive_links) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    bta_dm_cb.pending_removals.push_back(
+            tBTA_DM_CONNECTION_INFO{.pseudo_addr = kRawAddress, .identity_addr = kRawAddress});
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // Inactive link should be skipped -> NO BTM_GetRole or BTM_SwitchRole calls
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(_, _, _)).Times(0);
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  post_on_bt_main([&]() { bta_dm_cb.pending_removals.clear(); });
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_skips_non_bredr_links) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec le_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_LE,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(le_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  // LE link should be skipped -> NO BTM_GetRole or BTM_SwitchRole calls
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(_, _, _)).Times(0);
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_btm_switch_role_returns_success) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_SUCCESS));
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_btm_switch_role_returns_error_status) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  ASSERT_NE(alarm_callback, nullptr);
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_MODE_UNSUPPORTED));
+
+  std::promise<void> timer_promise;
+  std::future<void> timer_future = timer_promise.get_future();
+  post_on_bt_main([&]() {
+    alarm_callback(alarm_data);
+    timer_promise.set_value();
+  });
+  timer_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_flag_disabled_calls_legacy_adjust_roles) {
+  set_com_android_bluetooth_flags_force_preferred_role(false);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  // Legacy adjust_roles skips links with BTA_PERIPHERAL_ROLE_ONLY
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(_, _, _)).Times(0);
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_skips_when_target_role_is_unknown) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(BTA_ANY_ROLE);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  // Target role for single link with BTA_ANY_ROLE is HCI_ROLE_UNKNOWN -> skip
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(_, _, _)).Times(0);
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_skips_when_current_role_matches_target_role) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  // Mock current role to match target role HCI_ROLE_PERIPHERAL
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_PERIPHERAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  // Since current_role == target_role, BTM_SwitchRole should NOT be called
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_skips_when_btm_get_role_fails) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec link_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(link_spec, 1, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  // Mock BTM_GetRole to return error status
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce(Return(tBTM_STATUS::BTM_UNKNOWN_ADDR));
+
+  // Should NOT call BTM_SwitchRole when BTM_GetRole fails
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_dual_connection_same_device_skips_switch) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(BTA_ANY_ROLE);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec bredr_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    const AclLinkSpec le_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_LE,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(bredr_spec, 1, true);
+    bluetooth::legacy::testing::bta_dm_acl_up(le_spec, 2, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  // Both connections are to same device and preferred role is not peripheral -> skipped
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(_, _, _)).Times(0);
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(_, _)).Times(0);
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmCustomAlarmTest, adjust_roles_dual_conn_switches_when_peripheral_only) {
+  set_com_android_bluetooth_flags_force_preferred_role(true);
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(
+          BTA_PERIPHERAL_ROLE_ONLY);
+
+  std::promise<void> promise;
+  std::future<void> future = promise.get_future();
+  post_on_bt_main([&]() {
+    const AclLinkSpec bredr_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_BR_EDR,
+    };
+    const AclLinkSpec le_spec = {
+            .addrt = {.type = BLE_ADDR_PUBLIC, .bda = kRawAddress},
+            .transport = BT_TRANSPORT_LE,
+    };
+    bluetooth::legacy::testing::bta_dm_acl_up(bredr_spec, 1, true);
+    bluetooth::legacy::testing::bta_dm_acl_up(le_spec, 2, true);
+    promise.set_value();
+  });
+  future.wait();
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_GetRole(kRawAddress, BT_TRANSPORT_BR_EDR, _))
+          .WillOnce([](const RawAddress&, tBT_TRANSPORT, tHCI_ROLE* p_role) {
+            *p_role = HCI_ROLE_CENTRAL;
+            return tBTM_STATUS::BTM_SUCCESS;
+          });
+
+  EXPECT_CALL(mock_btm_client_interface_, BTM_SwitchRole(kRawAddress, HCI_ROLE_PERIPHERAL))
+          .WillOnce(Return(tBTM_STATUS::BTM_CMD_STARTED));
+
+  std::promise<void> adjust_promise;
+  std::future<void> adjust_future = adjust_promise.get_future();
+  post_on_bt_main([&]() {
+    bluetooth::legacy::testing::bta_dm_adjust_roles();
+    adjust_promise.set_value();
+  });
+  adjust_future.wait();
+
+  // Clean up
+  bluetooth::legacy::testing::bta_dm_set_default_preferred_role_for_testing(std::nullopt);
+  com_android_bluetooth_flags_reset_flags();
+}
+
+TEST_F(BtaDmTest, get_target_role) {
+  BtaDmLink link;
+
+  // BTA_PERIPHERAL_ROLE_ONLY returns HCI_ROLE_PERIPHERAL regardless of link_db count
+  link.pref_role = BTA_PERIPHERAL_ROLE_ONLY;
+  bta_dm_cb.link_db.count = 1;
+  EXPECT_EQ(HCI_ROLE_PERIPHERAL, bluetooth::legacy::testing::get_target_role(link));
+  bta_dm_cb.link_db.count = 2;
+  EXPECT_EQ(HCI_ROLE_PERIPHERAL, bluetooth::legacy::testing::get_target_role(link));
+
+  // BTA_CENTRAL_ROLE_ONLY returns HCI_ROLE_CENTRAL regardless of link_db count
+  link.pref_role = BTA_CENTRAL_ROLE_ONLY;
+  bta_dm_cb.link_db.count = 1;
+  EXPECT_EQ(HCI_ROLE_CENTRAL, bluetooth::legacy::testing::get_target_role(link));
+  bta_dm_cb.link_db.count = 2;
+  EXPECT_EQ(HCI_ROLE_CENTRAL, bluetooth::legacy::testing::get_target_role(link));
+
+  // BTA_CENTRAL_ROLE_PREF returns HCI_ROLE_CENTRAL if link_db.count > 1, else HCI_ROLE_UNKNOWN
+  link.pref_role = BTA_CENTRAL_ROLE_PREF;
+  bta_dm_cb.link_db.count = 1;
+  EXPECT_EQ(HCI_ROLE_UNKNOWN, bluetooth::legacy::testing::get_target_role(link));
+  bta_dm_cb.link_db.count = 2;
+  EXPECT_EQ(HCI_ROLE_CENTRAL, bluetooth::legacy::testing::get_target_role(link));
+
+  // BTA_ANY_ROLE returns HCI_ROLE_CENTRAL if link_db.count > 1, else HCI_ROLE_UNKNOWN
+  link.pref_role = BTA_ANY_ROLE;
+  bta_dm_cb.link_db.count = 1;
+  EXPECT_EQ(HCI_ROLE_UNKNOWN, bluetooth::legacy::testing::get_target_role(link));
+  bta_dm_cb.link_db.count = 2;
+  EXPECT_EQ(HCI_ROLE_CENTRAL, bluetooth::legacy::testing::get_target_role(link));
+
+  // Default/Invalid pref_role returns HCI_ROLE_UNKNOWN
+  link.pref_role = static_cast<tBTA_PREF_ROLES>(0xFF);
+  bta_dm_cb.link_db.count = 1;
+  EXPECT_EQ(HCI_ROLE_UNKNOWN, bluetooth::legacy::testing::get_target_role(link));
+  bta_dm_cb.link_db.count = 2;
+  EXPECT_EQ(HCI_ROLE_UNKNOWN, bluetooth::legacy::testing::get_target_role(link));
+
+  bta_dm_cb.link_db.count = 0;
 }

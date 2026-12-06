@@ -838,7 +838,7 @@ static int port_write(tPORT* p_port, BT_HDR* p_buf) {
 
       osi_free(p_buf);
 
-      if ((p_port->p_callback != NULL) && (p_port->ev_mask & PORT_EV_ERR)) {
+      if ((p_port->p_callback != nullptr) && (p_port->ev_mask & PORT_EV_ERR)) {
         p_port->p_callback(PORT_EV_ERR, p_port->handle);
       }
 
@@ -917,12 +917,11 @@ int PORT_WriteDataCO(uint8_t handle, int* p_len) {
   mutex_global_lock();
 
   p_buf = (BT_HDR*)fixed_queue_try_peek_last(p_port->tx.queue);
-  if ((p_buf != NULL) && (((int)p_buf->len + available) <= (int)p_port->peer_mtu) &&
+  if ((p_buf != nullptr) && (((int)p_buf->len + available) <= (int)p_port->peer_mtu) &&
       (((int)p_buf->len + available) <= (int)length)) {
     int read_bytes = p_port->p_data_co_callback
                              ? p_port->p_data_co_callback(
-                                       handle,
-                                       (uint8_t*)(p_buf + 1) + p_buf->offset + p_buf->len,
+                                       handle, (uint8_t*)(p_buf + 1) + p_buf->offset + p_buf->len,
                                        available, DATA_CO_CALLBACK_TYPE_OUTGOING)
                              : -1;
     if (read_bytes < 0) {
@@ -972,11 +971,11 @@ int PORT_WriteDataCO(uint8_t handle, int* p_len) {
     p_buf->len = length;
     p_buf->event = BT_EVT_TO_BTU_SP_DATA;
 
-    int read_bytes = p_port->p_data_co_callback
-                             ? p_port->p_data_co_callback(
-                                       handle, (uint8_t*)(p_buf + 1) + p_buf->offset, length,
-                                       DATA_CO_CALLBACK_TYPE_OUTGOING)
-                             : -1;
+    int read_bytes =
+            p_port->p_data_co_callback
+                    ? p_port->p_data_co_callback(handle, (uint8_t*)(p_buf + 1) + p_buf->offset,
+                                                 length, DATA_CO_CALLBACK_TYPE_OUTGOING)
+                    : -1;
     if (read_bytes < 0) {
       log::error("p_data_co_callback DATA_CO_CALLBACK_TYPE_OUTGOING failed, length:{}", length);
       osi_free(p_buf);

@@ -120,33 +120,33 @@ static void avrc_sdp_cback(const RawAddress& bd_addr, tSDP_STATUS status) {
  *                  Output Parameters:
  *                      None.
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_BAD_PARAMS if discovery database parameters are
+ * Returns          tSDP_STATUS::SDP_SUCCESS if successful.
+ *                  tSDP_STATUS::SDP_ILLEGAL_PARAMETER if discovery database parameters are
  *                  invalid.
- *                  AVRC_NO_RESOURCES if there are not enough resources to
+ *                  tSDP_STATUS::SDP_NO_RESOURCES if there are not enough resources to
  *                                    perform the service search.
  *
  *****************************************************************************/
-uint16_t AVRC_FindService(uint16_t service_uuid, const RawAddress& bd_addr,
-                          tAVRC_SDP_DB_PARAMS* p_db, const tAVRC_FIND_CBACK& find_cback) {
+tSDP_STATUS AVRC_FindService(uint16_t service_uuid, const RawAddress& bd_addr,
+                             tAVRC_SDP_DB_PARAMS* p_db, const tAVRC_FIND_CBACK& find_cback) {
   bool result = true;
 
   log::verbose("uuid: {:x}", service_uuid);
   if ((service_uuid != UUID_SERVCLASS_AV_REM_CTRL_TARGET &&
        service_uuid != UUID_SERVCLASS_AV_REMOTE_CONTROL) ||
-      p_db == NULL || p_db->p_db == NULL || find_cback.is_null()) {
+      p_db == nullptr || p_db->p_db == nullptr || find_cback.is_null()) {
     log::error("Failed to find service for {}, bad parameters", bd_addr);
-    return AVRC_BAD_PARAM;
+    return tSDP_STATUS::SDP_ILLEGAL_PARAMETER;
   }
 
   /* check if it is busy */
   if (avrc_cb.service_uuid == UUID_SERVCLASS_AV_REM_CTRL_TARGET ||
       avrc_cb.service_uuid == UUID_SERVCLASS_AV_REMOTE_CONTROL) {
     log::error("Failed to find service for {}, no resources", bd_addr);
-    return AVRC_NO_RESOURCES;
+    return tSDP_STATUS::SDP_NO_RESOURCES;
   }
 
-  if (p_db->p_attrs == NULL || p_db->num_attr == 0) {
+  if (p_db->p_attrs == nullptr || p_db->num_attr == 0) {
     p_db->p_attrs = a2dp_attr_list_sdp;
     p_db->num_attr = AVRC_NUM_ATTR;
   }
@@ -172,7 +172,7 @@ uint16_t AVRC_FindService(uint16_t service_uuid, const RawAddress& bd_addr,
   } else {
     log::error("Failed to find service for {}, failed to init discovery DB", bd_addr);
   }
-  return result ? AVRC_SUCCESS : AVRC_FAIL;
+  return result ? tSDP_STATUS::SDP_SUCCESS : tSDP_STATUS::SDP_GENERIC_ERROR;
 }
 
 /******************************************************************************
@@ -212,14 +212,15 @@ uint16_t AVRC_FindService(uint16_t service_uuid, const RawAddress& bd_addr,
  *                  Output Parameters:
  *                      None.
  *
- * Returns          AVRC_SUCCESS if successful.
- *                  AVRC_NO_RESOURCES if not enough resources to build the SDP
+ * Returns          tSDP_STATUS::SDP_SUCCESS if successful.
+ *                  tSDP_STATUS::SDP_NO_RESOURCES if not enough resources to build the SDP
  *                                    record.
  *
  *****************************************************************************/
-uint16_t AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
-                        const char* p_provider_name, uint16_t categories, uint32_t sdp_handle,
-                        bool browse_supported, uint16_t profile_version, uint16_t cover_art_psm) {
+tSDP_STATUS AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
+                           const char* p_provider_name, uint16_t categories, uint32_t sdp_handle,
+                           bool browse_supported, uint16_t profile_version,
+                           uint16_t cover_art_psm) {
   uint16_t browse_list[1];
   bool result = true;
   uint8_t temp[8];
@@ -235,7 +236,7 @@ uint16_t AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
 
   if (service_uuid != UUID_SERVCLASS_AV_REM_CTRL_TARGET &&
       service_uuid != UUID_SERVCLASS_AV_REMOTE_CONTROL) {
-    return AVRC_BAD_PARAM;
+    return tSDP_STATUS::SDP_ILLEGAL_PARAMETER;
   }
 
   /* add service class id list */
@@ -296,10 +297,8 @@ uint16_t AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
     /* Add the BIP PSM for cover art on 1.6+ target devices that support it */
     if (profile_version >= AVRC_REV_1_6 && service_uuid == UUID_SERVCLASS_AV_REM_CTRL_TARGET &&
         cover_art_psm > 0) {
-      log::verbose(
-              "Add AVRCP BIP PSM to additional protocol descriptor lists, psm: "
-              "0x{:x}",
-              cover_art_psm);
+      log::verbose("Add AVRCP BIP PSM to additional protocol descriptor lists, psm: 0x{:x}",
+                   cover_art_psm);
       num_additional_protocols++;
       avrc_add_proto_desc_lists[i].num_elems = 2;
       avrc_add_proto_desc_lists[i].list_elem[0].num_params = 1;
@@ -330,14 +329,14 @@ uint16_t AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
           sdp_handle, ATTR_ID_SUPPORTED_FEATURES, UINT_DESC_TYPE, (uint32_t)2, (uint8_t*)temp);
 
   /* add provider name */
-  if (p_provider_name != NULL) {
+  if (p_provider_name != nullptr) {
     result &= get_legacy_stack_sdp_api()->SDP_AddAttribute(
             sdp_handle, ATTR_ID_PROVIDER_NAME, TEXT_STR_DESC_TYPE,
             (uint32_t)(strlen(p_provider_name) + 1), (uint8_t*)p_provider_name);
   }
 
   /* add service name */
-  if (p_service_name != NULL) {
+  if (p_service_name != nullptr) {
     result &= get_legacy_stack_sdp_api()->SDP_AddAttribute(
             sdp_handle, ATTR_ID_SERVICE_NAME, TEXT_STR_DESC_TYPE,
             (uint32_t)(strlen(p_service_name) + 1), (uint8_t*)p_service_name);
@@ -348,7 +347,7 @@ uint16_t AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
   result &= get_legacy_stack_sdp_api()->SDP_AddUuidSequence(sdp_handle, ATTR_ID_BROWSE_GROUP_LIST,
                                                             1, browse_list);
 
-  return result ? AVRC_SUCCESS : AVRC_FAIL;
+  return result ? tSDP_STATUS::SDP_SUCCESS : tSDP_STATUS::SDP_GENERIC_ERROR;
 }
 
 /*******************************************************************************
@@ -360,14 +359,14 @@ uint16_t AVRC_AddRecord(uint16_t service_uuid, const char* p_service_name,
  *                   Input Parameters:
  *                       sdp_handle:  Handle you used with AVRC_AddRecord
  *
- * Returns           AVRC_SUCCESS if successful.
- *                   AVRC_FAIL otherwise
+ * Returns           tSDP_STATUS::SDP_SUCCESS if successful.
+ *                   tSDP_STATUS::SDP_GENERIC_ERROR otherwise
  *
  *******************************************************************************/
-uint16_t AVRC_RemoveRecord(uint32_t sdp_handle) {
+tSDP_STATUS AVRC_RemoveRecord(uint32_t sdp_handle) {
   log::verbose("remove AVRCP SDP record");
   bool result = get_legacy_stack_sdp_api()->SDP_DeleteRecord(sdp_handle);
-  return result ? AVRC_SUCCESS : AVRC_FAIL;
+  return result ? tSDP_STATUS::SDP_SUCCESS : tSDP_STATUS::SDP_GENERIC_ERROR;
 }
 
 /*******************************************************************************

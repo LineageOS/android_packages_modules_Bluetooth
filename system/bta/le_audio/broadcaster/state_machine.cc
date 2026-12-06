@@ -72,7 +72,7 @@ public:
   BroadcastStateMachineImpl(BroadcastStateMachineConfig msg)
       : active_config_(std::nullopt), sm_config_(std::move(msg)) {}
 
-  ~BroadcastStateMachineImpl() {
+  ~BroadcastStateMachineImpl() override {
     if (GetState() == State::STREAMING) {
       TerminateBig();
     }
@@ -86,10 +86,8 @@ public:
     static constexpr uint8_t sNumBisMax = 31;
 
     if (sm_config_.config.GetNumBisTotal() > sNumBisMax) {
-      log::error(
-              "Channel count of {} exceeds the maximum number of possible BISes, "
-              "which is {}",
-              sm_config_.config.GetNumBisTotal(), sNumBisMax);
+      log::error("Channel count of {} exceeds the maximum number of possible BISes ({})",
+                 sm_config_.config.GetNumBisTotal(), sNumBisMax);
       return false;
     }
 
@@ -146,7 +144,7 @@ public:
     return sm_config_.public_announcement;
   }
 
-  void OnCreateAnnouncement(uint8_t advertising_sid, int8_t tx_power, uint8_t status) {
+  void OnCreateAnnouncement(uint8_t advertising_sid, int8_t tx_power, uint8_t status) override {
     log::info("advertising_sid={} tx_power={} status={}", advertising_sid, tx_power, status);
 
     /* If this callback gets called the advertising_sid is valid even though the
@@ -165,7 +163,7 @@ public:
             base::Bind(&BroadcastStateMachineImpl::OnAddressResponse, base::Unretained(this)));
   }
 
-  void OnEnableAnnouncement(bool enable, uint8_t status) {
+  void OnEnableAnnouncement(bool enable, uint8_t status) override {
     log::info("operation={}, broadcast_id={}, status={}", enable ? "enable" : "disable",
               GetBroadcastId(), status);
 
@@ -193,7 +191,7 @@ public:
     }
   }
 
-  void OnUpdateAnnouncement(uint8_t status) {
+  void OnUpdateAnnouncement(uint8_t status) override {
     log::info("broadcast_id={}, status={}", GetBroadcastId(), status);
 
     if (status == bluetooth::hci::AdvertisingCallback::AdvertisingStatus::SUCCESS) {
@@ -203,24 +201,36 @@ public:
     }
   }
 
-  void UpdatePublicBroadcastAnnouncement(
-          uint32_t broadcast_id, const std::string& broadcast_name,
-          const bluetooth::le_audio::PublicBroadcastAnnouncementData& announcement) override {
-    std::vector<uint8_t> adv_data;
-    PrepareAdvertisingData(true, broadcast_name, broadcast_id, announcement, adv_data);
+  void UpdateBroadcastInfo(
+          const std::string& broadcast_name,
+          const bluetooth::le_audio::BasicAudioAnnouncementData& broadcast_announcement,
+          const bluetooth::le_audio::PublicBroadcastAnnouncementData& public_announcement)
+          override {
+    bluetooth::le_audio::BroadcastId broadcast_id = GetBroadcastId();
+    auto broadcast_announcement_copy = broadcast_announcement;
+    auto public_announcement_copy = public_announcement;
+    if (com_android_bluetooth_flags_leaudio_broadcast_announcement_no_fragment()) {
+      TruncateMetadataIfNeeded(broadcast_name, broadcast_id, public_announcement_copy,
+                               broadcast_announcement_copy);
+    }
 
-    sm_config_.broadcast_name = broadcast_name;
-    sm_config_.public_announcement = announcement;
-    advertiser_if_->SetData(advertising_sid_, false, adv_data, base::DoNothing());
-  }
+    if (broadcast_announcement_copy != sm_config_.announcement) {
+      std::vector<uint8_t> periodic_data;
+      PreparePeriodicData(broadcast_announcement_copy, periodic_data);
+      sm_config_.announcement = std::move(broadcast_announcement_copy);
+      advertiser_if_->SetPeriodicAdvertisingData(advertising_sid_, periodic_data,
+                                                 base::DoNothing());
+    }
 
-  void UpdateBroadcastAnnouncement(
-          bluetooth::le_audio::BasicAudioAnnouncementData announcement) override {
-    std::vector<uint8_t> periodic_data;
-    PreparePeriodicData(announcement, periodic_data);
-
-    sm_config_.announcement = std::move(announcement);
-    advertiser_if_->SetPeriodicAdvertisingData(advertising_sid_, periodic_data, base::DoNothing());
+    if (IsPublicBroadcast() && (public_announcement_copy != sm_config_.public_announcement ||
+                                broadcast_name != sm_config_.broadcast_name)) {
+      std::vector<uint8_t> adv_data;
+      PrepareAdvertisingData(true, broadcast_name, broadcast_id, public_announcement_copy,
+                             adv_data);
+      sm_config_.broadcast_name = broadcast_name;
+      sm_config_.public_announcement = std::move(public_announcement_copy);
+      advertiser_if_->SetData(advertising_sid_, false, adv_data, base::DoNothing());
+    }
   }
 
   void ProcessMessage(Message msg, const void* data = nullptr) override {
@@ -364,14 +374,31 @@ private:
     log::info("is_public={}, broadcast_name={}, public_features={}",
               is_public ? "public" : "non-public", broadcast_name, public_announcement.features);
     if (advertiser_if_ != nullptr) {
-      ::AdvertiseParameters adv_params;
-      ::PeriodicAdvertisingParameters periodic_params;
+      ::AdvertiseParameters adv_params = {};
+      ::PeriodicAdvertisingParameters periodic_params = {};
       std::vector<uint8_t> adv_data;
       std::vector<uint8_t> periodic_data;
 
-      PrepareAdvertisingData(is_public, broadcast_name, broadcast_id, public_announcement,
+      bluetooth::le_audio::PublicBroadcastAnnouncementData public_announcement_copy =
+              public_announcement;
+      bluetooth::le_audio::BasicAudioAnnouncementData announcement_copy = announcement;
+      if (com_android_bluetooth_flags_leaudio_broadcast_announcement_no_fragment()) {
+        TruncateMetadataIfNeeded(broadcast_name, broadcast_id, public_announcement_copy,
+                                 announcement_copy);
+      }
+
+      PrepareAdvertisingData(is_public, broadcast_name, broadcast_id, public_announcement_copy,
                              adv_data);
-      PreparePeriodicData(announcement, periodic_data);
+      if (is_public) {
+        sm_config_.public_announcement = std::move(public_announcement_copy);
+      }
+
+      PreparePeriodicData(announcement_copy, periodic_data);
+      if (com_android_bluetooth_flags_leaudio_broadcast_announcement_no_fragment() &&
+          periodic_data.size() < kMaxPeriodicAdvertisingDataSize) {
+        periodic_data.resize(kMaxPeriodicAdvertisingDataSize, 0);
+      }
+      sm_config_.announcement = std::move(announcement_copy);
 
       adv_params.min_interval = 0x00A0; /* 160 * 0,625 = 100ms */
       adv_params.max_interval = 0x0140; /* 320 * 0,625 = 200ms */
@@ -415,7 +442,7 @@ private:
     struct bluetooth::hci::iso_manager::big_create_params big_params = {
             .adv_handle = GetAdvertisingSid(),
             .num_bis = sm_config_.config.GetNumBisTotal(),
-            .sdu_itv = sm_config_.config.GetSduIntervalUs(),
+            .sdu_interval = sm_config_.config.GetSduIntervalUs(),
             .max_sdu_size = sm_config_.config.GetMaxSduOctets(),
             .max_transport_latency = sm_config_.config.qos.getMaxTransportLatency(),
             .rtn = sm_config_.config.qos.getRetransmissionNumber(),
@@ -427,8 +454,7 @@ private:
                                                   : std::array<uint8_t, 16>({0}),
     };
 
-    IsoManager::GetInstance()->CreateBig(client_handle_, GetAdvertisingSid(),
-                                         std::move(big_params));
+    IsoManager::GetInstance()->CreateBig(client_handle_, GetAdvertisingSid(), big_params);
   }
 
   void DisableAnnouncement(void) {
@@ -443,6 +469,7 @@ private:
     IsoManager::GetInstance()->TerminateBig(GetAdvertisingSid(), 0x13);
   }
 
+public:
   void OnSetupIsoDataPath(uint8_t status, uint16_t conn_hdl) override {
     log::assert_that(active_config_ != std::nullopt,
                      "assert failed: active_config_ != std::nullopt");
@@ -476,7 +503,7 @@ private:
     } else {
       /* Note: We would feed a watchdog here if we had one */
       /* There are more BISes to set up data path for */
-      log::info("There is more data paths to set up.");
+      log::verbose("There are more data paths to set up.");
       TriggerIsoDatapathSetup(*handle_it);
     }
   }
@@ -505,11 +532,12 @@ private:
     } else {
       /* Note: We would feed a watchdog here if we had one */
       /* There are more BISes to tear down data path for */
-      log::info("There is more data paths to tear down.");
+      log::verbose("There are more data paths to tear down.");
       TriggerIsoDatapathTeardown(*handle_it);
     }
   }
 
+private:
   static void PrepareDataPath(hci_data_direction_t data_path_dir, uint8_t data_path_id,
                               const std::vector<uint8_t>& data_path_config) {
     bluetooth::le_audio::CodecManager::GetInstance()->ConfigureDataPath(data_path_dir, data_path_id,
@@ -517,7 +545,7 @@ private:
   }
 
   void TriggerIsoDatapathSetup(uint16_t conn_handle) {
-    log::info("conn_hdl={}", conn_handle);
+    log::verbose("conn_hdl={}", conn_handle);
     log::assert_that(active_config_ != std::nullopt,
                      "assert failed: active_config_ != std::nullopt");
 
@@ -550,7 +578,7 @@ private:
   }
 
   void TriggerIsoDatapathTeardown(uint16_t conn_handle) {
-    log::info("conn_hdl={}", conn_handle);
+    log::verbose("conn_hdl={}", conn_handle);
     log::assert_that(active_config_ != std::nullopt,
                      "assert failed: active_config_ != std::nullopt");
 
@@ -559,6 +587,7 @@ private:
             conn_handle, bluetooth::hci::iso_manager::kRemoveIsoDataPathDirectionInput);
   }
 
+public:
   void HandleHciEvent(uint16_t event, void* data) override {
     switch (event) {
       case HCI_BLE_CREATE_BIG_CPL_EVT: {
@@ -571,7 +600,7 @@ private:
         }
 
         if (evt->status == 0x00) {
-          log::info("BIG create BIG complete, big_handle={}", evt->big_handle);
+          log::info("BIG create complete, big_handle={}", evt->big_handle);
           active_config_ = {
                   .status = evt->status,
                   .big_handle = evt->big_handle,
@@ -599,12 +628,18 @@ private:
         } else {
           log::error("State={} Event={}. Unable to create big, big_handle={}, status={}",
                      ToString(GetState()), event, evt->big_handle, evt->status);
+          if (GetState() != BroadcastStateMachine::State::STOPPING) {
+            SetState(State::CONFIGURED);
+            callbacks_->OnStateMachineEvent(GetBroadcastId(), GetState(), evt);
+          } else {
+            DisableAnnouncement();
+          }
         }
       } break;
       case HCI_BLE_TERM_BIG_CPL_EVT: {
         auto* evt = static_cast<big_terminate_cmpl_evt*>(data);
 
-        log::info("BIG terminate BIG cmpl in state={}, reason={} big_handle={}",
+        log::info("BIG terminate complete in state={}, reason={} big_handle={}",
                   ToString(GetState()), evt->reason, evt->big_handle);
 
         if (evt->big_handle != GetAdvertisingSid()) {

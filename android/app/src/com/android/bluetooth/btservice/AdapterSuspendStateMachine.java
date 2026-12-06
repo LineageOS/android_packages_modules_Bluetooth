@@ -27,6 +27,7 @@ import com.android.internal.util.StateMachine;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.BitSet;
 
 // There are three steady states: "Active", "Busy", "Suspended".
 //  - Active: Bluetooth running with screen on
@@ -68,6 +69,12 @@ final class AdapterSuspendStateMachine extends StateMachine {
     static final int MSG_WAKELOCK_ACQUIRED = 3;
     static final int MSG_WAKELOCK_RELEASED = 4;
     static final int MSG_CLOSED = 5;
+    static final int MSG_AUDIO_HFP_ACTIVE = 6;
+    static final int MSG_AUDIO_HFP_INACTIVE = 7;
+
+    // Busy reasons
+    static final int BUSY_REASON_WAKELOCK = 0;
+    static final int BUSY_REASON_AUDIO_HFP_ACTIVE = 1;
 
     private final ActiveState mActiveState = new ActiveState();
     private final BusyState mBusyState = new BusyState();
@@ -78,6 +85,7 @@ final class AdapterSuspendStateMachine extends StateMachine {
 
     private boolean mScreenOn = true;
     private boolean mWakeLockHeld = false;
+    private final BitSet mBusyMask = new BitSet();
     // This value means if wake-by-hid is allowed.
     private boolean mWakeByHidAllowed = true;
     private boolean mTabletMode = false;
@@ -101,13 +109,16 @@ final class AdapterSuspendStateMachine extends StateMachine {
         quitNow();
     }
 
-    String msgToString(int msg) {
+    @Override
+    protected String getWhatToString(int msg) {
         return switch (msg) {
             case MSG_SCREEN_ON -> "SCREEN_ON";
             case MSG_SCREEN_OFF -> "SCREEN_OFF";
             case MSG_WAKELOCK_ACQUIRED -> "WAKELOCK_ACQUIRED";
             case MSG_WAKELOCK_RELEASED -> "WAKELOCK_RELEASED";
             case MSG_CLOSED -> "LID_CLOSED";
+            case MSG_AUDIO_HFP_ACTIVE -> "AUDIO_HFP_ACTIVE";
+            case MSG_AUDIO_HFP_INACTIVE -> "AUDIO_HFP_INACTIVE";
             default -> "UNKNOWN_MSG_" + msg;
         };
     }
@@ -121,17 +132,40 @@ final class AdapterSuspendStateMachine extends StateMachine {
         };
     }
 
+    private void handleSuspendWithWakeLock(boolean wakeByHidAllowed) {
+        mAdapterSuspend.getWakeLockLogger().add("+bluetooth_suspend");
+        mAdapterService.acquireWakeLock("bluetooth_suspend");
+        mWakeByHidAllowed = wakeByHidAllowed;
+        mAdapterSuspend.handleSuspend(wakeByHidAllowed);
+        mAdapterSuspend.getWakeLockLogger().add("-bluetooth_suspend");
+        mAdapterService.releaseWakeLock("bluetooth_suspend");
+    }
+
+    private void setBusyReason(int reason) {
+        mBusyMask.set(reason);
+        Log.d(TAG, "setBusyReason: reason=" + reason + ", mask=" + mBusyMask);
+        if (!mBusyMask.isEmpty() && getCurrentState() != mBusyState) {
+            transitionTo(mBusyState);
+        }
+    }
+
+    private void clearBusyReason(int reason) {
+        mBusyMask.clear(reason);
+        Log.d(TAG, "clearBusyReason: reason=" + reason + ", mask=" + mBusyMask);
+        if (mBusyMask.isEmpty() && getCurrentState() == mBusyState) {
+            if (mScreenOn) {
+                transitionTo(mActiveState);
+            } else {
+                handleSuspendWithWakeLock(!mTabletMode);
+                transitionTo(mSuspendedState);
+            }
+        }
+    }
+
     private abstract class BaseSuspendState extends State {
         @Override
         public void enter() {
             infoLog("entered");
-        }
-
-        void handleSuspendLocked(boolean wakeByHidAllowed) {
-            mAdapterService.acquireWakeLock("bluetooth_suspend");
-            mWakeByHidAllowed = wakeByHidAllowed;
-            mAdapterSuspend.handleSuspend(wakeByHidAllowed);
-            mAdapterService.releaseWakeLock("bluetooth_suspend");
         }
 
         void infoLog(String msg) {
@@ -154,7 +188,7 @@ final class AdapterSuspendStateMachine extends StateMachine {
         public boolean processMessage(Message msg) {
             switch (msg.what) {
                 case MSG_CLOSED -> {
-                    handleSuspendLocked(false);
+                    handleSuspendWithWakeLock(false);
                     transitionTo(mSuspendedState);
                 }
                 case MSG_SCREEN_ON -> {
@@ -162,18 +196,25 @@ final class AdapterSuspendStateMachine extends StateMachine {
                 }
                 case MSG_SCREEN_OFF -> {
                     mScreenOn = false;
-                    handleSuspendLocked(!mTabletMode);
+                    handleSuspendWithWakeLock(!mTabletMode);
                     transitionTo(mSuspendedState);
                 }
                 case MSG_WAKELOCK_ACQUIRED -> {
                     mWakeLockHeld = true;
-                    transitionTo(mBusyState);
+                    setBusyReason(BUSY_REASON_WAKELOCK);
                 }
                 case MSG_WAKELOCK_RELEASED -> {
                     mWakeLockHeld = false;
+                    clearBusyReason(BUSY_REASON_WAKELOCK);
+                }
+                case MSG_AUDIO_HFP_ACTIVE -> {
+                    setBusyReason(BUSY_REASON_AUDIO_HFP_ACTIVE);
+                }
+                case MSG_AUDIO_HFP_INACTIVE -> {
+                    clearBusyReason(BUSY_REASON_AUDIO_HFP_ACTIVE);
                 }
                 default -> {
-                    debugLog("Unhandled msg: " + msgToString(msg.what));
+                    debugLog("Unhandled msg: " + getWhatToString(msg.what));
                     return false;
                 }
             }
@@ -192,7 +233,7 @@ final class AdapterSuspendStateMachine extends StateMachine {
         public boolean processMessage(Message msg) {
             switch (msg.what) {
                 case MSG_CLOSED -> {
-                    handleSuspendLocked(false);
+                    handleSuspendWithWakeLock(false);
                     transitionTo(mSuspendedState);
                 }
                 case MSG_SCREEN_ON -> {
@@ -203,18 +244,20 @@ final class AdapterSuspendStateMachine extends StateMachine {
                 }
                 case MSG_WAKELOCK_ACQUIRED -> {
                     mWakeLockHeld = true;
+                    setBusyReason(BUSY_REASON_WAKELOCK);
                 }
                 case MSG_WAKELOCK_RELEASED -> {
                     mWakeLockHeld = false;
-                    if (mScreenOn) {
-                        transitionTo(mActiveState);
-                    } else {
-                        handleSuspendLocked(!mTabletMode);
-                        transitionTo(mSuspendedState);
-                    }
+                    clearBusyReason(BUSY_REASON_WAKELOCK);
+                }
+                case MSG_AUDIO_HFP_ACTIVE -> {
+                    setBusyReason(BUSY_REASON_AUDIO_HFP_ACTIVE);
+                }
+                case MSG_AUDIO_HFP_INACTIVE -> {
+                    clearBusyReason(BUSY_REASON_AUDIO_HFP_ACTIVE);
                 }
                 default -> {
-                    debugLog("Unhandled msg: " + msgToString(msg.what));
+                    debugLog("Unhandled msg: " + getWhatToString(msg.what));
                     return false;
                 }
             }
@@ -234,10 +277,12 @@ final class AdapterSuspendStateMachine extends StateMachine {
             switch (msg.what) {
                 case MSG_SCREEN_ON -> {
                     mScreenOn = true;
+                    mAdapterSuspend.getWakeLockLogger().add("+bluetooth_resume");
                     mAdapterService.acquireWakeLock("bluetooth_resume");
                     mAdapterSuspend.handleResume();
+                    mAdapterSuspend.getWakeLockLogger().add("-bluetooth_resume");
                     mAdapterService.releaseWakeLock("bluetooth_resume");
-                    if (!mWakeLockHeld) {
+                    if (mBusyMask.isEmpty()) {
                         transitionTo(mActiveState);
                     } else {
                         transitionTo(mBusyState);
@@ -248,17 +293,25 @@ final class AdapterSuspendStateMachine extends StateMachine {
                 }
                 case MSG_CLOSED -> {
                     if (mWakeByHidAllowed) {
-                        handleSuspendLocked(false);
+                        handleSuspendWithWakeLock(false);
                     }
                 }
                 case MSG_WAKELOCK_ACQUIRED -> {
                     mWakeLockHeld = true;
+                    mBusyMask.set(BUSY_REASON_WAKELOCK);
                 }
                 case MSG_WAKELOCK_RELEASED -> {
                     mWakeLockHeld = false;
+                    mBusyMask.clear(BUSY_REASON_WAKELOCK);
+                }
+                case MSG_AUDIO_HFP_ACTIVE -> {
+                    mBusyMask.set(BUSY_REASON_AUDIO_HFP_ACTIVE);
+                }
+                case MSG_AUDIO_HFP_INACTIVE -> {
+                    mBusyMask.clear(BUSY_REASON_AUDIO_HFP_ACTIVE);
                 }
                 default -> {
-                    debugLog("Unhandled msg: " + msgToString(msg.what));
+                    debugLog("Unhandled msg: " + getWhatToString(msg.what));
                     return false;
                 }
             }
@@ -272,6 +325,7 @@ final class AdapterSuspendStateMachine extends StateMachine {
 
         writer.println("  " + " Screen on: " + mScreenOn);
         writer.println("  " + " Wake lock held: " + mWakeLockHeld);
+        writer.println("  " + " Busy Mask: " + mBusyMask);
         writer.println("  " + " Wake-by-HID allowed: " + mWakeByHidAllowed);
         writer.println("  " + " Tablet mode: " + mTabletMode);
     }

@@ -66,6 +66,15 @@ public:
 
   bool IsEmpty() const { return *this == kEmpty; }
 
+  // Returns true if the address is a resolvable private address.
+  bool IsRpa() const { return (address[0] & 0xc0) == 0x40; }
+
+  // The IEEE has specified that the most significant bit of the most
+  // significant byte is used to determine a multicast address.
+  // If it's a 1, that means multicast, 0 means unicast.
+  // This is used for BNEP routing.
+  bool IsMulticast() const { return (address[0] & 0x01) != 0; }
+
   // Return a string representation in the form of
   // hexadecimal string separated by colon (:), e.g.,
   // "12:34:56:ab:cd:ef"
@@ -87,9 +96,17 @@ public:
   // returns false. Otherwise, it returns true.
   static std::optional<RawAddress> FromString(const std::string& from);
 
-  // Copies |from| raw Bluetooth address octets to the local object.
-  // Returns the number of copied octets - should be always RawAddress::kLength
-  static RawAddress FromOctets(const uint8_t* from);
+  // Copies |from| big-endian raw Bluetooth address octets to the local object.
+  static RawAddress FromBigEndianOctets(const uint8_t* from);
+
+  // Copies the big-endian raw Bluetooth address octets to |to|.
+  void ToBigEndianOctets(uint8_t* to) const;
+
+  // Copies |from| little-endian raw Bluetooth address octets to the local object.
+  static RawAddress FromLittleEndianOctets(const uint8_t* from);
+
+  // Copies the little-endian raw Bluetooth address octets to |to|.
+  void ToLittleEndianOctets(uint8_t* to) const;
 
   static bool IsValidAddress(const std::string& address);
 
@@ -102,10 +119,7 @@ namespace std {
 template <>
 struct hash<RawAddress> {
   std::size_t operator()(const RawAddress& val) const {
-    static_assert(sizeof(uint64_t) >= RawAddress::kLength);
-    uint64_t int_addr = 0;
-    memcpy(reinterpret_cast<uint8_t*>(&int_addr), val.address.data(), RawAddress::kLength);
-    return std::hash<uint64_t>{}(int_addr);
+    return std::hash<uint64_t>{}(val.ToUint64());
   }
 };
 

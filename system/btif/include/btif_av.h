@@ -32,6 +32,23 @@
 #include "bta/include/bta_av_api.h"
 #include "include/hardware/bt_av.h"
 
+enum class A2dpTransitionStatus : bool {
+  /**
+   * Indicates that a requested transition was aborted due to state machine conflicts
+   * (e.g., an ongoing start request). The Native state remains unaltered, meaning
+   * the requested operation was completely rejected and dropped.
+   */
+  kFailure = false,
+
+  /**
+   * Indicates that the Native state machine has structurally committed to a transition,
+   * such as an active device switch or a codec reconfiguration. Even if subsequent
+   * operations (like starting an audio stream) fail, the core routing or
+   * configuration state has been explicitly updated.
+   */
+  kSuccess = true,
+};
+
 /** Callback for connection state change.
  *  state will have one of the values from btav_connection_state_t
  */
@@ -50,8 +67,8 @@ typedef void (*btav_audio_state_sink_callback)(const RawAddress& bd_addr, btav_a
  */
 typedef void (*btav_audio_source_config_callback)(
         const RawAddress& bd_addr, btav_a2dp_codec_config_t codec_config,
-        std::vector<btav_a2dp_codec_config_t> codecs_local_capabilities,
-        std::vector<btav_a2dp_codec_config_t> codecs_selectable_capabilities);
+        const std::vector<btav_a2dp_codec_config_t>& codecs_local_capabilities,
+        const std::vector<btav_a2dp_codec_config_t>& codecs_selectable_capabilities);
 
 /** Callback for audio configuration change.
  *  Used only for the A2DP Sink interface.
@@ -97,6 +114,7 @@ typedef struct {
 BtStatus btif_av_source_init(btav_source_callbacks_t* callbacks, int max_connected_audio_devices,
                              const std::vector<btav_a2dp_codec_config_t>& codec_priorities,
                              const std::vector<btav_a2dp_codec_config_t>& offloading_preference,
+                             std::vector<RawAddress> optional_codecs_disabled_devices,
                              std::vector<btav_a2dp_codec_info_t>* supported_codecs);
 BtStatus btif_av_source_connect(const RawAddress& peer_address);
 BtStatus btif_av_source_disconnect(const RawAddress& peer_address);
@@ -104,6 +122,9 @@ BtStatus btif_av_source_set_silence_device(const RawAddress& peer_address, bool 
 BtStatus btif_av_source_set_active_device(const RawAddress& peer_address);
 BtStatus btif_av_source_set_codec_config_preference(
         const RawAddress& peer_address, std::vector<btav_a2dp_codec_config_t> codec_preferences);
+BtStatus btif_av_source_set_optional_codecs_enabled(const RawAddress& peer_address, bool enabled);
+void btif_av_source_set_connection_policy(const RawAddress& peer_address,
+                                          btav_connection_policy_t connection_policy);
 void btif_av_source_set_low_latency_codec(bool is_low_latency);
 void btif_av_source_cleanup();
 
@@ -116,6 +137,8 @@ void btif_av_sink_cleanup();
 void btif_av_sink_set_audio_focus_state(int focus_state);
 void btif_av_sink_set_audio_track_gain(float gain);
 BtStatus btif_av_sink_set_active_device(const RawAddress& peer_address);
+void btif_av_sink_set_connection_policy(const RawAddress& peer_address,
+                                        btav_connection_policy_t connection_policy);
 
 /**
  * Enum to represent the type of local a2dp profile.
@@ -184,6 +207,12 @@ bool btif_av_stream_ready(const A2dpType local_a2dp_type);
 bool btif_av_stream_started_ready(const A2dpType local_a2dp_type);
 
 /**
+ * Check whether the A2DP stream for a specific peer is currently starting.
+ * @param peer_address the peer address to check.
+ */
+bool btif_av_stream_is_starting(const A2dpType local_a2dp_type);
+
+/**
  * Check whether there is a connected peer (either Source or Sink)
  * @param local_a2dp_type type of local a2dp profile.
  */
@@ -195,7 +224,7 @@ bool btif_av_is_connected(const A2dpType local_a2dp_type);
  *
  * @return the stream endpoint type: either AVDT_TSEP_SRC or AVDT_TSEP_SNK
  */
-uint8_t btif_av_get_peer_sep(const A2dpType local_a2dp_type);
+tAVDT_TSEP btif_av_get_peer_sep(const A2dpType local_a2dp_type);
 
 /**
  * Clear the remote suspended flag for the active peer.
@@ -252,6 +281,16 @@ void btif_av_report_source_codec_state(
         const std::vector<btav_a2dp_codec_config_t>& codecs_selectable_capabilities);
 
 /**
+ * Handle the reconfiguration event.
+ *
+ * @param peer_address the address of the peer to report
+ * @param restart_output whether the output stream restart is required
+ * @param success whether the reconfiguration is successful
+ */
+void btif_av_handle_reconfig_event(const RawAddress& peer_address, bool restart_output,
+                                   bool success);
+
+/**
  * Initialize / shut down the A2DP Source service.
  *
  * @param enable true to enable the A2DP Source service, false to disable it
@@ -298,18 +337,6 @@ void btif_av_set_audio_delay(const RawAddress& peer_address, uint16_t delay,
  * @param local_a2dp_type type of local a2dp profile.
  */
 uint16_t btif_av_get_audio_delay(const A2dpType local_a2dp_type);
-
-/**
- *  check A2DP offload support enabled
- *  @param  none
- */
-bool btif_av_is_a2dp_offload_enabled(void);
-
-/**
- *  check A2DP offload enabled and running
- *  @param  none
- */
-bool btif_av_is_a2dp_offload_running(void);
 
 /**
  * Check whether peer device is silenced

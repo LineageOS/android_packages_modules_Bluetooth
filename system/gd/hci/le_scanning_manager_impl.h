@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include <bluetooth/storage/storage_module.h>
 #include <bluetooth/types/uuid.h>
 
 #include <memory>
@@ -27,7 +28,6 @@
 #include "hci/le_address_manager.h"
 #include "hci/le_scanning_callback.h"
 #include "hci/le_scanning_manager.h"
-#include "storage/storage_module.h"
 
 namespace bluetooth {
 namespace hci {
@@ -50,7 +50,7 @@ public:
   LeScanningManagerImpl(const LeScanningManagerImpl&) = delete;
   LeScanningManagerImpl& operator=(const LeScanningManagerImpl&) = delete;
 
-  ~LeScanningManagerImpl();
+  ~LeScanningManagerImpl() override;
 
   void RegisterScanner(const Uuid app_uuid) override;
 
@@ -122,6 +122,10 @@ public:
   void StartDiscovery(uint8_t duration) override;
 
   void StopDiscovery() override;
+
+  void StartCsisScan(uint8_t duration_sec) override;
+
+  void StopCsisScan() override;
 
 private:
   struct impl;

@@ -62,7 +62,7 @@ static tAVRC_STS avrc_bld_get_capability_rsp(tAVRC_GET_CAPS_RSP* p_rsp, BT_HDR* 
   uint16_t len = 0;
   uint8_t xx;
   uint32_t* p_company_id;
-  uint8_t* p_event_id;
+  const tAVRC_EVT* p_event_id;
   tAVRC_STS status = AVRC_STS_NO_ERROR;
 
   if (!(AVRC_IS_VALID_CAP_ID(p_rsp->capability_id))) {
@@ -99,7 +99,7 @@ static tAVRC_STS avrc_bld_get_capability_rsp(tAVRC_GET_CAPS_RSP* p_rsp, BT_HDR* 
     p_event_id = p_rsp->param.event_id;
     *p_count = 0;
     for (xx = 0; xx < p_rsp->count; xx++) {
-      if (AVRC_IS_VALID_EVENT_ID(p_event_id[xx])) {
+      if (avrc_is_valid_evt(p_event_id[xx])) {
         (*p_count)++;
         UINT8_TO_BE_STREAM(p_data, p_event_id[xx]);
       }
@@ -486,7 +486,7 @@ static tAVRC_STS avrc_bld_get_elem_attrs_rsp(tAVRC_GET_ATTRS_RSP* p_rsp, BT_HDR*
     p_data = p_pdu_start + p_pkt->len;
   }
   remaining_buffer_capacity -= p_data - p_pdu_start;
-  ;
+
   if (remaining_buffer_capacity < 0) {
     log::error("not enough buffer capacity for response");
     return AVRC_STS_BAD_PARAM;
@@ -732,13 +732,13 @@ static tAVRC_STS avrc_bld_group_navigation_rsp(uint16_t navi_id, BT_HDR* p_pkt) 
 static tAVRC_STS avrc_bld_rejected_rsp(tAVRC_RSP* p_rsp, BT_HDR* p_pkt) {
   uint8_t* p_start = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
   uint8_t* p_data;
-  uint8_t opcode = p_rsp->opcode;
+  tAVRC_OP opcode = p_rsp->opcode;
 
-  log::verbose("status={}, pdu:x{:x}, opcode={:x}", p_rsp->status, p_rsp->pdu, opcode);
+  log::verbose("status={}, pdu:x{:x}, opcode={}", p_rsp->status, p_rsp->pdu, opcode);
 
-  if (opcode == AVRC_OP_BROWSE) {
+  if (opcode == tAVRC_OP::BROWSE) {
     p_data = p_start + 1;
-    if ((AVRC_PDU_INVALID == *p_start) || (avrc_opcode_from_pdu(*p_start) != AVRC_OP_BROWSE)) {
+    if ((AVRC_PDU_INVALID == *p_start) || (avrc_opcode_from_pdu(*p_start) != tAVRC_OP::BROWSE)) {
       /* if invalid or the given opcode is not recognized as a browsing command
        * opcode, */
       /* use general reject command */
@@ -747,7 +747,7 @@ static tAVRC_STS avrc_bld_rejected_rsp(tAVRC_RSP* p_rsp, BT_HDR* p_pkt) {
   } else {
     p_data = p_start + 2;
   }
-  log::verbose("pdu:x{:x}, Opcode:{:x}", *p_start, opcode);
+  log::verbose("pdu:x{:x}, Opcode:{}", *p_start, opcode);
   UINT16_TO_BE_STREAM(p_data, 1);
   UINT8_TO_BE_STREAM(p_data, p_rsp->status);
   p_pkt->len = p_data - p_start;
@@ -1271,6 +1271,26 @@ static tAVRC_STS avrc_bld_add_to_now_playing_rsp(tAVRC_RSP* p_rsp, BT_HDR* p_pkt
   return avrc_bld_ctrl_status_rsp(p_rsp, p_pkt);
 }
 
+/**
+ * Checks if the given AVRCP opcode is valid for response building.
+ *
+ * @param opcode The opcode to validate.
+ * @return true if the opcode is valid (VENDOR, PASS_THRU, or BROWSE), false otherwise.
+ */
+static bool avrc_is_valid_opcode(tAVRC_OP opcode) {
+  bool is_valid = false;
+  switch (opcode) {
+    case tAVRC_OP::BROWSE:
+    case tAVRC_OP::PASS_THRU:
+    case tAVRC_OP::VENDOR:
+      is_valid = true;
+      break;
+    default:
+      break;
+  }
+  return is_valid;
+}
+
 /*******************************************************************************
  *
  * Function         avrc_bld_init_rsp_buffer
@@ -1284,27 +1304,30 @@ static tAVRC_STS avrc_bld_add_to_now_playing_rsp(tAVRC_RSP* p_rsp, BT_HDR* p_pkt
 static BT_HDR* avrc_bld_init_rsp_buffer(tAVRC_RESPONSE* p_rsp) {
   uint16_t offset = 0;
   uint16_t chnl = AVCT_DATA_CTRL;
-  uint8_t opcode = avrc_opcode_from_pdu(p_rsp->pdu);
+  tAVRC_OP opcode = avrc_opcode_from_pdu(p_rsp->pdu);
 
-  log::verbose("pdu={:x}, opcode={:x}/{:x}", p_rsp->pdu, opcode, p_rsp->rsp.opcode);
+  log::verbose("pdu={:x}, opcode={}/{}", p_rsp->pdu, opcode, p_rsp->rsp.opcode);
   if (opcode != p_rsp->rsp.opcode && p_rsp->rsp.status != AVRC_STS_NO_ERROR &&
       avrc_is_valid_opcode(p_rsp->rsp.opcode)) {
     opcode = p_rsp->rsp.opcode;
-    log::verbose("opcode={:x}", opcode);
+    log::verbose("opcode={}", opcode);
   }
 
   switch (opcode) {
-    case AVRC_OP_BROWSE:
+    case tAVRC_OP::BROWSE:
       chnl = AVCT_DATA_BROWSE;
       offset = AVCT_BROWSE_OFFSET;
       break;
 
-    case AVRC_OP_PASS_THRU:
+    case tAVRC_OP::PASS_THRU:
       offset = AVRC_MSG_PASS_THRU_OFFSET;
       break;
 
-    case AVRC_OP_VENDOR:
+    case tAVRC_OP::VENDOR:
       offset = AVRC_MSG_VENDOR_OFFSET;
+      break;
+
+    default:
       break;
   }
 
@@ -1313,24 +1336,27 @@ static BT_HDR* avrc_bld_init_rsp_buffer(tAVRC_RESPONSE* p_rsp) {
   uint8_t *p_data, *p_start;
 
   p_pkt->layer_specific = chnl;
-  p_pkt->event = opcode;
+  p_pkt->event = static_cast<uint16_t>(opcode);
   p_pkt->offset = offset;
   p_data = (uint8_t*)(p_pkt + 1) + p_pkt->offset;
   p_start = p_data;
 
   /* pass thru - group navigation - has a two byte op_id, so dont do it here */
-  if (opcode != AVRC_OP_PASS_THRU) {
+  if (opcode != tAVRC_OP::PASS_THRU) {
     *p_data++ = p_rsp->pdu;
   }
 
   switch (opcode) {
-    case AVRC_OP_VENDOR:
+    case tAVRC_OP::VENDOR:
       /* reserved 0, packet_type 0 */
       UINT8_TO_BE_STREAM(p_data, 0);
       [[fallthrough]];
-    case AVRC_OP_BROWSE:
+    case tAVRC_OP::BROWSE:
       /* add fixed length - 0 */
       UINT16_TO_BE_STREAM(p_data, 0);
+      break;
+
+    default:
       break;
   }
 
@@ -1364,9 +1390,9 @@ tAVRC_STS AVRC_BldResponse(uint8_t handle, tAVRC_RESPONSE* p_rsp, BT_HDR** pp_pk
     return AVRC_STS_BAD_PARAM;
   }
 
-  if (*pp_pkt == NULL) {
+  if (*pp_pkt == nullptr) {
     *pp_pkt = avrc_bld_init_rsp_buffer(p_rsp);
-    if (*pp_pkt == NULL) {
+    if (*pp_pkt == nullptr) {
       log::verbose("Failed to initialize response buffer");
       return AVRC_STS_INTERNAL_ERR;
     }
@@ -1492,7 +1518,7 @@ tAVRC_STS AVRC_BldResponse(uint8_t handle, tAVRC_RESPONSE* p_rsp, BT_HDR** pp_pk
 
   if (alloc && (status != AVRC_STS_NO_ERROR)) {
     osi_free(p_pkt);
-    *pp_pkt = NULL;
+    *pp_pkt = nullptr;
   }
   log::verbose("returning {}", status);
   return status;

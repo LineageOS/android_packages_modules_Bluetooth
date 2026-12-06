@@ -27,7 +27,7 @@
 
 #include "btif/include/btif_dm.h"
 #include "btif/include/btif_storage.h"
-#include "btif/include/stack_manager_t.h"
+#include "btif/include/stack_manager.h"
 #include "internal_include/stack_config.h"
 #include "main/shim/acl_api.h"
 #include "osi/include/allocator.h"
@@ -76,7 +76,7 @@ static void gatt_le_connect_cback(uint16_t /* chan */, const RawAddress& bd_addr
                                   uint16_t reason, tBT_TRANSPORT transport) {
   tGATT_TCB* p_tcb = gatt_find_tcb_by_addr(bd_addr, transport);
   bool check_srv_chg = false;
-  tGATTS_SRV_CHG* p_srv_chg_clt = NULL;
+  tGATTS_SRV_CHG* p_srv_chg_clt = nullptr;
 
   if (transport == BT_TRANSPORT_BR_EDR) {
     log::warn("Ignoring fixed channel connect/disconnect on br_edr for GATT");
@@ -87,13 +87,13 @@ static void gatt_le_connect_cback(uint16_t /* chan */, const RawAddress& bd_addr
                (connected) ? "connected" : "disconnected");
 
   p_srv_chg_clt = gatt_is_bda_in_the_srv_chg_clt_list(bd_addr);
-  if (p_srv_chg_clt != NULL) {
+  if (p_srv_chg_clt != nullptr) {
     check_srv_chg = true;
   } else if (get_security_client_interface().BTM_IsBonded(bd_addr, BT_TRANSPORT_AUTO)) {
     gatt_add_a_bonded_dev_for_srv_chg(bd_addr);
     if (com_android_bluetooth_flags_send_service_changed_indication_upon_reconnection()) {
       p_srv_chg_clt = gatt_is_bda_in_the_srv_chg_clt_list(bd_addr);
-      check_srv_chg = (p_srv_chg_clt != NULL);
+      check_srv_chg = (p_srv_chg_clt != nullptr);
     }
   }
 
@@ -106,10 +106,8 @@ static void gatt_le_connect_cback(uint16_t /* chan */, const RawAddress& bd_addr
     }
     gatt_cleanup_upon_disc(bd_addr, static_cast<tGATT_DISCONN_REASON>(reason), transport);
 
-    if (com_android_bluetooth_flags_le_subrate_manager()) {
-      // release when acl disconnected
-      gatt_release_subrate_cb(bd_addr);
-    }
+    // release when acl disconnected
+    gatt_release_subrate_cb(bd_addr);
 
     return;
   }
@@ -131,19 +129,14 @@ static void gatt_le_connect_cback(uint16_t /* chan */, const RawAddress& bd_addr
    * is pushed to application layers so that MTU exchange
    * is the very first GATT exchange
    */
-  if (com_android_bluetooth_flags_gatt_conn_settings()) {
-    p_tcb->payload_size = GATT_DEF_BLE_MTU_SIZE;
-    // Set the default based on the APP's preference
-    GATTC_SetDefaultMtu(p_tcb->peer_bda);
-  }
+  p_tcb->payload_size = GATT_DEF_BLE_MTU_SIZE;
+  // Set the default based on the APP's preference
+  GATTC_SetDefaultMtu(p_tcb->peer_bda);
 
   /* this is incoming connection or background connection callback */
   if (gatt_get_ch_state(p_tcb) == GATT_CH_CONN) {
     /* send callback */
     gatt_set_ch_state(p_tcb, GATT_CH_OPEN);
-    if (!com_android_bluetooth_flags_gatt_conn_settings()) {
-      p_tcb->payload_size = GATT_DEF_BLE_MTU_SIZE;
-    }
 
     // Update connection state
     gatt_send_conn_cback(p_tcb);
@@ -164,7 +157,7 @@ static void gatt_le_connect_cback(uint16_t /* chan */, const RawAddress& bd_addr
     bluetooth::shim::arbiter::GetArbiter().OnLeConnect(p_tcb->tcb_idx, advertising_set.value());
   }
 
-  bool device_le_audio_capable = is_le_audio_capable_during_service_discovery(bd_addr);
+  bool device_le_audio_capable = is_le_audio_capable(bd_addr);
   if (device_le_audio_capable) {
     log::info("Read model name for le audio capable device");
     if (!check_cached_model_name(bd_addr)) {
@@ -179,15 +172,6 @@ static void gatt_le_connect_cback(uint16_t /* chan */, const RawAddress& bd_addr
   if (stack_config_get_interface()->get_pts_connect_eatt_before_encryption()) {
     log::info("Start EATT before encryption");
     EattExtension::GetInstance()->Connect(bd_addr);
-  }
-
-  /* TODO: This preference should be used to exchange MTU with the peer device before the apps are
-   * notified of the connection. */
-  uint16_t app_mtu_pref = gatt_get_apps_preferred_mtu(bd_addr);
-  gatt_remove_apps_mtu_prefs(bd_addr);
-  p_tcb->app_mtu_pref = app_mtu_pref;
-  if (app_mtu_pref > GATT_DEF_BLE_MTU_SIZE) {
-    log::verbose("Combined app MTU prefs for {}: {}", bd_addr, app_mtu_pref);
   }
 }
 
@@ -212,14 +196,14 @@ static bool check_cached_model_name(const RawAddress& bd_addr) {
 }
 
 static void read_dis_cback(const RawAddress& bd_addr, tDIS_VALUE* p_dis_value) {
-  if (p_dis_value == NULL) {
+  if (p_dis_value == nullptr) {
     log::error("received unexpected/error DIS callback");
     return;
   }
 
   if (p_dis_value->attr_mask & DIS_ATTR_MODEL_NUM_BIT) {
     for (int i = 0; i < DIS_MAX_STRING_DATA; i++) {
-      if (p_dis_value->data_string[i] != NULL) {
+      if (p_dis_value->data_string[i] != nullptr) {
         bt_property_t prop;
         prop.type = BT_PROPERTY_REMOTE_MODEL_NUM;
         prop.val = p_dis_value->data_string[i];

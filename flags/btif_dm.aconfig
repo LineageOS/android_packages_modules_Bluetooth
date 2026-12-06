@@ -19,10 +19,30 @@ flag {
 }
 
 flag {
-    name: "fix_multiple_discovery_stopped_broadcast"
+    name: "delay_sdp_after_pair"
     namespace: "bluetooth"
-    description: "Ensures BT_DISCOVERY_STOPPED is signaled to the Java layer exactly once when discovery ends or is canceled, by unifying the native signal source and adding deduplication"
-    bug: "477194225"
+    description: "Delay SDP connection to remote after pairing"
+    bug: "473926568"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "abandon_pending_profiles_on_acl_failure"
+    namespace: "bluetooth"
+    description: "Remove address from pending profile queue if ACL connection fails"
+    bug: "537624326"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "btif_key_management"
+    namespace: "bluetooth"
+    description: "Decouple BTM direct key saving during runtime pairing and let btif_dm drive key storage and memory population"
+    bug: "543260517"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

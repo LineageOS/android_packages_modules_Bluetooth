@@ -35,11 +35,11 @@ import android.os.Bundle;
 import android.test.mock.MockContentProvider;
 import android.test.mock.MockContentResolver;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.TestUtils;
 import com.android.bluetooth.tests.R;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -52,7 +52,7 @@ import org.mockito.Mock;
 import java.io.InputStream;
 
 /** Test cases for {@link Metadata}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class MetadataTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -66,12 +66,10 @@ public class MetadataTest {
                     .scheme(ContentResolver.SCHEME_CONTENT)
                     .authority(TEST_AUTHORITY)
                     .build();
-
     private static final String IMAGE_HANDLE_1 = "0000001";
     private static final Uri IMAGE_URI_1 =
             TEST_CONTENT_URI.buildUpon().appendQueryParameter("handle", IMAGE_HANDLE_1).build();
     private static final Image DEFAULT_IMAGE = null;
-
     private static final String SONG_MEDIA_ID = "abc123";
     private static final String SONG_TITLE = "BT Test Song";
     private static final String SONG_ARTIST = "BT Test Artist";

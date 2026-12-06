@@ -56,7 +56,6 @@ import java.util.List;
  *
  * <p>Each method is protected with its appropriate permission.
  */
-@Hide
 @SystemApi
 public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
     private static final String TAG = BluetoothSap.class.getSimpleName();
@@ -80,7 +79,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      * #STATE_DISCONNECTED}, {@link #STATE_CONNECTING}, {@link #STATE_CONNECTED}, {@link
      * #STATE_DISCONNECTING}.
      */
-    @Hide
     @SystemApi
     @RequiresLegacyBluetoothPermission
     @RequiresBluetoothConnectPermission
@@ -114,7 +112,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
         mCloseGuard.open("close");
     }
 
-    @Hide
     @SuppressWarnings("Finalize") // TODO(b/314811467)
     protected void finalize() {
         if (mCloseGuard != null) {
@@ -128,7 +125,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      * return default error results once close() has been called. Multiple invocations of close()
      * are ok.
      */
-    @Hide
     @Override
     public synchronized void close() {
         mAdapter.closeProfileProxy(this);
@@ -272,7 +268,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      *
      * @return list of connected devices
      */
-    @Hide
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public List<BluetoothDevice> getConnectedDevices() {
@@ -297,7 +292,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      *
      * @return list of matching devices
      */
-    @Hide
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public List<BluetoothDevice> getDevicesMatchingConnectionStates(int[] states) {
@@ -384,7 +378,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      *
      * @return device connection state
      */
-    @Hide
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
     public int getConnectionState(BluetoothDevice device) {
@@ -418,7 +411,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      * @return true if connectionPolicy is set, false on error
      * @throws NullPointerException if device is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
@@ -452,7 +444,6 @@ public final class BluetoothSap implements BluetoothProfile, AutoCloseable {
      * @return connection policy of the device
      * @throws NullPointerException if device is null
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
     @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})

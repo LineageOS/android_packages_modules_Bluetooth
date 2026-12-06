@@ -20,6 +20,7 @@ import static android.bluetooth.BluetoothProfile.STATE_CONNECTED;
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -35,10 +36,10 @@ import android.bluetooth.BluetoothDevice;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
+import android.platform.test.annotations.DisableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.support.v4.media.session.PlaybackStateCompat;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.ServiceTestRule;
@@ -47,7 +48,11 @@ import com.android.bluetooth.TestUtils;
 import com.android.bluetooth.a2dpsink.A2dpSinkService;
 import com.android.bluetooth.avrcpcontroller.AvrcpControllerNativeInterface.RemoteFeatures;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.btservice.ProfileManager;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.media_audio.sink.BluetoothMediaBrowserService.BrowseResult;
+import com.android.bluetooth.media_audio.sink.MediaAudioServer;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -66,7 +71,7 @@ import java.util.Set;
 
 /** Test cases for {@link AvrcpControllerService}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class AvrcpControllerServiceTest {
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
@@ -79,6 +84,7 @@ public class AvrcpControllerServiceTest {
     @Mock private AvrcpControllerStateMachine mStateMachine;
     @Mock private AvrcpControllerStateMachine mStateMachine2;
     @Mock private AvrcpControllerNativeInterface mNativeInterface;
+    @Mock private MediaAudioServer mMediaAudioServer;
 
     private final BluetoothDevice mDevice1 = getTestDevice(89);
     private final BluetoothDevice mDevice2 = getTestDevice(41);
@@ -92,10 +98,11 @@ public class AvrcpControllerServiceTest {
         doReturn(mContext.getPackageName()).when(mAdapterService).getPackageName();
         doReturn(mContext.getPackageManager()).when(mAdapterService).getPackageManager();
         doReturn(mContext.getResources()).when(mAdapterService).getResources();
+        doReturn(Optional.of(mMediaAudioServer)).when(mAdapterService).getMediaAudioServer();
         mockGetSystemService(mAdapterService, AudioManager.class);
+        mockProfiles(mAdapterService, mA2dpSinkService);
 
         mService = new AvrcpControllerService(mAdapterService, mNativeInterface);
-        doReturn(Optional.of(mA2dpSinkService)).when(mAdapterService).getA2dpSinkService();
 
         mService.mDeviceStateMap.put(mDevice1, mStateMachine);
         final Intent bluetoothBrowserMediaServiceStartIntent =
@@ -131,8 +138,11 @@ public class AvrcpControllerServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_MEDIA_AUDIO_SERVER)
     public void setActiveDevice_whenA2dpSinkServiceIsNotInitialized_returnsFalse() {
-        doReturn(Optional.empty()).when(mAdapterService).getA2dpSinkService();
+        ProfileManager profileManager = mock(ProfileManager.class);
+        doReturn(profileManager).when(mAdapterService).getProfileManager();
+        doReturn(Optional.empty()).when(profileManager).getA2dpSink();
         assertThat(mService.setActiveDevice(mDevice1)).isFalse();
         assertThat(mService.getActiveDevice()).isNull();
     }
@@ -475,6 +485,7 @@ public class AvrcpControllerServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_MEDIA_AUDIO_SERVER)
     public void testOnFocusChange_audioGainDeviceActive_sessionActivated() {
         mService.setActiveDevice(mDevice1);
         mService.onAudioFocusStateChanged(AudioManager.AUDIOFOCUS_GAIN);
@@ -485,6 +496,7 @@ public class AvrcpControllerServiceTest {
     }
 
     @Test
+    @DisableFlags(Flags.FLAG_MEDIA_AUDIO_SERVER)
     public void testOnFocusChange_audioLoss_sessionDeactivated() {
         mService.setActiveDevice(mDevice1);
         mService.onAudioFocusStateChanged(AudioManager.AUDIOFOCUS_LOSS);
@@ -500,6 +512,7 @@ public class AvrcpControllerServiceTest {
      * first device by checking that it has remained as the active device.
      */
     @Test
+    @DisableFlags(Flags.FLAG_MEDIA_AUDIO_SERVER)
     public void testActiveDeviceMaintainsAudioFocusWhenOtherDeviceConnects_audioFocusMaintained() {
         mService.onConnectionStateChanged(true, true, mDevice1);
         // check set active device is called

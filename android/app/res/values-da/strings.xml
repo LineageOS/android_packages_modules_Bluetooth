@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"Filen blev ikke sendt til \"<xliff:g id="RECIPIENT">%1$s</xliff:g>\"."</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"Fil: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"Luk"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"Bluetooth OBEX-deling"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"Batteritjeneste"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"BassClient-tjeneste"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"OK"</string>
     <string name="unknown_file" msgid="3719981572107052685">"Ukendt fil"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"Der er ingen app til at håndtere denne filtype. \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"LE-lyd"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"Forbind en LE-lydenhed for at lytte"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"Lyt til lydstreamen <xliff:g id="STREAM_NAME">%1$s</xliff:g> på din <xliff:g id="DEVICE_NAME">%2$s</xliff:g>"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"Åbn Tilgængelige lydstreams"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"Vælg en lydstream, du vil lytte til på <xliff:g id="DEVICE_NAME">%1$s</xliff:g>"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"Opret forbindelse"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"Der kunne ikke oprettes forbindelse til lydstreamen <xliff:g id="STREAM_NAME">%1$s</xliff:g> på din <xliff:g id="DEVICE_NAME">%2$s</xliff:g>."</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"Lydstreamingen blev afbrudt på grund af dårligt signal"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"Lydstreamingen kan være ustabil på grund af dårligt signal"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"I nærheden"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"Ukendt stream"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"enheder"</string>
 </resources>

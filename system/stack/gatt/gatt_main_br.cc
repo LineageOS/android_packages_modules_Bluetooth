@@ -42,27 +42,27 @@ static void gatt_l2cif_disconnect_ind_cback(uint16_t l2cap_cid, bool ack_needed)
 static void gatt_l2cif_disconnect(uint16_t l2cap_cid);
 static void gatt_l2cif_data_ind_cback(uint16_t l2cap_cid, BT_HDR* p_msg);
 static void gatt_l2cif_congest_cback(uint16_t cid, bool congested);
-static void gatt_on_l2cap_error(uint16_t lcid, uint16_t result);
+static void gatt_on_l2cap_error(uint16_t lcid, tL2CAP_CONN result);
 
 const tL2CAP_APPL_INFO dyn_info = {gatt_l2cif_connect_ind_cback,
                                    gatt_l2cif_connect_cfm_cback,
                                    gatt_l2cif_config_ind_cback,
                                    gatt_l2cif_config_cfm_cback,
                                    gatt_l2cif_disconnect_ind_cback,
-                                   NULL,
+                                   nullptr,
                                    gatt_l2cif_data_ind_cback,
                                    gatt_l2cif_congest_cback,
-                                   NULL,
+                                   nullptr,
                                    gatt_on_l2cap_error,
-                                   NULL,
-                                   NULL,
-                                   NULL,
-                                   NULL};
+                                   nullptr,
+                                   nullptr,
+                                   nullptr,
+                                   nullptr};
 
-void (*notify_pm_br_gatt_conn_open)(const RawAddress& bda) = nullptr;
-void (*notify_pm_br_gatt_conn_close)(const RawAddress& bda) = nullptr;
-void (*notify_pm_br_gatt_client_op)(const RawAddress& bda) = nullptr;
-void (*notify_pm_br_gatt_server_op)(const RawAddress& bda) = nullptr;
+static void (*notify_pm_br_gatt_conn_open)(const RawAddress& bda) = nullptr;
+static void (*notify_pm_br_gatt_conn_close)(const RawAddress& bda) = nullptr;
+static void (*notify_pm_br_gatt_client_op)(const RawAddress& bda) = nullptr;
+static void (*notify_pm_br_gatt_server_op)(const RawAddress& bda) = nullptr;
 
 void gatt_set_br_pm_callbacks(void (*open)(const RawAddress&), void (*close)(const RawAddress&),
                               void (*client)(const RawAddress&),
@@ -95,27 +95,27 @@ void gatt_init_br() {
  ******************************************************************************/
 static void gatt_l2cif_connect_ind_cback(const RawAddress& bd_addr, uint16_t lcid,
                                          uint16_t /* psm */, uint8_t /* id */) {
-  tL2CAP_CONN result = tL2CAP_CONN::L2CAP_CONN_OK;
+  tL2CAP_CONN result = tL2CAP_CONN::OK;
   log::info("Connection indication cid = {}", lcid);
 
   /* new connection ? */
   tGATT_TCB* p_tcb = gatt_find_tcb_by_addr(bd_addr, BT_TRANSPORT_BR_EDR);
-  if (p_tcb == NULL) {
+  if (p_tcb == nullptr) {
     /* allocate tcb */
     p_tcb = gatt_allocate_tcb_by_bdaddr(bd_addr, BT_TRANSPORT_BR_EDR);
-    if (p_tcb == NULL) {
+    if (p_tcb == nullptr) {
       /* no tcb available, reject L2CAP connection */
-      result = tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES;
+      result = tL2CAP_CONN::NO_RESOURCES;
     } else {
       p_tcb->att_lcid = lcid;
     }
   } else {
     /* existing connection , reject it */
-    result = tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES;
+    result = tL2CAP_CONN::NO_RESOURCES;
   }
 
   /* If we reject the connection, send DisconnectReq */
-  if (result != tL2CAP_CONN::L2CAP_CONN_OK) {
+  if (result != tL2CAP_CONN::OK) {
     if (!stack::l2cap::get_interface().L2CA_DisconnectReq(lcid)) {
       log::warn("Unable to disconnect L2CAP peer:{} cid:{}", bd_addr, lcid);
     }
@@ -126,7 +126,7 @@ static void gatt_l2cif_connect_ind_cback(const RawAddress& bd_addr, uint16_t lci
   gatt_set_ch_state(p_tcb, GATT_CH_CFG);
 }
 
-static void gatt_on_l2cap_error(uint16_t lcid, uint16_t /* result */) {
+static void gatt_on_l2cap_error(uint16_t lcid, tL2CAP_CONN /* result */) {
   tGATT_TCB* p_tcb = gatt_find_tcb_by_cid(lcid);
   if (p_tcb == nullptr) {
     return;
@@ -151,10 +151,10 @@ static void gatt_l2cif_connect_cfm_cback(uint16_t lcid, tL2CAP_CONN result) {
   log::verbose("result: {} ch_state: {}, lcid:0x{:x}", result, gatt_get_ch_state(p_tcb),
                p_tcb->att_lcid);
 
-  if (gatt_get_ch_state(p_tcb) == GATT_CH_CONN && result == tL2CAP_CONN::L2CAP_CONN_OK) {
+  if (gatt_get_ch_state(p_tcb) == GATT_CH_CONN && result == tL2CAP_CONN::OK) {
     gatt_set_ch_state(p_tcb, GATT_CH_CFG);
   } else {
-    gatt_on_l2cap_error(lcid, static_cast<uint16_t>(result));
+    gatt_on_l2cap_error(lcid, result);
   }
 }
 
@@ -176,7 +176,7 @@ void gatt_l2cif_config_cfm_cback(uint16_t lcid, uint16_t /* initiator */, tL2CAP
   gatt_set_ch_state(p_tcb, GATT_CH_OPEN);
 
   tGATTS_SRV_CHG* p_srv_chg_clt = gatt_is_bda_in_the_srv_chg_clt_list(p_tcb->peer_bda);
-  if (p_srv_chg_clt != NULL) {
+  if (p_srv_chg_clt != nullptr) {
     gatt_chk_srv_chg(p_srv_chg_clt);
   } else if (get_security_client_interface().BTM_IsBonded(p_tcb->peer_bda, BT_TRANSPORT_AUTO)) {
     gatt_add_a_bonded_dev_for_srv_chg(p_tcb->peer_bda);
@@ -281,7 +281,7 @@ static void gatt_l2cif_data_ind_cback(uint16_t lcid, BT_HDR* p_buf) {
 static void gatt_l2cif_congest_cback(uint16_t lcid, bool congested) {
   tGATT_TCB* p_tcb = gatt_find_tcb_by_cid(lcid);
 
-  if (p_tcb != NULL) {
+  if (p_tcb != nullptr) {
     gatt_channel_congestion(p_tcb, congested);
   }
 }

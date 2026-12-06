@@ -24,7 +24,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.*
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.net.MacAddress
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -34,12 +36,9 @@ import com.google.protobuf.ByteString
 import io.grpc.Status
 import io.grpc.stub.ServerCallStreamObserver
 import io.grpc.stub.StreamObserver
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.concurrent.CancellationException
-import java.util.stream.Collectors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -60,17 +59,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import pandora.HostProto.Connection
 import pandora.OsProto.InternalConnectionRef
 
-private const val TAG = "PandoraUtils"
-private val alphanumeric = ('A'..'Z') + ('a'..'z') + ('0'..'9')
-
 val initiatedConnection = HashSet<BluetoothDevice>()
 val waitedAclConnection = HashSet<BluetoothDevice>()
 val waitedAclDisconnection = HashSet<BluetoothDevice>()
 
 fun shell(cmd: String): String {
-    val fd = InstrumentationRegistry.getInstrumentation().getUiAutomation().executeShellCommand(cmd)
-    val input_stream = ParcelFileDescriptor.AutoCloseInputStream(fd)
-    return BufferedReader(InputStreamReader(input_stream)).lines().collect(Collectors.joining("\n"))
+    val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
+    return ParcelFileDescriptor.AutoCloseInputStream(fd).bufferedReader().use {
+        it.readLines().joinToString("\n")
+    }
 }
 
 /**
@@ -299,7 +296,10 @@ fun <T> grpcServerStream(
 fun <T> getProfileProxy(context: Context, profile: Int): T {
     var proxy: BluetoothProfile?
     runBlocking {
-        val bluetoothManager = context.getSystemService(BluetoothManager::class.java)!!
+        val bluetoothManager =
+            requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+                "BluetoothManager service not available"
+            }
         val bluetoothAdapter = bluetoothManager.adapter
 
         val flow = callbackFlow {
@@ -316,16 +316,20 @@ fun <T> getProfileProxy(context: Context, profile: Int): T {
 
             awaitClose {}
         }
-        proxy = withTimeoutOrNull(5_000) { flow.first() }
+        proxy = withTimeoutOrNull(PROXY_TIMEOUT_MS) { flow.first() }
     }
     if (proxy == null) {
         Log.w(TAG, "profile proxy $profile is null")
     }
-    return proxy!! as T
+    return checkNotNull(proxy as? T) { "Profile proxy $profile is null or invalid type" }
 }
 
 fun Intent.getBluetoothDeviceExtra(): BluetoothDevice =
-    this.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)!!
+    requireNotNull(
+        this.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+    ) {
+        "BluetoothDevice extra is missing from intent: $this"
+    }
 
 fun ByteString.decodeAsMacAddressToString(): String =
     MacAddress.fromBytes(this.toByteArray()).toString().uppercase()
@@ -342,16 +346,16 @@ val Connection.address: String
 val Connection.transport: Int
     get() = InternalConnectionRef.parseFrom(this.cookie.value).transport
 
-fun BluetoothDevice.toByteString() =
-    ByteString.copyFrom(MacAddress.fromString(this.address).toByteArray())!!
+fun BluetoothDevice.toByteString(): ByteString =
+    ByteString.copyFrom(MacAddress.fromString(this.address).toByteArray())
 
 fun BluetoothDevice.toConnection(transport: Int): Connection {
-    val internal_connection_ref =
+    val internalConnectionRef =
         InternalConnectionRef.newBuilder()
             .setAddress(ByteString.copyFrom(MacAddress.fromString(this.address).toByteArray()))
             .setTransport(transport)
             .build()
-    val cookie = Any.newBuilder().setValue(internal_connection_ref.toByteString()).build()
+    val cookie = Any.newBuilder().setValue(internalConnectionRef.toByteString()).build()
 
     return Connection.newBuilder().setCookie(cookie).build()
 }
@@ -375,11 +379,19 @@ fun buildAudioTrack(
     }
     Log.i(TAG, "buildAudioTrack: min buffer size=$minBufferSize")
 
+    val contentType =
+        when (audioUsage) {
+            AudioAttributes.USAGE_VOICE_COMMUNICATION,
+            AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING,
+            AudioAttributes.USAGE_CALL_ASSISTANT -> AudioAttributes.CONTENT_TYPE_SPEECH
+            else -> AudioAttributes.CONTENT_TYPE_MUSIC
+        }
+
     return AudioTrack.Builder()
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(audioUsage)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .setContentType(contentType)
                 .addTag(metadataTag)
                 .build()
         )
@@ -391,7 +403,7 @@ fun buildAudioTrack(
                 .build()
         )
         .setTransferMode(AudioTrack.MODE_STREAM)
-        .setBufferSizeInBytes(2 * minBufferSize)
+        .setBufferSizeInBytes(maxOf(minBufferSize * 4, sampleRate * 4))
         .build()
 }
 
@@ -401,6 +413,10 @@ fun buildAudioTrack(
  * @param length required string size.
  * @return a generated string
  */
-fun generateAlphanumericString(length: Int): String {
-    return buildString { repeat(length) { append(alphanumeric.random()) } }
+fun generateAlphanumericString(length: Int): String = buildString {
+    repeat(length) { append(ALPHANUMERIC.random()) }
 }
+
+private const val TAG = "PandoraUtils"
+private const val PROXY_TIMEOUT_MS = 5000L
+private val ALPHANUMERIC = ('A'..'Z') + ('a'..'z') + ('0'..'9')

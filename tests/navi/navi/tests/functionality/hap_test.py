@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -145,7 +145,11 @@ class HapTest(navi_test_base.MultiDevicesTestBase):
             for i, ref in enumerate(self.refs if hearing_aid_type ==
                                     _HaType.BINAURAL_HEARING_AID else [self.refs[0]]):
                 self.logger.info("[DUT] Connect to REF-%d", i)
-                await self.le_connect_and_pair(hci.OwnAddressType.RANDOM, ref)
+                await self.le_connect_and_pair(
+                    ref_address_type=hci.OwnAddressType.RANDOM,
+                    ref=ref,
+                    connect_profiles=True,
+                )
                 self.dut.bt.setHapConnectionPolicy(ref.random_address,
                                                    android_constants.ConnectionPolicy.ALLOWED)
                 self.logger.info("[DUT] Wait for HAP connected to REF-%d", i)

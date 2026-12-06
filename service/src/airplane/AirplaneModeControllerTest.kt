@@ -26,7 +26,6 @@ import android.os.UserHandle
 import android.platform.test.flag.junit.SetFlagsRule
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
-import com.android.bluetooth.flags.Flags
 import com.android.server.bluetooth.BluetoothAdapterState
 import com.android.server.bluetooth.Log
 import com.android.server.bluetooth.airplane.APM_BT_ENABLED_NOTIFICATION
@@ -79,7 +78,7 @@ class AirplaneModeControllerTest(flags: FlagsWrapper) {
     @Before
     fun setup() {
         Log.i("AirplaneModeControllerTest", "\t--> setup of ${testName.methodName}")
-        BluetoothComponentTest.setup()
+        BluetoothComponentTest.setupComponent()
         AirplaneModeListener.setupAirplaneModeToOff(context.contentResolver, looper)
 
         mode = ArrayList()
@@ -90,6 +89,7 @@ class AirplaneModeControllerTest(flags: FlagsWrapper) {
         controller =
             AirplaneModeController(
                 userContext,
+                BluetoothComponentTest.setupComponent(),
                 state,
                 this::callback,
                 this::notificationCallback,
@@ -390,9 +390,6 @@ class AirplaneModeControllerTest(flags: FlagsWrapper) {
             BluetoothAdapterState.disableCacheForTesting = false
         }
 
-        @JvmStatic
-        @Parameters(name = "{0}")
-        fun getParams() =
-            FlagsWrapper.progressionOf(Flags.FLAG_VALIDATE_BLUETOOTH_NAME_IN_PLATFORM_CONFIG)
+        @JvmStatic @Parameters(name = "{0}") fun getParams() = FlagsWrapper.progressionOf()
     }
 }

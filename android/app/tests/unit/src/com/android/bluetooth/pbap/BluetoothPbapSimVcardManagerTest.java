@@ -17,7 +17,6 @@
 package com.android.bluetooth.pbap;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.common.truth.Truth.assertWithMessage;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -31,13 +30,13 @@ import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.obex.Operation;
 import com.android.obex.ResponseCodes;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -57,7 +56,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Test cases for {@link BluetoothPbapSimVcardManager}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothPbapSimVcardManagerTest {
     private static final String TAG = BluetoothPbapSimVcardManagerTest.class.getSimpleName();
 
@@ -182,12 +181,8 @@ public class BluetoothPbapSimVcardManagerTest {
 
     @Test
     public void testMoveToPosition_beforeInit() {
-        try {
-            mManager.moveToPosition(0, /* sortByAlphabet= */ true);
-            mManager.moveToPosition(0, /* sortByAlphabet= */ false);
-        } catch (Exception e) {
-            assertWithMessage("This should not throw exception").fail();
-        }
+        mManager.moveToPosition(0, /* sortByAlphabet= */ true);
+        mManager.moveToPosition(0, /* sortByAlphabet= */ false);
     }
 
     @Test

@@ -20,6 +20,7 @@
 #include <base/location.h>
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/string_helpers.h>
@@ -61,7 +62,6 @@
 #include "os/wakelock_manager.h"
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
 #include "stack/acl/acl.h"
 #include "stack/btm/btm_int_types.h"
 #include "stack/btm/internal/btm_api.h"
@@ -193,14 +193,7 @@ using OnDisconnect = std::function<void(HciHandle, hci::ErrorCode reason)>;
 
 constexpr char kConnectionDescriptorTimeFormat[] = "%Y-%m-%d %H:%M:%S";
 
-constexpr unsigned MillisPerSecond = 1000;
-std::string EpochMillisToString(long long time_ms) {
-  time_t time_sec = time_ms / MillisPerSecond;
-  struct tm tm;
-  localtime_r(&time_sec, &tm);
-  std::string s = common::StringFormatTime(kConnectionDescriptorTimeFormat, tm);
-  return std::format("{}.{:03}", s, time_ms % MillisPerSecond);
-}
+using bluetooth::common::EpochMillisToString;
 
 struct ConnectionDescriptor {
   CreationTime creation_time_;
@@ -238,7 +231,7 @@ struct ClassicConnectionDescriptor : public ConnectionDescriptor {
       : ConnectionDescriptor(creation_time, teardown_time, handle, is_locally_initiated,
                              disconnect_reason),
         remote_address_(remote_address) {}
-  virtual std::string GetPrivateRemoteAddress() const {
+  std::string GetPrivateRemoteAddress() const override {
     return remote_address_.ToRedactedStringForLogging();
   }
 };
@@ -251,7 +244,7 @@ struct LeConnectionDescriptor : public ConnectionDescriptor {
       : ConnectionDescriptor(creation_time, teardown_time, handle, is_locally_initiated,
                              disconnect_reason),
         remote_address_with_type_(remote_address_with_type) {}
-  std::string GetPrivateRemoteAddress() const {
+  std::string GetPrivateRemoteAddress() const override {
     return remote_address_with_type_.ToRedactedStringForLogging();
   }
 };
@@ -335,10 +328,8 @@ public:
 
   virtual ~ShimAclConnection() {
     if (!queue_.empty()) {
-      log::error(
-              "ACL cleaned up with non-empty queue handle:0x{:04x} "
-              "stranded_pkts:{}",
-              handle_, queue_.size());
+      log::error("ACL cleaned up with non-empty queue handle:0x{:04x} stranded_pkts:{}", handle_,
+                 queue_.size());
     }
     log::assert_that(is_disconnected_, "Shim Acl was not properly disconnected handle:0x{:04x}",
                      handle_);
@@ -389,6 +380,10 @@ public:
     log::info("Shutdown and disconnect ACL connection handle:0x{:04x}", handle_);
   }
 
+  virtual void RegisterCallbacks() = 0;
+
+  virtual void ReadRemoteControllerInformation() = 0;
+
 protected:
   const uint16_t handle_{kInvalidHciHandle};
   os::Handler* handler_;
@@ -417,8 +412,6 @@ protected:
     }
   }
 
-  virtual void ReadRemoteControllerInformation() = 0;
-
 private:
   SendDataUpwards send_data_upwards_;
   hci::acl_manager::AclConnection::QueueUpEnd* queue_up_end_;
@@ -438,8 +431,6 @@ private:
     queue_up_end_->RegisterEnqueue(
             handler_, base::Bind(&ShimAclConnection::handle_enqueue, base::Unretained(this)));
   }
-
-  virtual void RegisterCallbacks() = 0;
 };
 
 class ClassicShimAclConnection : public ShimAclConnection,
@@ -452,7 +443,7 @@ public:
                            CreationTime creation_time)
       : ShimAclConnection(connection->GetHandle(), send_data_upwards, handler,
                           connection->GetAclQueueEnd(), creation_time),
-        on_disconnect_(on_disconnect),
+        on_disconnect_(std::move(on_disconnect)),
         interface_(interface),
         connection_(std::move(connection)) {}
 
@@ -487,13 +478,16 @@ public:
   }
 
   void OnModeChange(hci::ErrorCode status, hci::Mode current_mode, uint16_t interval) override {
+    if (status == hci::ErrorCode::SUCCESS) {
+      mode_ = current_mode;
+    }
     TRY_POSTING_ON_MAIN(interface_.on_mode_change, ToLegacyHciErrorCode(status), handle_,
                         ToLegacyHciMode(current_mode), interval);
   }
 
   void OnSniffSubrating(hci::ErrorCode hci_status, uint16_t maximum_transmit_latency,
                         uint16_t maximum_receive_latency, uint16_t minimum_remote_timeout,
-                        uint16_t minimum_local_timeout) {
+                        uint16_t minimum_local_timeout) override {
     TRY_POSTING_ON_MAIN(interface_.on_sniff_subrating, ToLegacyHciErrorCode(hci_status), handle_,
                         maximum_transmit_latency, maximum_receive_latency, minimum_remote_timeout,
                         minimum_local_timeout);
@@ -526,7 +520,7 @@ public:
     log::info("UNIMPLEMENTED");
   }
 
-  void OnReadTransmitPowerLevelComplete(uint8_t /* transmit_power_level */) override {
+  void OnReadTransmitPowerLevelComplete(int8_t /* transmit_power_level */) override {
     log::info("UNIMPLEMENTED");
   }
 
@@ -547,7 +541,7 @@ public:
     log::info("UNIMPLEMENTED");
   }
 
-  void OnReadRssiComplete(uint8_t /* rssi */) override { log::info("UNIMPLEMENTED"); }
+  void OnReadRssiComplete(int8_t /* rssi */) override { log::info("UNIMPLEMENTED"); }
 
   void OnReadClockComplete(uint32_t /* clock */, uint16_t /* accuracy */) override {
     log::info("UNIMPLEMENTED");
@@ -635,18 +629,20 @@ public:
 
   void SetConnectionEncryption(hci::Enable is_encryption_enabled) {
     log::assert_that(connection_->SetConnectionEncryption(is_encryption_enabled),
-                     "assert failed: "
-                     "connection_->SetConnectionEncryption(is_encryption_enabled)");
+                     "assert failed: connection_->SetConnectionEncryption(is_encryption_enabled)");
   }
 
   bool IsLocallyInitiated() const override { return connection_->locally_initiated_; }
 
   void Flush() { connection_->Flush(); }
 
+  hci::Mode GetMode() const { return mode_; }
+
 private:
   OnDisconnect on_disconnect_;
   const shim::acl_classic_link_interface_t interface_;
   std::unique_ptr<hci::acl_manager::ClassicAclConnection> connection_;
+  hci::Mode mode_ = hci::Mode::ACTIVE;
 };
 
 class LeShimAclConnection : public ShimAclConnection,
@@ -658,7 +654,7 @@ public:
                       std::chrono::time_point<std::chrono::system_clock> creation_time)
       : ShimAclConnection(connection->GetHandle(), send_data_upwards, handler,
                           connection->GetAclQueueEnd(), creation_time),
-        on_disconnect_(on_disconnect),
+        on_disconnect_(std::move(on_disconnect)),
         interface_(interface),
         connection_(std::move(connection)) {}
 
@@ -701,23 +697,23 @@ public:
   }
 
   void OnConnectionUpdate(hci::ErrorCode hci_status, uint16_t connection_interval,
-                          uint16_t connection_latency, uint16_t supervision_timeout) {
+                          uint16_t connection_latency, uint16_t supervision_timeout) override {
     TRY_POSTING_ON_MAIN(interface_.on_connection_update, ToLegacyHciErrorCode(hci_status), handle_,
                         connection_interval, connection_latency, supervision_timeout);
   }
   void OnParameterUpdateRequest(uint16_t interval_min, uint16_t interval_max, uint16_t latency,
-                                uint16_t supervision_timeout) {
+                                uint16_t supervision_timeout) override {
     TRY_POSTING_ON_MAIN(interface_.on_parameter_update_request, handle_, interval_min, interval_max,
                         latency, supervision_timeout);
   }
   void OnDataLengthChange(uint16_t max_tx_octets, uint16_t max_tx_time, uint16_t max_rx_octets,
-                          uint16_t max_rx_time) {
+                          uint16_t max_rx_time, uint8_t phys) override {
     TRY_POSTING_ON_MAIN(interface_.on_data_length_change, handle_, max_tx_octets, max_tx_time,
-                        max_rx_octets, max_rx_time);
+                        max_rx_octets, max_rx_time, phys);
   }
   void OnLeSubrateChange(hci::ErrorCode hci_status, uint16_t subrate_factor,
                          uint16_t peripheral_latency, uint16_t continuation_number,
-                         uint16_t supervision_timeout) {
+                         uint16_t supervision_timeout) override {
     TRY_POSTING_ON_MAIN(interface_.on_le_subrate_change, handle_, subrate_factor,
                         peripheral_latency, continuation_number, supervision_timeout,
                         ToLegacyHciErrorCode(hci_status));
@@ -731,7 +727,8 @@ public:
                         sub_version);
   }
 
-  void OnLeReadRemoteFeaturesComplete(hci::ErrorCode /* hci_status */, uint64_t /* features */) {
+  void OnLeReadRemoteFeaturesComplete(hci::ErrorCode /* hci_status */,
+                                      uint64_t /* features */) override {
     // TODO
   }
 
@@ -740,7 +737,7 @@ public:
                         rx_phy);
   }
 
-  void OnDisconnection(hci::ErrorCode reason) {
+  void OnDisconnection(hci::ErrorCode reason) override {
     Disconnect();
     on_disconnect_(handle_, reason);
   }
@@ -814,26 +811,15 @@ struct shim::Acl::impl {
     log::info("Disconnect gd acl shim classic connections");
     std::vector<HciHandle> disconnect_handles;
     for (auto& connection : handle_to_classic_connection_map_) {
+      if (connection.second->GetMode() == hci::Mode::SNIFF) {
+        log::debug("Connection handle 0x{:04x} in SNIFF mode, exiting sniff first",
+                   connection.first);
+        connection.second->ExitSniffMode();
+      }
       disconnect_classic(connection.first, HCI_ERR_REMOTE_POWER_OFF, "Suspend disconnect");
       disconnect_handles.push_back(connection.first);
     }
 
-#ifndef TARGET_FLOSS
-    if (!com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-      // Since this is a suspend disconnect, we immediately also call
-      // |OnClassicSuspendInitiatedDisconnect| without waiting for it to happen.
-      // We want the stack to clean up ahead of the link layer (since we will mask
-      // away that event). The reason we do this in a separate loop is that this
-      // will also remove the handle from the connection map.
-      for (auto& handle : disconnect_handles) {
-        auto found = handle_to_classic_connection_map_.find(handle);
-        if (found != handle_to_classic_connection_map_.end()) {
-          GetAclManagerClassic()->OnClassicSuspendInitiatedDisconnect(
-                  found->first, hci::ErrorCode::CONNECTION_TERMINATED_BY_LOCAL_HOST);
-        }
-      }
-    }
-#endif
     promise.set_value();
   }
 
@@ -854,22 +840,6 @@ struct shim::Acl::impl {
       disconnect_handles.push_back(connection.first);
     }
 
-#ifndef TARGET_FLOSS
-    if (!com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-      // Since this is a suspend disconnect, we immediately also call
-      // |OnLeSuspendInitiatedDisconnect| without waiting for it to happen. We
-      // want the stack to clean up ahead of the link layer (since we will mask
-      // away that event). The reason we do this in a separate loop is that this
-      // will also remove the handle from the connection map.
-      for (auto& handle : disconnect_handles) {
-        auto found = handle_to_le_connection_map_.find(handle);
-        if (found != handle_to_le_connection_map_.end()) {
-          GetAclManagerLe()->OnLeSuspendInitiatedDisconnect(
-                  found->first, hci::ErrorCode::CONNECTION_TERMINATED_BY_LOCAL_HOST);
-        }
-      }
-    }
-#endif
     promise.set_value();
   }
 
@@ -936,12 +906,18 @@ struct shim::Acl::impl {
     }
   }
 
+  void LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency,
+                           uint16_t cont_num, uint16_t sup_tout) {
+    GetAclManagerLe()->LeSetDefaultSubrate(subrate_min, subrate_max, max_latency, cont_num,
+                                           sup_tout);
+  }
+
   void SetConnectionEncryption(HciHandle handle, hci::Enable enable) {
     log::assert_that(IsClassicAcl(handle), "handle {} is not a classic connection", handle);
     handle_to_classic_connection_map_[handle]->SetConnectionEncryption(enable);
   }
 
-  void disconnect_classic(uint16_t handle, tHCI_STATUS reason, const std::string& comment) {
+  void disconnect_classic(uint16_t handle, tHCI_STATUS reason, std::string comment) {
     auto connection = handle_to_classic_connection_map_.find(handle);
     if (connection != handle_to_classic_connection_map_.end()) {
       auto remote_address = connection->second->GetRemoteAddress();
@@ -950,13 +926,13 @@ struct shim::Acl::impl {
       BTM_LogHistory(
               kBtmLogTag, ToRawAddress(remote_address), "Disconnection initiated",
               std::format("classic reason:{} comment:{}", hci_status_code_text(reason), comment));
-      classic_acl_disconnect_reason_.Put(comment);
+      classic_acl_disconnect_reason_.Put(std::move(comment));
     } else {
       log::warn("Unable to disconnect unknown classic connection handle:0x{:04x}", handle);
     }
   }
 
-  void disconnect_le(uint16_t handle, tHCI_STATUS reason, const std::string& comment) {
+  void disconnect_le(uint16_t handle, tHCI_STATUS reason, std::string comment) {
     auto connection = handle_to_le_connection_map_.find(handle);
     if (connection == handle_to_le_connection_map_.end()) {
       log::warn("Unable to disconnect unknown le connection handle:0x{:04x}", handle);
@@ -972,7 +948,7 @@ struct shim::Acl::impl {
     BTM_LogHistory(kBtmLogTag, ToLegacyAddressWithType(remote_address_with_type),
                    "Disconnection initiated",
                    std::format("Le reason:{} comment:{}", hci_status_code_text(reason), comment));
-    le_acl_disconnect_reason_.Put(comment);
+    le_acl_disconnect_reason_.Put(std::move(comment));
   }
 
   void update_connection_parameters(uint16_t handle, uint16_t conn_int_min, uint16_t conn_int_max,
@@ -1044,6 +1020,17 @@ struct shim::Acl::impl {
     return;
   }
 
+  void is_le_connection_up(const RawAddress& remote_bda, std::promise<bool> promise) {
+    bluetooth::hci::Address remote_address = remote_bda;
+    for (const auto& [unused_handle, connection] : handle_to_le_connection_map_) {
+      if (connection->GetRemoteAddressWithType().GetAddress() == remote_address) {
+        promise.set_value(true);
+        return;
+      }
+    }
+    promise.set_value(false);
+  }
+
   void clear_acceptlist() { GetAclManagerLe()->ClearFilterAcceptList(); }
 
   void check_for_orphaned_acl_connections(std::promise<bool> promise) {
@@ -1100,7 +1087,7 @@ struct shim::Acl::impl {
 
 #define DUMPSYS_TAG "shim::acl"
 void DumpsysAcl(int fd) {
-  const tACL_CB& acl_cb = btm_cb.acl_cb_;
+  const BtmLinkCb& acl_cb = btm_cb.acl_cb_;
 
   LOG_DUMPSYS_TITLE(fd, DUMPSYS_TAG);
 
@@ -1108,9 +1095,8 @@ void DumpsysAcl(int fd) {
     shim::Stack::GetInstance()->GetAcl()->DumpConnectionHistory(fd);
   }
 
-  for (int i = 0; i < MAX_L2CAP_LINKS; i++) {
-    const tACL_CONN& link = acl_cb.acl_db[i];
-    if (!link.in_use) {
+  for (const auto& link : acl_cb.links) {
+    if (!link.InUse()) {
       continue;
     }
 
@@ -1140,8 +1126,8 @@ void DumpsysAcl(int fd) {
       LOG_DUMPSYS(fd, "    role:%s", RoleText(link.link_role).c_str());
     } else if (link.is_transport_ble()) {
       LOG_DUMPSYS(fd, "    [le] peer_features valid:%s data:%s",
-                  common::ToString(link.peer_le_features_valid).c_str(),
-                  bd_features_text(link.peer_le_features).c_str());
+                  common::ToString(link.peer_le_features.has_value()).c_str(),
+                  bd_features_text(link.peer_le_features.value_or(BD_FEATURES())).c_str());
 
       LOG_DUMPSYS(fd, "    [le] active_addrt:%s",
                   link.active_addrt.ToRedactedStringForLogging().c_str());
@@ -1174,9 +1160,7 @@ void DumpsysNeighbor(int fd) {
   const auto copy = btm_cb.neighbor.inquiry_history_->Pull();
   LOG_DUMPSYS(fd, "Last %zu inquiry scans:", copy.size());
   for (const auto& it : copy) {
-    LOG_DUMPSYS(fd,
-                "  %s - %s duration_ms:%-5llu num_resp:%-2u"
-                " std:%-2u rssi:%-2u ext:%-2u %12s",
+    LOG_DUMPSYS(fd, "  %s - %s duration_ms:%-5llu num_resp:%-2u std:%-2u rssi:%-2u ext:%-2u %12s",
                 EpochMillisToString(it.entry.start_time_ms).c_str(),
                 EpochMillisToString(it.timestamp).c_str(),
                 (unsigned long long)(it.timestamp - it.entry.start_time_ms), it.entry.num_resp,
@@ -1193,21 +1177,23 @@ void shim::Acl::Dump(int fd) const {
   DumpsysAcl(fd);
 }
 
-shim::Acl::Acl(os::Handler* handler, const acl_interface_t& acl_interface)
-    : handler_(handler), acl_interface_(acl_interface) {
+shim::Acl::Acl(os::Handler* handler, const acl_interface_t& acl_interface,
+               hci::acl_manager::AclManagerClassic* acl_manager_classic,
+               hci::AclManagerLe* acl_manager_le, hci::Controller* controller)
+    : handler_(handler), acl_interface_(acl_interface), controller_(controller) {
   log::assert_that(handler_ != nullptr, "assert failed: handler_ != nullptr");
   ValidateAclInterface(acl_interface_);
   pimpl_ = std::make_unique<Acl::impl>();
-  GetAclManagerClassic()->RegisterCallbacks(this, handler_);
-  GetAclManagerLe()->RegisterLeCallbacks(this, handler_);
-  GetController()->RegisterCompletedMonitorAclPacketsCallback(
+  acl_manager_classic->RegisterCallbacks(this, handler_);
+  acl_manager_le->RegisterLeCallbacks(this, handler_);
+  controller_->RegisterCompletedMonitorAclPacketsCallback(
           handler->BindOn(this, &Acl::on_incoming_acl_credits));
   shim::RegisterDumpsysFunction(static_cast<void*>(this), [this](int fd) { Dump(fd); });
 }
 
 shim::Acl::~Acl() {
   shim::UnregisterDumpsysFunction(static_cast<void*>(this));
-  GetController()->UnregisterCompletedMonitorAclPacketsCallback();
+  controller_->UnregisterCompletedMonitorAclPacketsCallback();
 
   if (CheckForOrphanedAclConnections()) {
     pimpl_->DumpConnectionHistory();
@@ -1236,9 +1222,22 @@ void shim::Acl::write_data_sync(HciHandle handle, std::unique_ptr<packet::RawBui
   }
 }
 
-void shim::Acl::WriteData(HciHandle handle, std::unique_ptr<packet::RawBuilder> packet) {
+/**
+ * Writes the ACL packet to the controller.
+ *
+ * Returns the number of HCI data fragments (segments) used to send the packet.
+ */
+size_t shim::Acl::WriteData(HciHandle handle, std::unique_ptr<packet::RawBuilder> packet,
+                            bool is_le) {
+  const size_t acl_data_size =
+          std::max<size_t>(1, is_le ? GetController()->GetLeBufferSize().le_data_packet_length_
+                                    : GetController()->GetAclPacketLength());
+  const size_t payload_len = packet ? packet->size() : 0;
+  const size_t num_segs = std::max<size_t>(1, (payload_len + acl_data_size - 1) / acl_data_size);
+
   handler_->Post(common::BindOnce(&Acl::write_data_sync, common::Unretained(this), handle,
                                   std::move(packet)));
+  return num_segs;
 }
 
 void shim::Acl::flush(HciHandle handle) { pimpl_->Flush(handle); }
@@ -1282,25 +1281,32 @@ void shim::Acl::OnClassicLinkDisconnected(HciHandle handle, hci::ErrorCode reaso
           remote_address, creation_time, teardown_time, handle, is_locally_initiated, reason));
 }
 
-void shim::Acl::GetConnectionLocalAddress(
-        uint16_t handle, bool ota_address, std::promise<bluetooth::hci::AddressWithType> promise) {
+void shim::Acl::GetConnectionLocalAddress(uint16_t handle, bool ota_address,
+                                          std::promise<bluetooth::hci::AddressWithType> promise) {
   log::debug("GetConnectionLocalAddress handle:{} ota_address:{}", handle, ota_address);
   handler_->CallOn(pimpl_.get(), &Acl::impl::get_connection_local_address, handle, ota_address,
                    std::move(promise));
 }
 
-void shim::Acl::GetConnectionPeerAddress(
-        uint16_t handle, bool ota_address, std::promise<bluetooth::hci::AddressWithType> promise) {
+void shim::Acl::GetConnectionPeerAddress(uint16_t handle, bool ota_address,
+                                         std::promise<bluetooth::hci::AddressWithType> promise) {
   log::debug("GetConnectionPeerAddress handle:{} ota_address:{}", handle, ota_address);
   handler_->CallOn(pimpl_.get(), &Acl::impl::get_connection_peer_address, handle, ota_address,
                    std::move(promise));
 }
 
 void shim::Acl::GetAdvertisingSetConnectedTo(const RawAddress& remote_bda,
-                                                     std::promise<std::optional<uint8_t>> promise) {
+                                             std::promise<std::optional<uint8_t>> promise) {
   log::debug("GetAdvertisingSetConnectedTo {}", remote_bda);
   handler_->CallOn(pimpl_.get(), &Acl::impl::get_advertising_set_connected_to, remote_bda,
                    std::move(promise));
+}
+
+bool shim::Acl::IsLeConnectionUp(const RawAddress& remote_bda) {
+  std::promise<bool> promise;
+  auto future = promise.get_future();
+  handler_->CallOn(pimpl_.get(), &Acl::impl::is_le_connection_up, remote_bda, std::move(promise));
+  return future.get();
 }
 
 void shim::Acl::OnLeLinkDisconnected(HciHandle handle, hci::ErrorCode reason) {
@@ -1335,8 +1341,9 @@ void shim::Acl::OnConnectSuccess(std::unique_ptr<hci::acl_manager::ClassicAclCon
   pimpl_->handle_to_classic_connection_map_.emplace(
           handle, std::make_unique<ClassicShimAclConnection>(
                           acl_interface_.on_send_data_upwards,
-                          std::bind(&shim::Acl::OnClassicLinkDisconnected, this,
-                                    std::placeholders::_1, std::placeholders::_2),
+                          [this](uint16_t handle, hci::ErrorCode reason) {
+                            OnClassicLinkDisconnected(handle, reason);
+                          },
                           acl_interface_.link.classic, handler_, std::move(connection),
                           std::chrono::system_clock::now()));
   pimpl_->handle_to_classic_connection_map_[handle]->RegisterCallbacks();
@@ -1359,7 +1366,7 @@ void shim::Acl::OnConnectRequest(hci::Address address, hci::ClassOfDevice cod) {
   if (com_android_bluetooth_flags_adapter_suspend_mgmt()) {
     if (pimpl_->system_suspend_) {
       pimpl_->wakeup_wakelock_.acquire(
-              (uint64_t)osi_property_get_int32(kWakelockTimeoutMsSysprop, 0));
+              (uint64_t)bluetooth::os::GetSystemPropertyUint32(kWakelockTimeoutMsSysprop, 0));
     }
   }
 
@@ -1389,7 +1396,7 @@ void shim::Acl::OnLeConnectSuccess(hci::AddressWithType address_with_type,
   if (com_android_bluetooth_flags_adapter_suspend_mgmt()) {
     if (pimpl_->system_suspend_) {
       pimpl_->wakeup_wakelock_.acquire(
-              (uint64_t)osi_property_get_int32(kWakelockTimeoutMsSysprop, 0));
+              (uint64_t)bluetooth::os::GetSystemPropertyUint32(kWakelockTimeoutMsSysprop, 0));
     }
   }
 
@@ -1421,8 +1428,9 @@ void shim::Acl::OnLeConnectSuccess(hci::AddressWithType address_with_type,
   pimpl_->handle_to_le_connection_map_.emplace(
           handle, std::make_unique<LeShimAclConnection>(
                           acl_interface_.on_send_data_upwards,
-                          std::bind(&shim::Acl::OnLeLinkDisconnected, this, std::placeholders::_1,
-                                    std::placeholders::_2),
+                          [this](uint16_t handle, hci::ErrorCode reason) {
+                            OnLeLinkDisconnected(handle, reason);
+                          },
                           acl_interface_.link.le, handler_, std::move(connection),
                           std::chrono::system_clock::now()));
   pimpl_->handle_to_le_connection_map_[handle]->RegisterCallbacks();
@@ -1473,12 +1481,13 @@ void shim::Acl::OnLeConnectFail(hci::AddressWithType address_with_type, hci::Err
                  std::format("le reason:{}", hci::ErrorCodeText(reason)));
 }
 
-void shim::Acl::DisconnectClassic(uint16_t handle, tHCI_STATUS reason, const std::string& comment) {
-  handler_->CallOn(pimpl_.get(), &Acl::impl::disconnect_classic, handle, reason, comment);
+void shim::Acl::DisconnectClassic(uint16_t handle, tHCI_STATUS reason, std::string comment) {
+  handler_->CallOn(pimpl_.get(), &Acl::impl::disconnect_classic, handle, reason,
+                   std::move(comment));
 }
 
-void shim::Acl::DisconnectLe(uint16_t handle, tHCI_STATUS reason, const std::string& comment) {
-  handler_->CallOn(pimpl_.get(), &Acl::impl::disconnect_le, handle, reason, comment);
+void shim::Acl::DisconnectLe(uint16_t handle, tHCI_STATUS reason, std::string comment) {
+  handler_->CallOn(pimpl_.get(), &Acl::impl::disconnect_le, handle, reason, std::move(comment));
 }
 
 void shim::Acl::UpdateConnectionParameters(uint16_t handle, uint16_t conn_int_min,
@@ -1492,6 +1501,12 @@ void shim::Acl::UpdateConnectionParameters(uint16_t handle, uint16_t conn_int_mi
 void shim::Acl::LeSubrateRequest(uint16_t hci_handle, uint16_t subrate_min, uint16_t subrate_max,
                                  uint16_t max_latency, uint16_t cont_num, uint16_t sup_tout) {
   handler_->CallOn(pimpl_.get(), &Acl::impl::LeSubrateRequest, hci_handle, subrate_min, subrate_max,
+                   max_latency, cont_num, sup_tout);
+}
+
+void shim::Acl::LeSetDefaultSubrate(uint16_t subrate_min, uint16_t subrate_max,
+                                    uint16_t max_latency, uint16_t cont_num, uint16_t sup_tout) {
+  handler_->CallOn(pimpl_.get(), &Acl::impl::LeSetDefaultSubrate, subrate_min, subrate_max,
                    max_latency, cont_num, sup_tout);
 }
 

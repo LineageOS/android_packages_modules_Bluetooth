@@ -26,21 +26,29 @@
 
 #include "stack/include/sdp_api.h"
 
+#include <base/functional/bind.h>
 #include <bluetooth/log.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/uuid.h>
+#include <com_android_bluetooth_flags.h>
 #include <string.h>
 
+#include <chrono>
 #include <cstdint>
+#include <format>
+#include <future>
 #include <utility>
 
 #include "internal_include/bt_target.h"
 #include "main/shim/dumpsys.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/bt_uuid16.h"
+#include "stack/include/main_thread.h"
 #include "stack/include/sdpdefs.h"
 #include "stack/sdp/internal/sdp_api.h"
 #include "stack/sdp/sdpint.h"
+
+using namespace std::chrono_literals;
 
 using bluetooth::Uuid;
 using namespace bluetooth;
@@ -77,7 +85,7 @@ bool SDP_InitDiscoveryDb(tSDP_DISCOVERY_DB* p_db, uint32_t len, uint16_t num_uui
   uint16_t xx;
 
   /* verify the parameters */
-  if (p_db == NULL || (sizeof(tSDP_DISCOVERY_DB) > len) || num_attr > SDP_MAX_ATTR_FILTERS ||
+  if (p_db == nullptr || (sizeof(tSDP_DISCOVERY_DB) > len) || num_attr > SDP_MAX_ATTR_FILTERS ||
       num_uuid > SDP_MAX_UUID_FILTERS) {
     log::error("SDP_InitDiscoveryDb Illegal param: p_db {}, len {}, num_uuid {}, num_attr {}",
                std::format_ptr(p_db), len, num_uuid, num_attr);
@@ -89,7 +97,7 @@ bool SDP_InitDiscoveryDb(tSDP_DISCOVERY_DB* p_db, uint32_t len, uint16_t num_uui
 
   p_db->mem_size = len - sizeof(tSDP_DISCOVERY_DB);
   p_db->mem_free = p_db->mem_size;
-  p_db->p_first_rec = NULL;
+  p_db->p_first_rec = nullptr;
   p_db->p_free_mem = (uint8_t*)(p_db + 1);
 
   for (xx = 0; xx < num_uuid; xx++) {
@@ -149,6 +157,9 @@ bool SDP_ServiceSearchRequest(const RawAddress& bd_addr, tSDP_DISCOVERY_DB* p_db
     return false;
   }
 
+  log::info("Starting SDP ServiceSearchRequest peer:{} num_uuids:{}", bd_addr,
+            p_db->num_uuid_filters);
+
   p_ccb->disc_state = SDP_DISC_WAIT_CONN;
   p_ccb->p_db = p_db;
   p_ccb->p_cb = p_cb;
@@ -179,6 +190,9 @@ bool SDP_ServiceSearchAttributeRequest(const RawAddress& bd_addr, tSDP_DISCOVERY
     sdpu_dump_all_ccb();
     return false;
   }
+
+  log::info("Starting SDP ServiceSearchAttributeRequest peer:{} num_uuids:{} num_attrs:{}", bd_addr,
+            p_db->num_uuid_filters, p_db->num_attr_filters);
 
   p_ccb->disc_state = SDP_DISC_WAIT_CONN;
   p_ccb->p_db = p_db;
@@ -213,6 +227,9 @@ bool SDP_ServiceSearchAttributeRequest2(
     return false;
   }
 
+  log::info("Starting SDP ServiceSearchAttributeRequest2 peer:{} num_uuids:{} num_attrs:{}",
+            bd_addr, p_db->num_uuid_filters, p_db->num_attr_filters);
+
   p_ccb->disc_state = SDP_DISC_WAIT_CONN;
   p_ccb->p_db = p_db;
   p_ccb->complete_callback = std::move(complete_callback);
@@ -245,7 +262,7 @@ tSDP_DISC_ATTR* SDP_FindAttributeInRec(const tSDP_DISC_REC* p_rec, uint16_t attr
   }
 
   /* If here, no matching attribute found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -376,8 +393,8 @@ tSDP_DISC_REC* SDP_FindServiceInDb(const tSDP_DISCOVERY_DB* p_db, uint16_t servi
   tSDP_DISC_ATTR *p_attr, *p_sattr, *p_extra_sattr;
 
   /* Must have a valid database */
-  if (p_db == NULL) {
-    return NULL;
+  if (p_db == nullptr) {
+    return nullptr;
   }
 
   if (!p_start_rec) {
@@ -392,17 +409,13 @@ tSDP_DISC_REC* SDP_FindServiceInDb(const tSDP_DISCOVERY_DB* p_db, uint16_t servi
       if ((p_attr->attr_id == ATTR_ID_SERVICE_CLASS_ID_LIST) &&
           (SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == DATA_ELE_SEQ_DESC_TYPE)) {
         for (p_sattr = p_attr->attr_value.v.p_sub_attr; p_sattr; p_sattr = p_sattr->p_next_attr) {
-          if ((SDP_DISC_ATTR_TYPE(p_sattr->attr_len_type) == UUID_DESC_TYPE) &&
-              (SDP_DISC_ATTR_LEN(p_sattr->attr_len_type) == 2)) {
-            log::verbose("SDP_FindServiceInDb - p_sattr value = 0x{:x} serviceuuid = 0x{:x}",
-                         p_sattr->attr_value.v.u16, service_uuid);
-            if (service_uuid == UUID_SERVCLASS_HDP_PROFILE) {
-              if ((p_sattr->attr_value.v.u16 == UUID_SERVCLASS_HDP_SOURCE) ||
-                  (p_sattr->attr_value.v.u16 == UUID_SERVCLASS_HDP_SINK)) {
-                log::verbose("SDP_FindServiceInDb found HDP source or sink\n");
-                return p_rec;
-              }
-            }
+          if (SDP_DISC_ATTR_TYPE(p_sattr->attr_len_type) == UUID_DESC_TYPE &&
+              SDP_DISC_ATTR_LEN(p_sattr->attr_len_type) == 2 &&
+              service_uuid == UUID_SERVCLASS_HDP_PROFILE &&
+              (p_sattr->attr_value.v.u16 == UUID_SERVCLASS_HDP_SOURCE ||
+               p_sattr->attr_value.v.u16 == UUID_SERVCLASS_HDP_SINK)) {
+            log::verbose("SDP_FindServiceInDb found HDP source or sink\n");
+            return p_rec;
           }
 
           if (SDP_DISC_ATTR_TYPE(p_sattr->attr_len_type) == UUID_DESC_TYPE &&
@@ -446,7 +459,7 @@ tSDP_DISC_REC* SDP_FindServiceInDb(const tSDP_DISCOVERY_DB* p_db, uint16_t servi
     p_rec = p_rec->p_next_rec;
   }
   /* If here, no matching UUID found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -470,8 +483,8 @@ tSDP_DISC_REC* SDP_FindServiceInDb_128bit(const tSDP_DISCOVERY_DB* p_db,
   tSDP_DISC_ATTR *p_attr, *p_sattr;
 
   /* Must have a valid database */
-  if (p_db == NULL) {
-    return NULL;
+  if (p_db == nullptr) {
+    return nullptr;
   }
 
   if (!p_start_rec) {
@@ -505,7 +518,7 @@ tSDP_DISC_REC* SDP_FindServiceInDb_128bit(const tSDP_DISCOVERY_DB* p_db,
     p_rec = p_rec->p_next_rec;
   }
   /* If here, no matching UUID found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -530,8 +543,8 @@ tSDP_DISC_REC* SDP_FindServiceUUIDInDb(const tSDP_DISCOVERY_DB* p_db, const Uuid
   tSDP_DISC_ATTR *p_attr, *p_sattr;
 
   /* Must have a valid database */
-  if (p_db == NULL) {
-    return NULL;
+  if (p_db == nullptr) {
+    return nullptr;
   }
 
   if (!p_start_rec) {
@@ -567,7 +580,7 @@ tSDP_DISC_REC* SDP_FindServiceUUIDInDb(const tSDP_DISCOVERY_DB* p_db, const Uuid
     p_rec = p_rec->p_next_rec;
   }
   /* If here, no matching UUID found */
-  return NULL;
+  return nullptr;
 }
 
 /*******************************************************************************
@@ -697,7 +710,8 @@ bool SDP_FindProfileVersionInRec(const tSDP_DISC_REC* p_rec, uint16_t profile_uu
              * size 2 bytes) */
             p_sattr = p_sattr->p_next_attr;
 
-            if ((SDP_DISC_ATTR_TYPE(p_sattr->attr_len_type) == UINT_DESC_TYPE) &&
+            if (p_sattr != nullptr &&
+                (SDP_DISC_ATTR_TYPE(p_sattr->attr_len_type) == UINT_DESC_TYPE) &&
                 (SDP_DISC_ATTR_LEN(p_sattr->attr_len_type) == 2)) {
               /* The high order 8 bits is the major number, low order is the
                * minor number (big endian) */
@@ -743,7 +757,8 @@ tSDP_STATUS SDP_DiDiscover(const RawAddress& remote_device, tSDP_DISCOVERY_DB* p
   /* build uuid for db init */
   Uuid init_uuid = Uuid::From16Bit(di_uuid);
 
-  if (SDP_InitDiscoveryDb(p_db, len, num_uuids, &init_uuid, 0, NULL)) {
+  if (SDP_InitDiscoveryDb(p_db, len, num_uuids, &init_uuid, 0, nullptr)) {
+    log::info("Starting SDP DiDiscover peer:{}", remote_device);
     if (SDP_ServiceSearchRequest(remote_device, p_db, p_cb)) {
       result = tSDP_STATUS::SDP_SUCCESS;
     }
@@ -763,7 +778,7 @@ tSDP_STATUS SDP_DiDiscover(const RawAddress& remote_device, tSDP_DISCOVERY_DB* p
  ******************************************************************************/
 uint8_t SDP_GetNumDiRecords(const tSDP_DISCOVERY_DB* p_db) {
   uint8_t num_records = 0;
-  tSDP_DISC_REC* p_curr_record = NULL;
+  tSDP_DISC_REC* p_curr_record = nullptr;
 
   do {
     p_curr_record = SDP_FindServiceInDb(p_db, UUID_SERVCLASS_PNP_INFORMATION, p_curr_record);
@@ -787,7 +802,7 @@ uint8_t SDP_GetNumDiRecords(const tSDP_DISCOVERY_DB* p_db) {
  ******************************************************************************/
 static void SDP_AttrStringCopy(char* dst, const tSDP_DISC_ATTR* p_attr, uint16_t dst_size,
                                uint8_t expected_type) {
-  if (dst == NULL) {
+  if (dst == nullptr) {
     return;
   }
 
@@ -826,7 +841,7 @@ tSDP_STATUS SDP_GetDiRecord(uint8_t get_record_index, tSDP_DI_GET_RECORD* p_devi
   tSDP_STATUS result = tSDP_STATUS::SDP_NO_DI_RECORD_FOUND;
   uint8_t curr_record_index = 1;
 
-  tSDP_DISC_REC* p_curr_record = NULL;
+  tSDP_DISC_REC* p_curr_record = nullptr;
 
   /* find the requested SDP record in the discovery database */
   do {
@@ -841,7 +856,7 @@ tSDP_STATUS SDP_GetDiRecord(uint8_t get_record_index, tSDP_DI_GET_RECORD* p_devi
 
   if (result == tSDP_STATUS::SDP_SUCCESS) {
     /* copy the information from the SDP record to the DI record */
-    tSDP_DISC_ATTR* p_curr_attr = NULL;
+    tSDP_DISC_ATTR* p_curr_attr = nullptr;
 
     /* ClientExecutableURL is optional */
     p_curr_attr = SDP_FindAttributeInRec(p_curr_record, ATTR_ID_CLIENT_EXE_URL);
@@ -936,7 +951,7 @@ tSDP_STATUS SDP_SetLocalDiRecord(const tSDP_DI_RECORD* p_device_info, uint32_t* 
   uint8_t u8;
 
   *p_handle = 0;
-  if (p_device_info == NULL) {
+  if (p_device_info == nullptr) {
     return tSDP_STATUS::SDP_ILLEGAL_PARAMETER;
   }
 
@@ -1126,9 +1141,77 @@ void SDP_DumpConnectionControlBlock(int fd, const tCONN_CB& conn_cb) {
   }
 }
 
+constexpr std::chrono::seconds kDumpsysTimeout = 2s;
+
+void sdp_dumpsys_write_string(std::string& output, const std::string& line) {
+  output.append(std::format("{} {}\n", DUMPSYS_TAG, line));
+}
+
+void sdp_dump_ccb(std::string& output, const tCONN_CB& conn_cb) {
+  if (conn_cb.device_address == RawAddress::kEmpty) {
+    return;
+  }
+  sdp_dumpsys_write_string(output, std::format("peer:{} discovery_state:{}", conn_cb.device_address,
+                                               sdp_disc_wait_text(conn_cb.disc_state)));
+  sdp_dumpsys_write_string(output, std::format("  connection_state:{} connection_flags:0x{:02x} "
+                                               "mtu:{} l2cap_cid:{}",
+                                               sdp_state_text(conn_cb.con_state), conn_cb.con_flags,
+                                               conn_cb.rem_mtu_size, conn_cb.connection_id));
+
+  if (conn_cb.sdp_conn_timer != nullptr) {
+    const uint64_t remaining_ms = alarm_get_remaining_ms(conn_cb.sdp_conn_timer);
+    if (remaining_ms) {
+      sdp_dumpsys_write_string(output, std::format("  timer_set:{} ms", remaining_ms));
+    }
+  }
+
+  if (conn_cb.num_handles >= kMaxSdpRecords) {
+    sdp_dumpsys_write_string(output,
+                             std::format("  WARNING - Number handles:{} exceeds max handles:{}",
+                                         conn_cb.num_handles, kMaxSdpRecords));
+  } else {
+    for (int i = 0; i < conn_cb.num_handles; i++) {
+      sdp_dumpsys_write_string(output, std::format("  handle:{}", conn_cb.handles[i]));
+    }
+  }
+}
+
+void sdp_dumpsys_internal(std::string& output) {
+  output.append(std::format(" ----- {} -----\n", DUMPSYS_TAG));
+  sdp_dumpsys_write_string(output,
+                           std::format("max_attribute_list_size:{} max_records_per_search:{}",
+                                       sdp_cb.max_attr_list_size, sdp_cb.max_recs_per_search));
+  for (unsigned i = 0; i < kMaxSdpConnections; i++) {
+    sdp_dump_ccb(output, sdp_cb.ccb[i]);
+  }
+}
+
 }  // namespace
 
 void SDP_Dumpsys(int fd) {
+  if (com_android_bluetooth_flags_safe_sdp_dumpsys()) {
+    if (!is_main_thread()) {
+      std::promise<std::string> promise;
+      std::future<std::string> future = promise.get_future();
+
+      auto collect_task = [](std::promise<std::string> promise) {
+        std::string output;
+        sdp_dumpsys_internal(output);
+        promise.set_value(output);
+      };
+
+      do_in_main_thread(base::BindOnce(collect_task, std::move(promise)));
+
+      if (future.wait_for(kDumpsysTimeout) == std::future_status::ready) {
+        std::string output = future.get();
+        dprintf(fd, "%s", output.c_str());
+      } else {
+        log::error("{} dumpsys timed out after {}s", DUMPSYS_TAG, kDumpsysTimeout.count());
+      }
+      return;
+    }
+  }
+
   LOG_DUMPSYS_TITLE(fd, DUMPSYS_TAG);
   LOG_DUMPSYS(fd, "max_attribute_list_size:%hu max_records_per_search:%hu",
               sdp_cb.max_attr_list_size, sdp_cb.max_recs_per_search);

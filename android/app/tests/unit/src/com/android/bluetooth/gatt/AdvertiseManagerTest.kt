@@ -23,11 +23,11 @@ import android.bluetooth.le.PeriodicAdvertisingParameters
 import android.content.AttributionSource
 import android.content.pm.PackageManager
 import android.os.IBinder
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.TestLooper
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.mockPackageManager
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import org.junit.After
 import org.junit.Before
@@ -38,14 +38,16 @@ import org.mockito.Mock
 import org.mockito.Mockito.any
 import org.mockito.Mockito.anyInt
 import org.mockito.Mockito.eq
+import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 
 /** Test cases for [AdvertiseManager]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class AdvertiseManagerTest {
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -63,6 +65,7 @@ class AdvertiseManagerTest {
 
     @Before
     fun setUp() {
+        doReturn(DEVICE_NAME).whenever(adapterService).name
         adapterService.mockPackageManager(packageManager)
         doReturn(APP_NAME).whenever(packageManager).getNameForUid(anyInt())
 
@@ -158,7 +161,52 @@ class AdvertiseManagerTest {
         verify(advertiserMap).setPeriodicAdvertisingData(advertiserId, periodicData)
     }
 
+    @Test
+    fun onAdvertisingSetStarted_withUnknownRegId_removesAppAdvertiseStats() {
+        val unknownRegId = -999
+        val advId = 123
+        advertiseManager.onAdvertisingSetStarted(unknownRegId, advId, 0, 0)
+        verify(advertiserMap).removeAppAdvertiseStats(unknownRegId)
+    }
+
+    @Test
+    fun onAdvertisingSetStarted_withUnknownRegId_stopsAdvertisingSet() {
+        val unknownRegId = -999
+        val advId = 123
+        advertiseManager.onAdvertisingSetStarted(unknownRegId, advId, 0, 0)
+        verify(nativeInterface).stopAdvertisingSet(advId)
+    }
+
+    @Test
+    fun stopAdvertisingSet_beforeRegistrationCompletes_unlinksDeathRecipient() {
+        val localCallback = mock<IAdvertisingSetCallback>()
+        val localBinder = mock<IBinder>()
+        doReturn(localBinder).whenever(localCallback).asBinder()
+        doNothing().whenever(localBinder).linkToDeath(any(), eq(0))
+
+        advertiseManager.startAdvertisingSet(
+            AdvertisingSetParameters.Builder().build(),
+            AdvertiseData.Builder().build(),
+            AdvertiseData.Builder().build(),
+            PeriodicAdvertisingParameters.Builder().build(),
+            AdvertiseData.Builder().build(),
+            10,
+            15,
+            null,
+            localCallback,
+            source,
+        )
+
+        advertiseManager.stopAdvertisingSet(localCallback)
+
+        verify(localBinder).unlinkToDeath(any(), eq(0))
+        // Verify stopAdvertisingSet is not called from nativeInterface since registration
+        // hasn't completed.
+        verify(nativeInterface, never()).stopAdvertisingSet(anyInt())
+    }
+
     private companion object {
+        private const val DEVICE_NAME = "TestDeviceName"
         private const val APP_NAME = "com.android.what.a.name"
     }
 }

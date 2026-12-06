@@ -30,7 +30,8 @@ namespace android {
 RawAddress addressFromJByteArray(JNIEnv* env, jbyteArray object) {
   jbyte* address_bytes = env->GetByteArrayElements(object, nullptr);
   log::assert_that(address_bytes != nullptr, "null byte address");
-  RawAddress address = RawAddress::FromOctets(reinterpret_cast<const uint8_t*>(address_bytes));
+  RawAddress address =
+          RawAddress::FromBigEndianOctets(reinterpret_cast<const uint8_t*>(address_bytes));
   env->ReleaseByteArrayElements(object, address_bytes, 0);
   return address;
 }
@@ -57,12 +58,87 @@ ScopedLocalRef<jstring> addressToJString(const CallbackEnv& env, RawAddress addr
   return object;
 }
 
-std::string stringFromJstring(JNIEnv* env, const jstring object) {
+std::string stringFromJstring(JNIEnv* env, jstring object) {
   const char* string_char = env->GetStringUTFChars(object, nullptr);
   log::assert_that(string_char != nullptr, "null string");
   std::string cpp_string = std::string(string_char);
   env->ReleaseStringUTFChars(object, string_char);
   return cpp_string;
+}
+
+std::vector<RawAddress> addressListFromJByteArray(JNIEnv* env, jbyteArray flattenedAddresses) {
+  std::vector<RawAddress> addresses;
+
+  if (flattenedAddresses == nullptr) {
+    return addresses;
+  }
+
+  jsize array_length = env->GetArrayLength(flattenedAddresses);
+  if (array_length == 0) {
+    return addresses;
+  }
+
+  if (array_length % 6 != 0) {
+    log::error("invalid array length {}", array_length);
+    return addresses;
+  }
+
+  int address_count = array_length / 6;
+  addresses.reserve(address_count);
+
+  jbyte* buffer = env->GetByteArrayElements(flattenedAddresses, nullptr);
+
+  for (size_t i = 0; i < static_cast<size_t>(address_count); i++) {
+    addresses.push_back(
+            RawAddress::FromBigEndianOctets(reinterpret_cast<const uint8_t*>(&buffer[i * 6])));
+  }
+
+  env->ReleaseByteArrayElements(flattenedAddresses, buffer, JNI_ABORT);
+
+  return addresses;
+}
+
+static jclass class_UUID;
+static jmethodID method_UUID_init;
+static jmethodID method_UUID_getMostSignificantBits;
+static jmethodID method_UUID_getLeastSignificantBits;
+
+int register_com_android_bluetooth(JNIEnv* env) {
+  jclass local_class_UUID = env->FindClass("java/util/UUID");
+  if (local_class_UUID == nullptr) {
+    log::error("Could not find class java/util/UUID");
+    return JNI_ERR;
+  }
+  class_UUID = (jclass)env->NewGlobalRef(local_class_UUID);
+  env->DeleteLocalRef(local_class_UUID);
+
+  method_UUID_init = env->GetMethodID(class_UUID, "<init>", "(JJ)V");
+  method_UUID_getMostSignificantBits =
+          env->GetMethodID(class_UUID, "getMostSignificantBits", "()J");
+  method_UUID_getLeastSignificantBits =
+          env->GetMethodID(class_UUID, "getLeastSignificantBits", "()J");
+
+  if (method_UUID_init == nullptr || method_UUID_getMostSignificantBits == nullptr ||
+      method_UUID_getLeastSignificantBits == nullptr) {
+    log::error("Could not find methods on java/util/UUID");
+    return JNI_ERR;
+  }
+
+  return 0;
+}
+
+bluetooth::Uuid uuidFromJUuid(JNIEnv* env, jobject uuid_obj) {
+  if (uuid_obj == nullptr) {
+    return bluetooth::Uuid::kEmpty;
+  }
+  jlong msb = env->CallLongMethod(uuid_obj, method_UUID_getMostSignificantBits);
+  jlong lsb = env->CallLongMethod(uuid_obj, method_UUID_getLeastSignificantBits);
+  return bluetooth::Uuid(msb, lsb);
+}
+
+ScopedLocalRef<jobject> uuidToJUuid(const CallbackEnv& env, const bluetooth::Uuid& uuid) {
+  jobject uuid_obj = env->NewObject(class_UUID, method_UUID_init, uuid.msb(), uuid.lsb());
+  return ScopedLocalRef<jobject>(env.get(), uuid_obj);
 }
 
 }  // namespace android

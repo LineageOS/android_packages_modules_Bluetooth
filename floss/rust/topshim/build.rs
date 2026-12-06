@@ -44,7 +44,7 @@ fn main() {
     }
 
     // "-x" and "c++" must be separate due to a bug
-    let clang_args: Vec<&str> = vec!["-x", "c++", "-std=c++20", "-DTARGET_FLOSS"];
+    let clang_args: Vec<&str> = vec!["-x", "c++", "-std=gnu++23", "-DTARGET_FLOSS"];
 
     // The bindgen::Builder is the main entry point
     // to bindgen, and lets you build up options for
@@ -59,7 +59,7 @@ fn main() {
         .blocklist_function(".*Uuid_.*")
         .allowlist_type("(bt_|bthh_|btgatt_|btsdp|bluetooth_sdp|btsock_|bthf_|btrc_).*")
         .allowlist_type("sock_connect_signal_t")
-        .allowlist_function("(bt_|bthh_|btgatt_|btsdp|osi_property_get).*")
+        .allowlist_function("(bt_|bthh_|btgatt_|btsdp).*")
         .allowlist_function("hal_util_.*")
         // We must opaque out std:: in order to prevent bindgen from choking
         .opaque_type("std::.*")
@@ -67,8 +67,6 @@ fn main() {
         .allowlist_type("std::string")
         .formatter(bindgen::Formatter::Rustfmt)
         .derive_debug(true)
-        .derive_partialeq(true)
-        .derive_eq(true)
         .derive_default(true)
         .header("bindings/wrapper.hpp")
         .generate()

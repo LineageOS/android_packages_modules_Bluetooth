@@ -3,8 +3,8 @@ use std::collections::HashMap;
 
 use dbus_macros::{dbus_propmap, generate_dbus_arg};
 
-use dbus::arg::{Arg, ArgType, IterAppend};
 use dbus::Signature;
+use dbus::arg::{Arg, ArgType, IterAppend};
 
 generate_dbus_arg!();
 
@@ -118,7 +118,7 @@ mod tests {
                         )],
                     }),
                 ),
-                (String::from("bytes"), wrap_variant(vec![1 as u8, 2, 3])),
+                (String::from("bytes"), wrap_variant(vec![1_u8, 2, 3])),
                 (
                     String::from("dict"),
                     wrap_variant(HashMap::from([

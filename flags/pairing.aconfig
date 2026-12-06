@@ -22,36 +22,6 @@ flag {
 }
 
 flag {
-    name: "fix_ongoing_rnr_while_bonding"
-    namespace: "bluetooth"
-    description: "Fix pairing failure when RNR ongoing"
-    bug: "430623282"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "skip_excess_name_discovery"
-    namespace: "bluetooth"
-    description: "Skip name discovery during BR/EDR pairing if the name is already known"
-    bug: "434973460"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "conclude_le_pairing_immediately"
-    namespace: "bluetooth"
-    description: "Do add unnecessary delay to conclude LE pairing"
-    bug: "436319185"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "reject_bond_request_during_bonding"
     namespace: "bluetooth"
     description: "Don't accept new bond request when bonding"
@@ -77,16 +47,6 @@ flag {
 }
 
 flag {
-    name: "detect_bondloss_legacy_bredr_pairing"
-    namespace: "bluetooth"
-    description: "Detect bond loss during legacy BR/EDR pairing"
-    bug: "455785260"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "provide_pairing_algo"
     namespace: "bluetooth"
     description: "Add pairing algorithm in pairing request"
@@ -94,23 +54,6 @@ flag {
     is_exported: true
 }
 
-flag {
-    name: "autonomous_repairing_initiation"
-    namespace: "bluetooth"
-    description: "Initiate autonomous re-pairing when bond loss is detected."
-    bug: "459695529"
-    is_exported: true
-}
-
-flag {
-    name: "btm_disconnect_on_remove"
-    namespace: "bluetooth"
-    description: "BTM must disconnect any connection when bond is removed"
-    bug: "461581261"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 flag {
     name: "security_mode_3_pairing"
@@ -143,36 +86,6 @@ flag {
 }
 
 flag {
-    name: "cancel_pairing_while_remove_bond"
-    namespace: "bluetooth"
-    description: "Cancel the ongoing pairing or SDP when remove bond is called."
-    bug: "472917739"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "check_bond_status_before_pairing"
-    namespace: "bluetooth"
-    description: "Check bond status of the device and transport before proceeding with a new pairing request"
-    bug: "473128699"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "force_encryption_post_successful_pairing"
-    namespace: "bluetooth"
-    description: "Force encryption after successful pairing"
-    bug: "472946151"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "update_cod_on_incoming_connection"
     namespace: "bluetooth"
     description: "Update class of device from incoming connection request"
@@ -192,15 +105,6 @@ flag {
     }
 }
 
-flag {
-    name: "bugfix_autonomous_repairing"
-    namespace: "bluetooth"
-    description: "Add generic bugfixes for autonomous repairing feature."
-    bug: "481170402"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 flag {
     name: "process_iocap_rsp_while_repairing"
@@ -227,6 +131,204 @@ flag {
     namespace: "bluetooth"
     description: "Remove bond without transitioning BondStateMachine to bonding state"
     bug: "489217572"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "check_bond_before_repairing"
+    namespace: "bluetooth"
+    description: "Check bond before initiating repairing"
+    bug: "502800592"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_add_discovering_pkg"
+    namespace: "bluetooth"
+    description: "Add discovering package only when discovery is started"
+    bug: "504490171"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "add_oob_pairing_variant"
+    namespace: "bluetooth"
+    description: "Add OOB pairing variant"
+    bug: "502140467"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "use_pairing_algo_for_sc"
+    namespace: "bluetooth"
+    description: "Use LE SC pairing algorithm when adding SC auth requirement"
+    bug: "502201046"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "manage_bonds_by_transport"
+    namespace: "bluetooth"
+    description: "Updates handling in Java layer for managing bonds by transport"
+    bug: "511161360"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "guest_mode_remove_bond_handling"
+    namespace: "bluetooth"
+    description: "Remove bond request from the guest users should just disconnect and reset its own storage for the devices bonded by other users"
+    bug: "508364392"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "reset_bond_loss_status"
+    namespace: "bluetooth"
+    description: "Reset bond loss status when repairing is concluded"
+    bug: "501164923"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "retry_first_br_edr_pairing_in_ctkd"
+    namespace: "bluetooth"
+    description: "Retry first BR/EDR pairing in CTKD scenarios"
+    bug: "510898127"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "avoid_encrypting_while_repairing"
+    namespace: "bluetooth"
+    description: "Ignore SMP Security Request when remote bond loss is detected"
+    bug: "501174270"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "device_property_cleanup"
+    namespace: "bluetooth"
+    description: "Remove all related device properties on bond removal"
+    bug: "515404631"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "security_updgrade_repairing"
+    namespace: "bluetooth"
+    description: "Handling BR/EDR repairing request for security upgrade"
+    bug: "516863895"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "separate_smp_encryption_request"
+    namespace: "bluetooth"
+    description: "Separate interface for SMP encryption request in peripheral role"
+    bug: "517349781"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "remove_duplicate_permission_clear"
+    namespace: "bluetooth"
+    description: "Remove duplicate permission clearing logic in BluetoothStorageManager"
+    bug: "517408283"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "protect_policies_during_repair_success"
+    namespace: "bluetooth"
+    description: "Protect connection policies and permissions while processing repairing success"
+    bug: "519050637"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "encrypt_post_pairing"
+    namespace: "bluetooth"
+    description: "Force encryption after successful pairing"
+    bug: "524647709"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "le_encrypt_security_requirements"
+    namespace: "bluetooth"
+    description: "Encryption request for already bonded devices should not set additional security requirements"
+    bug: "522314406"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "encryption_using_transient_application_key"
+    namespace: "bluetooth"
+    description: "Encryption using transient application key(TAK) for introducing new security requirements for LE transport"
+    bug: "487926407"
+    is_exported: true
+}
+
+flag {
+    name: "btm_device_consolidation"
+    namespace: "bluetooth"
+    description: "Merge all fields and preserve security callbacks during device record consolidation"
+    bug: "534548787"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "use_single_bond_record"
+    namespace: "bluetooth"
+    description: "Use single bond record under pseudo address"
+    bug: "536045573"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "cancel_le_pairing_during_connection"
+    namespace: "bluetooth"
+    description: "Allow cancelling LE pairing while in the connection establishment phase"
+    bug: "552343133"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

@@ -1,0 +1,286 @@
+/*
+ * Copyright (C) 2020 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#include <bluetooth/log.h>
+#include <bluetooth/storage/config_cache.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/storage/storage_module.h>
+
+#include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <iomanip>
+#include <memory>
+#include <mutex>
+#include <utility>
+
+#include "common/bind.h"
+#include "legacy_config_file.h"
+#include "os/files.h"
+#include "os/handler.h"
+#include "os/parameter_provider.h"
+#include "storage_module_impl.h"
+
+using namespace std::chrono_literals;
+
+namespace bluetooth {
+namespace storage {
+
+using os::Handler;
+
+static const size_t kDefaultTempDeviceCapacity = 10000;
+// Save config whenever there is a change, but delay it by this value so that burst config change
+// won't overwhelm disk
+static const std::chrono::milliseconds kDefaultConfigSaveDelay = 3s;
+// Writing a config to disk takes a minimum 10 ms on a decent x86_64 machine
+// The config saving delay must be bigger than this value to avoid overwhelming the disk
+static const std::chrono::milliseconds kMinConfigSaveDelay = 20ms;
+
+const int kConfigFileComparePass = 1;
+const std::string kConfigFilePrefix = "bt_config-origin";
+const std::string kConfigFileHash = "hash";
+
+const std::string StorageModule::kAdapterSection = BTIF_STORAGE_SECTION_ADAPTER;
+
+std::unique_ptr<StorageModule> StorageModule::Create(os::Handler* handler) {
+  return std::make_unique<StorageModuleImpl>(handler);
+}
+
+StorageModuleImpl::StorageModuleImpl(os::Handler* handler)
+    : StorageModuleImpl(handler, os::ParameterProvider::ConfigFilePath(), kDefaultConfigSaveDelay,
+                        kDefaultTempDeviceCapacity) {}
+
+StorageModuleImpl::StorageModuleImpl(os::Handler* handler, std::string config_file_path,
+                                     std::chrono::milliseconds config_save_delay,
+                                     size_t temp_devices_capacity)
+    : handler_(handler),
+      config_file_path_(std::move(config_file_path)),
+      config_save_delay_(config_save_delay),
+      temp_devices_capacity_(temp_devices_capacity),
+      config_save_alarm_(&handler->thread()),
+      cache_(temp_devices_capacity, Device::kLinkKeyProperties) {
+  log::assert_that(config_save_delay > kMinConfigSaveDelay,
+                   "Config save delay of {} ms is not enough, must be at least {} ms to avoid "
+                   "overwhelming the disk",
+                   config_save_delay_.count(), kMinConfigSaveDelay.count());
+
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!is_config_checksum_pass(kConfigFileComparePass)) {
+    LegacyConfigFile::FromPath(config_file_path_).Delete();
+  }
+  auto config = LegacyConfigFile::FromPath(config_file_path_).Read(temp_devices_capacity_);
+  if (!config || !config->HasSection(kAdapterSection)) {
+    log::warn("Failed to load config at {}; creating new empty ones", config_file_path_);
+    config.emplace(temp_devices_capacity_, Device::kLinkKeyProperties);
+  }
+  cache_ = std::move(config.value());
+  cache_.SetPersistentConfigChangedCallback([this] {
+    is_dirty_ = true;
+    handler_->CallOn(this, &StorageModuleImpl::SaveDelayed);
+  });
+  cache_.FixDeviceTypeInconsistencies();
+
+  log::verbose("Storage module started !!");
+}
+
+StorageModuleImpl::~StorageModuleImpl() {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (is_dirty_) {
+    // Save pending changes before stopping the module.
+    SaveImmediately();
+  }
+  if (bluetooth::os::ParameterProvider::GetBtKeystoreInterface() != nullptr) {
+    bluetooth::os::ParameterProvider::GetBtKeystoreInterface()->clear_map();
+  }
+
+  log::verbose("Storage module stopped !!");
+}
+
+void StorageModuleImpl::SaveDelayed() {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (has_pending_config_save_) {
+    return;
+  }
+  config_save_alarm_.Schedule(
+          common::BindOnce(&StorageModuleImpl::SaveImmediately, common::Unretained(this)),
+          config_save_delay_);
+  has_pending_config_save_ = true;
+}
+
+void StorageModuleImpl::SaveImmediately() {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (has_pending_config_save_) {
+    config_save_alarm_.Cancel();
+    has_pending_config_save_ = false;
+  }
+  is_dirty_ = false;
+  auto start_time = std::chrono::steady_clock::now();
+#ifndef TARGET_FLOSS
+  log::assert_that(LegacyConfigFile::FromPath(config_file_path_).Write(cache_),
+                   "assert failed: LegacyConfigFile::FromPath(config_file_path_).Write(cache_)");
+#else
+  if (!LegacyConfigFile::FromPath(config_file_path_).Write(cache_)) {
+    log::error("Unable to write config file to disk");
+  }
+#endif
+  // save checksum if it is running in common criteria mode
+  if (bluetooth::os::ParameterProvider::GetBtKeystoreInterface() != nullptr &&
+      bluetooth::os::ParameterProvider::IsCommonCriteriaMode()) {
+    bluetooth::os::ParameterProvider::GetBtKeystoreInterface()->set_encrypt_key_or_remove_key(
+            kConfigFilePrefix, kConfigFileHash);
+  }
+  auto end_time = std::chrono::steady_clock::now();
+  auto write_duration =
+          std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
+  // TODO(b/493507987): Remove this log after debugging.
+  if (write_duration >= 500ms) {
+    log::error("Config write took too long: {}ms", write_duration.count());
+  }
+}
+
+Device StorageModuleImpl::GetDeviceByLegacyKey(hci::Address legacy_key_address) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return Device(&cache_, legacy_key_address);
+}
+
+bool StorageModuleImpl::IsBonded(const hci::Address& target_address) {
+  std::string target_str = target_address.ToString();
+
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return std::ranges::contains(cache_.GetPersistentSections(), target_str);
+}
+
+bool StorageModuleImpl::is_config_checksum_pass(int check_bit) {
+  return (os::ParameterProvider::GetCommonCriteriaConfigCompareResult() & check_bit) == check_bit;
+}
+
+bool StorageModuleImpl::HasSection(const std::string& section) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.HasSection(section);
+}
+
+bool StorageModuleImpl::HasProperty(const std::string& section, const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.HasProperty(section, property);
+}
+
+std::optional<std::string> StorageModuleImpl::GetProperty(const std::string& section,
+                                                          const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.GetProperty(section, property);
+}
+
+void StorageModuleImpl::SetProperty(std::string section, std::string property, std::string value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetProperty(section, property, value);
+}
+
+std::vector<std::string> StorageModuleImpl::GetPersistentSections() const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.GetPersistentSections();
+}
+
+void StorageModuleImpl::RemoveSection(const std::string& section) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.RemoveSection(section);
+}
+
+bool StorageModuleImpl::RemoveProperty(const std::string& section, const std::string& property) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.RemoveProperty(section, property);
+}
+
+void StorageModuleImpl::ConvertEncryptOrDecryptKeyIfNeeded() {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.ConvertEncryptOrDecryptKeyIfNeeded();
+}
+
+void StorageModuleImpl::RemoveSectionWithProperty(const std::string& property) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.RemoveSectionWithProperty(property);
+}
+
+void StorageModuleImpl::SetBool(const std::string& section, const std::string& property,
+                                bool value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetBool(section, property, value);
+}
+
+std::optional<bool> StorageModuleImpl::GetBool(const std::string& section,
+                                               const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.GetBool(section, property);
+}
+
+void StorageModuleImpl::SetUint64(const std::string& section, const std::string& property,
+                                  uint64_t value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetUint64(section, property, value);
+}
+
+std::optional<uint64_t> StorageModuleImpl::GetUint64(const std::string& section,
+                                                     const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.Get<uint64_t>(section, property);
+}
+
+void StorageModuleImpl::SetUint32(const std::string& section, const std::string& property,
+                                  uint32_t value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetUint32(section, property, value);
+}
+
+std::optional<uint32_t> StorageModuleImpl::GetUint32(const std::string& section,
+                                                     const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.Get<uint32_t>(section, property);
+}
+void StorageModuleImpl::SetInt64(const std::string& section, const std::string& property,
+                                 int64_t value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetInt64(section, property, value);
+}
+std::optional<int64_t> StorageModuleImpl::GetInt64(const std::string& section,
+                                                   const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.Get<int64_t>(section, property);
+}
+
+void StorageModuleImpl::SetInt(const std::string& section, const std::string& property, int value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetInt(section, property, value);
+}
+
+std::optional<int> StorageModuleImpl::GetInt(const std::string& section,
+                                             const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.Get<int>(section, property);
+}
+
+void StorageModuleImpl::SetBin(const std::string& section, const std::string& property,
+                               const std::vector<uint8_t>& value) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  cache_.SetBin(section, property, value);
+}
+
+std::optional<std::vector<uint8_t>> StorageModuleImpl::GetBin(const std::string& section,
+                                                              const std::string& property) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return cache_.GetBin(section, property);
+}
+
+}  // namespace storage
+}  // namespace bluetooth

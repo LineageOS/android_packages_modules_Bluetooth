@@ -61,8 +61,9 @@ class StorageModule;
 
 namespace shim {
 
-/* This returns a handler that might be used in shim to receive callbacks from
- * within the stack. */
+bool is_gd_stack_started_up();
+
+// This returns a handler that might be used in shim to receive callbacks from within the stack.
 os::Handler* GetGdShimHandler();
 hci::LeAdvertisingManager* GetAdvertising();
 bluetooth::hci::Controller* GetController();
@@ -72,7 +73,6 @@ hci::DistanceMeasurementManager* GetDistanceMeasurementManager();
 hci::LeScanningManager* GetScanning();
 lpp::LppOffloadInterface* GetLppOffloadManager();
 hal::SnoopLogger* GetSnoopLogger();
-storage::StorageModule* GetStorage();
 hci::acl_manager::AclManagerClassic* GetAclManagerClassic();
 hci::AclManagerLe* GetAclManagerLe();
 hci::MsftExtensionManager* GetMsftExtensionManager();

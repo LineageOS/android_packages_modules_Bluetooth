@@ -33,17 +33,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <string>
 
 #include "bta/hh/bta_hh_int.h"
 #include "bta/include/bta_hh_api.h"
 #include "bta/include/bta_hh_co.h"
 #include "bta/sys/bta_sys.h"
-#include "bta_api.h"
 #include "bta_gatt_api.h"
 #include "osi/include/allocator.h"
+#include "osi/include/osi.h"
 #include "stack/include/bt_hdr.h"
-#include "stack/include/btm_client_interface.h"
 #include "stack/include/btm_log_history.h"
 #include "stack/include/hiddefs.h"
 #include "stack/include/hidh_api.h"
@@ -145,7 +143,7 @@ void bta_hh_api_disable(void) {
   uint8_t xx;
 
   /* service is not enabled */
-  if (bta_hh_cb.p_cback == NULL) {
+  if (bta_hh_cb.p_cback == nullptr) {
     return;
   }
 
@@ -160,7 +158,7 @@ void bta_hh_api_disable(void) {
       /* send API_CLOSE event to every connected device */
       if (bta_hh_cb.kdev[xx].state == BTA_HH_CONN_ST) {
         /* disconnect all connected devices */
-        bta_hh_sm_execute(&bta_hh_cb.kdev[xx], BTA_HH_API_CLOSE_EVT, NULL);
+        bta_hh_sm_execute(&bta_hh_cb.kdev[xx], BTA_HH_API_CLOSE_EVT, nullptr);
       }
     }
   }
@@ -187,7 +185,7 @@ void bta_hh_disc_cmpl(void) {
     status = BTHH_ERR;
   }
 
-  if (bta_hh_cb.gatt_if != BTA_GATTS_INVALID_IF) {
+  if (bta_hh_cb.app_id != BTA_GATTS_INVALID_IF) {
     log::debug("Deregister HOGP host before cleanup");
     bta_hh_le_deregister();
   } else {
@@ -213,7 +211,7 @@ static void bta_hh_sdp_cback(const RawAddress& bd_addr, tSDP_STATUS result, uint
   };
   tBTA_HH_DEV_CB* p_cb = bta_hh_find_cb(link_spec);
   if (p_cb == nullptr) {
-    log::error("Unknown device {}", bd_addr);
+    log::warn("Unknown device {}", bd_addr);
     return;
   }
 
@@ -284,7 +282,7 @@ static void bta_hh_di_sdp_cback(const RawAddress& bd_addr, tSDP_RESULT result) {
   };
   tBTA_HH_DEV_CB* p_cb = bta_hh_find_cb(link_spec);
   if (p_cb == nullptr) {
-    log::error("Unknown device {}", bd_addr);
+    log::warn("Unknown device {}", bd_addr);
     return;
   }
 
@@ -363,7 +361,7 @@ static void bta_hh_start_sdp(tBTA_HH_DEV_CB* p_cb) {
     // SDP search started successfully. Connection will be triggered at the end of successful SDP
     // search
   } else {
-    log::error("SDP_DiDiscover failed");
+    log::warn("SDP_DiDiscover failed");
 
     osi_free_and_reset((void**)&p_cb->p_disc_db);
 
@@ -408,8 +406,8 @@ void bta_hh_sdp_cmpl(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
         HID_HostRemoveDev(p_cb->hid_handle);
         status = BTHH_ERR;
       }
-    } else { // incoming connection SDP finished
-      bta_hh_sm_execute(p_cb, BTA_HH_OPEN_CMPL_EVT, NULL);
+    } else {  // incoming connection SDP finished
+      bta_hh_sm_execute(p_cb, BTA_HH_OPEN_CMPL_EVT, nullptr);
     }
   } else {
     log::warn("{} status {}", p_cb->link_spec, p_data->status);
@@ -430,7 +428,7 @@ void bta_hh_sdp_cmpl(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
     (*bta_hh_cb.p_cback)(BTA_HH_OPEN_EVT, (tBTA_HH*)&conn_dat);
 
     /* move state machine W4_CONN ->IDLE */
-    bta_hh_sm_execute(p_cb, BTA_HH_API_CLOSE_EVT, NULL);
+    bta_hh_sm_execute(p_cb, BTA_HH_API_CLOSE_EVT, nullptr);
 
     /* if this is an outgoing connection to an unknown device, clean up cb */
     if (p_cb->app_id == 0 && !p_cb->incoming_conn) {
@@ -624,7 +622,7 @@ void bta_hh_open_cmpl_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
     /* set protocol mode when not default report mode */
     if (p_cb->mode != BTA_HH_PROTO_RPT_MODE) {
       tHID_STATUS status = HID_HostWriteDev(dev_handle, HID_TRANS_SET_PROTOCOL,
-                                            HID_PAR_PROTOCOL_BOOT_MODE, 0, 0, NULL);
+                                            HID_PAR_PROTOCOL_BOOT_MODE, 0, 0, nullptr);
 
       if (status == HID_SUCCESS) {
         p_cb->w4_evt = BTA_HH_SET_PROTO_EVT;
@@ -707,7 +705,7 @@ void bta_hh_handsk_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
   memset(&bta_hh, 0, sizeof(tBTA_HH));
 
   switch (p_cb->w4_evt) {
-    /* GET_ transsaction, handshake indicate unsupported request */
+    /* GET_ transaction, handshake indicate unsupported request */
     case BTA_HH_GET_PROTO_EVT:
       bta_hh.hs_data.rsp_data.proto_mode = BTA_HH_PROTO_UNKNOWN;
       FALLTHROUGH_INTENDED; /* FALLTHROUGH */
@@ -723,7 +721,7 @@ void bta_hh_handsk_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
       p_cb->w4_evt = BTA_HH_EMPTY_EVT;
       break;
 
-    /* acknoledgement from HID device for SET_ transaction */
+    /* acknowledgement from HID device for SET_ transaction */
     case BTA_HH_SET_RPT_EVT:
     case BTA_HH_SET_PROTO_EVT:
     case BTA_HH_SET_IDLE_EVT:
@@ -744,12 +742,12 @@ void bta_hh_handsk_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
       break;
 
     default:
-      /* unknow transaction handshake response */
-      log::verbose("unknown transaction type {}", bta_hh_event_text(p_cb->w4_evt));
+      /* unknown transaction handshake response */
+      log::warn("unknown transaction type {}", bta_hh_event_text(p_cb->w4_evt));
       break;
   }
 
-  /* transaction achknoledgement received, inform PM for mode change */
+  /* transaction acknowledgement received, inform PM for mode change */
   bta_sys_idle(BTA_ID_HH, p_cb->app_id, p_cb->link_spec.addrt.bda);
   return;
 }
@@ -799,8 +797,8 @@ void bta_hh_ctrl_dat_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
     case BTA_HH_SET_IDLE_EVT:
       FALLTHROUGH_INTENDED; /* FALLTHROUGH */
     default:
-      log::verbose("invalid  transaction type for DATA payload:4_evt[{}]",
-                   bta_hh_event_text(p_cb->w4_evt));
+      log::warn("invalid transaction type for DATA payload:4_evt[{}]",
+                bta_hh_event_text(p_cb->w4_evt));
       break;
   }
 
@@ -1003,7 +1001,7 @@ void bta_hh_maint_dev_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
 
       if (p_cb->link_spec.transport == BT_TRANSPORT_LE) {
         bta_hh_le_remove_dev_bg_conn(p_cb);
-        bta_hh_sm_execute(p_cb, BTA_HH_API_CLOSE_EVT, NULL);
+        bta_hh_sm_execute(p_cb, BTA_HH_API_CLOSE_EVT, nullptr);
         bta_hh_clean_up_kdev(p_cb);
       } else {
         if (HID_HostRemoveDev(dev_info.handle) == HID_SUCCESS) {
@@ -1088,9 +1086,8 @@ void bta_hh_write_dev_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
         };
         (*bta_hh_cb.p_cback)(BTA_HH_VC_UNPLUG_EVT, &cbdata);
       } else {
-        log::error(
-                "skipped executing callback in hid host error handling. command "
-                "type:{}, param:{}",
+        log::debug(
+                "skipped executing callback in hid host error handling. command type:{}, param:{}",
                 p_data->api_sndcmd.t_type, p_data->api_sndcmd.param);
       }
     } else {
@@ -1122,7 +1119,7 @@ void bta_hh_write_dev_act(tBTA_HH_DEV_CB* p_cb, const tBTA_HH_DATA* p_data) {
         /* currently not expected */
         case HID_TRANS_DATAC:
         default:
-          log::verbose("cmd type={}", p_data->api_sndcmd.t_type);
+          log::warn("unexpected cmd type={}", p_data->api_sndcmd.t_type);
           break;
       }
 

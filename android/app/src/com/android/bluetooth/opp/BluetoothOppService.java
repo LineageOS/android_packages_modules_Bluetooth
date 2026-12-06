@@ -32,19 +32,17 @@
 
 package com.android.bluetooth.opp;
 
-import android.bluetooth.BluetoothAdapter;
+import android.annotation.NonNull;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothDevicePicker;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothSocket;
 import android.bluetooth.BluetoothUtils;
 import android.bluetooth.State;
-import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.database.CharArrayBuffer;
 import android.database.ContentObserver;
 import android.database.Cursor;
@@ -68,9 +66,10 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.obex.ObexTransport;
 
 import java.io.IOException;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -165,17 +164,6 @@ public class BluetoothOppService extends ProfileService
     private static final String INVISIBLE =
             BluetoothShare.VISIBILITY + "=" + BluetoothShare.VISIBILITY_HIDDEN;
 
-    private static final String WHERE_INBOUND_SUCCESS =
-            BluetoothShare.DIRECTION
-                    + "="
-                    + BluetoothShare.DIRECTION_INBOUND
-                    + " AND "
-                    + BluetoothShare.STATUS
-                    + "="
-                    + BluetoothShare.STATUS_SUCCESS
-                    + " AND "
-                    + INVISIBLE;
-
     private static final String WHERE_CONFIRM_PENDING_INBOUND =
             BluetoothShare.DIRECTION
                     + "="
@@ -212,13 +200,7 @@ public class BluetoothOppService extends ProfileService
     BluetoothOppService(AdapterService adapterService, BluetoothOppPreference oppPreference) {
         super(BluetoothProfile.OPP, adapterService);
 
-        if (Flags.oppRemoveInternalReceiver()) {
-            getAdapterService().registerBluetoothStateCallback(getMainExecutor(), this);
-        } else {
-            IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
-            filter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
-            registerReceiver(mBluetoothReceiver, filter);
-        }
+        getAdapterService().registerBluetoothStateCallback(getMainExecutor(), this);
 
         oppPreference.dump();
 
@@ -272,13 +254,12 @@ public class BluetoothOppService extends ProfileService
         if (mListenStarted || !getAdapterService().isEnabled()) {
             return;
         }
-        Log.v(TAG, "Starting RfcommListener");
+        Log.d(TAG, "Starting RfcommListener");
         mHandler.sendMessage(mHandler.obtainMessage(START_LISTENER));
         mListenStarted = true;
     }
 
     @Override
-    @SuppressWarnings("JavaUtilDate") // TODO: b/365629730 -- prefer Instant or LocalDate
     public void dump(StringBuilder sb) {
         super.dump(sb);
         if (mShares.size() <= 0) {
@@ -287,11 +268,17 @@ public class BluetoothOppService extends ProfileService
         println(sb, "Shares:");
         for (BluetoothOppShareInfo info : mShares) {
             String dir = info.mDirection == BluetoothShare.DIRECTION_OUTBOUND ? " -> " : " <- ";
-            SimpleDateFormat format = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US);
-            Date date = new Date(info.mTimestamp);
+            DateTimeFormatter format =
+                    DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.US)
+                            .withZone(ZoneId.systemDefault());
             println(
                     sb,
-                    "  " + format.format(date) + dir + info.mCurrentBytes + "/" + info.mTotalBytes);
+                    "  "
+                            + format.format(Instant.ofEpochMilli(info.mTimestamp))
+                            + dir
+                            + info.mCurrentBytes
+                            + "/"
+                            + info.mTotalBytes);
         }
     }
 
@@ -420,7 +407,8 @@ public class BluetoothOppService extends ProfileService
     private void startSocketListener() {
         Log.d(TAG, "start Socket Listeners");
         stopListeners();
-        mServerSocket = ObexServerSockets.createInsecure(getAdapterService(), this);
+        mServerSocket =
+                new ObexServerSockets.Builder(getAdapterService(), this).setSecure(false).build();
         acceptNewConnections();
         final var nativeInterface = getAdapterService().getSdpManagerNativeInterface();
         if (nativeInterface.isEmpty()) {
@@ -449,11 +437,7 @@ public class BluetoothOppService extends ProfileService
                 getContentResolver().unregisterContentObserver(mObserver);
                 mObserver = null;
             }
-            if (Flags.oppRemoveInternalReceiver()) {
-                getAdapterService().unregisterBluetoothStateCallback(this);
-            } else {
-                unregisterReceiver(mBluetoothReceiver);
-            }
+            getAdapterService().unregisterBluetoothStateCallback(this);
         } catch (IllegalArgumentException e) {
             Log.w(TAG, "unregisterReceivers " + e.toString());
         }
@@ -481,7 +465,7 @@ public class BluetoothOppService extends ProfileService
         while (mUpdateThread != null && mUpdateThreadRunning) {
             try {
                 Thread.sleep(50);
-            } catch (Exception e) {
+            } catch (InterruptedException | RuntimeException e) {
                 Log.e(TAG, "Thread sleep", e);
             }
         }
@@ -511,58 +495,8 @@ public class BluetoothOppService extends ProfileService
                         + transport.toString());
     }
 
-    private final BroadcastReceiver mBluetoothReceiver =
-            new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    if (Flags.oppRemoveInternalReceiver()) {
-                        throw new IllegalStateException("oppRemoveInternalReceiver is enabled");
-                    }
-                    String action = intent.getAction();
-
-                    if (action.equals(BluetoothAdapter.ACTION_STATE_CHANGED)) {
-                        switch (intent.getIntExtra(
-                                BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
-                            case State.ON -> {
-                                Log.v(TAG, "Bluetooth state changed: STATE_ON");
-                                startListener();
-                                // If this is within a sending process, continue the handle
-                                // logic to display device picker dialog.
-                                synchronized (this) {
-                                    if (BluetoothOppManager.getInstance(context).mSendingFlag) {
-                                        // reset the flags
-                                        BluetoothOppManager.getInstance(context).mSendingFlag =
-                                                false;
-
-                                        Intent in1 =
-                                                new Intent(BluetoothDevicePicker.ACTION_LAUNCH);
-                                        in1.putExtra(BluetoothDevicePicker.EXTRA_NEED_AUTH, false);
-                                        in1.putExtra(
-                                                BluetoothDevicePicker.EXTRA_FILTER_TYPE,
-                                                BluetoothDevicePicker.FILTER_TYPE_TRANSFER);
-                                        in1.putExtra(
-                                                BluetoothDevicePicker.EXTRA_LAUNCH_PACKAGE,
-                                                getPackageName());
-                                        in1.putExtra(
-                                                BluetoothDevicePicker.EXTRA_LAUNCH_CLASS,
-                                                BluetoothOppReceiver.class.getName());
-
-                                        in1.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                        context.startActivity(in1);
-                                    }
-                                }
-                            }
-                            default -> {} // Nothing to do
-                        }
-                    }
-                }
-            };
-
     @Override
     public void onBluetoothStateChange(int prevState, int newState) {
-        if (!Flags.oppRemoveInternalReceiver()) {
-            throw new IllegalStateException("oppRemoveInternalReceiver is not enabled");
-        }
         if (newState != State.ON) {
             return;
         }
@@ -919,9 +853,18 @@ public class BluetoothOppService extends ProfileService
 
         info.mVisibility = newVisibility;
 
-        if (info.mConfirm == BluetoothShare.USER_CONFIRMATION_PENDING
-                && newConfirm != BluetoothShare.USER_CONFIRMATION_PENDING) {
-            confirmUpdated = true;
+        if (Flags.oppFixStuckNotification()) {
+            if ((info.mConfirm == BluetoothShare.USER_CONFIRMATION_PENDING
+                            && newConfirm != BluetoothShare.USER_CONFIRMATION_PENDING)
+                    || newConfirm == BluetoothShare.USER_CONFIRMATION_DENIED
+                    || newConfirm == BluetoothShare.USER_CONFIRMATION_TIMEOUT) {
+                confirmUpdated = true;
+            }
+        } else {
+            if (info.mConfirm == BluetoothShare.USER_CONFIRMATION_PENDING
+                    && newConfirm != BluetoothShare.USER_CONFIRMATION_PENDING) {
+                confirmUpdated = true;
+            }
         }
         info.mConfirm =
                 cursor.getInt(cursor.getColumnIndexOrThrow(BluetoothShare.USER_CONFIRMATION));
@@ -929,6 +872,21 @@ public class BluetoothOppService extends ProfileService
 
         if (BluetoothShare.isStatusCompleted(info.mStatus)) {
             mNotifier.mNotificationMgr.cancel(info.mId);
+        }
+
+        if (Flags.fixOppBatchCancelIssues()) {
+            if (info.mStatus != BluetoothShare.STATUS_CANCELED
+                    && newStatus == BluetoothShare.STATUS_CANCELED) {
+                Log.v(TAG, "Service handle info " + info.mId + " status CANCELED");
+                int i = findBatchWithTimeStamp(info.mTimestamp);
+                if (i != -1) {
+                    BluetoothOppBatch batch = mBatches.get(i);
+                    if (batch.hasShare(info)) {
+                        Log.v(TAG, "Service cancel batch for share " + info.mId);
+                        batch.cancelBatch();
+                    }
+                }
+            }
         }
 
         info.mStatus = newStatus;
@@ -1066,6 +1024,11 @@ public class BluetoothOppService extends ProfileService
             if (nextBatch.mStatus == Constants.BATCH_STATUS_RUNNING) {
                 return;
             }
+            if (Flags.fixOppBatchCancelIssues()) {
+                if (nextBatch.mStatus != Constants.BATCH_STATUS_PENDING) {
+                    continue;
+                }
+            }
             // just finish a transfer, start pending outbound transfer
             if (nextBatch.mDirection == BluetoothShare.DIRECTION_OUTBOUND) {
                 Log.v(TAG, "Start pending outbound batch " + nextBatch.mId);
@@ -1126,14 +1089,14 @@ public class BluetoothOppService extends ProfileService
                                     null);
             Log.v(TAG, "Deleted shares, number = " + delNum);
 
-            // Keep the latest inbound and successful shares.
+            // Keep the latest shares.
             Cursor cursor =
                     BluetoothMethodProxy.getInstance()
                             .contentResolverQuery(
                                     contentResolver,
                                     BluetoothShare.CONTENT_URI,
                                     new String[] {BluetoothShare._ID},
-                                    WHERE_INBOUND_SUCCESS,
+                                    null,
                                     null,
                                     BluetoothShare._ID); // sort by id
             if (cursor == null) {
@@ -1153,11 +1116,11 @@ public class BluetoothOppService extends ProfileService
                                             BluetoothShare.CONTENT_URI,
                                             BluetoothShare._ID + " < " + id,
                                             null);
-                    Log.v(TAG, "Deleted old inbound success share: " + delNum);
+                    Log.v(TAG, "Deleted old share: " + delNum);
                 }
             }
             cursor.close();
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             Log.e(TAG, "Exception when trimming database: ", e);
         }
     }
@@ -1226,7 +1189,7 @@ public class BluetoothOppService extends ProfileService
     }
 
     @Override
-    public boolean onConnect(BluetoothDevice device, BluetoothSocket socket) {
+    public boolean onConnect(@NonNull BluetoothDevice device, @NonNull BluetoothSocket socket) {
         Log.d(
                 TAG,
                 " onConnect BluetoothSocket :"

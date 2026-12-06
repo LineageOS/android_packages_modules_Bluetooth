@@ -16,6 +16,7 @@
 
 package com.android.bluetooth.gatt
 
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
@@ -26,9 +27,9 @@ import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.GattOffloadSession
 import android.bluetooth.IBluetoothGattCallback
 import android.bluetooth.IBluetoothGattServerCallback
+import android.bluetooth.ILeConnectionCallback
 import android.content.AttributionSource
 import android.content.pm.PackageManager
-import android.os.Binder
 import android.util.Log
 import com.android.bluetooth.ActionOnDeathRecipient
 import com.android.bluetooth.Util.Transport
@@ -37,7 +38,6 @@ import com.android.bluetooth.Util.callbackToApp
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.gatt.GattUtil.Status
-import com.android.bluetooth.gatt.GattUtil.translateHciCode
 import com.android.bluetooth.util.getLastAttributionTag
 import java.util.UUID
 
@@ -184,6 +184,7 @@ class GattServerManager(
         } else {
             Log.d(TAG, "Reset server congestion connId=$connId")
             onServerCongestionFromNative(connId, false)
+            handleMap.deleteRequestsByConnId(connId)
             serverMap.removeConnection(serverIf, connId)
         }
 
@@ -219,93 +220,9 @@ class GattServerManager(
             Log.d(TAG, "$header uid_not_found=${app.name}")
         }
 
-        callbackToApp { app.callback.onServerConnectionState(0, stateToReport, device) }
+        callbackToApp { app.leConnectionCallback.onConnectionState(0, stateToReport, device) }
         metricsReporter.logAppPackage(serverIf, device, applicationUid)
         metricsReporter.logConnectionStateChange(device, serverIf, connectionState, -1)
-    }
-
-    fun onServerPhyUpdateFromNative(connId: Int, txPhy: Int, rxPhy: Int, status: Int) {
-        gatt.enforceGattThread()
-        Log.d(
-            TAG,
-            "onServerPhyUpdate(connId=$connId, txPhy=$txPhy, rxPhy=$rxPhy, ${Status(status)})",
-        )
-        val device = serverMap.deviceByConnId(connId) ?: return
-        val app = serverMap.getByConnId(connId) ?: return
-        callbackToApp { app.callback.onPhyUpdate(device, txPhy, rxPhy, status) }
-    }
-
-    fun onServerPhyReadFromNative(
-        serverIf: Int,
-        device: BluetoothDevice,
-        txPhy: Int,
-        rxPhy: Int,
-        status: Int,
-    ) {
-        gatt.enforceGattThread()
-        Log.d(TAG, "onServerPhyRead($device, ${Status(status)})")
-        val connections = serverMap.getConnectionsByDevice(serverIf, device)
-        val connId = if (connections.isEmpty()) null else connections[0].connId
-        if (connId == null) {
-            Log.d(TAG, "onServerPhyRead(): No connection to $device")
-            return
-        }
-
-        val app = serverMap.getByConnId(connId)
-        if (app == null) {
-            Log.w(TAG, "onServerPhyRead(): Received phy read for unregistered app")
-            return
-        }
-
-        callbackToApp { app.callback.onPhyRead(device, txPhy, rxPhy, status) }
-    }
-
-    fun onServerConnUpdateFromNative(
-        connId: Int,
-        interval: Int,
-        latency: Int,
-        timeout: Int,
-        status: Int,
-    ) {
-        gatt.enforceGattThread()
-        Log.d(TAG, "onServerConnUpdate(connId=$connId, ${Status(status)})")
-        val device = serverMap.deviceByConnId(connId) ?: return
-        val app = serverMap.getByConnId(connId) ?: return
-
-        gatt.cachedPeripheralLatency[device] = latency // cache new peripheral latency
-
-        callbackToApp {
-            app.callback.onConnectionUpdated(device, interval, latency, timeout, status)
-        }
-    }
-
-    fun onServerSubrateChangeFromNative(
-        connId: Int,
-        subrateFactor: Int,
-        latency: Int,
-        contNum: Int,
-        timeout: Int,
-        mode: Int,
-        status: Int,
-    ) {
-        gatt.enforceGattThread()
-        Log.d(TAG, "onServerSubrateChange(connId=$connId, ${Status(status)})")
-        val device: BluetoothDevice = serverMap.deviceByConnId(connId) ?: return
-        val app: ContextApp<IBluetoothGattServerCallback> = serverMap.getByConnId(connId) ?: return
-
-        val subrateMode: Int
-        if (status == BluetoothStatusCodes.SUCCESS) {
-            if (Flags.leSubrateManager()) {
-                subrateMode = gatt.updateGattSubratingMode(mode)
-            } else {
-                subrateMode = gatt.verifyGattSubratingMode(device, subrateFactor, latency, contNum)
-            }
-        } else {
-            subrateMode = BluetoothGatt.SUBRATE_MODE_NOT_UPDATED
-        }
-        callbackToApp {
-            app.callback.onSubrateChange(device, subrateMode, translateHciCode(status))
-        }
     }
 
     fun onServerReadCharacteristicFromNative(
@@ -375,7 +292,12 @@ class GattServerManager(
         )
         val entry = handleMap.getByHandle(handle) ?: return
 
-        val requestId = handleMap.addRequestContext(entry.serverIf, connId, transId, handle)
+        val requestId =
+            if (needRsp) {
+                handleMap.addRequestContext(entry.serverIf, connId, transId, handle)
+            } else {
+                handleMap.getNextIdForCommand()
+            }
 
         val app = serverMap.getById(entry.serverIf) ?: return
         callbackToApp {
@@ -411,7 +333,12 @@ class GattServerManager(
         )
         val entry = handleMap.getByHandle(handle) ?: return
 
-        val requestId = handleMap.addRequestContext(entry.serverIf, connId, transId, handle)
+        val requestId =
+            if (needRsp) {
+                handleMap.addRequestContext(entry.serverIf, connId, transId, handle)
+            } else {
+                handleMap.getNextIdForCommand()
+            }
 
         val app = serverMap.getById(entry.serverIf) ?: return
         callbackToApp {
@@ -501,6 +428,7 @@ class GattServerManager(
 
     fun registerServer(
         callback: IBluetoothGattServerCallback,
+        leConnectionCallback: ILeConnectionCallback,
         eattSupport: Boolean,
         transport: Int,
         source: AttributionSource,
@@ -518,10 +446,10 @@ class GattServerManager(
 
         val uuid = UUID.randomUUID()
         Log.d(TAG, "registerServer(): UUID=$uuid, name=$name, ${Transport(transport)}")
-        val uid = if (Flags.gattThread()) source.uid else Binder.getCallingUid()
+        val uid = source.uid
         val appName = adapterService.appNameOrUnknown(uid)
-        serverMap.add(uid, appName, uuid, callback, transport, tag)
-        nativeInterface.gattServerRegisterApp(uuid, eattSupport)
+        serverMap.add(uid, appName, uuid, callback, leConnectionCallback, transport, tag)
+        nativeInterface.gattServerRegisterApp(uuid, name, eattSupport)
     }
 
     fun unregisterServer(callback: IBluetoothGattServerCallback) {
@@ -533,7 +461,10 @@ class GattServerManager(
         }
         val serverIf = serverApp.id
         Log.d(TAG, "unregisterServer(): serverIf=$serverIf")
-        deleteServices(serverIf)
+
+        val isTeardown = isTeardown()
+        deleteServices(serverIf, isTeardown)
+        handleMap.deleteRequestContextsByServerIf(serverIf)
 
         serverMap.remove(serverIf, ContextMap.RemoveReason.REASON_UNREGISTER_SERVER)
         nativeInterface.gattServerUnregisterApp(serverIf)
@@ -583,48 +514,6 @@ class GattServerManager(
                 nativeInterface.gattServerDisconnect(serverIf, device, id)
             }
         }
-    }
-
-    fun serverSetPreferredPhy(
-        callback: IBluetoothGattServerCallback,
-        device: BluetoothDevice,
-        txPhy: Int,
-        rxPhy: Int,
-        phyOptions: Int,
-    ) {
-        gatt.enforceGattThread()
-        val serverApp = serverMap.getByCallbackId(callback)
-        if (serverApp == null) {
-            Log.w(TAG, "serverSetPreferredPhy($callback): App not registered")
-            return
-        }
-        val serverIf = serverApp.id
-        val connections = serverMap.getConnectionsByDevice(serverIf, device)
-        if (connections.isEmpty()) {
-            Log.d(TAG, "serverSetPreferredPhy(): No connection to $device")
-            return
-        }
-
-        Log.d(TAG, "serverSetPreferredPhy(): $device, connections=$connections")
-        nativeInterface.gattServerSetPreferredPhy(serverIf, device, txPhy, rxPhy, phyOptions)
-    }
-
-    fun serverReadPhy(callback: IBluetoothGattServerCallback, device: BluetoothDevice) {
-        gatt.enforceGattThread()
-        val serverApp = serverMap.getByCallbackId(callback)
-        if (serverApp == null) {
-            Log.w(TAG, "serverReadPhy($callback): App not registered")
-            return
-        }
-        val serverIf = serverApp.id
-        val connections = serverMap.getConnectionsByDevice(serverIf, device)
-        if (connections.isEmpty()) {
-            Log.d(TAG, "serverReadPhy($callback): No connection to $device")
-            return
-        }
-
-        Log.d(TAG, "serverReadPhy($callback): $device, connections=$connections")
-        nativeInterface.gattServerReadPhy(serverIf, device)
     }
 
     fun addService(callback: IBluetoothGattServerCallback, service: BluetoothGattService) {
@@ -683,7 +572,9 @@ class GattServerManager(
         }
         val serverIf = serverApp.id
         Log.d(TAG, "removeService($callback, handle=$handle)")
-        nativeInterface.gattServerDeleteService(serverIf, handle)
+
+        val isTeardown = isTeardown()
+        nativeInterface.gattServerDeleteService(serverIf, handle, isTeardown)
     }
 
     fun clearServices(callback: IBluetoothGattServerCallback) {
@@ -695,7 +586,9 @@ class GattServerManager(
         }
         val serverIf = serverApp.id
         Log.d(TAG, "clearServices($callback)")
-        deleteServices(serverIf)
+
+        val isTeardown = isTeardown()
+        deleteServices(serverIf, isTeardown)
     }
 
     fun sendResponse(
@@ -791,6 +684,11 @@ class GattServerManager(
         if (connId == null || connId == 0) {
             Log.d(TAG, "sendNotification(): no connection to $device")
             return BluetoothStatusCodes.ERROR_DEVICE_NOT_CONNECTED
+        }
+
+        if (value.size > bluetooth.constants.Core.GATT_MAX_ATTR_LEN) {
+            Log.d(TAG, "sendNotification(): value is too long")
+            return BluetoothStatusCodes.ERROR_BAD_PARAMETERS
         }
 
         Log.d(TAG, "sendNotification(): $device, handle=$handle, connId=$connId, confirm=$confirm")
@@ -923,8 +821,18 @@ class GattServerManager(
         }
     }
 
-    private fun deleteServices(serverIf: Int) {
-        Log.d(TAG, "deleteServices(serverIf=$serverIf)")
+    private fun isTeardown(): Boolean {
+        if (!Flags.avoidServiceChangeOnTurnDown()) return false
+        return adapterService.state in
+            listOf(
+                BluetoothAdapter.STATE_TURNING_OFF,
+                BluetoothAdapter.STATE_BLE_TURNING_OFF,
+                BluetoothAdapter.STATE_OFF,
+            )
+    }
+
+    private fun deleteServices(serverIf: Int, isTeardown: Boolean) {
+        Log.d(TAG, "deleteServices(serverIf=$serverIf, isTeardown=$isTeardown)")
 
         /*
          * Figure out which handles to delete.
@@ -940,7 +848,7 @@ class GattServerManager(
 
         /* Now actually delete the services.... */
         for (handle in handleList) {
-            nativeInterface.gattServerDeleteService(serverIf, handle)
+            nativeInterface.gattServerDeleteService(serverIf, handle, isTeardown)
         }
     }
 
@@ -976,6 +884,6 @@ class GattServerManager(
                     }
                     append("}")
                 }
-                Log.d(TAG, string)
+                Log.v(TAG, string)
             }
 }

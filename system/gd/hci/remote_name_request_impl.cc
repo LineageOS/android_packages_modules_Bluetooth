@@ -17,7 +17,8 @@
 #include "remote_name_request_impl.h"
 
 #include <bluetooth/log.h>
-#include <com_android_bluetooth_flags.h>
+
+#include <utility>
 
 #include "hci/acl_manager/acl_scheduler.h"
 #include "hci/hci_interface.h"
@@ -42,14 +43,10 @@ RemoteNameRequestModuleImpl::RemoteNameRequestModuleImpl(os::Handler* handler,
 }
 
 RemoteNameRequestModuleImpl::~RemoteNameRequestModuleImpl() {
-  log::info("Destructing RemoteNameRequestModuleImpl");
+  log::verbose("Destructing RemoteNameRequestModuleImpl");
   hci_layer_.UnregisterEventHandler(EventCode::REMOTE_HOST_SUPPORTED_FEATURES_NOTIFICATION);
   hci_layer_.UnregisterEventHandler(EventCode::REMOTE_NAME_REQUEST_COMPLETE);
-  if (com_android_bluetooth_flags_rnr_multiple_name_request()) {
-    requests_.clear();
-    on_remote_host_supported_features_notification_ = RemoteHostSupportedFeaturesCallback();
-    on_remote_name_complete_ = RemoteNameCallback();
-  }
+  requests_.clear();
   log::verbose("RemoteNameRequest module stopped !!");
 }
 
@@ -75,7 +72,7 @@ void RemoteNameRequestModuleImpl::StartRemoteNameRequest(
                                on_remote_name_complete_ptr),
           handler_->BindOnce(
                   [&](Address address,
-                      std::shared_ptr<RemoteNameCallback> on_remote_name_complete_ptr) {
+                      const std::shared_ptr<RemoteNameCallback>& on_remote_name_complete_ptr) {
                     log::info("Dequeued remote name request to {} since it was cancelled",
                               address.ToRedactedStringForLogging());
                     (*on_remote_name_complete_ptr)(ErrorCode::PAGE_TIMEOUT, {});
@@ -96,29 +93,7 @@ void RemoteNameRequestModuleImpl::ReportRemoteNameRequestCancellation(Address ad
                    address);
 }
 
-// TODO(b/445714747): Remove when rnr_multiple_name_request is shipped
-void RemoteNameRequestModuleImpl::ReportRemoteNameRequestCancellationImpl_(Address address) {
-  if (pending_) {
-    log::info(
-            "Received CONNECTION_COMPLETE (corresponding INCORRECTLY to an RNR cancellation) "
-            "from {}",
-            address.ToRedactedStringForLogging());
-    pending_ = false;
-    on_remote_name_complete_(ErrorCode::UNKNOWN_CONNECTION, {});
-    acl_scheduler_.ReportRemoteNameRequestCompletion(address);
-  } else {
-    log::error(
-            "Received unexpected CONNECTION_COMPLETE when no Remote Name Request OR ACL "
-            "connection is outstanding");
-  }
-}
-
 void RemoteNameRequestModuleImpl::ReportRemoteNameRequestCancellationImpl(Address address) {
-  if (!com_android_bluetooth_flags_rnr_multiple_name_request()) {
-    ReportRemoteNameRequestCancellationImpl_(address);
-    return;
-  }
-
   if (requests_.contains(address)) {
     log::info(
             "Received CONNECTION_COMPLETE (corresponding INCORRECTLY to an RNR cancellation) "
@@ -138,22 +113,14 @@ void RemoteNameRequestModuleImpl::actually_start_remote_name_request(
         Address address, std::unique_ptr<RemoteNameRequestBuilder> request,
         CompletionCallback on_completion,
         RemoteHostSupportedFeaturesCallback on_remote_host_supported_features_notification,
-        std::shared_ptr<RemoteNameCallback> on_remote_name_complete_ptr) {
+        const std::shared_ptr<RemoteNameCallback>& on_remote_name_complete_ptr) {
   log::info("Starting remote name request to {}", address.ToRedactedStringForLogging());
-  if (com_android_bluetooth_flags_rnr_multiple_name_request()) {
-    log::assert_that(!requests_.contains(address), "assert failed: !requests_.contains(address)");
-    RemoteNameCallbacks callbacks = {
-            .on_remote_name_complete = std::move(*on_remote_name_complete_ptr.get()),
-            .on_remote_host_supported_features_notification =
-                    std::move(on_remote_host_supported_features_notification)};
-    requests_.insert({address, std::move(callbacks)});
-  } else {
-    log::assert_that(pending_ == false, "assert failed: pending_ == false");
-    pending_ = true;
-    on_remote_name_complete_ = std::move(*on_remote_name_complete_ptr.get());
-    on_remote_host_supported_features_notification_ =
-            std::move(on_remote_host_supported_features_notification);
-  }
+  log::assert_that(!requests_.contains(address), "assert failed: !requests_.contains(address)");
+  RemoteNameCallbacks callbacks = {
+          .on_remote_name_complete = std::move(*on_remote_name_complete_ptr.get()),
+          .on_remote_host_supported_features_notification =
+                  std::move(on_remote_host_supported_features_notification)};
+  requests_.insert({address, std::move(callbacks)});
 
   hci_layer_.EnqueueCommand(
           std::move(request),
@@ -162,28 +129,8 @@ void RemoteNameRequestModuleImpl::actually_start_remote_name_request(
                                address, std::move(on_completion)));
 }
 
-// TODO(b/445714747): Remove when rnr_multiple_name_request is shipped
-void RemoteNameRequestModuleImpl::on_start_remote_name_request_status_(
-        Address address, CompletionCallback on_completion, CommandStatusView status) {
-  log::assert_that(pending_ == true, "assert failed: pending_ == true");
-  log::assert_that(status.GetCommandOpCode() == OpCode::REMOTE_NAME_REQUEST,
-                   "assert failed: status.GetCommandOpCode() == OpCode::REMOTE_NAME_REQUEST");
-  log::info("Started remote name request peer:{} status:{}", address.ToRedactedStringForLogging(),
-            ErrorCodeText(status.GetStatus()));
-  on_completion(status.GetStatus());
-  if (status.GetStatus() != ErrorCode::SUCCESS /* pending */) {
-    pending_ = false;
-    acl_scheduler_.ReportRemoteNameRequestCompletion(address);
-  }
-}
-
 void RemoteNameRequestModuleImpl::on_start_remote_name_request_status(
-        Address address, CompletionCallback on_completion, CommandStatusView status) {
-  if (!com_android_bluetooth_flags_rnr_multiple_name_request()) {
-    on_start_remote_name_request_status_(address, std::move(on_completion), status);
-    return;
-  }
-
+        Address address, CompletionCallback on_completion, const CommandStatusView& status) {
   log::assert_that(requests_.contains(address), "assert failed: requests_.contains(address)");
   log::assert_that(status.GetCommandOpCode() == OpCode::REMOTE_NAME_REQUEST,
                    "assert failed: status.GetCommandOpCode() == OpCode::REMOTE_NAME_REQUEST");
@@ -198,8 +145,7 @@ void RemoteNameRequestModuleImpl::on_start_remote_name_request_status(
 }
 
 void RemoteNameRequestModuleImpl::actually_cancel_remote_name_request(Address address) {
-  if ((com_android_bluetooth_flags_rnr_multiple_name_request() && requests_.contains(address)) ||
-      (!com_android_bluetooth_flags_rnr_multiple_name_request() && pending_)) {
+  if (requests_.contains(address)) {
     log::info("Cancelling remote name request to {}", address.ToRedactedStringForLogging());
     hci_layer_.EnqueueCommand(
             RemoteNameRequestCancelBuilder::Create(address),
@@ -210,33 +156,8 @@ void RemoteNameRequestModuleImpl::actually_cancel_remote_name_request(Address ad
   }
 }
 
-// TODO(b/445714747): Remove when rnr_multiple_name_request is shipped
-void RemoteNameRequestModuleImpl::on_remote_host_supported_features_(EventView view) {
-  auto packet = RemoteHostSupportedFeaturesNotificationView::Create(view);
-  log::assert_that(packet.IsValid(), "assert failed: packet.IsValid()");
-  if (pending_ && on_remote_host_supported_features_notification_) {
-    log::info("Received REMOTE_HOST_SUPPORTED_FEATURES_NOTIFICATION from {}",
-              packet.GetBdAddr().ToRedactedStringForLogging());
-    on_remote_host_supported_features_notification_(packet.GetHostSupportedFeatures());
-    // Remove the callback so that we won't call it again.
-    on_remote_host_supported_features_notification_ = RemoteHostSupportedFeaturesCallback();
-  } else if (!pending_) {
-    log::error(
-            "Received unexpected REMOTE_HOST_SUPPORTED_FEATURES_NOTIFICATION when no Remote Name "
-            "Request is outstanding");
-  } else {  // callback is not set, which indicates we have processed the feature notification.
-    log::error(
-            "Received more than one REMOTE_HOST_SUPPORTED_FEATURES_NOTIFICATION during Remote "
-            "Name Request");
-  }
-}
-
-void RemoteNameRequestModuleImpl::on_remote_host_supported_features_notification(EventView view) {
-  if (!com_android_bluetooth_flags_rnr_multiple_name_request()) {
-    on_remote_host_supported_features_(std::move(view));
-    return;
-  }
-
+void RemoteNameRequestModuleImpl::on_remote_host_supported_features_notification(
+        const EventView& view) {
   auto packet = RemoteHostSupportedFeaturesNotificationView::Create(view);
   log::assert_that(packet.IsValid(), "assert failed: packet.IsValid()");
 
@@ -253,28 +174,8 @@ void RemoteNameRequestModuleImpl::on_remote_host_supported_features_notification
   }
 }
 
-// TODO(b/445714747): Remove when rnr_multiple_name_request is shipped
-void RemoteNameRequestModuleImpl::completed_(ErrorCode status, std::array<uint8_t, 248> name,
-                                             Address address) {
-  if (pending_) {
-    log::info("Received REMOTE_NAME_REQUEST_COMPLETE from {} with status {}",
-              address.ToRedactedStringForLogging(), ErrorCodeText(status));
-    pending_ = false;
-    on_remote_name_complete_(status, name);
-    acl_scheduler_.ReportRemoteNameRequestCompletion(address);
-  } else {
-    log::error("Received unexpected REMOTE_NAME_REQUEST_COMPLETE from {} with status {}",
-               address.ToRedactedStringForLogging(), ErrorCodeText(status));
-  }
-}
-
 void RemoteNameRequestModuleImpl::completed(ErrorCode status, std::array<uint8_t, 248> name,
                                             Address address) {
-  if (!com_android_bluetooth_flags_rnr_multiple_name_request()) {
-    completed_(status, name, address);
-    return;
-  }
-
   if (requests_.contains(address)) {
     log::info("Received REMOTE_NAME_REQUEST_COMPLETE from {} with status {}",
               address.ToRedactedStringForLogging(), ErrorCodeText(status));
@@ -287,14 +188,14 @@ void RemoteNameRequestModuleImpl::completed(ErrorCode status, std::array<uint8_t
   }
 }
 
-void RemoteNameRequestModuleImpl::on_remote_name_request_complete(EventView view) {
+void RemoteNameRequestModuleImpl::on_remote_name_request_complete(const EventView& view) {
   auto packet = RemoteNameRequestCompleteView::Create(view);
   log::assert_that(packet.IsValid(), "Invalid packet");
   completed(packet.GetStatus(), packet.GetRemoteName(), packet.GetBdAddr());
 }
 
 void RemoteNameRequestModuleImpl::check_cancel_status(Address remote,
-                                                      CommandCompleteView complete) {
+                                                      const CommandCompleteView& complete) {
   auto packet = RemoteNameRequestCancelCompleteView::Create(complete);
   if (!packet.IsValid()) {
     completed(ErrorCode::UNSPECIFIED_ERROR, std::array<uint8_t, 248>{}, remote);

@@ -10,26 +10,6 @@ flag {
 }
 
 flag {
-    name: "pbap_cleanup_use_handler"
-    namespace: "bluetooth"
-    description: "Use handler to prevent NPE from multi threading"
-    bug: "396306579"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "increase_contact_image_resolution"
-    namespace: "bluetooth"
-    description: "Makes PBAP server provide higher resolution contact images to PBAP clients"
-    bug: "442281149"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "pbap_correct_filtered_index"
     namespace: "bluetooth"
     description: "Correct indexes for phonebook requests with filter"
@@ -40,11 +20,53 @@ flag {
 }
 
 flag {
-    name: "pbap_correct_vcard_filter"
+    name: "pbap_rejected_record_as_missed"
     namespace: "bluetooth"
-    description: "Ignore wrong vcard lien in filter"
-    bug: "479411499"
+    description: "Map rejected calls to missed calls in PBAP"
+    bug: "514916027"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+flag {
+    name: "pbap_omit_duplicate_permission_broadcast"
+    namespace: "bluetooth"
+    description: "Omits sending duplicate permission broadcast and showing duplicate UI for PBAP connection race conditions."
+    bug: "526484739"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "pbap_client_sdp_supported_features"
+    namespace: "bluetooth"
+    description: "Remove SupportedFeatures from OBEX Connect Request if missing or default in SDP"
+    bug: "535501206"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "pbap_omit_unknown_number_from_tel"
+    namespace: "bluetooth"
+    description: "Omit text from TEL property for unknown or restricted numbers in PBAP vCards"
+    bug: "540752501"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "pbap_version_selection"
+    namespace: "bluetooth"
+    description: "Enable developer option and property to control PBAP version (1.1 vs 1.2)"
+    bug: "551863733"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+

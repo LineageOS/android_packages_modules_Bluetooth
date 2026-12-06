@@ -22,6 +22,8 @@
 
 #include <alloca.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/bt_transport.h>
@@ -47,13 +49,11 @@
 #include "bta_vcp_controller_api.h"
 #include "btif/include/btif_dm.h"
 #include "btif/include/btif_jni_task.h"
-#include "btif_config.h"
 #include "btif_hh.h"
 #include "btif_storage.h"
 #include "hardware/bluetooth.h"
 #include "stack/include/bt_uuid16.h"
 #include "stack/include/main_thread.h"
-#include "storage/config_keys.h"
 
 using base::BindOnce;
 using bluetooth::Uuid;
@@ -89,9 +89,9 @@ using namespace bluetooth;
 
 #define STORAGE_HID_DB_VERSION (1)
 
-static void btif_storage_hid_device_info(std::string bdstr, uint16_t attr_mask, uint8_t sub_class,
-                                         uint8_t app_id, uint16_t vendor_id, uint16_t product_id,
-                                         uint16_t version, uint8_t ctry_code,
+static void btif_storage_hid_device_info(const std::string& bdstr, uint16_t attr_mask,
+                                         uint8_t sub_class, uint8_t app_id, uint16_t vendor_id,
+                                         uint16_t product_id, uint16_t version, uint8_t ctry_code,
                                          uint16_t ssr_max_latency, uint16_t ssr_min_tout,
                                          uint16_t dl_len, uint8_t* dsc_list) {
   btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HID_ATTR_MASK, attr_mask);
@@ -108,10 +108,10 @@ static void btif_storage_hid_device_info(std::string bdstr, uint16_t attr_mask, 
   }
 }
 
-static void btif_storage_hogp_device_info(std::string bdstr, uint16_t attr_mask, uint8_t sub_class,
-                                          uint8_t app_id, uint16_t vendor_id, uint16_t product_id,
-                                          uint16_t version, uint8_t ctry_code, uint16_t dl_len,
-                                          uint8_t* dsc_list) {
+static void btif_storage_hogp_device_info(const std::string& bdstr, uint16_t attr_mask,
+                                          uint8_t sub_class, uint8_t app_id, uint16_t vendor_id,
+                                          uint16_t product_id, uint16_t version, uint8_t ctry_code,
+                                          uint16_t dl_len, uint8_t* dsc_list) {
   btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HOGP_ATTR_MASK, attr_mask);
   btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HOGP_SUB_CLASS, sub_class);
   btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HOGP_APP_ID, app_id);
@@ -352,10 +352,6 @@ static bool btif_device_supports_profile(const RawAddress& bd_addr, const Uuid& 
   return std::find(remote_uuids.begin(), remote_uuids.end(), profile) != remote_uuids.end();
 }
 
-static bool btif_device_supports_hogp(const RawAddress& bd_addr) {
-  return btif_device_supports_profile(bd_addr, Uuid::From16Bit(UUID_SERVCLASS_LE_HID));
-}
-
 static bool btif_device_supports_classic_hid(const RawAddress& bd_addr) {
   return btif_device_supports_profile(bd_addr, Uuid::From16Bit(UUID_SERVCLASS_HUMAN_INTERFACE));
 }
@@ -366,31 +362,6 @@ static bool btif_device_supports_hearing_aid(const RawAddress& bd_addr) {
 
 static bool btif_device_supports_le_audio(const RawAddress& bd_addr) {
   return btif_device_supports_profile(bd_addr, Uuid("184E"));
-}
-
-/*******************************************************************************
- *
- * Function         btif_storage_get_le_hid_devices
- *
- * Description      BTIF storage API - Finds all bonded LE HID devices
- *
- * Returns          std::vector of (RawAddress, AddressType)
- *
- ******************************************************************************/
-
-std::vector<std::pair<RawAddress, uint8_t>> btif_storage_get_le_hid_devices(void) {
-  std::vector<std::pair<RawAddress, uint8_t>> hid_addresses;
-  for (const auto& bd_addr : btif_config_get_paired_devices()) {
-    if (btif_device_supports_hogp(bd_addr)) {
-      tBLE_ADDR_TYPE type = BLE_ADDR_PUBLIC;
-      btif_get_address_type(bd_addr, &type);
-
-      hid_addresses.push_back({bd_addr, type});
-      log::debug("Remote device: {}", bd_addr);
-    }
-  }
-
-  return hid_addresses;
 }
 
 std::vector<RawAddress> btif_storage_get_wake_capable_classic_hid_devices(void) {
@@ -423,14 +394,15 @@ void btif_storage_add_hearing_aid(const bluetooth::asha::HearingDevice& dev_info
             std::string bdstr = dev_info.address.ToString();
             log::verbose("saving hearing aid device: {}", dev_info.address);
             btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HEARING_AID_CAPABILITIES,
-                                dev_info.capabilities);
-            btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HEARING_AID_CODECS, dev_info.codecs);
+                                dev_info.read_only_properties.capabilities);
+            btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HEARING_AID_CODECS,
+                                dev_info.read_only_properties.supported_codecs);
             btif_config_set_uint64(bdstr, BTIF_STORAGE_KEY_HEARING_AID_SYNC_ID,
-                                   dev_info.hi_sync_id);
+                                   dev_info.read_only_properties.hi_sync_id);
             btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HEARING_AID_RENDER_DELAY,
-                                dev_info.render_delay);
+                                dev_info.read_only_properties.render_delay);
             btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HEARING_AID_PREPARATION_DELAY,
-                                dev_info.preparation_delay);
+                                dev_info.read_only_properties.preparation_delay);
             btif_config_set_int(bdstr, BTIF_STORAGE_KEY_HEARING_AID_IS_ACCEPTLISTED, true);
           },
           dev_info));
@@ -494,9 +466,9 @@ void btif_storage_load_bonded_hearing_aids() {
     do_in_main_thread(BindOnce(
             &bluetooth::asha::HearingAid::AddFromStorage,
             bluetooth::asha::HearingDevice(
-                    bd_addr, capabilities, codecs, audio_control_point_handle, audio_status_handle,
-                    audio_status_ccc_handle, service_changed_ccc_handle, volume_handle,
-                    read_psm_handle, hi_sync_id, render_delay, preparation_delay),
+                    bd_addr, {capabilities, hi_sync_id, render_delay, preparation_delay, codecs},
+                    audio_control_point_handle, audio_status_handle, audio_status_ccc_handle,
+                    service_changed_ccc_handle, volume_handle, read_psm_handle),
             is_acceptlisted));
   }
 }
@@ -520,39 +492,38 @@ void btif_storage_set_hearing_aid_acceptlist(const RawAddress& address, bool add
 }
 
 /** Get the hearing aid device properties. */
-bool btif_storage_get_hearing_aid_prop(const RawAddress& address, uint8_t* capabilities,
-                                       uint64_t* hi_sync_id, uint16_t* render_delay,
-                                       uint16_t* preparation_delay, uint16_t* codecs) {
+bool btif_storage_get_hearing_aid_prop(const RawAddress& address,
+                                       bluetooth::asha::ReadOnlyProperties* properties) {
   std::string addrstr = address.ToString();
 
   int value;
   if (btif_config_get_int(addrstr, BTIF_STORAGE_KEY_HEARING_AID_CAPABILITIES, &value)) {
-    *capabilities = value;
+    properties->capabilities = value;
   } else {
     return false;
   }
 
   if (btif_config_get_int(addrstr, BTIF_STORAGE_KEY_HEARING_AID_CODECS, &value)) {
-    *codecs = value;
+    properties->supported_codecs = value;
   } else {
     return false;
   }
 
   if (btif_config_get_int(addrstr, BTIF_STORAGE_KEY_HEARING_AID_RENDER_DELAY, &value)) {
-    *render_delay = value;
+    properties->render_delay = value;
   } else {
     return false;
   }
 
   if (btif_config_get_int(addrstr, BTIF_STORAGE_KEY_HEARING_AID_PREPARATION_DELAY, &value)) {
-    *preparation_delay = value;
+    properties->preparation_delay = value;
   } else {
     return false;
   }
 
   uint64_t lvalue;
   if (btif_config_get_uint64(addrstr, BTIF_STORAGE_KEY_HEARING_AID_SYNC_ID, &lvalue)) {
-    *hi_sync_id = lvalue;
+    properties->hi_sync_id = lvalue;
   } else {
     return false;
   }
@@ -666,6 +637,20 @@ void btif_storage_set_leaudio_source_audio_location(const RawAddress& addr,
           addr, source_location));
 }
 
+/** Store Le Audio device ASCS features */
+void btif_storage_set_leaudio_ascs_feature_flags(const RawAddress& addr,
+                                                 uint8_t ascs_feature_flags) {
+  do_in_jni_thread(BindOnce(
+          [](const RawAddress& addr, int ascs_feature_flags) {
+            std::string bdstr = addr.ToString();
+            log::debug("saving le audio device: {} ascs_feature_flags: {:#x}", addr,
+                       ascs_feature_flags);
+            btif_config_set_int(bdstr, BTIF_STORAGE_KEY_LEAUDIO_ASCS_FEATURE_FLAGS,
+                                ascs_feature_flags);
+          },
+          addr, ascs_feature_flags));
+}
+
 /** Store Le Audio device context types */
 void btif_storage_set_leaudio_supported_context_types(const RawAddress& addr,
                                                       uint16_t sink_supported_context_type,
@@ -681,6 +666,32 @@ void btif_storage_set_leaudio_supported_context_types(const RawAddress& addr,
                                 source_supported_context_type);
           },
           addr, sink_supported_context_type, source_supported_context_type));
+}
+
+/** Gets VAP Server CCC and values binary from NVRAM */
+bool btif_storage_get_vap_server_data(const RawAddress& address, std::vector<uint8_t>& data) {
+  size_t val_size = btif_config_get_bin_length(address.ToString(),
+                                               BTIF_STORAGE_KEY_VAP_SERVER_CCC_AND_VALUES_BIN);
+  if (val_size == 0) {
+    return false;
+  }
+  data.resize(val_size);
+  if (!btif_config_get_bin(address.ToString(), BTIF_STORAGE_KEY_VAP_SERVER_CCC_AND_VALUES_BIN,
+                           data.data(), &val_size)) {
+    return false;
+  }
+  return true;
+}
+
+/** Sets VAP Server CCC and values binary to NVRAM */
+void btif_storage_set_vap_server_data(const RawAddress& address, const std::vector<uint8_t>& data) {
+  do_in_jni_thread(BindOnce(
+          [](const RawAddress& bd_addr, std::vector<uint8_t> val) {
+            auto bdstr = bd_addr.ToString();
+            btif_config_set_bin(bdstr, BTIF_STORAGE_KEY_VAP_SERVER_CCC_AND_VALUES_BIN, val.data(),
+                                val.size());
+          },
+          address, data));
 }
 
 /** Loads information about bonded Le Audio devices */
@@ -719,6 +730,12 @@ void btif_storage_load_bonded_leaudio() {
       source_supported_context_type = value;
     }
 
+    int ascs_feature_flags = 0;
+    if (com_android_bluetooth_flags_leaudio_fast_enable_support() &&
+        btif_config_get_int(name, BTIF_STORAGE_KEY_LEAUDIO_ASCS_FEATURE_FLAGS, &value)) {
+      ascs_feature_flags = value;
+    }
+
     size_t buffer_size = btif_config_get_bin_length(name, BTIF_STORAGE_KEY_LEAUDIO_HANDLES_BIN);
     std::vector<uint8_t> handles(buffer_size);
     if (buffer_size > 0) {
@@ -754,8 +771,8 @@ void btif_storage_load_bonded_leaudio() {
     do_in_main_thread(BindOnce(&LeAudioClient::AddFromStorage, bd_addr, autoconnect,
                                sink_audio_location, source_audio_location,
                                sink_supported_context_type, source_supported_context_type,
-                               std::move(handles), std::move(sink_pacs), std::move(source_pacs),
-                               std::move(ases), std::move(gmap)));
+                               ascs_feature_flags, std::move(handles), std::move(sink_pacs),
+                               std::move(source_pacs), std::move(ases), std::move(gmap)));
   }
 }
 
@@ -890,6 +907,10 @@ bool btif_storage_get_leaudio_has_presets(const RawAddress& address,
   active_preset = value;
 
   auto bin_sz = btif_config_get_bin_length(name, BTIF_STORAGE_KEY_LEAUDIO_HAS_SERIALIZED_PRESETS);
+  if (bin_sz == 0) {
+    return false;
+  }
+
   presets_bin.resize(bin_sz);
   if (!btif_config_get_bin(name, BTIF_STORAGE_KEY_LEAUDIO_HAS_SERIALIZED_PRESETS,
                            presets_bin.data(), &bin_sz)) {
@@ -996,7 +1017,6 @@ void btif_storage_load_bonded_csis_devices(void) {
 /** Removes information about the bonded CSIS device */
 void btif_storage_remove_csis_device(const RawAddress& address) {
   std::string addrstr = address.ToString();
-  btif_config_remove(addrstr, BTIF_STORAGE_KEY_CSIS_AUTOCONNECT);
   btif_config_remove(addrstr, BTIF_STORAGE_KEY_CSIS_SET_INFO_BIN);
 }
 
@@ -1172,4 +1192,105 @@ bool btif_storage_is_pce_version_102(const RawAddress& remote_bd_addr) {
   log::verbose("read cached peer PCE version 0x{:04x} for {}", pce_version, remote_bd_addr);
 
   return entry_found;
+}
+
+void btif_storage_set_leaudio_peripheral_sink_available_context_types(const RawAddress& addr,
+                                                                      uint16_t context_type) {
+  if (btif_config_set_bin(addr.ToString(),
+                          BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SINK_AVAILABLE_CONTEXT_TYPE,
+                          (const uint8_t*)&context_type, sizeof(context_type))) {
+  } else {
+    log::warn("Failed to store sink available context types for {}", addr);
+  }
+}
+
+void btif_storage_set_leaudio_peripheral_sink_available_context_types_notified(
+        const RawAddress& addr, uint16_t context_type) {
+  if (btif_config_set_bin(addr.ToString(),
+                          BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SINK_AVAILABLE_CONTEXT_TYPE_NOTIFIED,
+                          (const uint8_t*)&context_type, sizeof(context_type))) {
+  } else {
+    log::warn("Failed to store sink available context types notified for {}", addr);
+  }
+}
+
+void btif_storage_set_leaudio_peripheral_source_available_context_types(const RawAddress& addr,
+                                                                        uint16_t context_type) {
+  if (btif_config_set_bin(addr.ToString(),
+                          BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SOURCE_AVAILABLE_CONTEXT_TYPE,
+                          (const uint8_t*)&context_type, sizeof(context_type))) {
+  } else {
+    log::warn("Failed to store source available context types for {}", addr);
+  }
+}
+
+void btif_storage_set_leaudio_peripheral_source_available_context_types_notified(
+        const RawAddress& addr, uint16_t context_type) {
+  if (btif_config_set_bin(
+              addr.ToString(),
+              BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SOURCE_AVAILABLE_CONTEXT_TYPE_NOTIFIED,
+              (const uint8_t*)&context_type, sizeof(context_type))) {
+  } else {
+    log::warn("Failed to store source available context types notified for {}", addr);
+  }
+}
+
+bool btif_storage_get_leaudio_peripheral_sink_available_context_types(const RawAddress& addr,
+                                                                      uint16_t& out_value) {
+  size_t value_size = sizeof(out_value);
+  if (!btif_config_get_bin(addr.ToString(),
+                           BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SINK_AVAILABLE_CONTEXT_TYPE,
+                           (uint8_t*)&out_value, &value_size)) {
+    log::verbose("Failed to read cached sink available context for {}", addr);
+    return false;
+  }
+  return true;
+}
+
+bool btif_storage_get_leaudio_peripheral_sink_available_context_types_notified(
+        const RawAddress& addr, uint16_t& out_value) {
+  size_t value_size = sizeof(out_value);
+  if (!btif_config_get_bin(addr.ToString(),
+                           BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SINK_AVAILABLE_CONTEXT_TYPE_NOTIFIED,
+                           (uint8_t*)&out_value, &value_size)) {
+    log::verbose("Failed to read cached sink available notified context for {}", addr);
+    return false;
+  }
+  return true;
+}
+
+bool btif_storage_get_leaudio_peripheral_source_available_context_types(const RawAddress& addr,
+                                                                        uint16_t& out_value) {
+  size_t value_size = sizeof(out_value);
+  if (!btif_config_get_bin(addr.ToString(),
+                           BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SOURCE_AVAILABLE_CONTEXT_TYPE,
+                           (uint8_t*)&out_value, &value_size)) {
+    log::verbose("Failed to read cached source available context for {}", addr);
+    return false;
+  }
+  return true;
+}
+
+bool btif_storage_get_leaudio_peripheral_source_available_context_types_notified(
+        const RawAddress& addr, uint16_t& out_value) {
+  size_t value_size = sizeof(out_value);
+  if (!btif_config_get_bin(
+              addr.ToString(),
+              BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SOURCE_AVAILABLE_CONTEXT_TYPE_NOTIFIED,
+              (uint8_t*)&out_value, &value_size)) {
+    log::verbose("Failed to read cached source available notified context for {}", addr);
+    return false;
+  }
+  return true;
+}
+
+void btif_storage_erase_all_leaudio_peripheral_available_context_types(const RawAddress& addr) {
+  btif_config_remove(addr.ToString(),
+                     BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SINK_AVAILABLE_CONTEXT_TYPE);
+  btif_config_remove(addr.ToString(),
+                     BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SINK_AVAILABLE_CONTEXT_TYPE_NOTIFIED);
+  btif_config_remove(addr.ToString(),
+                     BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SOURCE_AVAILABLE_CONTEXT_TYPE);
+  btif_config_remove(addr.ToString(),
+                     BTIF_STORAGE_KEY_LEAUDIO_PERIPHERAL_SOURCE_AVAILABLE_CONTEXT_TYPE_NOTIFIED);
 }

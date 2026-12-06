@@ -61,7 +61,7 @@ static const tBTA_SYS_REG bta_av_reg = {bta_av_hdl_event, BTA_AvDisable};
  *
  * Description      Enable the advanced audio/video service. When the enable
  *                  operation is complete the callback function will be
- *                  called with a BTA_AV_ENABLE_EVT. This function must
+ *                  called with a tBTA_AV_EVT::ENABLE. This function must
  *                  be called before other function in the AV API are
  *                  called.
  *
@@ -105,7 +105,7 @@ void BTA_AvDisable(void) {
  *
  * Description      Register the audio or video service to stack. When the
  *                  operation is complete the callback function will be
- *                  called with a BTA_AV_REGISTER_EVT. This function must
+ *                  called with a tBTA_AV_EVT::REGISTER. This function must
  *                  be called before AVDT stream is open.
  *
  *
@@ -154,7 +154,7 @@ void BTA_AvDeregister(tBTA_AV_HNDL hndl) {
  *
  * Description      Opens an advanced audio/video connection to a peer device.
  *                  When connection is open callback function is called
- *                  with a BTA_AV_OPEN_EVT.
+ *                  with a tBTA_AV_EVT::OPEN.
  *
  * Returns          void
  *
@@ -173,12 +173,12 @@ void BTA_AvOpen(const RawAddress& bd_addr, tBTA_AV_HNDL handle, bool use_rc, uin
   if (btif_av_src_sink_coexist_enabled()) {
     if (p_buf->uuid == AVDT_TSEP_SRC) {
       p_buf->uuid = UUID_SERVCLASS_AUDIO_SOURCE;
-      p_buf->incoming = TRUE;
+      p_buf->is_peer_initiated = true;
     } else if (p_buf->uuid == AVDT_TSEP_SNK) {
       p_buf->uuid = UUID_SERVCLASS_AUDIO_SINK;
-      p_buf->incoming = TRUE;
+      p_buf->is_peer_initiated = true;
     } else {
-      p_buf->incoming = FALSE;
+      p_buf->is_peer_initiated = false;
     }
   }
 
@@ -339,8 +339,8 @@ void BTA_AvProtectReq(tBTA_AV_HNDL hndl, uint8_t* p_data, uint16_t len) {
   p_buf->hdr.layer_specific = hndl;
   p_buf->hdr.event = BTA_AV_API_PROTECT_REQ_EVT;
   p_buf->len = len;
-  if (p_data == NULL) {
-    p_buf->p_data = NULL;
+  if (p_data == nullptr) {
+    p_buf->p_data = nullptr;
   } else {
     p_buf->p_data = (uint8_t*)(p_buf + 1);
     memcpy(p_buf->p_data, p_data, len);
@@ -354,7 +354,7 @@ void BTA_AvProtectReq(tBTA_AV_HNDL hndl, uint8_t* p_data, uint16_t len) {
  * Function         BTA_AvProtectRsp
  *
  * Description      Send a content protection response.  This function must
- *                  be called if a BTA_AV_PROTECT_REQ_EVT is received.
+ *                  be called if a tBTA_AV_EVT::PROTECT_REQ is received.
  *                  This function can only be used if AV is enabled with
  *                  feature BTA_AV_FEAT_PROTECT.
  *
@@ -369,8 +369,8 @@ void BTA_AvProtectRsp(tBTA_AV_HNDL hndl, uint8_t error_code, uint8_t* p_data, ui
   p_buf->hdr.event = BTA_AV_API_PROTECT_RSP_EVT;
   p_buf->len = len;
   p_buf->error_code = error_code;
-  if (p_data == NULL) {
-    p_buf->p_data = NULL;
+  if (p_data == nullptr) {
+    p_buf->p_data = nullptr;
   } else {
     p_buf->p_data = (uint8_t*)(p_buf + 1);
     memcpy(p_buf->p_data, p_data, len);
@@ -379,58 +379,56 @@ void BTA_AvProtectRsp(tBTA_AV_HNDL hndl, uint8_t error_code, uint8_t* p_data, ui
   bta_sys_sendmsg(p_buf);
 }
 
-/*******************************************************************************
- *
- * Function         BTA_AvRemoteCmd
- *
- * Description      Send a remote control command.  This function can only
- *                  be used if AV is enabled with feature BTA_AV_FEAT_RCCT.
- *
- * Returns          void
- *
- ******************************************************************************/
-void BTA_AvRemoteCmd(uint8_t rc_handle, uint8_t label, tBTA_AV_RC rc_id, tBTA_AV_STATE key_state) {
-  tBTA_AV_API_REMOTE_CMD* p_buf =
-          (tBTA_AV_API_REMOTE_CMD*)osi_malloc(sizeof(tBTA_AV_API_REMOTE_CMD));
+// See header for description
+void BTA_AvPassThruCmd(uint8_t rc_handle, uint8_t label, tBTA_AV_RC rc_id,
+                       tBTA_AV_STATE key_state) {
+  tBTA_AV_API_PASS_THRU_CMD* p_buf =
+          (tBTA_AV_API_PASS_THRU_CMD*)osi_calloc(sizeof(tBTA_AV_API_PASS_THRU_CMD));
 
-  p_buf->hdr.event = BTA_AV_API_REMOTE_CMD_EVT;
-  p_buf->hdr.layer_specific = rc_handle;
-  p_buf->msg.op_id = rc_id;
-  p_buf->msg.state = key_state;
-  p_buf->msg.p_pass_data = NULL;
-  p_buf->msg.pass_len = 0;
-  p_buf->label = label;
+  *p_buf = {
+          .hdr =
+                  {
+                          .event = BTA_AV_API_PASS_THRU_CMD_EVT,
+                          .layer_specific = rc_handle,
+                  },
+          .msg =
+                  {
+                          .op_id = rc_id,
+                          .state = key_state,
+                          .len = 0,
+                          .p_data = nullptr,
+                  },
+          .label = label,
+  };
 
   bta_sys_sendmsg(p_buf);
 }
 
-/*******************************************************************************
- *
- * Function         BTA_AvRemoteVendorUniqueCmd
- *
- * Description      Send a remote control command with Vendor Unique rc_id.
- *                  This function can only be used if AV is enabled with
- *                  feature BTA_AV_FEAT_RCCT.
- *
- * Returns          void
- *
- ******************************************************************************/
-void BTA_AvRemoteVendorUniqueCmd(uint8_t rc_handle, uint8_t label, tBTA_AV_STATE key_state,
-                                 uint8_t* p_msg, uint8_t buf_len) {
-  tBTA_AV_API_REMOTE_CMD* p_buf =
-          (tBTA_AV_API_REMOTE_CMD*)osi_malloc(sizeof(tBTA_AV_API_REMOTE_CMD) + buf_len);
+// See header for description
+void BTA_AvPassThruVendorUniqueCmd(uint8_t rc_handle, uint8_t label, tBTA_AV_STATE key_state,
+                                   uint8_t* p_msg, uint8_t buf_len) {
+  tBTA_AV_API_PASS_THRU_CMD* p_buf =
+          (tBTA_AV_API_PASS_THRU_CMD*)osi_calloc(sizeof(tBTA_AV_API_PASS_THRU_CMD) + buf_len);
 
-  p_buf->label = label;
-  p_buf->hdr.event = BTA_AV_API_REMOTE_CMD_EVT;
-  p_buf->hdr.layer_specific = rc_handle;
-  p_buf->msg.op_id = AVRC_ID_VENDOR;
-  p_buf->msg.state = key_state;
-  p_buf->msg.pass_len = buf_len;
-  if (p_msg == NULL) {
-    p_buf->msg.p_pass_data = NULL;
-  } else {
-    p_buf->msg.p_pass_data = (uint8_t*)(p_buf + 1);
-    memcpy(p_buf->msg.p_pass_data, p_msg, buf_len);
+  *p_buf = {
+          .hdr =
+                  {
+                          .event = BTA_AV_API_PASS_THRU_CMD_EVT,
+                          .layer_specific = rc_handle,
+                  },
+          .msg =
+                  {
+                          .op_id = AVRC_ID_VENDOR,
+                          .state = key_state,
+                          .len = buf_len,
+                          .p_data = nullptr,
+                  },
+          .label = label,
+  };
+
+  if (p_msg != nullptr) {
+    p_buf->msg.p_data = (uint8_t*)(p_buf + 1);
+    memcpy(p_buf->msg.p_data, p_msg, buf_len);
   }
   bta_sys_sendmsg(p_buf);
 }
@@ -458,8 +456,8 @@ void BTA_AvVendorCmd(uint8_t rc_handle, uint8_t label, tBTA_AV_CODE cmd_code, ui
   p_buf->msg.company_id = p_bta_av_cfg->company_id;
   p_buf->label = label;
   p_buf->msg.vendor_len = len;
-  if (p_data == NULL) {
-    p_buf->msg.p_vendor_data = NULL;
+  if (p_data == nullptr) {
+    p_buf->msg.p_vendor_data = nullptr;
   } else {
     p_buf->msg.p_vendor_data = (uint8_t*)(p_buf + 1);
     memcpy(p_buf->msg.p_vendor_data, p_data, len);
@@ -473,7 +471,7 @@ void BTA_AvVendorCmd(uint8_t rc_handle, uint8_t label, tBTA_AV_CODE cmd_code, ui
  * Function         BTA_AvVendorRsp
  *
  * Description      Send a vendor dependent remote control response.
- *                  This function must be called if a BTA_AV_VENDOR_CMD_EVT
+ *                  This function must be called if a tBTA_AV_EVT::VENDOR_CMD
  *                  is received. This function can only be used if AV is
  *                  enabled with feature BTA_AV_FEAT_VENDOR.
  *
@@ -496,8 +494,8 @@ void BTA_AvVendorRsp(uint8_t rc_handle, uint8_t label, tBTA_AV_CODE rsp_code, ui
   }
   p_buf->label = label;
   p_buf->msg.vendor_len = len;
-  if (p_data == NULL) {
-    p_buf->msg.p_vendor_data = NULL;
+  if (p_data == nullptr) {
+    p_buf->msg.p_vendor_data = nullptr;
   } else {
     p_buf->msg.p_vendor_data = (uint8_t*)(p_buf + 1);
     memcpy(p_buf->msg.p_vendor_data, p_data, len);
@@ -632,7 +630,7 @@ void BTA_AvSetLatency(tBTA_AV_HNDL handle, bool is_low_latency) {
  * Returns          void
  *
  ******************************************************************************/
-void BTA_AvSetPeerSep(const RawAddress& bdaddr, uint8_t sep) {
+void BTA_AvSetPeerSep(const RawAddress& bdaddr, tAVDT_TSEP sep) {
   tBTA_AV_API_PEER_SEP* p_buf = (tBTA_AV_API_PEER_SEP*)osi_malloc(sizeof(tBTA_AV_API_PEER_SEP));
 
   p_buf->hdr.event = BTA_AV_API_PEER_SEP_EVT;

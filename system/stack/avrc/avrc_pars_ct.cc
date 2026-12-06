@@ -34,102 +34,6 @@ using namespace bluetooth;
 
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
 
-/*******************************************************************************
- *
- * Function         avrc_pars_vendor_rsp
- *
- * Description      This function parses the vendor specific commands defined by
- *                  Bluetooth SIG
- *
- * Returns          AVRC_STS_NO_ERROR, if the message in p_data is parsed
- *                  successfully.
- *                  Otherwise, the error code defined by AVRCP 1.4
- *
- ******************************************************************************/
-static tAVRC_STS avrc_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPONSE* p_result) {
-  tAVRC_STS status = AVRC_STS_NO_ERROR;
-  uint8_t* p;
-  uint16_t len;
-  uint8_t eventid = 0;
-
-  /* Check the vendor data */
-  if (p_msg->vendor_len == 0) {
-    return AVRC_STS_NO_ERROR;
-  }
-  if (p_msg->p_vendor_data == NULL) {
-    return AVRC_STS_INTERNAL_ERR;
-  }
-
-  if (p_msg->vendor_len < 4) {
-    log::warn("message length {} too short: must be at least 4", p_msg->vendor_len);
-    return AVRC_STS_INTERNAL_ERR;
-  }
-  p = p_msg->p_vendor_data;
-  BE_STREAM_TO_UINT8(p_result->pdu, p);
-  p++; /* skip the reserved/packet_type byte */
-  BE_STREAM_TO_UINT16(len, p);
-  log::verbose("ctype:0x{:x} pdu:0x{:x}, len:{}/0x{:x} vendor_len=0x{:x}", p_msg->hdr.ctype,
-               p_result->pdu, len, len, p_msg->vendor_len);
-  if (p_msg->vendor_len < len + 4) {
-    log::warn("message length {} too short: must be at least {}", p_msg->vendor_len, len + 4);
-    return AVRC_STS_INTERNAL_ERR;
-  }
-
-  if (p_msg->hdr.ctype == AVRC_RSP_REJ) {
-    if (len < 1) {
-      log::warn("invalid parameter length {}: must be at least 1", len);
-      return AVRC_STS_INTERNAL_ERR;
-    }
-    p_result->rsp.status = *p;
-    return p_result->rsp.status;
-  }
-
-  switch (p_result->pdu) {
-      /* case AVRC_PDU_REQUEST_CONTINUATION_RSP: 0x40 */
-      /* case AVRC_PDU_ABORT_CONTINUATION_RSP:   0x41 */
-
-    case AVRC_PDU_SET_ABSOLUTE_VOLUME: /* 0x50 */
-      if (!avrcp_absolute_volume_is_enabled()) {
-        break;
-      }
-      if (len != 1) {
-        status = AVRC_STS_INTERNAL_ERR;
-      } else {
-        BE_STREAM_TO_UINT8(p_result->volume.volume, p);
-      }
-      break;
-
-    case AVRC_PDU_REGISTER_NOTIFICATION: /* 0x31 */
-      if (!avrcp_absolute_volume_is_enabled()) {
-        break;
-      }
-      if (len < 1) {
-        log::warn("invalid parameter length {}: must be at least 1", len);
-        return AVRC_STS_INTERNAL_ERR;
-      }
-      BE_STREAM_TO_UINT8(eventid, p);
-      if (AVRC_EVT_VOLUME_CHANGE == eventid &&
-          (AVRC_RSP_CHANGED == p_msg->hdr.ctype || AVRC_RSP_INTERIM == p_msg->hdr.ctype ||
-           AVRC_RSP_REJ == p_msg->hdr.ctype || AVRC_RSP_NOT_IMPL == p_msg->hdr.ctype)) {
-        if (len < 2) {
-          log::warn("invalid parameter length {}: must be at least 2", len);
-          return AVRC_STS_INTERNAL_ERR;
-        }
-        p_result->reg_notif.status = p_msg->hdr.ctype;
-        p_result->reg_notif.event_id = eventid;
-        BE_STREAM_TO_UINT8(p_result->reg_notif.param.volume, p);
-      }
-      log::verbose("PDU reg notif response:event {:x}, volume {:x}", eventid,
-                   p_result->reg_notif.param.volume);
-      break;
-    default:
-      status = AVRC_STS_BAD_CMD;
-      break;
-  }
-
-  return status;
-}
-
 static tAVRC_STS avrc_parse_notification_rsp(uint8_t* p_stream, uint16_t len,
                                              tAVRC_REG_NOTIF_RSP* p_rsp) {
   uint32_t min_len = 1;
@@ -137,7 +41,9 @@ static tAVRC_STS avrc_parse_notification_rsp(uint8_t* p_stream, uint16_t len,
   if (len < min_len) {
     goto length_error;
   }
-  BE_STREAM_TO_UINT8(p_rsp->event_id, p_stream);
+  uint8_t event_id;
+  BE_STREAM_TO_UINT8(event_id, p_stream);
+  p_rsp->event_id = static_cast<tAVRC_EVT>(event_id);
   switch (p_rsp->event_id) {
     case AVRC_EVT_PLAY_STATUS_CHANGE:
       min_len += 1;
@@ -223,6 +129,10 @@ static tAVRC_STS avrc_pars_browse_rsp(tAVRC_MSG_BROWSE* p_msg, tAVRC_RESPONSE* p
     log::error("length {}", p_msg->browse_len);
     return AVRC_STS_BAD_PARAM;
   }
+  if (p_msg->p_browse_data == nullptr) {
+    log::error("NULL p_browse_data");
+    return AVRC_STS_BAD_PARAM;
+  }
 
   uint8_t* p = p_msg->p_browse_data;
 
@@ -241,7 +151,7 @@ static tAVRC_STS avrc_pars_browse_rsp(tAVRC_MSG_BROWSE* p_msg, tAVRC_RESPONSE* p
 
   if (p_msg->browse_len < (pkt_len + 3)) {
     log::warn("message length {} too short: must be at least {}", p_msg->browse_len, pkt_len + 3);
-    return AVRC_STS_INTERNAL_ERR;
+    return AVRC_STS_BAD_PARAM;
   }
 
   switch (pdu) {
@@ -255,7 +165,9 @@ static tAVRC_STS avrc_pars_browse_rsp(tAVRC_MSG_BROWSE* p_msg, tAVRC_RESPONSE* p
         goto browse_length_error;
       }
       /* read the status */
-      BE_STREAM_TO_UINT8(get_item_rsp->status, p);
+      uint8_t tmp_status;
+      BE_STREAM_TO_UINT8(tmp_status, p);
+      get_item_rsp->status = static_cast<tAVRC_STS>(tmp_status);
       if (get_item_rsp->status != AVRC_STS_NO_ERROR) {
         log::warn("returning error {}", get_item_rsp->status);
         return get_item_rsp->status;
@@ -425,8 +337,9 @@ static tAVRC_STS avrc_pars_browse_rsp(tAVRC_MSG_BROWSE* p_msg, tAVRC_RESPONSE* p
       }
       /* Copyback the PDU */
       change_path_rsp->pdu = pdu;
-      /* Read the status */
-      BE_STREAM_TO_UINT8(change_path_rsp->status, p);
+      uint8_t tmp_status;
+      BE_STREAM_TO_UINT8(tmp_status, p);
+      change_path_rsp->status = static_cast<tAVRC_STS>(tmp_status);
       /* Read the number of items in folder */
       BE_STREAM_TO_UINT32(change_path_rsp->num_items, p);
 
@@ -442,7 +355,9 @@ static tAVRC_STS avrc_pars_browse_rsp(tAVRC_MSG_BROWSE* p_msg, tAVRC_RESPONSE* p
       if (pkt_len < min_len) {
         goto browse_length_error;
       }
-      BE_STREAM_TO_UINT8(get_attr_rsp->status, p)
+      uint8_t tmp_status;
+      BE_STREAM_TO_UINT8(tmp_status, p);
+      get_attr_rsp->status = static_cast<tAVRC_STS>(tmp_status);
       BE_STREAM_TO_UINT8(get_attr_rsp->num_attrs, p);
       get_attr_rsp->p_attrs =
               (tAVRC_ATTR_ENTRY*)osi_calloc(get_attr_rsp->num_attrs * sizeof(tAVRC_ATTR_ENTRY));
@@ -477,8 +392,9 @@ static tAVRC_STS avrc_pars_browse_rsp(tAVRC_MSG_BROWSE* p_msg, tAVRC_RESPONSE* p
       if (pkt_len < min_len) {
         goto browse_length_error;
       }
-      BE_STREAM_TO_UINT8(set_br_pl_rsp->status, p);
-
+      uint8_t tmp_status;
+      BE_STREAM_TO_UINT8(tmp_status, p);
+      set_br_pl_rsp->status = static_cast<tAVRC_STS>(tmp_status);
       if (set_br_pl_rsp->status != AVRC_STS_NO_ERROR) {
         log::error("Stopping further parsing because player not browsable sts {}",
                    set_br_pl_rsp->status);
@@ -539,6 +455,10 @@ browse_length_error:
  ******************************************************************************/
 static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPONSE* p_result,
                                            uint8_t* /* p_buf */, uint16_t* /* buf_len */) {
+  if (p_msg->p_vendor_data == nullptr) {
+    log::error("NULL p_vendor_data");
+    return AVRC_STS_INTERNAL_ERR;
+  }
   if (p_msg->vendor_len < 4) {
     log::warn("message length {} too short: must be at least 4", p_msg->vendor_len);
     return AVRC_STS_INTERNAL_ERR;
@@ -563,7 +483,7 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
     if (len < min_len) {
       goto length_error;
     }
-    p_result->rsp.status = *p;
+    p_result->rsp.status = static_cast<tAVRC_STS>(*p);
     return p_result->rsp.status;
   }
 
@@ -611,7 +531,9 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
         }
         for (int xx = 0; ((xx < p_result->get_caps.count) && (xx < AVRC_CAP_MAX_NUM_EVT_ID));
              xx++) {
-          BE_STREAM_TO_UINT8(p_result->get_caps.param.event_id[xx], p);
+          uint8_t evt_id;
+          BE_STREAM_TO_UINT8(evt_id, p);
+          p_result->get_caps.param.event_id[xx] = static_cast<tAVRC_EVT>(evt_id);
         }
       }
       break;
@@ -730,7 +652,7 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
           BE_STREAM_TO_ARRAY(p, p_str, p_result->get_app_attr_txt.p_attrs[xx].str_len);
           p_result->get_app_attr_txt.p_attrs[xx].p_str = p_str;
         } else {
-          p_result->get_app_attr_txt.p_attrs[xx].p_str = NULL;
+          p_result->get_app_attr_txt.p_attrs[xx].p_str = nullptr;
         }
       }
     } break;
@@ -779,7 +701,7 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
           BE_STREAM_TO_ARRAY(p, p_str, p_result->get_app_val_txt.p_attrs[i].str_len);
           p_result->get_app_val_txt.p_attrs[i].p_str = p_str;
         } else {
-          p_result->get_app_val_txt.p_attrs[i].p_str = NULL;
+          p_result->get_app_val_txt.p_attrs[i].p_str = nullptr;
         }
       }
     } break;
@@ -812,6 +734,15 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
             goto length_error;
           }
           BE_STREAM_TO_UINT32(p_attrs[i].attr_id, p);
+          if (!AVRC_IS_VALID_MEDIA_ATTRIBUTE(p_attrs[i].attr_id)) {
+            log::warn("invalid media attribute ID: {}", p_attrs[i].attr_id);
+            for (int j = 0; j < i; j++) {
+              osi_free(p_attrs[j].name.p_str);
+            }
+            osi_free(p_attrs);
+            p_result->get_attrs.num_attrs = 0;
+            return AVRC_STS_BAD_PARAM;
+          }
           BE_STREAM_TO_UINT16(p_attrs[i].name.charset_id, p);
           BE_STREAM_TO_UINT16(p_attrs[i].name.str_len, p);
           min_len += p_attrs[i].name.str_len;
@@ -827,7 +758,7 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
             p_attrs[i].name.p_str = (uint8_t*)osi_calloc(p_attrs[i].name.str_len);
             BE_STREAM_TO_ARRAY(p, p_attrs[i].name.p_str, p_attrs[i].name.str_len);
           } else {
-            p_attrs[i].name.p_str = NULL;
+            p_attrs[i].name.p_str = nullptr;
           }
         }
         p_result->get_attrs.p_attrs = p_attrs;
@@ -852,7 +783,9 @@ static tAVRC_STS avrc_ctrl_pars_vendor_rsp(tAVRC_MSG_VENDOR* p_msg, tAVRC_RESPON
         log::error("pdu: {} len {}", p_result->pdu, len);
         return AVRC_STS_BAD_CMD;
       }
-      BE_STREAM_TO_UINT8(p_result->rsp.status, p);
+      uint8_t tmp_status;
+      BE_STREAM_TO_UINT8(tmp_status, p);
+      p_result->rsp.status = static_cast<tAVRC_STS>(tmp_status);
       break;
 
     default:
@@ -881,56 +814,16 @@ tAVRC_STS AVRC_Ctrl_ParsResponse(tAVRC_MSG* p_msg, tAVRC_RESPONSE* p_result, uin
   tAVRC_STS status = AVRC_STS_INTERNAL_ERR;
   if (p_msg && p_result) {
     switch (p_msg->hdr.opcode) {
-      case AVRC_OP_VENDOR: /*  0x00    Vendor-dependent commands */
+      case tAVRC_OP::VENDOR: /*  0x00    Vendor-dependent commands */
         status = avrc_ctrl_pars_vendor_rsp(&p_msg->vendor, p_result, p_buf, buf_len);
         break;
 
-      case AVRC_OP_BROWSE: /* 0xff Browse commands */
+      case tAVRC_OP::BROWSE: /* 0xff Browse commands */
         status = avrc_pars_browse_rsp(&p_msg->browse, p_result);
         break;
 
       default:
-        log::error("unknown opcode:0x{:x}", p_msg->hdr.opcode);
-        break;
-    }
-    p_result->rsp.opcode = p_msg->hdr.opcode;
-    p_result->rsp.status = status;
-  }
-  return status;
-}
-
-/*******************************************************************************
- *
- * Function         AVRC_ParsResponse
- *
- * Description      This function is a superset of AVRC_ParsMetadata to parse
- *                  the response.
- *
- * Returns          AVRC_STS_NO_ERROR, if the message in p_data is parsed
- *                  successfully.
- *                  Otherwise, the error code defined by AVRCP 1.4
- *
- ******************************************************************************/
-tAVRC_STS AVRC_ParsResponse(tAVRC_MSG* p_msg, tAVRC_RESPONSE* p_result, uint8_t* /* p_buf */,
-                            uint16_t /* buf_len */) {
-  tAVRC_STS status = AVRC_STS_INTERNAL_ERR;
-  uint16_t id;
-
-  if (p_msg && p_result) {
-    switch (p_msg->hdr.opcode) {
-      case AVRC_OP_VENDOR: /*  0x00    Vendor-dependent commands */
-        status = avrc_pars_vendor_rsp(&p_msg->vendor, p_result);
-        break;
-
-      case AVRC_OP_PASS_THRU: /*  0x7C    panel subunit opcode */
-        status = avrc_pars_pass_thru(&p_msg->pass, &id);
-        if (status == AVRC_STS_NO_ERROR) {
-          p_result->pdu = (uint8_t)id;
-        }
-        break;
-
-      default:
-        log::error("unknown opcode:0x{:x}", p_msg->hdr.opcode);
+        log::error("unknown opcode:{}", p_msg->hdr.opcode);
         break;
     }
     p_result->rsp.opcode = p_msg->hdr.opcode;

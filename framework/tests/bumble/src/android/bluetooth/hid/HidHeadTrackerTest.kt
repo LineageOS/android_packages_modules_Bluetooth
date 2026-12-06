@@ -63,7 +63,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.mockito.ArgumentCaptor
 import org.mockito.InOrder
 import org.mockito.Mock
 import org.mockito.Mockito.any
@@ -73,6 +72,7 @@ import org.mockito.Mockito.timeout
 import org.mockito.Mockito.verify
 import org.mockito.hamcrest.MockitoHamcrest
 import org.mockito.junit.MockitoJUnit
+import org.mockito.kotlin.argumentCaptor
 import pandora.GattProto
 import pandora.GattProto.GattCharacteristicParams
 import pandora.HIDGrpc
@@ -90,11 +90,11 @@ private const val TAG = "HidHeadTrackerTest"
 
 @RunWith(AndroidJUnit4::class)
 class HidHeadTrackerTest {
-    @get:Rule val mockitoRule = MockitoJUnit.rule()
-    @get:Rule(order = 0) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
-    @get:Rule(order = 1) val permissionRule = AdoptShellPermissionsRule()
-    @get:Rule(order = 2) val bumble = PandoraDevice()
-    @get:Rule(order = 3) val enableBluetoothRule = EnableBluetoothRule(false, true)
+    @get:Rule(order = 0) val mockitoRule = MockitoJUnit.rule()
+    @get:Rule(order = 1) val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
+    @get:Rule(order = 2) val permissionRule = AdoptShellPermissionsRule()
+    @get:Rule(order = 3) val bumble = PandoraDevice()
+    @get:Rule(order = 4) val enableBluetoothRule = EnableBluetoothRule(false, true)
 
     @Mock private lateinit var receiver: BroadcastReceiver
     @Mock private lateinit var serviceListener: BluetoothProfile.ServiceListener
@@ -110,7 +110,6 @@ class HidHeadTrackerTest {
     private lateinit var a2dpService: BluetoothA2dp
 
     @Before
-    @Throws(Exception::class)
     fun setUp() {
         hidBlockingStub = bumble.hidBlocking()
 
@@ -137,7 +136,6 @@ class HidHeadTrackerTest {
     }
 
     @After
-    @Throws(Exception::class)
     fun tearDown() {
         Log.d(TAG, "start tearDown")
         if (bumbleDevice.bondState == BluetoothDevice.BOND_BONDED) {
@@ -168,23 +166,12 @@ class HidHeadTrackerTest {
      */
     @SuppressLint("MissingPermission")
     @Test
-    @Throws(Exception::class)
     fun connectWithoutHidServiceTest() {
         pairAndConnect()
 
         assertThat(bumbleDevice.connect()).isEqualTo(BluetoothStatusCodes.SUCCESS)
         verifyConnectionState(TRANSPORT_LE, STATE_CONNECTING)
         verifyConnectionState(TRANSPORT_LE, STATE_CONNECTED)
-
-        // Disable a2dp and HFP connection policy
-        if (a2dpService.getConnectionPolicy(bumbleDevice) == CONNECTION_POLICY_ALLOWED) {
-            assertThat(a2dpService.setConnectionPolicy(bumbleDevice, CONNECTION_POLICY_FORBIDDEN))
-                .isTrue()
-        }
-        if (hfpService.getConnectionPolicy(bumbleDevice) == CONNECTION_POLICY_ALLOWED) {
-            assertThat(hfpService.setConnectionPolicy(bumbleDevice, CONNECTION_POLICY_FORBIDDEN))
-                .isTrue()
-        }
 
         // Disconnect and Reconnect
         assertThat(bumbleDevice.disconnect()).isEqualTo(BluetoothStatusCodes.SUCCESS)
@@ -241,7 +228,6 @@ class HidHeadTrackerTest {
      */
     @SuppressLint("MissingPermission")
     @Test
-    @Throws(Exception::class)
     fun connectWithHidServiceTest() {
         hidBlockingStub.registerService(
             ServiceRequest.newBuilder().setServiceType(HidServiceType.SERVICE_TYPE_HID).build()
@@ -249,6 +235,7 @@ class HidHeadTrackerTest {
         pairAndConnect()
 
         assertThat(bumbleDevice.connect()).isEqualTo(BluetoothStatusCodes.SUCCESS)
+        verifyConnectionState(TRANSPORT_BREDR, STATE_CONNECTING)
         verifyConnectionState(TRANSPORT_BREDR, STATE_CONNECTED)
         // Switch to LE Transport
         hidService.setPreferredTransport(bumbleDevice, TRANSPORT_LE)
@@ -268,7 +255,6 @@ class HidHeadTrackerTest {
         )
     }
 
-    @Throws(Exception::class)
     private fun pairAndConnect() {
         // Register Head tracker services on Bumble
         val characteristicVersion =
@@ -390,6 +376,16 @@ class HidHeadTrackerTest {
             hasAction(BluetoothDevice.ACTION_UUID),
             hasExtra(BluetoothDevice.EXTRA_UUID, Matchers.hasItemInArray(HEADTRACKER_UUID)),
         )
+
+        // Disable a2dp and HFP connection policy
+        if (a2dpService.getConnectionPolicy(bumbleDevice) == CONNECTION_POLICY_ALLOWED) {
+            assertThat(a2dpService.setConnectionPolicy(bumbleDevice, CONNECTION_POLICY_FORBIDDEN))
+                .isTrue()
+        }
+        if (hfpService.getConnectionPolicy(bumbleDevice) == CONNECTION_POLICY_ALLOWED) {
+            assertThat(hfpService.setConnectionPolicy(bumbleDevice, CONNECTION_POLICY_FORBIDDEN))
+                .isTrue()
+        }
     }
 
     /**
@@ -480,10 +476,10 @@ class HidHeadTrackerTest {
 
     private fun connectToProfile(profile: Int): BluetoothProfile {
         adapter.getProfileProxy(context, serviceListener, profile)
-        val proxyCaptor = ArgumentCaptor.forClass(BluetoothProfile::class.java)
+        val proxyCaptor = argumentCaptor<BluetoothProfile>()
         verify(serviceListener, timeout(INTENT_TIMEOUT.toMillis()))
             .onServiceConnected(eq(profile), proxyCaptor.capture())
-        return proxyCaptor.value
+        return proxyCaptor.firstValue
     }
 
     private fun removeBond(device: BluetoothDevice) {

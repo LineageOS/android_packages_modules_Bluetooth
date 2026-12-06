@@ -18,6 +18,8 @@
 
 #include "a2dp_encoding_aidl_utils.h"
 
+#include <bluetooth/log.h>
+
 #include <vector>
 
 #include "a2dp_encoding.h"
@@ -118,20 +120,23 @@ btav_a2dp_codec_bits_per_sample_t convertBitsPerSample(const std::vector<int32_t
  ***/
 bool convertCodecCapabilities(const CodecId& codec_id, const std::vector<uint8_t>& capabilities,
                               uint8_t* codec_info) {
+  size_t capabilities_size = capabilities.size();
+  log::assert_that(capabilities_size <= AVDT_CODEC_SPECIFIC_CAPABILITIES_SIZE,
+                   "capabilities_size > AVDT_CODEC_SPECIFIC_CAPABILITIES_SIZE");
   switch (codec_id.getTag()) {
     case CodecId::a2dp: {
       auto id = codec_id.get<CodecId::a2dp>();
-      codec_info[0] = 2 + capabilities.size();
+      codec_info[0] = 2 + capabilities_size;
       codec_info[1] = AVDT_MEDIA_TYPE_AUDIO << 4;
       codec_info[2] = static_cast<uint8_t>(id);
-      memcpy(codec_info + 3, capabilities.data(), capabilities.size());
+      memcpy(codec_info + 3, capabilities.data(), capabilities_size);
       return true;
     }
     case CodecId::vendor: {
       auto id = codec_id.get<CodecId::vendor>();
       uint32_t vendor_id = static_cast<uint32_t>(id.id);
       uint16_t codec_id = static_cast<uint16_t>(id.codecId);
-      codec_info[0] = 8 + capabilities.size();
+      codec_info[0] = 8 + capabilities_size;
       codec_info[1] = AVDT_MEDIA_TYPE_AUDIO << 4;
       codec_info[2] = A2DP_MEDIA_CT_NON_A2DP;
       codec_info[3] = static_cast<uint8_t>(vendor_id >> 0);
@@ -140,7 +145,7 @@ bool convertCodecCapabilities(const CodecId& codec_id, const std::vector<uint8_t
       codec_info[6] = static_cast<uint8_t>(vendor_id >> 24);
       codec_info[7] = static_cast<uint8_t>(codec_id >> 0);
       codec_info[8] = static_cast<uint8_t>(codec_id >> 8);
-      memcpy(codec_info + 9, capabilities.data(), capabilities.size());
+      memcpy(codec_info + 9, capabilities.data(), capabilities_size);
       return true;
     }
     case CodecId::core:
@@ -150,10 +155,18 @@ bool convertCodecCapabilities(const CodecId& codec_id, const std::vector<uint8_t
   return false;
 }
 
-a2dp_configuration convertA2dpConfiguration(const A2dpConfiguration& config) {
+std::optional<a2dp_configuration> convertA2dpConfiguration(const A2dpConfiguration& config) {
+  auto codec_id_opt = convertCodecId(config.id);
+  if (!codec_id_opt.has_value() ||
+      config.configuration.size() > AVDT_CODEC_SPECIFIC_CAPABILITIES_SIZE) {
+    log::error("Provider selected malformed or unsupported configuration: {}", config.toString());
+    return std::nullopt;
+  }
+
   a2dp_configuration result_config;
   result_config.remote_seid = config.remoteSeid;
   result_config.vendor_specific_parameters = config.parameters.vendorSpecificParameters;
+  result_config.codec_id = codec_id_opt.value();
   convertCodecCapabilities(config.id, config.configuration, result_config.codec_config);
   result_config.codec_parameters.channel_mode = convertChannelMode(config.parameters.channelMode);
   result_config.codec_parameters.sample_rate =
@@ -243,7 +256,7 @@ std::optional<btav_a2dp_codec_info_t> convertCodecInfo(const CodecInfo& codec_in
   provider_codec_info.name = codec_info.name;
 
   if (!convertCodecCapabilities(codec_info.id, transport.capabilities,
-                                provider_codec_info.media_codec_capabilites)) {
+                                provider_codec_info.media_codec_capabilities)) {
     log::error("convertCodecCapabilities failed for new codec: {}, id: {}",
                provider_codec_info.name,
                ::bluetooth::a2dp::CodecIdToString(provider_codec_info.codec_id));

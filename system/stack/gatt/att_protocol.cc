@@ -199,12 +199,10 @@ static BT_HDR* attp_build_read_by_type_value_cmd(uint16_t payload_size,
  *
  ******************************************************************************/
 static BT_HDR* attp_build_read_multi_cmd(uint8_t op_code, uint16_t payload_size,
-                                         uint16_t num_handle,
-                                         uint16_t* p_handle) {
+                                         uint16_t num_handle, uint16_t* p_handle) {
   uint8_t* p;
   uint16_t i = 0;
-  BT_HDR* p_buf = (BT_HDR*)osi_malloc(sizeof(BT_HDR) + num_handle * 2 + 1 +
-                                      L2CAP_MIN_OFFSET);
+  BT_HDR* p_buf = (BT_HDR*)osi_malloc(sizeof(BT_HDR) + num_handle * 2 + 1 + L2CAP_MIN_OFFSET);
 
   p = (uint8_t*)(p_buf + 1) + L2CAP_MIN_OFFSET;
   p_buf->offset = L2CAP_MIN_OFFSET;
@@ -323,7 +321,7 @@ static BT_HDR* attp_build_value_cmd(uint16_t payload_size, uint8_t op_code, uint
     UINT16_TO_STREAM(p, offset);
   }
 
-  if (len > 0 && p_data != NULL) {
+  if (len > 0 && p_data != nullptr) {
     /* ensure data not exceed MTU size */
     if (payload_size - size_now < len) {
       len = payload_size - size_now;
@@ -442,7 +440,7 @@ BT_HDR* attp_build_sr_msg(tGATT_TCB& tcb, uint8_t op_code, tGATT_SR_MSG* p_msg,
  *
  ******************************************************************************/
 tGATT_STATUS attp_send_sr_msg(tGATT_TCB& tcb, uint16_t cid, BT_HDR* p_msg) {
-  if (p_msg == NULL) {
+  if (p_msg == nullptr) {
     log::warn("Unable to send empty message");
     return GATT_NO_RESOURCES;
   }
@@ -495,7 +493,7 @@ static tGATT_STATUS attp_cl_send_cmd(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint8_t
   log::debug("Starting ATT response timer {} conn_id=0x{:04x}, cid={}", std::format_ptr(p_clcb),
              p_clcb->conn_id, p_clcb->cid);
   gatt_start_rsp_timer(p_clcb);
-  if (!gatt_cmd_enq(tcb, p_clcb, false, cmd_code, NULL)) {
+  if (!gatt_cmd_enq(tcb, p_clcb, false, cmd_code, nullptr)) {
     log::error("Could not queue sent request. {}, cid 0x{:02x} already disconnected", tcb.peer_bda,
                p_clcb->cid);
     return GATT_INTERNAL_ERROR;
@@ -519,10 +517,10 @@ static tGATT_STATUS attp_cl_send_cmd(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint8_t
  *
  ******************************************************************************/
 tGATT_STATUS attp_send_cl_confirmation_msg(tGATT_TCB& tcb, uint16_t cid) {
-  BT_HDR* p_cmd = NULL;
+  BT_HDR* p_cmd = nullptr;
   p_cmd = attp_build_opcode_cmd(GATT_HANDLE_VALUE_CONF);
 
-  if (p_cmd == NULL) {
+  if (p_cmd == nullptr) {
     return GATT_NO_RESOURCES;
   }
 
@@ -553,7 +551,7 @@ tGATT_STATUS attp_send_cl_confirmation_msg(tGATT_TCB& tcb, uint16_t cid) {
  ******************************************************************************/
 tGATT_STATUS attp_send_cl_msg(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint8_t op_code,
                               tGATT_CL_MSG* p_msg) {
-  BT_HDR* p_cmd = NULL;
+  BT_HDR* p_cmd = nullptr;
   uint16_t offset = 0, handle;
 
   if (!p_clcb) {
@@ -638,7 +636,7 @@ tGATT_STATUS attp_send_cl_msg(tGATT_TCB& tcb, tGATT_CLCB* p_clcb, uint8_t op_cod
       break;
   }
 
-  if (p_cmd == NULL) {
+  if (p_cmd == nullptr) {
     log::warn("Unable to build proper GATT message to send to peer device op_code:{}", op_code);
     return GATT_NO_RESOURCES;
   }

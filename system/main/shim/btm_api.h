@@ -39,28 +39,6 @@ tBTM_STATUS BTM_ClearEventFilter(void);
 
 /*******************************************************************************
  *
- * Function         BTM_ClearEventMask
- *
- * Description      Clears the event mask in the controller
- *
- * Returns          Return btm status
- *
- ******************************************************************************/
-tBTM_STATUS BTM_ClearEventMask(void);
-
-/*******************************************************************************
- *
- * Function         BTM_ClearFilterAcceptList
- *
- * Description      Clears the connect list in the controller
- *
- * Returns          Return btm status
- *
- ******************************************************************************/
-tBTM_STATUS BTM_ClearFilterAcceptList(void);
-
-/*******************************************************************************
- *
  * Function         BTM_DisconnectAllAcls
  *
  * Description      Disconnects all of the ACL connections
@@ -72,17 +50,6 @@ tBTM_STATUS BTM_DisconnectAllAcls(void);
 
 /*******************************************************************************
  *
- * Function        BTM_SetEventFilterConnectionSetupAllDevices
- *
- * Description    Tell the controller to allow all devices
- *
- * Parameters
- *
- *******************************************************************************/
-tBTM_STATUS BTM_SetEventFilterConnectionSetupAllDevices(void);
-
-/*******************************************************************************
- *
  * Function        BTM_AllowWakeByHid
  *
  * Description     Allow the device to be woken by HID devices
@@ -90,44 +57,8 @@ tBTM_STATUS BTM_SetEventFilterConnectionSetupAllDevices(void);
  * Parameters      std::vector of RawAddress
  *
  *******************************************************************************/
-tBTM_STATUS BTM_AllowWakeByHid(std::vector<RawAddress> classic_hid_devices,
-                               std::vector<std::pair<RawAddress, uint8_t>> le_hid_devices);
-
-/*******************************************************************************
- *
- * Function        BTM_RestoreFilterAcceptList
- *
- * Description    Floss: Restore the state of the for the filter accept list
- *
- * Parameters
- *
- *******************************************************************************/
-tBTM_STATUS BTM_RestoreFilterAcceptList(std::vector<std::pair<RawAddress, uint8_t>> le_devices);
-
-/*******************************************************************************
- *
- * Function        BTM_SetDefaultEventMaskExcept
- *
- * Description    Floss: Set the default event mask for Classic and LE except
- *                the given values (they will be disabled in the final set
- *                mask).
- *
- * Parameters     Bits set for event mask and le event mask that should be
- *                disabled in the final value.
- *
- *******************************************************************************/
-tBTM_STATUS BTM_SetDefaultEventMaskExcept(uint64_t mask, uint64_t le_mask);
-
-/*******************************************************************************
- *
- * Function        BTM_SetEventFilterInquiryResultAllDevices
- *
- * Description    Floss: Set the event filter to inquiry result device all
- *
- * Parameters
- *
- *******************************************************************************/
-tBTM_STATUS BTM_SetEventFilterInquiryResultAllDevices(void);
+tBTM_STATUS BTM_AllowWakeByHid(const std::vector<RawAddress>& classic_hid_devices,
+                               const std::vector<std::pair<RawAddress, uint8_t>>& le_hid_devices);
 
 /*******************************************************************************
  *

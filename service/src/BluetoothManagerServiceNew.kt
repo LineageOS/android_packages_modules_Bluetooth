@@ -18,6 +18,7 @@ package com.android.server.bluetooth
 
 import android.Manifest.permission.BLUETOOTH_CONNECT
 import android.app.BroadcastOptions
+import android.bluetooth.BluetoothProtoEnums.ENABLE_DISABLE_REASON_RESTORE_USER_SETTING
 import android.bluetooth.IBluetoothManager.ACTION_LOCAL_NAME_CHANGED
 import android.bluetooth.IBluetoothManager.EXTRA_LOCAL_NAME
 import android.bluetooth.IBluetoothManagerCallback
@@ -36,6 +37,8 @@ import android.provider.Settings.Global
 import android.provider.Settings.Secure
 import com.android.bluetooth.util.truncateUtf8String
 import com.android.server.bluetooth.airplane.AirplaneModeController
+import com.android.server.bluetooth.airplane.isOn as isAirplaneModeOn
+import com.android.server.bluetooth.satellite.isOn as isSatelliteModeOn
 import java.io.FileDescriptor
 import java.io.PrintWriter
 import kotlin.text.Regex
@@ -64,15 +67,18 @@ class BluetoothManagerServiceNew(
     private val state = BluetoothAdapterState()
     private val airplaneController: AirplaneModeController
     private val autoOn: AutoOn? // Null when config doesn't allow
+    private val sharingRestriction: SharingRestriction
 
     private var localAddress = readLocalAddress()
     private var localName = validateLocalName(Secure.getString(contentResolver, BLUETOOTH_NAME))
     private val callbacks = RemoteCallbackList<IBluetoothManagerCallback>()
+    private var goalState: Int = State.OFF
 
     init {
         airplaneController =
             AirplaneModeController(
                 context,
+                bluetoothComponent,
                 state,
                 this::onAirplaneModeChanged,
                 this::sendToggleNotification,
@@ -84,12 +90,15 @@ class BluetoothManagerServiceNew(
                 AutoOn(
                     looper,
                     context,
+                    bluetoothComponent,
                     userHandle,
                     state,
                     this::enableFromAutoOn,
                     airplaneController,
                 )
             } else null
+
+        sharingRestriction = SharingRestriction(context, looper, bluetoothComponent, userHandle)
 
         Log.i(
             TAG,
@@ -99,6 +108,7 @@ class BluetoothManagerServiceNew(
 
     fun shutdown() {
         Log.i(TAG, "Shutting down for user $userHandle")
+        sharingRestriction.stop()
     }
 
     suspend fun awaitShutdown() {
@@ -107,6 +117,7 @@ class BluetoothManagerServiceNew(
 
     fun onRestrictionChange() {
         Log.i(TAG, "onRestrictionChange")
+        sharingRestriction.updateRestriction()
     }
 
     /** Send Intent to the Notification Service in the Bluetooth app */
@@ -145,6 +156,12 @@ class BluetoothManagerServiceNew(
 
     fun onSettingsRestored(enabled: Boolean) {
         Log.i(TAG, "onSettingsRestored(enabled=$enabled)")
+        if (enabled) {
+            enable(ENABLE_DISABLE_REASON_RESTORE_USER_SETTING, context.packageName)
+        } else {
+            setBluetoothPersistedState(BLUETOOTH_OFF)
+            disable(context.packageName, persist = false)
+        }
     }
 
     // API Delegate methods
@@ -177,6 +194,19 @@ class BluetoothManagerServiceNew(
         Secure.putString(contentResolver, BLUETOOTH_ADDRESS, address)
         Log.v(TAG, "Local address updated: ${Log.address(localAddress)} -> ${Log.address(address)}")
         localAddress = address
+    }
+
+    internal fun getBluetoothPersistedState(): Int {
+        return Global.getInt(contentResolver, Global.BLUETOOTH_ON, BLUETOOTH_ON)
+    }
+
+    internal fun setBluetoothPersistedState(state: Int) {
+        Log.i(TAG, "setBluetoothPersistedState($state)")
+        Global.putInt(contentResolver, Global.BLUETOOTH_ON, state)
+    }
+
+    internal fun isBluetoothPersistedStateOn(): Boolean {
+        return getBluetoothPersistedState() != BLUETOOTH_OFF
     }
 
     fun getName() = localName
@@ -226,9 +256,23 @@ class BluetoothManagerServiceNew(
         localName = name
     }
 
-    fun isBleScanAvailable(): Boolean = false
+    fun isBleScanAvailable(): Boolean {
+        if (!BluetoothRestriction.isBluetoothAllowed) {
+            return false
+        }
+        if (isAirplaneModeOn && goalState != State.ON) {
+            return false
+        }
+        if (isSatelliteModeOn) {
+            return false
+        }
+        return BleScanSettingListener.isScanAllowed
+    }
 
-    fun enable(reason: Int, packageName: String): Boolean = false
+    fun enable(reason: Int, packageName: String): Boolean {
+        goalState = State.ON
+        return false
+    }
 
     fun enableBle(packageName: String, token: IBinder): Boolean = false
 
@@ -244,7 +288,10 @@ class BluetoothManagerServiceNew(
         // enable(ENABLE_DISABLE_REASON_AUTO_ON, mContext.packageName)
     }
 
-    fun disable(packageName: String, persist: Boolean): Boolean = false
+    fun disable(packageName: String, persist: Boolean): Boolean {
+        goalState = State.OFF
+        return false
+    }
 
     fun disableBle(packageName: String, token: IBinder): Boolean = false
 
@@ -264,6 +311,9 @@ class BluetoothManagerServiceNew(
 
     companion object {
         private const val TAG = "BluetoothManagerServiceNew"
+
+        const val BLUETOOTH_OFF = 0
+        const val BLUETOOTH_ON = 1
 
         fun getTempAllowlistBroadcastOptions() =
             BroadcastOptions.makeBasic()

@@ -79,13 +79,14 @@ public:
 
   /** Callback invoked when multi-adv operation has completed */
   using StatusCallback = base::Callback<void(uint8_t /* status */)>;
-  using IdStatusCallback = base::Callback<void(uint8_t /* advertiser_id */, uint8_t /* status */)>;
-  using IdTxPowerStatusCallback = base::Callback<void(uint8_t /* advertiser_id */,
-                                                      int8_t /* tx_power */, uint8_t /* status */)>;
-  using ParametersCallback = base::Callback<void(uint8_t /* status */, int8_t /* tx_power */)>;
+  using AdvertiserStatusCallback =
+          base::Callback<void(uint8_t /* advertiser_id */, uint8_t /* status */)>;
+  using AdvertisingSetStartedCallback = base::Callback<void(
+          uint8_t /* advertiser_id */, int8_t /* tx_power */, uint8_t /* status */)>;
+  using SetParametersCallback = base::Callback<void(uint8_t /* status */, int8_t /* tx_power */)>;
 
   /** Registers an advertiser with the stack */
-  virtual void RegisterAdvertiser(IdStatusCallback) = 0;
+  virtual void RegisterAdvertiser(AdvertiserStatusCallback) = 0;
 
   using GetAddressCallback =
           base::OnceCallback<void(uint8_t /* address_type*/, RawAddress /*address*/)>;
@@ -93,7 +94,7 @@ public:
 
   /* Set the parameters as per spec, user manual specified values */
   virtual void SetParameters(uint8_t advertiser_id, AdvertiseParameters params,
-                             ParametersCallback cb) = 0;
+                             SetParametersCallback cb) = 0;
 
   /* Setup the data */
   virtual void SetData(int advertiser_id, bool set_scan_rsp, std::vector<uint8_t> data,
@@ -115,15 +116,16 @@ public:
    * parameters and data, and enabling it. |register_cb| is called when the set
    * is advertising. |timeout_cb| is called when the timeout_s have passed.
    * |reg_id| is the callback id assigned from upper or native layer.
-   * |client_id| is the callbacks client id for jni or native layer.
+   * |app_id| is the callbacks client id for jni or native layer.
    */
-  virtual void StartAdvertisingSet(uint8_t client_id, int reg_id,
-                                   IdTxPowerStatusCallback register_cb, AdvertiseParameters params,
-                                   std::vector<uint8_t> advertise_data,
+  virtual void StartAdvertisingSet(uint8_t app_id, int reg_id,
+                                   AdvertisingSetStartedCallback register_cb,
+                                   AdvertiseParameters params, std::vector<uint8_t> advertise_data,
                                    std::vector<uint8_t> scan_response_data,
                                    PeriodicAdvertisingParameters periodic_params,
                                    std::vector<uint8_t> periodic_data, uint16_t duration,
-                                   uint8_t maxExtAdvEvents, IdStatusCallback timeout_cb) = 0;
+                                   uint8_t maxExtAdvEvents,
+                                   AdvertiserStatusCallback timeout_cb) = 0;
 
   virtual void SetPeriodicAdvertisingParameters(int advertiser_id,
                                                 PeriodicAdvertisingParameters parameters,
@@ -135,7 +137,7 @@ public:
   virtual void SetPeriodicAdvertisingEnable(int advertiser_id, bool enable, bool include_adi,
                                             StatusCallback cb) = 0;
   virtual void RegisterCallbacks(AdvertisingCallbacks* callbacks) = 0;
-  virtual void RegisterCallbacksNative(AdvertisingCallbacks* callbacks, uint8_t client_id) = 0;
+  virtual void RegisterCallbacksNative(AdvertisingCallbacks* callbacks, uint8_t app_id) = 0;
 };
 
 #endif /* ANDROID_INCLUDE_BLE_ADVERTISER_H */

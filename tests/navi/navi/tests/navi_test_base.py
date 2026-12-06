@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -16,13 +16,14 @@
 import abc
 import asyncio
 import collections
-from collections.abc import AsyncGenerator, Callable, Coroutine, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator, Sequence
 import contextlib
 import dataclasses
 import enum
 import functools
 import importlib
 import inspect
+import json
 import logging
 import pathlib
 import re
@@ -38,6 +39,7 @@ import bumble.core
 import bumble.device
 import bumble.hci
 from mobly import base_test
+from mobly import expects
 from mobly import records
 from mobly import runtime_test_info
 from mobly import signals
@@ -58,6 +60,7 @@ from navi.utils import logcat
 from navi.utils import matcher
 from navi.utils import retry as retry_lib
 from navi.utils import snippet_stub
+from navi.utils import usb_device
 
 _NAVI_PARAMETERIZED = "_NAVI_PARAMETERIZED"
 _NAVI_REQUIRE_FLAG = "_NAVI_REQUIRE_FLAG"
@@ -67,7 +70,14 @@ _DEFAULT_ADVERTISING_INTERVAL = 100
 RECORD_FULL_DATA = "record_full_data"
 DUMP_CROWN_LOG_ON_FAIL = "dump_crown_log_on_fail"
 CUSTOM_TEST_SESSION = "custom_test_session"
+PROPERTY_OVERRIDES = "property_overrides"
+# The delay in seconds for CrownDevice (currently only for PASS_THROUGH and
+# USB) to sleep between reset, mostly for settlement.
+CROWN_RESET_DELAY = "crown_reset_delay"
 _DEFAULT_STEP_TIMEOUT_SECONDS = 10.0
+# The original method name of the test case. This is used to record the test
+# method name in Sponge.
+_ORIGINAL_METHOD_NAME = "_original_method_name"
 
 _FUNC = TypeVar("_FUNC", bound=Callable[..., Any])
 
@@ -75,6 +85,7 @@ _FUNC = TypeVar("_FUNC", bound=Callable[..., Any])
 class CrownDriver(enum.StrEnum):
     ANDROID = "android"
     PASSTHROUGH = "passthrough"
+    USB = "usb"
     CF_ROOTCANAL = "cf_rootcanal"
 
 
@@ -142,14 +153,8 @@ class AndroidSnippetDeviceWrapper:
     @retry_lib.retry_on_exception(initial_delay_sec=1, num_retries=3)
     def __init__(self, device: android_device.AndroidDevice) -> None:
         self.device = device
-        # Sync time.
-        adb_snippets.sync_time(self.device)
-        # Disable Selinux.
-        self.adb.shell("setenforce 0")
-        # Enable BT Snoop.
-        adb_snippets.enable_btsnoop(self.device)
-        # Enable BT verbose logging.
-        self.adb.shell("setprop persist.log.tag.bluetooth VERBOSE")
+        # Enable debug features if applicable.
+        self.enable_debug()
         # Load Bluetooth Snippet.
         self.device.load_snippet(self._SNIPPET_NAME,
                                  android_constants.PACKAGE_NAME_BLUETOOTH_SNIPPET)
@@ -173,6 +178,25 @@ class AndroidSnippetDeviceWrapper:
                 self.shell("am broadcast -a com.google.android.clockwork.action.TEST_MODE")
             else:
                 self.shell("am start -a com.android.setupwizard.FOUR_CORNER_EXIT")
+
+    def enable_debug(self) -> None:
+        """Enables debug features if the build is userdebug or eng."""
+        if self.device.is_rootable:
+            self.device.root_adb()
+            # Sync time.
+            adb_snippets.sync_time(self.device)
+            # Disable Selinux.
+            self.shell("setenforce 0")
+            # Enable BT Snoop.
+            adb_snippets.enable_btsnoop(self.device)
+            # Enable BT verbose logging.
+            self.shell("setprop persist.log.tag.bluetooth VERBOSE")
+        else:
+            logging.warning("Device is not rootable. Skipping automatic debug configuration:\n"
+                            "1. Time synchronization was not performed (ensure DUT time matches "
+                            "host to prevent log timestamp issues).\n"
+                            "2. Bluetooth Snoop logs and verbose logging were not enabled "
+                            "(can be manually enabled in Developer Options).")
 
     @property
     def adb(self) -> adb.AdbProxy:
@@ -220,6 +244,18 @@ class AndroidSnippetDeviceWrapper:
     def getprop(self, prop_name: str) -> str:
         """Gets a property of the device."""
         return self.adb.getprop(prop_name)
+
+    def get_int_prop(self, prop_name: str) -> int | None:
+        """Gets a property of the device."""
+        text = self.getprop(prop_name)
+        if not text:  # Empty string or None
+            return None
+        elif text.isdigit():
+            return int(text)
+        elif text.startswith("0x"):
+            return int(text, 16)
+        else:
+            raise ValueError(f"Invalid property value: {text}")
 
     def setprop(self, prop_name: str, prop_value: str) -> None:
         """Sets a property of the device."""
@@ -567,6 +603,10 @@ class BaseTestBase(base_test.BaseTestClass, absltest.TestCase):
         ):
             if attr_value := getattr(test_method, attr_name, None):
                 setattr(synced_func, attr_name, attr_value)
+        # Stores the original function name before wrapping in functools.partial
+        # (which lacks __name__).
+        if method_name := getattr(test_method, "__name__", None):
+            setattr(synced_func, _ORIGINAL_METHOD_NAME, method_name)
         return synced_func
 
     @override
@@ -615,7 +655,7 @@ class BaseTestBase(base_test.BaseTestClass, absltest.TestCase):
             # Having the fields means that's patched by `@parameterized`.
             if hasattr(func, _NAVI_PARAMETERIZED):
                 is_named, param_sets = getattr(func, _NAVI_PARAMETERIZED)
-                param_sets = cast(dict[str, Sequence[Any] | dict[str, Any]], param_sets)
+                param_sets = cast(dict[str, tuple[Sequence[Any], dict[str, Any]]], param_sets)
             else:
                 # Not a parameterized test, just make it sync.
                 self._generated_test_table[test_name] = self._make_sync_test(func)
@@ -726,6 +766,18 @@ class BaseTestBase(base_test.BaseTestClass, absltest.TestCase):
     def exec_one_test(self, test_name, test_method, record=None):
         # Save the test method for later use.
         self.current_test_method = cast(Callable[[], Any], test_method)
+        original_method_name = getattr(
+            test_method,
+            _ORIGINAL_METHOD_NAME,
+            getattr(test_method, "__name__", None),
+        )
+        if original_method_name:
+            self.record_data(
+                RecordData(
+                    test_name=test_name,
+                    test_class=self.TAG,
+                    properties={"test_method": original_method_name},
+                ))
         return super().exec_one_test(test_name, test_method, record)
 
     @contextlib.asynccontextmanager
@@ -793,13 +845,31 @@ class BaseTestBase(base_test.BaseTestClass, absltest.TestCase):
             return
         raise self.failureException(self._formatMessage(msg, "Timeout not reached"))
 
+    @override
+    @contextlib.contextmanager
+    def subTest(self, msg: str | None = None, **kwargs: Any) -> Iterator[None]:
+        """Provides a context manager to run subtests.
+
+    This implementation wraps `mobly.expects.expect_no_raises` to provide
+    `unittest.subTest`-like behavior in a Mobly environment.
+
+    Args:
+      msg: A description of the subtest.
+      **kwargs: Additional keyword arguments for the subtest.
+    """
+        del self  # Unused.
+        with expects.expect_no_raises(message=f"SubTest {msg} failed" if msg else None,
+                                      extras=kwargs):
+            yield
+
 
 class AndroidBumbleTestBase(BaseTestBase):
     """Base class for Bluetooth tests containing 1 Android and 0 or more Bumble device."""
 
     dut: AndroidSnippetDeviceWrapper
-    dut_wrapper_factory: Callable[[android_device.AndroidDevice],
-                                  AndroidSnippetDeviceWrapper] = AndroidSnippetDeviceWrapper
+    dut_wrapper_factory: Callable[
+        [android_device.AndroidDevice],
+        AndroidSnippetDeviceWrapper] = AndroidSnippetDeviceWrapper  # pyrefly: ignore[bad-assignment]
     _refs: Sequence[crown.CrownDevice] = ()
     NUM_REF_DEVICES: int
     test_case_log_handler: logging.FileHandler | None = None
@@ -827,6 +897,8 @@ class AndroidBumbleTestBase(BaseTestBase):
                 eatt_enabled=True,
                 # Set a random IRK.
                 irk=secrets.token_bytes(16),
+                # Set a default class of device of UNCATEGORIZED.
+                class_of_device=0x1F00,
                 # Set a random static address.
                 address=bumble.hci.Address.generate_static_address(),
                 # Set a default advertising interval.
@@ -845,18 +917,38 @@ class AndroidBumbleTestBase(BaseTestBase):
                     ) for controller in controllers[1:]
                 ]
             case CrownDriver.PASSTHROUGH:
+                reset_delay = float(self.user_params.get(CROWN_RESET_DELAY, 0.0) or 0.0)
                 controllers = self._get_android_controllers(1)
                 self.dut = self.dut_wrapper_factory(controllers[0])
                 self._refs = [
                     await crown.CrownDevice.create(
                         crown.CrownAdapter(hci_spec),
                         make_config(),
+                        reset_delay=reset_delay,
                     ) for hci_spec in self._get_passthrough_hci_specs()
+                ]
+            case CrownDriver.USB:
+                controllers = self._get_android_controllers(1)
+                self.dut = self.dut_wrapper_factory(controllers[0])
+                reset_delay = float(self.user_params.get(CROWN_RESET_DELAY, 0.0) or 0.0)
+                usb_devices = cast(
+                    list[usb_device.UsbDevice],
+                    self.register_controller(usb_device, min_number=self.NUM_REF_DEVICES),
+                )
+                self._refs = [
+                    await crown.CrownDevice.create(
+                        crown.CrownAdapter(device.hci_spec),
+                        make_config(),
+                        reset_delay=reset_delay,
+                    ) for device in usb_devices
                 ]
             case CrownDriver.CF_ROOTCANAL:
                 controllers = self._get_android_controllers(1)
                 self.dut = self.dut_wrapper_factory(controllers[0])
-                netsim_port = int(self.dut.adb.forward(["tcp:0", "vsock:2:7300"]))
+                wifi_mac_prefix = self.dut.get_int_prop("ro.boot.wifi_mac_prefix")
+                port_offset = wifi_mac_prefix - 5554 if wifi_mac_prefix else 0
+                vsock_port = 7300 + port_offset
+                netsim_port = int(self.dut.adb.forward(["tcp:0", f"vsock:2:{vsock_port}"]))
                 self.test_class_context.callback(
                     lambda: self.dut.adb.forward(["--remove", f"tcp:{netsim_port}"]))
                 self._refs = [
@@ -867,6 +959,15 @@ class AndroidBumbleTestBase(BaseTestBase):
                 ]
             case _:
                 raise ValueError("Unsupported Crown driver")
+
+        if property_overrides := self.user_params.get(PROPERTY_OVERRIDES, {}):
+            if isinstance(property_overrides, str):
+                property_overrides = json.loads(property_overrides)
+            else:
+                property_overrides = dict(property_overrides)
+            for key, value in property_overrides.items():
+                if self.dut.getprop(key) != value:
+                    self.setprop_for_class_context(key, value)
 
         # Register logcat forwarding service for DUT.
         logcat.LogcatForwardingService.register(
@@ -965,6 +1066,16 @@ class AndroidBumbleTestBase(BaseTestBase):
     async def async_setup_test(self) -> None:
         await super().async_setup_test()
 
+        # Check if snippet is broken.
+        try:
+            self.dut.bt.ping()
+        except (BrokenPipeError, mobly.snippet.errors.Error) as e:
+            if self.dut.device.is_adb_detectable():
+                self.logger.exception("Snippet is broken, reloading")
+                self.dut.reload_snippet()
+            else:
+                raise signals.TestAbortAll("DUT is disconnected, cannot continue the test.") from e
+
         # Bumble logger.
         self.test_case_log_handler = logging.FileHandler(
             pathlib.Path(self.current_test_info.output_path, "test_log.DEBUG"))
@@ -976,15 +1087,13 @@ class AndroidBumbleTestBase(BaseTestBase):
         self.test_case_log_handler.setLevel(logging.DEBUG)
         logging.getLogger().addHandler(self.test_case_log_handler)
 
-        # Enable required flags.
+        # Check required flags.
         for flag_name in getattr(self.current_test_method, _NAVI_REQUIRE_FLAG, []):
             flag = self.dut.get_flag(flag_name)
             if not flag:
                 self.skipTest(f"Flag {flag_name} is not present.")
             if not flag.enabled:
-                if not flag.writable:
-                    self.skipTest(f"Flag {flag_name} is not writable.")
-                self.dut.set_flag(flag_name, value=True)
+                self.skipTest(f"Flag {flag_name} is not enabled.")
 
         # Make sure Bluetooth is enabled before factory reset.
         self.assertTrue(self.dut.bt.enable())
@@ -1011,37 +1120,26 @@ class AndroidBumbleTestBase(BaseTestBase):
 
     @override
     async def async_teardown_test(self) -> None:
-        try:
-            self.dut.bt.ping()
-        except (BrokenPipeError, mobly.snippet.errors.Error) as e:
-            if self.dut.device.is_adb_detectable():
-                self.logger.exception("Snippet is broken, reloading")
-                self.dut.reload_snippet()
-            else:
-                raise signals.TestAbortAll("DUT is disconnected, cannot continue the test.") from e
         # Collect logcat.
-        self.dut.device.services.create_output_excerpts_all(self.current_test_info)
+        await asyncio.to_thread(
+            lambda: self.dut.device.services.create_output_excerpts_all(self.current_test_info))
+        # Collect btsnoop and dumpsys logs.
+        await asyncio.to_thread(self._get_btsnoop_and_dumpsys)
         # Close test case log handler.
         if self.test_case_log_handler is not None:
             self.test_case_log_handler.close()
             logging.getLogger().removeHandler(self.test_case_log_handler)
             self.test_case_log_handler = None
 
-        # Reset flags.
-        for flag_name in getattr(self.current_test_method, _NAVI_REQUIRE_FLAG, []):
-            self.dut.set_flag(flag_name, value=None)
-
         await super().async_teardown_test()
 
     @override
     def on_fail(self, record: records.TestResultRecord) -> None:
-        self._get_btsnoop_and_dumpsys()
         self._get_test_script()
 
     @override
     def on_pass(self, record: records.TestResultRecord) -> None:
         if self.user_params.get(RECORD_FULL_DATA):
-            self._get_btsnoop_and_dumpsys()
             self._get_test_script()
 
     @override
@@ -1051,6 +1149,7 @@ class AndroidBumbleTestBase(BaseTestBase):
             self.dut.device.take_bug_report()
         await super().async_teardown_class()
         for ref in self._refs:
+            await ref.close()
             ref.adapter.stop()
             if self.user_params.get(DUMP_CROWN_LOG_ON_FAIL) and has_error_or_fail:
                 ref.adapter.dump_debug_logs(self.log_path)
@@ -1158,7 +1257,7 @@ class AndroidBumbleTestBase(BaseTestBase):
                     timeout=_SETUP_TIMEOUT_SECONDS,
                 )
                 # Trigger profile connections.
-                self.dut.bt.connect(ref.address)
+                await asyncio.to_thread(self.dut.bt.connect, ref.address)
             return ref_dut_acl
 
     @retry_lib.retry_on_exception(initial_delay_sec=1, num_retries=3)
@@ -1168,6 +1267,7 @@ class AndroidBumbleTestBase(BaseTestBase):
         ref: crown.CrownDevice | None = None,
         direction: constants.Direction = constants.Direction.OUTGOING,
         connect_profiles: bool = False,
+        delegate: pairing.PairingDelegate | None = None,
     ) -> None:
         """Connects and creates bond from DUT over LE.
 
@@ -1182,12 +1282,17 @@ class AndroidBumbleTestBase(BaseTestBase):
       direction: The direction of the pairing.
       connect_profiles: Whether to connect profiles after pairing. This may
         fails if REF has no known service UUIDs.
+      delegate: The pairing delegate to use for pairing.
 
     Returns:
       None.
     """
         if ref is None:
             ref = self._refs[0]
+
+        if delegate is None:
+            delegate = pairing.PairingDelegate(
+                io_capability=pairing.PairingDelegate.IoCapability.DISPLAY_OUTPUT_AND_YES_NO_INPUT,)
 
         match ref_address_type:
             case bumble.hci.OwnAddressType.PUBLIC:
@@ -1220,8 +1325,7 @@ class AndroidBumbleTestBase(BaseTestBase):
             # io capability.
             ref.device.pairing_config_factory = lambda _: pairing.PairingConfig(
                 identity_address_type=identity_address_type,
-                delegate=pairing.PairingDelegate(io_capability=pairing.PairingDelegate.IoCapability.
-                                                 DISPLAY_OUTPUT_AND_YES_NO_INPUT),
+                delegate=delegate,
             )
 
             pair_task: asyncio.Task[None] | None = None
@@ -1301,7 +1405,7 @@ class AndroidBumbleTestBase(BaseTestBase):
                     timeout=_SETUP_TIMEOUT_SECONDS,
                 )
                 # Trigger profile connections.
-                self.dut.bt.connect(ref_addr)
+                await asyncio.to_thread(self.dut.bt.connect, ref_addr)
 
     async def disconnect_with_check(
         self,
@@ -1373,6 +1477,39 @@ class AndroidBumbleTestBase(BaseTestBase):
         self.dut.setprop(prop, tmp_value)
 
         self.test_class_context.callback(lambda: self.dut.setprop(prop, current_value))
+
+    def setflag_for_class_context(self, flag_name: str, tmp_value: bool) -> bool:
+        """Sets a flag and registers a callback to revert it.
+
+    If the flag is already set to the tmp_value, do nothing.
+
+    Args:
+      flag_name: The name of the flag to set.
+      tmp_value: The value to set the flag to.
+
+    Returns:
+      True if the flag is set successfully, False otherwise.
+    """
+        flag = self.dut.get_flag(flag_name)
+        if not flag:
+            self.logger.error("Flag %s is not present.", flag_name)
+            return False
+        if flag.enabled == tmp_value:
+            self.logger.info(
+                "Flag %s is already %s.",
+                flag_name,
+                "enabled" if tmp_value else "disabled",
+            )
+            return True
+        if not flag.writable:
+            self.logger.error("Flag %s is not writable.", flag_name)
+            return False
+
+        self.logger.info("[DUT] Setting %s to %s", flag_name, tmp_value)
+
+        self.dut.set_flag(flag_name, value=tmp_value)
+        self.test_class_context.callback(lambda: self.dut.set_flag(flag_name, value=flag.enabled))
+        return True
 
 
 class OneDeviceTestBase(AndroidBumbleTestBase):

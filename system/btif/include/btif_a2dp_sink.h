@@ -27,6 +27,7 @@
 #include <future>
 
 #include "bta/include/bta_av_api.h"
+#include "btif/include/btif_av.h"
 #include "stack/include/bt_hdr.h"
 
 //
@@ -44,7 +45,8 @@ typedef enum {
 // Initialize the A2DP Sink module.
 // This function should be called by the BTIF state machine prior to using the
 // module.
-bool btif_a2dp_sink_init(void);
+// |offload_enabled| indicates if offload is enabled
+bool btif_a2dp_sink_init(bool offload_enabled);
 
 // Startup the A2DP Sink module.
 // This function should be called by the BTIF state machine after
@@ -56,7 +58,7 @@ bool btif_a2dp_sink_startup(void);
 // This function should be called by the BTIF state machine after
 // btif_a2dp_sink_startup() to start the streaming session for |peer_address|.
 bool btif_a2dp_sink_start_session(const RawAddress& peer_address,
-                                  std::promise<void> peer_ready_promise);
+                                  std::promise<A2dpTransitionStatus> peer_ready_promise);
 
 // Restart the A2DP Sink session.
 // This function should be called by the BTIF state machine after
@@ -67,17 +69,7 @@ bool btif_a2dp_sink_start_session(const RawAddress& peer_address,
 // cannot be empty.
 bool btif_a2dp_sink_restart_session(const RawAddress& old_peer_address,
                                     const RawAddress& new_peer_address,
-                                    std::promise<void> peer_ready_promise);
-
-// End the A2DP Sink session.
-// This function should be called by the BTIF state machine to end the
-// streaming session for |peer_address|.
-bool btif_a2dp_sink_end_session(const RawAddress& peer_address);
-
-// Shutdown the A2DP Sink module.
-// This function should be called by the BTIF state machine before
-// btif_a2dp_sink_cleanup() to shutdown the processing of the audio streaming.
-void btif_a2dp_sink_shutdown(void);
+                                    std::promise<A2dpTransitionStatus> peer_ready_promise);
 
 // Cleanup the A2DP Sink module.
 // This function should be called by the BTIF state machine during graceful

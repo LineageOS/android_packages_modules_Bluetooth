@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 
 import android.annotation.IntRange;
 import android.bluetooth.BluetoothAdapter;
@@ -36,6 +37,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.media.AudioDeviceInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
@@ -48,11 +50,14 @@ import androidx.annotation.NonNull;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.btservice.ProfileManager;
 import com.android.bluetooth.media_audio.sink.BluetoothMediaBrowserService;
+import com.android.bluetooth.profile.ProfileService;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.IntStream;
 
 /** A set of methods useful in Bluetooth instrumentation tests */
@@ -105,6 +110,17 @@ public class TestUtils {
         }
     }
 
+    public static ProfileManager mockProfiles(
+            AdapterService adapterService, ProfileService... profiles) {
+        ProfileManager profileManager = spy(new ProfileManager());
+        doReturn(profileManager).when(adapterService).getProfileManager();
+        for (ProfileService profile : profiles) {
+            Class<? extends ProfileService> klass = profile.getClass();
+            doReturn(Optional.of(profile)).when(profileManager).findStarted(klass);
+        }
+        return profileManager;
+    }
+
     /**
      * Make use of the ExtendedMockito framework to mock the return value of SystemProperty.get.
      * This method require the test to use a {@link StaticMockitoRule}
@@ -153,6 +169,20 @@ public class TestUtils {
         doReturn(address).when(mockDevice).getAddress();
         doReturn(address).when(mockDevice).toString();
         return mockDevice;
+    }
+
+    /**
+     * Create a mock AudioDeviceInfo.
+     *
+     * @param id the test device ID. It must be an integer in the interval [0, 0xFF].
+     * @return {@link AudioDeviceInfo} test audio device info for the device address.
+     */
+    public static AudioDeviceInfo getTestDeviceInfo(@IntRange(from = 0x00, to = 0xFF) int id) {
+        assertThat(id).isAtMost(0xFF);
+        AudioDeviceInfo mockInfo = mock(AudioDeviceInfo.class);
+        final String address = String.format("00:01:02:03:04:%02X", id);
+        doReturn(address).when(mockInfo).getAddress();
+        return mockInfo;
     }
 
     /**

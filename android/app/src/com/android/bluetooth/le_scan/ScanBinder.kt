@@ -27,140 +27,179 @@ import android.bluetooth.IBluetoothScan
 import android.bluetooth.State
 import android.bluetooth.le.IPeriodicAdvertisingCallback
 import android.bluetooth.le.IScannerCallback
+import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED
+import android.bluetooth.le.ScanCallback.SCAN_FAILED_FEATURE_UNSUPPORTED
 import android.bluetooth.le.ScanCallback.SCAN_FAILED_INTERNAL_ERROR
+import android.bluetooth.le.ScanCallback.SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.AttributionSource
+import android.os.Binder
 import android.os.Build
 import android.os.WorkSource
 import android.util.Log
-import com.android.bluetooth.Util
+import com.android.bluetooth.PermissionUtil.callerHasCoarseOrFineLocation
+import com.android.bluetooth.PermissionUtil.callerHasFineLocation
+import com.android.bluetooth.PermissionUtil.callerHasPrivileged
+import com.android.bluetooth.PermissionUtil.callerTargetSdk
+import com.android.bluetooth.PermissionUtil.enforceScanForDataDelivery
+import com.android.bluetooth.PermissionUtil.getPackageInfoAsUser
+import com.android.bluetooth.PermissionUtil.hasDisavowedLocationForScan
 import com.android.bluetooth.Util.appNameOrUnknown
-import com.android.bluetooth.Util.checkCallerHasCoarseOrFineLocation
-import com.android.bluetooth.Util.checkCallerHasFineLocation
-import com.android.bluetooth.Util.checkCallerHasPrivilegedPermission
-import com.android.bluetooth.Util.checkCallerTargetSdk
-import com.android.bluetooth.Util.enforceScanPermissionForDataDelivery
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.flags.Flags
+import com.android.bluetooth.le_scan.ScanUtil.isOffloadedFilteringSupported
+import com.android.bluetooth.le_scan.ScanUtil.isOffloadedScanBatchingSupported
 import com.android.bluetooth.le_scan.ScanUtil.toStringShort
 
 private const val TAG = ScanUtil.TAG_PREFIX + "ScanBinder"
 
 class ScanBinder(
-    private val adapterService: AdapterService,
-    private val scanController: ScanController,
-    private val testModeEnabled: Boolean,
+    internal val adapterService: AdapterService,
+    internal val scanController: ScanController,
 ) : IBluetoothScan.Stub() {
 
-    @Volatile private var isAvailable = true
+    @Volatile internal var isAvailable = true
 
     fun cleanup() {
         isAvailable = false
     }
 
-    @RequiresPermission(BLUETOOTH_SCAN)
-    private fun withControllerRunOnScanThread(
+    override fun startScan(
         source: AttributionSource,
-        method: String,
-        block: ScanController.() -> Unit,
-    ) =
-        getController(source, method)?.let { controller ->
-            controller.doOnScanThread { controller.block() }
-        }
-
-    @RequiresPermission(BLUETOOTH_SCAN)
-    private fun getController(source: AttributionSource, method: String): ScanController? {
-        if (!isAvailable) return null
-        if (!enforceScanPermissionForDataDelivery(adapterService, source, TAG, method)) return null
-        return scanController
-    }
-
-    override fun registerAndStartScan(
         callback: IScannerCallback,
-        settings: ScanSettings,
         filters: List<ScanFilter>,
-        workSource: WorkSource?,
+        settings: ScanSettings,
+    ) = startScanInternal(source, callback, filters, settings)
+
+    override fun startScanFromWorkSource(
         source: AttributionSource,
-    ) {
-        val method = "registerAndStartScan"
-        val hasPrivilegedPermission = adapterService.checkCallerHasPrivilegedPermission()
-        if (!isBluetoothOn() && !hasPrivilegedPermission) {
-            Log.e(TAG, "$method(): Only privileged app can scan when Bluetooth is not ON")
-            callback.onScannerRegistered(SCAN_FAILED_INTERNAL_ERROR, -1)
-            return
+        callback: IScannerCallback,
+        filters: List<ScanFilter>,
+        settings: ScanSettings,
+        workSource: WorkSource?, // TODO(b/513108367) Remove nullable on flag cleanup
+    ): Int {
+        if (Flags.enforceNonNullWorksource()) {
+            requireNotNull(workSource) // TODO(b/513108367) Remove nullable on flag cleanup
         }
-        enforceTransportBlockFilterSupported(filters)
-        enforcePrivilegedPermissionIfNeeded(settings, filters)
-        if (workSource != null) {
+        if (workSource != null) { // TODO(b/513108367) Remove if on flag cleanup
             adapterService.enforceCallingOrSelfPermission(UPDATE_DEVICE_STATS, null)
         }
+
+        return startScanInternal(source, callback, filters, settings, workSource)
+    }
+
+    @RequiresPermission(allOf = [BLUETOOTH_PRIVILEGED, BLUETOOTH_SCAN], conditional = true)
+    private fun startScanInternal(
+        source: AttributionSource,
+        callback: IScannerCallback,
+        filters: List<ScanFilter>,
+        settings: ScanSettings,
+        workSource: WorkSource? = null,
+    ): Int {
+        val method = "startScanInternal"
+
+        if (Flags.enforceCorrectPackageInScanBinder()) {
+            enforceCorrectPackage(source)
+        }
+
+        if (
+            Flags.checkScanHardwareResourcesAvailabilityInBinder() &&
+                !isHardwareResourcesAvailableForScan(source, settings)
+        ) {
+            return SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES
+        }
+
+        if (
+            !isSettingsAndFilterComboAllowed(settings, filters) ||
+                !isSettingsConfigAllowedForScan(settings) ||
+                !isSettingsConfigAllowedForBatchScan(settings)
+        ) {
+            return SCAN_FAILED_FEATURE_UNSUPPORTED
+        }
+
+        val hasPrivilegedPermission = adapterService.callerHasPrivileged()
+        if (!isBluetoothOn() && !hasPrivilegedPermission) {
+            Log.e(TAG, "$method(): Only privileged app can scan when Bluetooth is not ON")
+            return SCAN_FAILED_INTERNAL_ERROR
+        }
+
+        enforceTransportBlockFilterSupported(filters)
+        enforcePrivilegedPermissionIfNeeded(settings, filters)
+
         if (Flags.earlyRejectUnauthorizedScans() && !hasDisavowedLocationOrHasPermission(source)) {
             val app = adapterService.appNameOrUnknown(source.uid)
             Log.w(TAG, "$app requested to scan but does not have location permission")
-            callback.onScannerRegistered(SCAN_FAILED_APPLICATION_REGISTRATION_FAILED, -1)
-            return
+            return SCAN_FAILED_APPLICATION_REGISTRATION_FAILED
         }
-        withControllerRunOnScanThread(source, method) {
+
+        getController(source, method)?.post {
             registerAndStartScan(
-                callback,
-                workSource,
                 source,
-                hasPrivilegedPermission,
-                settings,
+                callback,
                 filters,
+                settings,
+                workSource,
+                hasPrivilegedPermission,
             )
-        } ?: run { callback.onScannerRegistered(SCAN_FAILED_APPLICATION_REGISTRATION_FAILED, -1) }
+        } ?: return SCAN_FAILED_APPLICATION_REGISTRATION_FAILED
+
+        return ScanCallback.NO_ERROR
     }
 
-    private fun hasDisavowedLocationOrHasPermission(source: AttributionSource): Boolean {
-        if (Util.hasDisavowedLocationForScan(adapterService, source, testModeEnabled)) {
-            return true
-        }
-        val isQApp = adapterService.checkCallerTargetSdk(source, Build.VERSION_CODES.Q)
-        return if (isQApp) {
-            adapterService.checkCallerHasFineLocation(source, getCallingUserHandle())
-        } else {
-            adapterService.checkCallerHasCoarseOrFineLocation(source, getCallingUserHandle())
-        }
-    }
-
-    override fun unregisterScanner(scannerId: Int, source: AttributionSource) {
-        withControllerRunOnScanThread(source, "unregisterScanner") { unregisterScanner(scannerId) }
-    }
-
-    override fun registerPiAndStartScan(
-        intent: PendingIntent,
-        settings: ScanSettings,
-        filters: List<ScanFilter>,
+    override fun startScanPendingIntent(
         source: AttributionSource,
-    ) {
-        val method = "registerPiAndStartScan"
-        val hasPrivilegedPermission = adapterService.checkCallerHasPrivilegedPermission()
+        intent: PendingIntent,
+        filters: List<ScanFilter>,
+        settings: ScanSettings,
+    ): Int {
+        val method = "startScanPendingIntent"
+
+        if (Flags.enforceCorrectPackageInScanBinder()) {
+            enforceCorrectPackage(source)
+        }
+
+        if (!isHardwareResourcesAvailableForScan(source, settings)) {
+            return SCAN_FAILED_OUT_OF_HARDWARE_RESOURCES
+        }
+
+        if (
+            !isSettingsAndFilterComboAllowed(settings, filters) ||
+                !isSettingsConfigAllowedForScan(settings) ||
+                !isSettingsConfigAllowedForBatchScan(settings)
+        ) {
+            return SCAN_FAILED_FEATURE_UNSUPPORTED
+        }
+
+        val hasPrivilegedPermission = adapterService.callerHasPrivileged()
         if (!isBluetoothOn() && !hasPrivilegedPermission) {
             Log.e(TAG, "$method(): Only privileged app can scan when Bluetooth is not ON")
-            return
+            return SCAN_FAILED_APPLICATION_REGISTRATION_FAILED
         }
+
         enforceTransportBlockFilterSupported(filters)
         enforcePrivilegedPermissionIfNeeded(settings, filters)
-        withControllerRunOnScanThread(source, method) {
-            registerPiAndStartScan(intent, settings, filters, source)
+
+        getController(source, method)?.post {
+            startScanPendingIntent(source, intent, filters, settings)
         }
+
+        return ScanCallback.NO_ERROR
     }
 
-    override fun stopScan(scannerId: Int, source: AttributionSource) {
-        withControllerRunOnScanThread(source, "stopScan") { stopScan(scannerId) }
+    override fun stopScan(callback: IScannerCallback, source: AttributionSource) {
+        getController(source, "stopScan")?.post { stopScanAndUnregister(callback) }
     }
 
     override fun stopScanForIntent(intent: PendingIntent, source: AttributionSource) {
-        withControllerRunOnScanThread(source, "stopScanForIntent") { stopScan(intent) }
+        getController(source, "stopScanForIntent")?.post { stopScanForIntent(intent) }
     }
 
-    override fun flushPendingBatchResults(scannerId: Int, source: AttributionSource) {
-        withControllerRunOnScanThread(source, "flushPendingBatchResults") {
-            flushPendingBatchResults(scannerId)
+    override fun flushPendingBatchResults(callback: IScannerCallback, source: AttributionSource) {
+        getController(source, "flushPendingBatchResults")?.post {
+            flushPendingBatchResults(callback)
         }
     }
 
@@ -171,13 +210,13 @@ class ScanBinder(
         callback: IPeriodicAdvertisingCallback,
         source: AttributionSource,
     ) {
-        withControllerRunOnScanThread(source, "registerSync") {
+        getController(source, "registerSync")?.post {
             registerSync(scanResult, skip, timeout, callback)
         }
     }
 
     override fun unregisterSync(callback: IPeriodicAdvertisingCallback, source: AttributionSource) {
-        withControllerRunOnScanThread(source, "unregisterSync") { unregisterSync(callback) }
+        getController(source, "unregisterSync")?.post { unregisterSync(callback) }
     }
 
     override fun transferSync(
@@ -186,7 +225,7 @@ class ScanBinder(
         syncHandle: Int,
         source: AttributionSource,
     ) {
-        withControllerRunOnScanThread(source, "transferSync") {
+        getController(source, "transferSync")?.post {
             transferSync(device, serviceData, syncHandle)
         }
     }
@@ -198,83 +237,146 @@ class ScanBinder(
         callback: IPeriodicAdvertisingCallback,
         source: AttributionSource,
     ) {
-        withControllerRunOnScanThread(source, "transferSetInfo") {
+        getController(source, "transferSetInfo")?.post {
             transferSetInfo(device, serviceData, advHandle, callback)
         }
     }
 
+    // TODO(b/497584056): Delete on check_scan_hardware_resources_availability_in_binder cleanup
     override fun numHwTrackFiltersAvailable(source: AttributionSource): Int {
         val scan = getController(source, "numHwTrackFiltersAvailable") ?: return 0
-        return scan.fetchOnScanThread({ scan.numHwTrackFiltersAvailable() }, 0)
+        return scan.fetchSync({ scan.numHwTrackFiltersAvailable() }, 0)
     }
+}
 
-    private fun enforceTransportBlockFilterSupported(filters: List<ScanFilter>) {
-        val hasTdsFilter = filters.any { it.transportBlockFilter != null }
-        if (hasTdsFilter) {
-            if (adapterService.offloadedTransportDiscoveryDataScanSupported != FEATURE_SUPPORTED) {
-                throw IllegalArgumentException("Transport Discovery Data filter is not supported")
-            }
-        }
+private fun ScanBinder.enforceCorrectPackage(source: AttributionSource) {
+    val packageName =
+        source.packageName
+            ?: throw SecurityException("AttributionSource requires a valid package name")
+    adapterService.getPackageInfoAsUser(packageName, source.uid)
+        ?: throw SecurityException("Package $packageName does not belong to ${source.uid}")
+}
+
+@RequiresPermission(BLUETOOTH_SCAN)
+private fun ScanBinder.isHardwareResourcesAvailableForScan(
+    source: AttributionSource,
+    settings: ScanSettings,
+): Boolean {
+    fun isHardwareTrackingFiltersAvailable(): Boolean {
+        val scan = getController(source, "isHardwareTrackingFiltersAvailable") ?: return false
+        val numHwTrackFiltersAvailable = scan.fetchSync({ scan.numHwTrackFiltersAvailable() }, 0)
+        return numHwTrackFiltersAvailable != 0
     }
-
-    // BLE scan only mode needs special permission.
-    private fun isBluetoothOn() = adapterService.state == State.ON
-
-    @RequiresPermission(value = BLUETOOTH_PRIVILEGED, conditional = true)
-    private fun enforcePrivilegedPermissionIfNeeded(
-        settings: ScanSettings,
-        filters: List<ScanFilter>,
+    val callbackType = settings.callbackType
+    // For onlost/onfound, we required hardware support be available
+    if (
+        (callbackType and ScanSettings.CALLBACK_TYPE_FIRST_MATCH) != 0 ||
+            (callbackType and ScanSettings.CALLBACK_TYPE_MATCH_LOST) != 0
     ) {
-        Log.d(TAG, "enforcePrivilegedPermissionIfNeeded(${settings.toStringShort()}, $filters")
-
-        fun needsPrivilegedPermissionForScan(settings: ScanSettings): Boolean {
-            // BLE scan only mode needs special permission.
-            if (!isBluetoothOn()) {
-                return true
-            }
-
-            return when {
-                // Ambient discovery mode, needs privileged permission.
-                settings.scanMode == ScanSettings.SCAN_MODE_AMBIENT_DISCOVERY -> true
-                // Regular scan, no special permission.
-                settings.reportDelayMillis == 0L -> false
-                // Batch scan, truncated mode needs permission.
-                else -> settings.scanResultType == ScanSettings.SCAN_RESULT_TYPE_ABBREVIATED
-            }
-        }
-
-        /**
-         * The ScanFilter#setDeviceAddress API overloads are @SystemApi access methods. This
-         * requires that the permissions be BLUETOOTH_PRIVILEGED.
-         */
-        fun enforcePrivilegedPermissionIfNeeded(filters: List<ScanFilter>) =
-            filters.forEach { filter ->
-                // The only case to enforce here is if there is an address. If there is an address,
-                // enforce if the correct combination criteria is met.
-                if (filter.deviceAddress != null) {
-                    // At this point we have an address, that means a caller used the
-                    // setDeviceAddress(address) public API for the ScanFilter. We don't want to
-                    // enforce if the type is PUBLIC and the IRK is null. However, if we have a
-                    // different type that means the caller used a new @SystemApi such as
-                    // setDeviceAddress(address, type) or setDeviceAddress(address, type, irk) which
-                    // are both @SystemApi and require permissions to be enforced
-                    if (
-                        filter.addressType == BluetoothDevice.ADDRESS_TYPE_PUBLIC &&
-                            filter.irk == null
-                    ) {
-                        // Do not enforce
-                    } else {
-                        adapterService.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
-                        return
-                    }
-                }
-            }
-
-        if (needsPrivilegedPermissionForScan(settings)) {
-            adapterService.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
-            return
-        }
-
-        enforcePrivilegedPermissionIfNeeded(filters)
+        return adapterService.isOffloadedFilteringSupported && isHardwareTrackingFiltersAvailable()
     }
+    return true
+}
+
+private fun ScanBinder.isSettingsAndFilterComboAllowed(
+    settings: ScanSettings,
+    filters: List<ScanFilter>,
+): Boolean {
+    // If onlost/onfound is requested, a non-empty filter is expected
+    val requiresFilter =
+        (settings.callbackType and
+            (ScanSettings.CALLBACK_TYPE_FIRST_MATCH or ScanSettings.CALLBACK_TYPE_MATCH_LOST)) != 0
+    if (!requiresFilter) return true
+    return filters.none { it.isAllFieldsEmpty }
+}
+
+private fun ScanBinder.isSettingsConfigAllowedForScan(settings: ScanSettings) =
+    adapterService.isOffloadedFilteringSupported ||
+        (settings.callbackType == ScanSettings.CALLBACK_TYPE_ALL_MATCHES &&
+            settings.reportDelayMillis == 0L)
+
+private fun ScanBinder.isSettingsConfigAllowedForBatchScan(settings: ScanSettings) =
+    adapterService.isOffloadedScanBatchingSupported || settings.reportDelayMillis <= 0
+
+private fun ScanBinder.enforceTransportBlockFilterSupported(filters: List<ScanFilter>) {
+    val hasTdsFilter = filters.any { it.transportBlockFilter != null }
+    if (!hasTdsFilter) return
+    if (adapterService.offloadedTransportDiscoveryDataScanSupported != FEATURE_SUPPORTED) {
+        throw IllegalArgumentException("Transport Discovery Data filter is not supported")
+    }
+}
+
+private fun ScanBinder.isBluetoothOn() = adapterService.state == State.ON
+
+@RequiresPermission(value = BLUETOOTH_PRIVILEGED, conditional = true)
+private fun ScanBinder.enforcePrivilegedPermissionIfNeeded(
+    settings: ScanSettings,
+    filters: List<ScanFilter>,
+) {
+    Log.d(TAG, "enforcePrivilegedPermissionIfNeeded(${settings.toStringShort()}, $filters")
+
+    fun needsPrivilegedPermissionForScan(settings: ScanSettings): Boolean {
+        // BLE scan only mode needs special permission.
+        if (!isBluetoothOn()) {
+            return true
+        }
+
+        return when {
+            // Ambient discovery mode, needs privileged permission.
+            settings.scanMode == ScanSettings.SCAN_MODE_AMBIENT_DISCOVERY -> true
+            // Regular scan, no special permission.
+            settings.reportDelayMillis == 0L -> false
+            // Batch scan, truncated mode needs permission.
+            else -> settings.scanResultType == ScanSettings.SCAN_RESULT_TYPE_ABBREVIATED
+        }
+    }
+
+    /**
+     * The ScanFilter#setDeviceAddress API overloads are @SystemApi access methods. This requires
+     * that the permissions be BLUETOOTH_PRIVILEGED.
+     */
+    fun enforcePrivilegedPermissionIfNeeded(filters: List<ScanFilter>) = filters.forEach { filter ->
+        // The only case to enforce here is if there is an address. If there is an address,
+        // enforce if the correct combination criteria is met.
+        if (filter.deviceAddress != null) {
+            // At this point we have an address, that means a caller used the
+            // setDeviceAddress(address) public API for the ScanFilter. We don't want to
+            // enforce if the type is PUBLIC and the IRK is null. However, if we have a
+            // different type that means the caller used a new @SystemApi such as
+            // setDeviceAddress(address, type) or setDeviceAddress(address, type, irk) which
+            // are both @SystemApi and require permissions to be enforced
+            if (filter.addressType == BluetoothDevice.ADDRESS_TYPE_PUBLIC && filter.irk == null) {
+                // Do not enforce
+            } else {
+                adapterService.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
+                return
+            }
+        }
+    }
+
+    if (needsPrivilegedPermissionForScan(settings)) {
+        adapterService.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
+        return
+    }
+
+    enforcePrivilegedPermissionIfNeeded(filters)
+}
+
+private fun ScanBinder.hasDisavowedLocationOrHasPermission(source: AttributionSource): Boolean {
+    if (adapterService.hasDisavowedLocationForScan(source, scanController.isTestModeEnabled)) {
+        return true
+    }
+    val isQApp = adapterService.callerTargetSdk(source, Build.VERSION_CODES.Q)
+    return if (isQApp) {
+        adapterService.callerHasFineLocation(source, Binder.getCallingUserHandle())
+    } else {
+        adapterService.callerHasCoarseOrFineLocation(source, Binder.getCallingUserHandle())
+    }
+}
+
+@RequiresPermission(BLUETOOTH_SCAN)
+private fun ScanBinder.getController(source: AttributionSource, method: String): ScanController? {
+    if (!isAvailable) return null
+    if (!adapterService.enforceScanForDataDelivery(source, TAG, method)) return null
+    return scanController
 }

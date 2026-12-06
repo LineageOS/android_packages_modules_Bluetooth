@@ -17,35 +17,32 @@
 package com.android.bluetooth.a2dpsink;
 
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.media.AudioManager;
 import android.os.HandlerThread;
 import android.os.Looper;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
-import androidx.test.rule.ServiceTestRule;
 
 import com.android.bluetooth.R;
 import com.android.bluetooth.TestUtils;
-import com.android.bluetooth.avrcpcontroller.AvrcpControllerNativeInterface;
 import com.android.bluetooth.avrcpcontroller.AvrcpControllerService;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -54,18 +51,14 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 
-import java.util.Optional;
-
 /** Test cases for {@link A2dpSinkStreamHandler}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class A2dpSinkStreamHandlerTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
-    @Rule
-    public final ServiceTestRule mBluetoothBrowserMediaServiceTestRule = new ServiceTestRule();
-
     @Mock private A2dpSinkNativeInterface mNativeInterface;
+    @Mock private AvrcpControllerService mAvrcpControllerService;
     @Mock private AudioManager mAudioManager;
     @Mock private Resources mResources;
     @Mock private AdapterService mAdapterService;
@@ -92,22 +85,12 @@ public class A2dpSinkStreamHandlerTest {
         doReturn(mPackageManager).when(mAdapterService).getPackageManager();
         doReturn(mResources).when(mAdapterService).getResources();
         mockGetSystemService(mAdapterService, AudioManager.class, mAudioManager);
-
-        final var mAvrcpControllerNativeInterface = mock(AvrcpControllerNativeInterface.class);
-        final var avrcpControllerService =
-                new AvrcpControllerService(mAdapterService, mAvrcpControllerNativeInterface);
-        doReturn(Optional.of(avrcpControllerService))
-                .when(mAdapterService)
-                .getAvrcpControllerService();
+        mockProfiles(mAdapterService, mAvrcpControllerService);
 
         // Mock the looper
         if (Looper.myLooper() == null) {
             Looper.prepare();
         }
-
-        final Intent bluetoothBrowserMediaServiceStartIntent =
-                TestUtils.prepareIntentToStartBluetoothBrowserMediaService();
-        mBluetoothBrowserMediaServiceTestRule.startService(bluetoothBrowserMediaServiceStartIntent);
 
         mHandlerThread = new HandlerThread("A2dpSinkStreamHandlerTest");
         mHandlerThread.start();

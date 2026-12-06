@@ -16,8 +16,8 @@
 
 #include "hci_hal_impl_android.h"
 
-#include <android_bluetooth_sysprop.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/string_helpers.h>
 #include <com_android_bluetooth_flags.h>
 
@@ -31,15 +31,10 @@
 #include "hal/link_clocker.h"
 #include "hal/snoop_logger.h"
 #include "os/parameter_provider.h"
-#include "os/system_properties.h"
+
+using namespace std::chrono_literals;
 
 namespace bluetooth::hal {
-
-template <class VecType>
-static std::string GetTimerText(const char* func_name, VecType vec) {
-  return std::format("{}: len {}, 1st 5 bytes '{}'", func_name, vec.size(),
-                     common::ToHexString(vec.begin(), std::min(vec.end(), vec.begin() + 5)));
-}
 
 class HciCallbacksImpl : public HciBackendCallbacks {
   class : public HciHalCallbacks {
@@ -82,21 +77,17 @@ public:
   }
 
   void waitForInitialization() {
-    if (!com_android_bluetooth_flags_threading_remove_management_thread()) {
-      init_promise_.get_future().wait();
-      return;
-    }
     std::chrono::milliseconds start_timeout;
     uint32_t hw_timeout_multiplier = os::GetSystemPropertyUint32("ro.hw_timeout_multiplier", 1);
     if (android::sysprop::bluetooth::Hardware::degraded_performance_mode() ||
         hw_timeout_multiplier != 1) {
       log::warn("Running in degraded performance mode due to slow hardware");
-      start_timeout = std::chrono::milliseconds(8000) * hw_timeout_multiplier;
+      start_timeout = 8000ms * hw_timeout_multiplier;
     } else if (bluetooth::os::GetSystemPropertyUint32("ro.build.version.sdk", 99) < 37) {
       start_timeout = std::chrono::milliseconds(
               os::GetSystemPropertyUint32("bluetooth.gd.start_timeout", 3000));
     } else {
-      start_timeout = std::chrono::milliseconds(3000);
+      start_timeout = 3000ms;
     }
 
     auto init_status = init_promise_.get_future().wait_for(start_timeout);
@@ -104,8 +95,8 @@ public:
   }
 
   void hciEventReceived(const std::vector<uint8_t>& packet) override {
-    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_,
-                                 GetTimerText(__func__, packet));
+    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_, __func__, packet.size(),
+                                 packet.data());
     link_clocker_.OnHciEvent(packet);
 
     auto start_time = std::chrono::steady_clock::now();
@@ -115,9 +106,10 @@ public:
     auto snoop_duration =
             std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
     // TODO(b/493507987): Remove this log after debugging.
-    if (snoop_duration >= std::chrono::milliseconds(500)) {
-      log::error("Snoop logger capture took too long: {}ms for packet: {}", snoop_duration.count(),
-                 GetTimerText(__func__, packet));
+    if (snoop_duration >= 500ms) {
+      log::error("Snoop logger capture took too long: {}ms for packet: len {}, 1st 5 bytes '{}'",
+                 snoop_duration.count(), packet.size(),
+                 common::ToHexString(packet.begin(), std::min(packet.end(), packet.begin() + 5)));
       common::StopWatch::DumpStopWatchLog();
     }
 
@@ -128,8 +120,8 @@ public:
   }
 
   void aclDataReceived(const std::vector<uint8_t>& packet) override {
-    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_,
-                                 GetTimerText(__func__, packet));
+    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_, __func__, packet.size(),
+                                 packet.data());
     btsnoop_logger_->Capture(packet, SnoopLogger::Direction::INCOMING,
                              SnoopLogger::PacketType::ACL);
     {
@@ -139,8 +131,8 @@ public:
   }
 
   void scoDataReceived(const std::vector<uint8_t>& packet) override {
-    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_,
-                                 GetTimerText(__func__, packet));
+    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_, __func__, packet.size(),
+                                 packet.data());
     btsnoop_logger_->Capture(packet, SnoopLogger::Direction::INCOMING,
                              SnoopLogger::PacketType::SCO);
     {
@@ -150,8 +142,8 @@ public:
   }
 
   void isoDataReceived(const std::vector<uint8_t>& packet) override {
-    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_,
-                                 GetTimerText(__func__, packet));
+    common::StopWatch stop_watch(common::StopWatch::hciHalRxBuffer_, __func__, packet.size(),
+                                 packet.data());
     btsnoop_logger_->Capture(packet, SnoopLogger::Direction::INCOMING,
                              SnoopLogger::PacketType::ISO);
     {
@@ -175,25 +167,29 @@ void HciHalImpl::registerIncomingPacketCallback(HciHalCallbacks* callback) {
 void HciHalImpl::unregisterIncomingPacketCallback() { callbacks_->ResetCallback(); }
 
 void HciHalImpl::sendHciCommand(HciPacket packet) {
-  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, GetTimerText(__func__, packet));
+  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, __func__, packet.size(),
+                               packet.data());
   btsnoop_logger_->Capture(packet, SnoopLogger::Direction::OUTGOING, SnoopLogger::PacketType::CMD);
   backend_->sendHciCommand(packet);
 }
 
 void HciHalImpl::sendAclData(HciPacket packet) {
-  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, GetTimerText(__func__, packet));
+  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, __func__, packet.size(),
+                               packet.data());
   btsnoop_logger_->Capture(packet, SnoopLogger::Direction::OUTGOING, SnoopLogger::PacketType::ACL);
   backend_->sendAclData(packet);
 }
 
 void HciHalImpl::sendScoData(HciPacket packet) {
-  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, GetTimerText(__func__, packet));
+  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, __func__, packet.size(),
+                               packet.data());
   btsnoop_logger_->Capture(packet, SnoopLogger::Direction::OUTGOING, SnoopLogger::PacketType::SCO);
   backend_->sendScoData(packet);
 }
 
 void HciHalImpl::sendIsoData(HciPacket packet) {
-  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, GetTimerText(__func__, packet));
+  common::StopWatch stop_watch(common::StopWatch::hciHalTxBuffer_, __func__, packet.size(),
+                               packet.data());
   btsnoop_logger_->Capture(packet, SnoopLogger::Direction::OUTGOING, SnoopLogger::PacketType::ISO);
   backend_->sendIsoData(packet);
 }

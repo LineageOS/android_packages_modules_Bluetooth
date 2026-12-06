@@ -34,13 +34,22 @@ class HandleMap {
     val entries = CopyOnWriteArrayList<Entry>()
     private var lastCharacteristic = 0
 
-    private val requestMap = ConcurrentHashMap<Int, RequestData>()
     private val nextRequestId = AtomicInteger(0)
     private val requestContextMap = ConcurrentHashMap<Int, RequestContext>()
 
     fun clear() {
         entries.clear()
-        requestMap.clear()
+        requestContextMap.clear()
+    }
+
+    /** Remove all contexts based on serverIf */
+    fun deleteRequestContextsByServerIf(serverIf: Int) {
+        val before = requestContextMap.size
+        requestContextMap.values.removeIf { it.serverIf == serverIf }
+        val removed = before - requestContextMap.size
+        if (removed > 0) {
+            Log.d(TAG, "deleteRequestContextsByServerIf(serverIf=$serverIf): removed $removed")
+        }
     }
 
     data class Entry(
@@ -54,8 +63,6 @@ class HandleMap {
         val charHandle: Int = 0,
         val advertisePreferred: Boolean = false,
     )
-
-    data class RequestData(val connId: Int, val handle: Int)
 
     /*
      * Represents an in-flight request from a client, that's being processed by a server app
@@ -144,6 +151,8 @@ class HandleMap {
             (entry.handle == serviceHandle || entry.serviceHandle == serviceHandle)
     }
 
+    fun getNextIdForCommand(): Int = nextRequestId.getAndIncrement()
+
     /*
      * Store a request context in this handle map and receive an integer identifier to that
      * request. This requestId will belong to the
@@ -157,7 +166,7 @@ class HandleMap {
         val requestId = nextRequestId.getAndIncrement()
         val context = RequestContext(serverIf, requestId, connId, transactionId, handle)
         requestContextMap[requestId] = context
-        Log.d(
+        Log.v(
             TAG,
             "addRequestContext(): serverIf=$serverIf, requestId=$requestId, context=$context",
         )
@@ -175,7 +184,7 @@ class HandleMap {
      * does not belong to your app, or it doesn't exist, this function will return null.
      */
     fun getRequestContext(serverIf: Int, requestId: Int): RequestContext? {
-        Log.d(TAG, "getRequestContext(serverIf=$serverIf, requestId=$requestId)")
+        Log.v(TAG, "getRequestContext(serverIf=$serverIf, requestId=$requestId)")
 
         val context = requestContextMap[requestId]
         if (context == null) {
@@ -193,7 +202,7 @@ class HandleMap {
             return null
         }
 
-        Log.d(
+        Log.v(
             TAG,
             "getRequestContext(): serverIf=$serverIf, requestId=$requestId, context=$context",
         )
@@ -212,7 +221,7 @@ class HandleMap {
      * request to delete does not belong to your app, or it doesn't exist, this function is a no-op.
      */
     fun deleteRequestContext(serverIf: Int, requestId: Int) {
-        Log.d(TAG, "deleteRequestContext(serverIf=$serverIf, requestId=$requestId)")
+        Log.v(TAG, "deleteRequestContext(serverIf=$serverIf, requestId=$requestId)")
 
         val context = requestContextMap[requestId] ?: return
         if (serverIf != context.serverIf) {
@@ -227,6 +236,11 @@ class HandleMap {
         requestContextMap.remove(requestId)
     }
 
+    fun deleteRequestsByConnId(connId: Int) {
+        Log.v(TAG, "deleteRequestsByConnId(connId=$connId)")
+        requestContextMap.values.removeIf { it.connId == connId }
+    }
+
     fun dump(sb: StringBuilder) {
         sb.appendLine("  Entries: ${entries.size}")
         for (entry in entries) {
@@ -237,10 +251,11 @@ class HandleMap {
                 Type.DESCRIPTOR -> sb.appendLine("    Descriptor ${entry.uuid}")
             }
         }
-        sb.appendLine("  Requests: ${requestMap.size}")
+        sb.appendLine("  Requests: ${requestContextMap.size}")
         for (context in requestContextMap.values) {
             sb.appendLine("      $context")
         }
+        sb.appendLine()
     }
 
     companion object {

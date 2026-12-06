@@ -55,12 +55,14 @@ using testing::TestParamInfo;
 using testing::Values;
 using testing::WithParamInterface;
 
+using namespace std::chrono_literals;
+
 namespace {
-static constexpr auto kTimeout = std::chrono::seconds(1);
+static constexpr auto kTimeout = 5s;
 static constexpr uint8_t kMaxRetryCounterForReadRemoteCapability = 0x03;
 static constexpr uint8_t kMaxRetryCounterForCreateConfig = 0x03;
 static constexpr uint8_t kMaxRetryCounterForSetProcedureParameter = 0x0a;
-static constexpr uint8_t kMaxRetryCounterForCsEnable = 0x03;
+static constexpr uint8_t kMaxRetryCounterForCsEnable = 25;
 static constexpr uint8_t kConnInterval = 24;
 static constexpr uint16_t kMinProcedureInterval = 0x01;
 static constexpr uint16_t kCommandRetryIntervalMs = 300;
@@ -218,6 +220,8 @@ struct CsModule {
     mock_acl_manager_ = std::make_unique<testing::MockAclManager>();
 
     EXPECT_CALL(*mock_controller_, SupportsBleChannelSounding()).WillOnce(Return(true));
+    ON_CALL(*mock_controller_, SupportsBlePowerControlRequest()).WillByDefault(Return(true));
+    ON_CALL(*mock_controller_, IsSupported(OpCode::READ_RSSI)).WillByDefault(Return(true));
     EXPECT_CALL(*mock_ranging_hal_, IsBound()).Times(AtLeast(1)).WillRepeatedly(Return(true));
     EXPECT_CALL(*mock_ranging_hal_, GetRangingHalVersion).WillRepeatedly(Return(hal::V_2));
 
@@ -232,11 +236,9 @@ struct CsModule {
   }
 
   void Stop() {
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     test_hci_layer_.reset();
 
     delete client_handler_;
@@ -371,7 +373,7 @@ struct CsModule {
 
   static std::vector<uint8_t> GetMode0Data(CsRole role) {
     uint8_t packet_quality = 0;  // no error
-    uint8_t packet_rssi = 0;     // -127 to 20 dBm
+    int8_t packet_rssi = 0;      // -127 to 20 dBm
     uint8_t packet_antenna = 1;  // 0x01 to 0x04
     if (role == CsRole::INITIATOR) {
       uint16_t measured_freq_offset = 0;
@@ -401,7 +403,7 @@ struct CsModule {
 
   static std::vector<uint8_t> GetMode1Data(CsRole cs_role, CsRttType rtt_type) {
     uint8_t packet_quality = 0;  // no error
-    uint8_t packet_rssi = 0;     // -127 to +20 dBm
+    int8_t packet_rssi = 0;      // -127 to +20 dBm
     uint8_t packet_antenna = 1;  // 0x01 to 0x04
     CsPacketNadm nadm = CsPacketNadm::ATTACK_IS_EXTREMELY_UNLIKELY;
     uint16_t toa_tod_initiator = 10;  // x*0.5 nanos
@@ -594,8 +596,11 @@ struct CsModule {
             LeCsSetProcedureParametersView::Create(DistanceMeasurementCommandView::Create(
                     test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS)));
     EXPECT_EQ(command_view.IsValid(), true);
-    auto expected_min_procedure_interval =
-            static_cast<uint16_t>(std::round(params.interval / (kConnInterval * 1.25)));
+    uint16_t expected_min_procedure_interval = 1;
+    if (params.interval < 1000 && params.interval > 100) {
+      expected_min_procedure_interval =
+              static_cast<uint16_t>(std::round(params.interval / (kConnInterval * 1.25)));
+    }
     EXPECT_EQ(command_view.GetMinProcedureInterval(), expected_min_procedure_interval);
     test_hci_layer_->IncomingEvent(LeCsSetProcedureParametersCompleteBuilder::Create(
             /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
@@ -657,6 +662,7 @@ struct CsModule {
 class DistanceMeasurementManagerTest : public Test {
 protected:
   void SetUp() override {
+    com_android_bluetooth_flags_reset_flags();
     metrics_ = std::make_shared<metrics::MockMetrics>();
     metrics::MockMetrics::SetInstance(metrics_);
     cs_requester_.Start();
@@ -961,16 +967,31 @@ TEST_F(DistanceMeasurementManagerTest, retry_fail_procedure_enable_command) {
             cs_requester_.dm_session_promise_.reset();
           });
 
-  for (int i = 0; i <= kMaxRetryCounterForCsEnable; i++) {
-    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
-    cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
-            /*status=*/ErrorCode::COMMAND_DISALLOWED,
-            /*num_hci_command_packets=*/0xff));
-    cs_requester_.sync_client_handler();  // Ensure event is processed, retry timer is set
+  // First attempt fails (Controller reports COMMAND_DISALLOWED in CommandStatus)
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+  cs_requester_.sync_client_handler();
+
+  for (int i = 0; i < kMaxRetryCounterForCsEnable - 1; i++) {
     auto future = cs_requester_.fake_timer_advance(params.interval + 10);
     future.wait_for(kTimeout);
     cs_requester_.sync_client_handler();
+
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+            /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+    cs_requester_.sync_client_handler();
   }
+  // Final attempt that exceeds max_retry
+  auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+  future.wait_for(kTimeout);
+  cs_requester_.sync_client_handler();
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+  cs_requester_.sync_client_handler();
+
   fake_timerfd_reset();
   cs_requester_.sync_client_handler();
 }
@@ -1023,17 +1044,231 @@ TEST_F(DistanceMeasurementManagerTest, retry_fail_procedure_enable_complete) {
 
   CsProcedureEnableCompleteEvent complete_event;
   complete_event.status = ErrorCode::LINK_LAYER_COLLISION;
-  for (int i = 0; i <= kMaxRetryCounterForCsEnable; i++) {
+
+  // First attempt fails (Controller reports DISABLED with error)
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xff));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(CsModule::GetProcedureEnableCompleteEvent(
+          params.connection_handle, Enable::DISABLED, complete_event));
+  cs_requester_.sync_client_handler();
+
+  auto simulate_recreation_flow = [&]() {
+    // 1. Read Remote Caps
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES);
+    cs_requester_.test_hci_layer_->IncomingEvent(
+            LeCsReadRemoteSupportedCapabilitiesStatusBuilder::Create(
+                    /*status=*/ErrorCode::SUCCESS, /*num_hci_command_packets=*/0xff));
+    CsReadCapabilitiesCompleteEvent read_cs_complete_event;
+    cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+            CsModule::GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                  read_cs_complete_event));
+    cs_requester_.sync_client_handler();
+
+    // 2. Set Default Settings
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_DEFAULT_SETTINGS);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsSetDefaultSettingsCompleteBuilder::Create(
+            /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+            params.connection_handle));
+    cs_requester_.sync_client_handler();
+
+    // 3. Create Config
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+    CsConfigCompleteEvent cs_config_complete_event;
+    cs_config_complete_event.main_mode_type = params.main_mode_type;
+    cs_config_complete_event.rtt_type = params.rtt_type;
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsCreateConfigStatusBuilder::Create(
+            /*status=*/ErrorCode::SUCCESS,
+            /*num_hci_command_packets=*/0xFF));
+    cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+            CsModule::GetConfigCompleteEvent(params.connection_handle, cs_config_complete_event));
+    cs_requester_.sync_client_handler();
+
+    // 4. Security Enable
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SECURITY_ENABLE);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsSecurityEnableStatusBuilder::Create(
+            /*status=*/ErrorCode::SUCCESS,
+            /*num_hci_command_packets=*/0xFF));
+    cs_requester_.test_hci_layer_->IncomingLeMetaEvent(LeCsSecurityEnableCompleteBuilder::Create(
+            ErrorCode::SUCCESS, params.connection_handle));
+    cs_requester_.sync_client_handler();
+
+    // 5. Set Procedure Parameters
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsSetProcedureParametersCompleteBuilder::Create(
+            /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+            params.connection_handle));
+    cs_requester_.sync_client_handler();
+
+    // 6. Procedure Enable (fails again with DISABLED)
     cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
     cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
             /*status=*/ErrorCode::SUCCESS,
             /*num_hci_command_packets=*/0xff));
     cs_requester_.test_hci_layer_->IncomingLeMetaEvent(CsModule::GetProcedureEnableCompleteEvent(
-            params.connection_handle, i == 0 ? Enable::ENABLED : Enable::DISABLED, complete_event));
+            params.connection_handle, Enable::DISABLED, complete_event));
+    cs_requester_.sync_client_handler();
+  };
+
+  for (int i = 0; i < kMaxRetryCounterForCsEnable; i++) {
     auto future = cs_requester_.fake_timer_advance(params.interval + 10);
     future.wait_for(kTimeout);
     cs_requester_.sync_client_handler();
+
+    simulate_recreation_flow();
   }
+  fake_timerfd_reset();
+  cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, retry_procedure_enable_enabled_error) {
+  auto dm_session_future = cs_requester_.GetDmSessionFuture();
+  StartMeasurementParameters params;
+  cs_requester_.StartMeasurementTillSetProcedureParameters(params);
+
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementStopped(params.responder_addr,
+                                           DistanceMeasurementErrorCode::REASON_INTERNAL_ERROR,
+                                           DistanceMeasurementMethod::METHOD_CS))
+          .WillOnce([this](const Address& /*address*/, DistanceMeasurementErrorCode /*error_code*/,
+                           DistanceMeasurementMethod /*method*/) {
+            ASSERT_NE(cs_requester_.dm_session_promise_, nullptr);
+            cs_requester_.dm_session_promise_->set_value();
+            cs_requester_.dm_session_promise_.reset();
+          });
+
+  CsProcedureEnableCompleteEvent complete_event;
+  complete_event.status = ErrorCode::UNSPECIFIED_ERROR;
+
+  // First attempt fails (Controller reports ENABLED with error)
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xff));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(CsModule::GetProcedureEnableCompleteEvent(
+          params.connection_handle, Enable::ENABLED, complete_event));
+  cs_requester_.sync_client_handler();
+
+  for (int i = 0; i < kMaxRetryCounterForCsEnable - 1; i++) {
+    auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+    future.wait_for(kTimeout);
+    cs_requester_.sync_client_handler();
+
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+            /*status=*/ErrorCode::SUCCESS,
+            /*num_hci_command_packets=*/0xff));
+    cs_requester_.test_hci_layer_->IncomingLeMetaEvent(CsModule::GetProcedureEnableCompleteEvent(
+            params.connection_handle, Enable::ENABLED, complete_event));
+    cs_requester_.sync_client_handler();
+  }
+  // Final attempt that exceeds max_retry
+  auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+  future.wait_for(kTimeout);
+  cs_requester_.sync_client_handler();
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xff));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(CsModule::GetProcedureEnableCompleteEvent(
+          params.connection_handle, Enable::ENABLED, complete_event));
+  cs_requester_.sync_client_handler();
+
+  fake_timerfd_reset();
+  cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, retry_procedure_enable_command_error_short_interval) {
+  auto dm_session_future = cs_requester_.GetDmSessionFuture();
+  StartMeasurementParameters params;
+  params.interval = 100;  // 100ms interval -> max_retry = 50 (upper bound clamp)
+  cs_requester_.StartMeasurementTillSetProcedureParameters(params);
+
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementStopped(params.responder_addr,
+                                           DistanceMeasurementErrorCode::REASON_INTERNAL_ERROR,
+                                           DistanceMeasurementMethod::METHOD_CS))
+          .WillOnce([this](const Address& /*address*/, DistanceMeasurementErrorCode /*error_code*/,
+                           DistanceMeasurementMethod /*method*/) {
+            ASSERT_NE(cs_requester_.dm_session_promise_, nullptr);
+            cs_requester_.dm_session_promise_->set_value();
+            cs_requester_.dm_session_promise_.reset();
+          });
+
+  // First attempt fails
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+  cs_requester_.sync_client_handler();
+
+  constexpr int kExpectedMaxRetryShortInterval = 50;
+  for (int i = 0; i < kExpectedMaxRetryShortInterval - 1; i++) {
+    auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+    future.wait_for(kTimeout);
+    cs_requester_.sync_client_handler();
+
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+            /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+    cs_requester_.sync_client_handler();
+  }
+  // Final attempt that exceeds max_retry
+  auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+  future.wait_for(kTimeout);
+  cs_requester_.sync_client_handler();
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+  cs_requester_.sync_client_handler();
+
+  fake_timerfd_reset();
+  cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, retry_procedure_enable_command_error_long_interval) {
+  auto dm_session_future = cs_requester_.GetDmSessionFuture();
+  StartMeasurementParameters params;
+  params.interval = 6000;  // 6000ms interval (> 5000ms) -> max_retry = 1 (lower bound clamp)
+  cs_requester_.StartMeasurementTillSetProcedureParameters(params);
+
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementStopped(params.responder_addr,
+                                           DistanceMeasurementErrorCode::REASON_INTERNAL_ERROR,
+                                           DistanceMeasurementMethod::METHOD_CS))
+          .WillOnce([this](const Address& /*address*/, DistanceMeasurementErrorCode /*error_code*/,
+                           DistanceMeasurementMethod /*method*/) {
+            ASSERT_NE(cs_requester_.dm_session_promise_, nullptr);
+            cs_requester_.dm_session_promise_->set_value();
+            cs_requester_.dm_session_promise_.reset();
+          });
+
+  // First attempt fails
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+  cs_requester_.sync_client_handler();
+
+  constexpr int kExpectedMaxRetryLongInterval = 1;
+  for (int i = 0; i < kExpectedMaxRetryLongInterval - 1; i++) {
+    auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+    future.wait_for(kTimeout);
+    cs_requester_.sync_client_handler();
+
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+    cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+            /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+    cs_requester_.sync_client_handler();
+  }
+  // Final attempt that exceeds max_retry
+  auto future = cs_requester_.fake_timer_advance(params.interval + 10);
+  future.wait_for(kTimeout);
+  cs_requester_.sync_client_handler();
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsProcedureEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::COMMAND_DISALLOWED, /*num_hci_command_packets=*/0xff));
+  cs_requester_.sync_client_handler();
+
   fake_timerfd_reset();
   cs_requester_.sync_client_handler();
 }
@@ -1226,25 +1461,112 @@ TEST_F(DistanceMeasurementManagerTest, duplicated_requesting_session) {
 
   cs_requester_.sync_client_handler();
 
-  if (com_android_bluetooth_flags_channel_sounding_26q1_fix()) {
-    // Verify that LE_CS_SECURITY_ENABLE is sent upon restart
-    command_view = cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SECURITY_ENABLE);
-    auto security_enable_view =
-            LeCsSecurityEnableView::Create(DistanceMeasurementCommandView::Create(command_view));
-    EXPECT_TRUE(security_enable_view.IsValid());
-    EXPECT_EQ(security_enable_view.GetConnectionHandle(), params.connection_handle);
+  // Verify that LE_CS_SECURITY_ENABLE is sent upon restart
+  command_view = cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SECURITY_ENABLE);
+  auto security_enable_view =
+          LeCsSecurityEnableView::Create(DistanceMeasurementCommandView::Create(command_view));
+  EXPECT_TRUE(security_enable_view.IsValid());
+  EXPECT_EQ(security_enable_view.GetConnectionHandle(), params.connection_handle);
 
-    // Allow the flow to continue to verify the next command
-    cs_requester_.test_hci_layer_->IncomingEvent(LeCsSecurityEnableStatusBuilder::Create(
-            /*status=*/ErrorCode::SUCCESS,
-            /*num_hci_command_packets=*/0xFF));
-    cs_requester_.test_hci_layer_->IncomingLeMetaEvent(LeCsSecurityEnableCompleteBuilder::Create(
-            ErrorCode::SUCCESS, params.connection_handle));
-    cs_requester_.sync_client_handler();
-    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS);
-  } else {
+  // Allow the flow to continue to verify the next command
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsSecurityEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          LeCsSecurityEnableCompleteBuilder::Create(ErrorCode::SUCCESS, params.connection_handle));
+  cs_requester_.sync_client_handler();
+  if (com_android_bluetooth_flags_adapt_cs_config_for_audio()) {
     cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  } else {
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS);
   }
+  cs_requester_.test_hci_layer_->AssertNoQueuedCommand();
+}
+
+TEST_F(DistanceMeasurementManagerTest, config_complete_after_stop_does_not_pollute_responder) {
+  StartMeasurementParameters params;
+  cs_requester_.StartMeasurementTillReadRemoteCaps(params);
+
+  // LE_CS_CREATE_CONFIG sent
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsCreateConfigStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xFF));
+
+  // Stop the session while LE_CS_CREATE_CONFIG is in flight
+  cs_requester_.dm_manager_->StopDistanceMeasurement(
+          params.responder_addr, params.connection_handle, DistanceMeasurementMethod::METHOD_CS);
+
+  // Late LeCsConfigComplete event arrives for config_id = 0
+  CsConfigCompleteEvent cs_config_complete_event;
+  cs_config_complete_event.main_mode_type = params.main_mode_type;
+  cs_config_complete_event.rtt_type = params.rtt_type;
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          cs_requester_.GetConfigCompleteEvent(params.connection_handle, cs_config_complete_event));
+  cs_requester_.sync_client_handler();
+
+  // Start a new measurement session
+  cs_requester_.StartMeasurement(params);
+  cs_requester_.sync_client_handler();
+
+  // Process remote capabilities exchange for the new session
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES);
+  CsReadCapabilitiesCompleteEvent read_cs_complete_event;
+  cs_requester_.test_hci_layer_->IncomingEvent(
+          LeCsReadRemoteSupportedCapabilitiesStatusBuilder::Create(
+                  /*status=*/ErrorCode::SUCCESS,
+                  /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          cs_requester_.GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                    read_cs_complete_event));
+  cs_requester_.sync_client_handler();
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_DEFAULT_SETTINGS);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsSetDefaultSettingsCompleteBuilder::Create(
+          /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+          params.connection_handle));
+  cs_requester_.sync_client_handler();
+
+  // Verify that LE_CS_CREATE_CONFIG is sent for config_id = 0, NOT config_id = 1
+  CommandView create_config_command =
+          cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+  auto create_config_view = LeCsCreateConfigView::Create(
+          DistanceMeasurementCommandView::Create(create_config_command));
+  EXPECT_TRUE(create_config_view.IsValid());
+  EXPECT_EQ(create_config_view.GetConfigId(), 0);
+
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsCreateConfigStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          cs_requester_.GetConfigCompleteEvent(params.connection_handle, cs_config_complete_event));
+  cs_requester_.sync_client_handler();
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SECURITY_ENABLE);
+
+  // Cleanly stop the session to reset tracker state and cancel guard alarms
+  cs_requester_.dm_manager_->StopDistanceMeasurement(
+          params.responder_addr, params.connection_handle, DistanceMeasurementMethod::METHOD_CS);
+  cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, procedure_enable_with_invalid_config_id_does_not_crash) {
+  StartMeasurementParameters params;
+  cs_requester_.StartMeasurementTillReadRemoteCaps(params);
+
+  // LE_CS_CREATE_CONFIG sent
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+
+  // Stop the session while used_config_id is still kInvalidConfigId
+  cs_requester_.dm_manager_->StopDistanceMeasurement(
+          params.responder_addr, params.connection_handle, DistanceMeasurementMethod::METHOD_CS);
+  cs_requester_.sync_client_handler();
+
+  // Handle remote data timeout when used_config_id is kInvalidConfigId; should not crash
+  cs_requester_.dm_manager_->HandleRemoteDataTimeout(params.responder_addr,
+                                                     params.connection_handle);
+  cs_requester_.sync_client_handler();
+
   cs_requester_.test_hci_layer_->AssertNoQueuedCommand();
 }
 
@@ -1783,6 +2105,8 @@ TEST_F(DistanceMeasurementManagerTest, get_rssi_result_success) {
 
   uint8_t transmit_power_level = 20;
   cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_READ_REMOTE_TRANSMIT_POWER_LEVEL);
+  cs_requester_.test_hci_layer_->IncomingEvent(
+          LeReadRemoteTransmitPowerLevelStatusBuilder::Create(ErrorCode::SUCCESS, 128));
   cs_requester_.test_hci_layer_->IncomingLeMetaEvent(LeTransmitPowerReportingBuilder::Create(
           ErrorCode::SUCCESS, params.connection_handle, ReportingReason::READ_COMMAND_COMPLETE,
           /*phy=*/1, transmit_power_level, /*transmit_power_level_flag=*/0, /*delta*/ 0));
@@ -1796,7 +2120,7 @@ TEST_F(DistanceMeasurementManagerTest, get_rssi_result_success) {
                   /*num_hci_command_packets=*/128, ErrorCode::SUCCESS, params.connection_handle));
 
   cs_requester_.sync_client_handler();
-  uint8_t rssi = 10;  // dBm
+  int8_t rssi = 10;  // dBm
   ON_CALL(*cs_requester_.mock_acl_manager_, HACK_GetLeAddress(_))
           .WillByDefault(Return(params.responder_addr));
   auto future = cs_requester_.fake_timer_advance(params.interval);
@@ -1806,20 +2130,75 @@ TEST_F(DistanceMeasurementManagerTest, get_rssi_result_success) {
   int8_t rssi_drop_off_at_1m = 41;
   double pow_value = (transmit_power_level - rssi - rssi_drop_off_at_1m) / 20.0;
   double distance = pow(10.0, pow_value);
-  if (com_android_bluetooth_flags_include_power_and_rssi_in_distance_measurement_result()) {
-    EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
-                OnDistanceMeasurementResult(params.responder_addr, distance * 100, distance * 100,
-                                            _, _, _, _, _, transmit_power_level, rssi, _, _, _, _,
-                                            DistanceMeasurementMethod::METHOD_RSSI));
-  } else {
-    EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
-                OnDistanceMeasurementResult(params.responder_addr, distance * 100, distance * 100,
-                                            _, _, _, _, _, _, _, _, _, _, _,
-                                            DistanceMeasurementMethod::METHOD_RSSI));
-  }
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementResult(params.responder_addr, distance * 100, distance * 100, _,
+                                          _, _, _, _, transmit_power_level, rssi, _, _, _, _,
+                                          DistanceMeasurementMethod::METHOD_RSSI));
   cs_requester_.test_hci_layer_->IncomingEvent(ReadRssiCompleteBuilder::Create(
           /*num_hci_command_packets=*/128, ErrorCode::SUCCESS, params.connection_handle, rssi));
   fake_timerfd_reset();
+  cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, get_rssi_result_fail_with_retry) {
+  cs_requester_.ReceivedReadLocalCapabilitiesComplete();
+
+  StartMeasurementParameters params;
+  params.method = DistanceMeasurementMethod::METHOD_RSSI;
+  cs_requester_.StartMeasurement(params);
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_READ_REMOTE_TRANSMIT_POWER_LEVEL);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeReadRemoteTransmitPowerLevelStatusBuilder::Create(
+          ErrorCode::LINK_LAYER_COLLISION, 128));
+  cs_requester_.sync_client_handler();
+
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementStarted(params.responder_addr,
+                                           DistanceMeasurementMethod::METHOD_RSSI));
+
+  // It should retry up to 3 times
+  for (int i = 0; i < 3; i++) {
+    auto future = cs_requester_.fake_timer_advance(kCommandRetryIntervalMs);
+    future.wait_for(kTimeout);
+    cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_READ_REMOTE_TRANSMIT_POWER_LEVEL);
+    if (i < 2) {
+      cs_requester_.test_hci_layer_->IncomingEvent(
+              LeReadRemoteTransmitPowerLevelStatusBuilder::Create(ErrorCode::LINK_LAYER_COLLISION,
+                                                                  128));
+    } else {
+      cs_requester_.test_hci_layer_->IncomingEvent(
+              LeReadRemoteTransmitPowerLevelStatusBuilder::Create(ErrorCode::SUCCESS, 128));
+      uint8_t transmit_power_level = 20;
+      cs_requester_.test_hci_layer_->IncomingLeMetaEvent(LeTransmitPowerReportingBuilder::Create(
+              ErrorCode::SUCCESS, params.connection_handle, ReportingReason::READ_COMMAND_COMPLETE,
+              /*phy=*/1, transmit_power_level, /*transmit_power_level_flag=*/0, /*delta*/ 0));
+    }
+    cs_requester_.sync_client_handler();
+  }
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_SET_TRANSMIT_POWER_REPORTING_ENABLE);
+  cs_requester_.test_hci_layer_->IncomingEvent(
+          LeSetTransmitPowerReportingEnableCompleteBuilder::Create(
+                  /*num_hci_command_packets=*/128, ErrorCode::SUCCESS, params.connection_handle));
+
+  cs_requester_.sync_client_handler();
+  fake_timerfd_reset();
+}
+
+TEST_F(DistanceMeasurementManagerTest, start_rssi_fail_when_feature_not_supported) {
+  cs_requester_.ReceivedReadLocalCapabilitiesComplete();
+
+  EXPECT_CALL(*cs_requester_.mock_controller_, SupportsBlePowerControlRequest())
+          .WillOnce(Return(false));
+
+  StartMeasurementParameters params;
+  params.method = DistanceMeasurementMethod::METHOD_RSSI;
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementStopped(
+                      params.responder_addr,
+                      DistanceMeasurementErrorCode::REASON_FEATURE_NOT_SUPPORTED_LOCAL,
+                      DistanceMeasurementMethod::METHOD_RSSI));
+  cs_requester_.StartMeasurement(params);
   cs_requester_.sync_client_handler();
 }
 
@@ -1870,12 +2249,13 @@ INSTANTIATE_TEST_SUITE_P(GetSupportedSessionTypesTests,
 TEST_F(DistanceMeasurementManagerTest, ranging_hal_on_closed_before_started) {
   StartMeasurementParameters params;
   cs_requester_.StartMeasurementTillRasConnectedEvent(params);
+  cs_requester_.sync_client_handler();  // Synchronize to let StartMeasurement finish executing
 
   EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
               OnDistanceMeasurementStopped(params.responder_addr,
                                            DistanceMeasurementErrorCode::REASON_INTERNAL_ERROR,
                                            DistanceMeasurementMethod::METHOD_CS))
-          .Times(0);
+          .Times(1);
 
   cs_requester_.mock_ranging_hal_->GetRangingHalCallback()->OnClosed(params.connection_handle,
                                                                      hal::Reason::ERROR_UNKNOWN);
@@ -1954,6 +2334,329 @@ TEST_F(DistanceMeasurementManagerTest, ranging_hal_on_result_v2) {
 
   // 5. Synchronize handler to process the callback
   cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, audio_streaming_config_active) {
+  set_com_android_bluetooth_flags_adapt_cs_config_for_audio(true);
+  cs_requester_.ReceivedReadLocalCapabilitiesComplete();
+  StartMeasurementParameters params;
+  cs_requester_.StartMeasurementTillRasConnectedEvent(params);
+
+  // Set Bluetooth audio streaming to active (true)
+  cs_requester_.dm_manager_->SetBluetoothAudioStreaming(true);
+  cs_requester_.sync_client_handler();
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES);
+  CsReadCapabilitiesCompleteEvent read_cs_complete_event;
+  cs_requester_.test_hci_layer_->IncomingEvent(
+          LeCsReadRemoteSupportedCapabilitiesStatusBuilder::Create(
+                  /*status=*/ErrorCode::SUCCESS,
+                  /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                read_cs_complete_event));
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_DEFAULT_SETTINGS);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsSetDefaultSettingsCompleteBuilder::Create(
+          /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+          params.connection_handle));
+
+  // Intercept the LE_CS_CREATE_CONFIG command
+  CommandView command_view = cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+  LeCsCreateConfigView create_config_view =
+          LeCsCreateConfigView::Create(DistanceMeasurementCommandView::Create(command_view));
+
+  EXPECT_TRUE(create_config_view.IsValid());
+  // With active streaming: Mode 0 steps should be 2
+  EXPECT_EQ(create_config_view.GetMode0Steps(), 2);
+
+  // Channel map should be "01418103050910214184"
+  std::array<uint8_t, 10> expected_map =
+          CsConfigCompleteEvent::GetChannelMap("01418103050910214184");
+  EXPECT_EQ(create_config_view.GetChannelMap(), expected_map);
+}
+
+TEST_F(DistanceMeasurementManagerTest, audio_streaming_config_inactive) {
+  set_com_android_bluetooth_flags_adapt_cs_config_for_audio(true);
+  cs_requester_.ReceivedReadLocalCapabilitiesComplete();
+  StartMeasurementParameters params;
+  cs_requester_.StartMeasurementTillRasConnectedEvent(params);
+
+  // Set Bluetooth audio streaming to inactive (false)
+  cs_requester_.dm_manager_->SetBluetoothAudioStreaming(false);
+  cs_requester_.sync_client_handler();
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES);
+  CsReadCapabilitiesCompleteEvent read_cs_complete_event;
+  cs_requester_.test_hci_layer_->IncomingEvent(
+          LeCsReadRemoteSupportedCapabilitiesStatusBuilder::Create(
+                  /*status=*/ErrorCode::SUCCESS,
+                  /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                read_cs_complete_event));
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_DEFAULT_SETTINGS);
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsSetDefaultSettingsCompleteBuilder::Create(
+          /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+          params.connection_handle));
+
+  // Intercept the LE_CS_CREATE_CONFIG command
+  CommandView command_view = cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+  LeCsCreateConfigView create_config_view =
+          LeCsCreateConfigView::Create(DistanceMeasurementCommandView::Create(command_view));
+
+  EXPECT_TRUE(create_config_view.IsValid());
+  // Inactive streaming: Mode 0 steps should be 3
+  EXPECT_EQ(create_config_view.GetMode0Steps(), 3);
+
+  // Channel map should be "1935935935935835935C"
+  std::array<uint8_t, 10> expected_map =
+          CsConfigCompleteEvent::GetChannelMap("1935935935935835935C");
+  EXPECT_EQ(create_config_view.GetChannelMap(), expected_map);
+}
+
+TEST_F(DistanceMeasurementManagerTest, audio_streaming_dynamic_recreation) {
+  set_com_android_bluetooth_flags_adapt_cs_config_for_audio(true);
+  StartMeasurementParameters params;
+  // 1. Start and complete the setup for CS session with audio streaming = false
+  cs_requester_.dm_manager_->SetBluetoothAudioStreaming(false);
+  cs_requester_.StartMeasurementTillProcedureEnableComplete(params);
+  cs_requester_.sync_client_handler();
+
+  // 2. Change audio streaming state to true
+  cs_requester_.dm_manager_->SetBluetoothAudioStreaming(true);
+  auto future = cs_requester_.fake_timer_advance(1300);
+  future.wait_for(kTimeout);
+  cs_requester_.sync_client_handler();
+
+  // 3. Verify recreation of config happens
+  // When audio streaming state changes, it invalidates used_config_id and calls
+  // send_le_cs_create_config
+  CommandView command_view = cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+  LeCsCreateConfigView create_config_view =
+          LeCsCreateConfigView::Create(DistanceMeasurementCommandView::Create(command_view));
+  EXPECT_TRUE(create_config_view.IsValid());
+  EXPECT_EQ(create_config_view.GetMode0Steps(),
+            2);  // Reconfigured with active streaming: Mode 0 steps = 2
+
+  // Inject config complete event
+  CsConfigCompleteEvent cs_config_complete_event;
+  cs_config_complete_event.config_id = 0;  // Reuses original config ID 0
+  cs_config_complete_event.mode_0_steps = 2;
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetConfigCompleteEvent(params.connection_handle, cs_config_complete_event));
+  cs_requester_.sync_client_handler();
+
+  // 4. Verify that because setup_complete was true, it bypasses send_le_cs_set_procedure_parameters
+  // and directly triggers LE_CS_PROCEDURE_ENABLE
+  CommandView security_enable_command =
+          cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SECURITY_ENABLE);
+  EXPECT_TRUE(security_enable_command.IsValid());
+
+  cs_requester_.test_hci_layer_->IncomingEvent(LeCsSecurityEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          LeCsSecurityEnableCompleteBuilder::Create(ErrorCode::SUCCESS, params.connection_handle));
+  cs_requester_.sync_client_handler();
+
+  CommandView procedure_enable_command =
+          cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_PROCEDURE_ENABLE);
+  EXPECT_TRUE(procedure_enable_command.IsValid());
+}
+
+void start_measurement_with_capabilities(CsModule& cs_requester,
+                                         const StartMeasurementParameters& params,
+                                         uint8_t local_antennas, uint8_t local_max_paths,
+                                         uint8_t remote_antennas, uint8_t remote_max_paths) {
+  // 1. Inject Local Capabilities Complete
+  CsReadCapabilitiesCompleteEvent local_caps{};
+  local_caps.num_antennas_supported = local_antennas;
+  local_caps.max_antenna_paths_supported = local_max_paths;
+  cs_requester.test_hci_layer_->IncomingEvent(
+          CsModule::GetLocalSupportedCapabilitiesCompleteEvent(local_caps));
+  cs_requester.local_capabilities_complete_done_ = true;
+
+  // 2. Open Session
+  EXPECT_CALL(*cs_requester.mock_ranging_hal_, OpenSession(_, _, _, _, _))
+          .WillOnce([&cs_requester](uint16_t connection_handle, uint16_t /*att_handle*/,
+                                    const std::vector<hal::VendorSpecificCharacteristic>&
+                                            vendor_specific_data,
+                                    uint8_t /* sight_type */, uint8_t /* location_type */) {
+            cs_requester.mock_ranging_hal_->GetRangingHalCallback()->OnOpened(connection_handle,
+                                                                              vendor_specific_data);
+          });
+  cs_requester.StartMeasurement(params);
+  cs_requester.dm_manager_->HandleRasClientConnectedEvent(
+          params.responder_addr, params.connection_handle,
+          /*att_handle=*/0,
+          /*vendor_specific_data=*/std::vector<hal::VendorSpecificCharacteristic>(),
+          /*conn_interval=*/kConnInterval);
+
+  // 3. Read Remote Capabilities
+  cs_requester.test_hci_layer_->GetCommand(OpCode::LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES);
+  CsReadCapabilitiesCompleteEvent remote_caps{};
+  remote_caps.num_antennas_supported = remote_antennas;
+  remote_caps.max_antenna_paths_supported = remote_max_paths;
+  cs_requester.test_hci_layer_->IncomingEvent(
+          LeCsReadRemoteSupportedCapabilitiesStatusBuilder::Create(
+                  /*status=*/ErrorCode::SUCCESS,
+                  /*num_hci_command_packets=*/0xFF));
+  cs_requester.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                remote_caps));
+  cs_requester.remote_capabilities_complete_done_ = true;
+  cs_requester.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_DEFAULT_SETTINGS);
+  cs_requester.test_hci_layer_->IncomingEvent(LeCsSetDefaultSettingsCompleteBuilder::Create(
+          /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+          params.connection_handle));
+
+  // 4. Create Config
+  CsConfigCompleteEvent cs_config_complete_event{};
+  cs_config_complete_event.main_mode_type = params.main_mode_type;
+  cs_config_complete_event.rtt_type = params.rtt_type;
+  cs_requester.test_hci_layer_->GetCommand(OpCode::LE_CS_CREATE_CONFIG);
+  cs_requester.test_hci_layer_->IncomingEvent(LeCsCreateConfigStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xFF));
+  cs_requester.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetConfigCompleteEvent(params.connection_handle, cs_config_complete_event));
+
+  // 5. Security Enable
+  cs_requester.dm_manager_->HandleConnIntervalUpdated(params.responder_addr,
+                                                      params.connection_handle, kConnInterval);
+  cs_requester.test_hci_layer_->GetCommand(OpCode::LE_CS_SECURITY_ENABLE);
+  cs_requester.test_hci_layer_->IncomingEvent(LeCsSecurityEnableStatusBuilder::Create(
+          /*status=*/ErrorCode::SUCCESS,
+          /*num_hci_command_packets=*/0xFF));
+  cs_requester.test_hci_layer_->IncomingLeMetaEvent(
+          LeCsSecurityEnableCompleteBuilder::Create(ErrorCode::SUCCESS, params.connection_handle));
+}
+
+TEST_F(DistanceMeasurementManagerTest,
+       aci_selection_with_max_path_flag_disabled_uses_legacy_table) {
+  set_com_android_bluetooth_flags_channel_sounding_aci_selection_with_max_path(false);
+  StartMeasurementParameters params{};
+
+  // Test Case: Local=2, Remote=2, LocalMaxPaths=2, RemoteMaxPaths=2
+  start_measurement_with_capabilities(cs_requester_, params, 2, 2, 2, 2);
+
+  CommandView command_view =
+          cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS);
+  LeCsSetProcedureParametersView params_view = LeCsSetProcedureParametersView::Create(
+          DistanceMeasurementCommandView::Create(command_view));
+  cs_requester_.sync_client_handler();
+
+  EXPECT_TRUE(params_view.IsValid());
+  // Legacy logic ignores max paths and returns mapping table [2-1][2-1] = 7
+  EXPECT_EQ(params_view.GetToneAntennaConfigSelection(), 7);
+}
+
+TEST_F(DistanceMeasurementManagerTest,
+       aci_selection_with_max_path_flag_enabled_symmetrical_antennas) {
+  set_com_android_bluetooth_flags_channel_sounding_aci_selection_with_max_path(true);
+  StartMeasurementParameters params{};
+
+  // Test Case 1: Local=2, Remote=2, LocalMaxPaths=2, RemoteMaxPaths=2
+  start_measurement_with_capabilities(cs_requester_, params, 2, 2, 2, 2);
+
+  CommandView command_view =
+          cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS);
+  LeCsSetProcedureParametersView params_view = LeCsSetProcedureParametersView::Create(
+          DistanceMeasurementCommandView::Create(command_view));
+  cs_requester_.sync_client_handler();
+
+  EXPECT_TRUE(params_view.IsValid());
+  // New logic considers max paths = 2 and selects index 1 (candidate {1, 2, 2, 1})
+  EXPECT_EQ(params_view.GetToneAntennaConfigSelection(), 1);
+}
+
+TEST_F(DistanceMeasurementManagerTest,
+       aci_selection_with_max_path_flag_enabled_asymmetrical_antennas) {
+  set_com_android_bluetooth_flags_channel_sounding_aci_selection_with_max_path(true);
+  StartMeasurementParameters params{};
+
+  // Test Case 2: Local=1, Remote=4, LocalMaxPaths=2, RemoteMaxPaths=4
+  start_measurement_with_capabilities(cs_requester_, params, 1, 2, 4, 4);
+
+  CommandView command_view =
+          cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_PROCEDURE_PARAMETERS);
+  LeCsSetProcedureParametersView params_view = LeCsSetProcedureParametersView::Create(
+          DistanceMeasurementCommandView::Create(command_view));
+  cs_requester_.sync_client_handler();
+
+  EXPECT_TRUE(params_view.IsValid());
+  // New logic considers max paths = 2 and selects index 4 (candidate {4, 2, 1, 2})
+  EXPECT_EQ(params_view.GetToneAntennaConfigSelection(), 4);
+}
+
+TEST_F(DistanceMeasurementManagerTest, invalid_remote_cs_capabilities) {
+  cs_requester_.ReceivedReadLocalCapabilitiesComplete();
+  StartMeasurementParameters params;
+  cs_requester_.StartMeasurementTillRasConnectedEvent(params);
+
+  cs_requester_.test_hci_layer_->GetCommand(OpCode::LE_CS_READ_REMOTE_SUPPORTED_CAPABILITIES);
+  CsReadCapabilitiesCompleteEvent read_cs_complete_event;
+  read_cs_complete_event.num_antennas_supported = 5;  // Invalid value > 4 per BT Core Spec v6.3
+
+  EXPECT_CALL(cs_requester_.mock_dm_callbacks_,
+              OnDistanceMeasurementStopped(params.responder_addr, REASON_INTERNAL_ERROR, METHOD_CS))
+          .Times(1);
+
+  cs_requester_.test_hci_layer_->IncomingEvent(
+          LeCsReadRemoteSupportedCapabilitiesStatusBuilder::Create(
+                  /*status=*/ErrorCode::SUCCESS,
+                  /*num_hci_command_packets=*/0xFF));
+  cs_requester_.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                read_cs_complete_event));
+  cs_requester_.sync_client_handler();
+}
+
+TEST_F(DistanceMeasurementManagerTest, out_of_order_cs_setup_events_responder) {
+  StartMeasurementParameters params;
+  CsModule cs_responder;
+  cs_responder.Start();
+  cs_responder.ReceivedReadLocalCapabilitiesComplete();
+  cs_responder.dm_manager_->HandleRasServerConnected(
+          params.requester_addr, params.connection_handle, params.resp_hci_role);
+  CsReadCapabilitiesCompleteEvent read_cs_complete_event;
+  cs_responder.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetRemoteSupportedCapabilitiesCompleteEvent(params.connection_handle,
+                                                                read_cs_complete_event));
+  cs_responder.test_hci_layer_->GetCommand(OpCode::LE_CS_SET_DEFAULT_SETTINGS);
+  cs_responder.test_hci_layer_->IncomingEvent(LeCsSetDefaultSettingsCompleteBuilder::Create(
+          /*num_hci_command_packets=*/static_cast<uint8_t>(0xEE), ErrorCode::SUCCESS,
+          params.connection_handle));
+
+  // 1. Controller sends Security Enable Complete prematurely before Config Complete
+  cs_responder.test_hci_layer_->IncomingLeMetaEvent(
+          LeCsSecurityEnableCompleteBuilder::Create(ErrorCode::SUCCESS, params.connection_handle));
+
+  // 2. Controller sends CS Config Complete
+  CsConfigCompleteEvent cs_config_complete_event;
+  cs_config_complete_event.main_mode_type = params.main_mode_type;
+  cs_config_complete_event.rtt_type = params.rtt_type;
+  cs_config_complete_event.cs_role = CsRole::REFLECTOR;
+  cs_responder.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetConfigCompleteEvent(params.connection_handle, cs_config_complete_event));
+
+  // 3. Controller sends CS Procedure Enable Complete
+  CsProcedureEnableCompleteEvent complete_event;
+  cs_responder.test_hci_layer_->IncomingLeMetaEvent(CsModule::GetProcedureEnableCompleteEvent(
+          params.connection_handle, Enable::ENABLED, complete_event));
+  cs_responder.sync_client_handler();
+
+  // Verify responder tracker accepted Procedure Enable and processes ranging subevents
+  CsSubeventResultEvent resp_subevent_result;
+  resp_subevent_result.procedure_done_status = CsProcedureDoneStatus::ALL_RESULTS_COMPLETE;
+  resp_subevent_result.result_data_structures = CsModule::GetSubeventMode2Data(CsRole::REFLECTOR);
+
+  EXPECT_CALL(cs_responder.mock_dm_callbacks_, OnRasFragmentReady(params.requester_addr, _, _, _))
+          .Times(1);
+
+  cs_responder.test_hci_layer_->IncomingLeMetaEvent(
+          CsModule::GetSubeventResultEvent(params.connection_handle, 1, resp_subevent_result));
+  cs_responder.sync_client_handler();
 }
 
 }  // namespace

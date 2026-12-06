@@ -40,14 +40,13 @@ public:
     virtual void OnAsesRegistered(std::set<uint8_t> sink_ases, std::set<uint8_t> source_ases) = 0;
     virtual void OnAllSinkAsesInIdle(const RawAddress& pseudo_addr) = 0;
     virtual void OnAllSourceAsesInIdle(const RawAddress& pseudo_addr) = 0;
-    virtual std::map<uint8_t,
-                     std::variant<ascs::AseStateCodecConfiguration,
-                                  std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+    virtual std::map<
+            uint8_t,
+            std::variant<std::pair<ascs::AseStateCodecConfiguration, ascs::DataPathConfiguration>,
+                         std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
     OnCodecConfigRequest(const RawAddress& pseudo_address,
                          const std::vector<ascs::AseCodecConfigurationReq>& requests) = 0;
-    virtual std::map<uint8_t,
-                     std::variant<ascs::DataPathConfiguration,
-                                  std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>>
+    virtual std::map<uint8_t, std::pair<ascs::AseCtpResponseCode, ascs::AseCtpResponseReason>>
     OnSetQosParameters(const RawAddress& pseudo_address,
                        std::map<uint8_t, std::tuple<types::LeAudioCodecId, std::vector<uint8_t>,
                                                     ascs::AseStateQosConfiguration>>
@@ -86,7 +85,7 @@ public:
   };
 
   AseManager(std::shared_ptr<Ascs> ascs, AscsAseStateMachineFactory sm_factory,
-             IsoAppProxyFactory iso_app_factory);
+             const IsoAppProxyFactory& iso_app_factory);
   virtual ~AseManager();
   virtual void Dump(std::stringstream& stream) const;
 
@@ -97,6 +96,8 @@ public:
   virtual bool IsActiveSourceStream(const RawAddress& pseudo_address) const;
   virtual bool IsSinkAse(uint8_t ase_id) const;
   virtual bool IsSourceAse(uint8_t ase_id) const;
+  virtual std::optional<ascs::AseStateCodecConfiguration> GetCachedCodecConfiguration(
+          const RawAddress& pseudo_address, uint8_t ase_id) const;
   virtual void OnDecodingSessionReady(const RawAddress& pseudo_address);
   virtual void OnEncodingSessionReady(const RawAddress& pseudo_address);
   virtual bool ConsumeAudioData(const RawAddress& pseudo_address, uint8_t ase_id, uint8_t* data,

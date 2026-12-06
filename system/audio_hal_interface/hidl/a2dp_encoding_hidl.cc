@@ -24,7 +24,6 @@
 
 #include "client_interface_hidl.h"
 #include "codec_status_hidl.h"
-#include "osi/include/properties.h"
 #include "stack/include/a2dp_sbc_constants.h"
 
 typedef enum {
@@ -65,7 +64,12 @@ using ::bluetooth::audio::hidl::SessionType;
 
 using ::bluetooth::audio::hidl::BluetoothAudioSinkClientInterface;
 using ::bluetooth::audio::hidl::codec::CodecConfiguration;
+using ::bluetooth::audio::hidl::codec::UpdateOffloadingCapabilities;
 
+using ::android::hardware::bluetooth::audio::V2_0::AudioCapabilities;
+using ::android::hardware::bluetooth::audio::V2_0::SampleRate;
+
+using ::bluetooth::audio::a2dp::SetupCodecStatus;
 using ::bluetooth::audio::a2dp::Status;
 
 static BluetoothAudioCtrlAck a2dp_ack_to_bt_audio_ctrl_ack(Status ack) {
@@ -204,14 +208,8 @@ BluetoothAudioSinkClientInterface* active_hal_interface = nullptr;
 // initialized
 uint16_t remote_delay = 0;
 
-}  // namespace
+bool capabilities_updated = false;
 
-bool update_codec_offloading_capabilities(
-        const std::vector<btav_a2dp_codec_config_t>& framework_preference) {
-  return ::bluetooth::audio::hidl::codec::UpdateOffloadingCapabilities(framework_preference);
-}
-
-// Checking if new bluetooth_audio is enabled
 bool is_hal_2_0_enabled() { return active_hal_interface != nullptr; }
 
 // Check if new bluetooth_audio is running with offloading encoders
@@ -223,11 +221,19 @@ bool is_hal_2_0_offloading() {
          SessionType::A2DP_HARDWARE_OFFLOAD_DATAPATH;
 }
 
+}  // namespace
+
 // Initialize BluetoothAudio HAL: openProvider
 bool init(bluetooth::common::MessageLoopThread* message_loop,
-          bluetooth::audio::a2dp::StreamCallbacks const* stream_callbacks, bool offload_enabled) {
+          bluetooth::audio::a2dp::StreamCallbacks const* stream_callbacks, bool offload_enabled,
+          const std::vector<btav_a2dp_codec_config_t>& offloading_preference) {
   log::info("");
   log::assert_that(stream_callbacks != nullptr, "stream_callbacks != nullptr");
+
+  if (offload_enabled && !capabilities_updated) {
+    UpdateOffloadingCapabilities(offloading_preference);
+    capabilities_updated = true;
+  }
 
   auto a2dp_sink = new A2dpTransport(SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH);
   software_hal_interface = new BluetoothAudioSinkClientInterface(a2dp_sink, message_loop);
@@ -275,6 +281,8 @@ void cleanup() {
   }
   end_session();
 
+  capabilities_updated = false;
+
   auto a2dp_sink = active_hal_interface->GetTransportInstance();
   static_cast<A2dpTransport*>(a2dp_sink)->ResetPendingCmd();
   static_cast<A2dpTransport*>(a2dp_sink)->ResetPresentationPosition();
@@ -296,10 +304,10 @@ void cleanup() {
 }
 
 // Set up the codec into BluetoothAudio HAL
-bool setup_codec(const ::bluetooth::audio::a2dp::ahal_codec_configuration& config) {
+SetupCodecStatus setup_codec(const ::bluetooth::audio::a2dp::ahal_codec_configuration& config) {
   if (!is_hal_2_0_enabled()) {
     log::error("BluetoothAudio HAL is not enabled");
-    return false;
+    return SetupCodecStatus::FAILURE;
   }
 
   AudioConfiguration audio_config{};
@@ -316,7 +324,9 @@ bool setup_codec(const ::bluetooth::audio::a2dp::ahal_codec_configuration& confi
     }
 
     audio_config.codecConfig(codec_config);
-    return active_hal_interface->UpdateAudioConfig(audio_config);
+    return active_hal_interface->UpdateAudioConfig(audio_config)
+                   ? SetupCodecStatus::OFFLOAD_ENCODING_V1
+                   : SetupCodecStatus::FAILURE;
   }
 
   // Compute the PCM configuration for the software encoding session and
@@ -328,14 +338,14 @@ bool setup_codec(const ::bluetooth::audio::a2dp::ahal_codec_configuration& confi
       active_hal_interface = software_hal_interface;
     }
     audio_config.pcmConfig(pcm_config);
-    return active_hal_interface->UpdateAudioConfig(audio_config);
+    return active_hal_interface->UpdateAudioConfig(audio_config)
+                   ? SetupCodecStatus::SOFTWARE_ENCODING
+                   : SetupCodecStatus::FAILURE;
   }
 
-  log::error(
-          "The codec configuration cannot be set for either"
-          " software or hardware sessions:\n{}",
-          config.ToString());
-  return false;
+  log::error("The codec configuration cannot be set for either software or hardware sessions:\n{}",
+             config.ToString());
+  return SetupCodecStatus::FAILURE;
 }
 
 void start_session() {
@@ -435,6 +445,44 @@ void set_remote_delay(uint16_t delay_report) {
   log::verbose("DELAY {} ms", static_cast<float>(delay_report / 10.0));
   static_cast<A2dpTransport*>(active_hal_interface->GetTransportInstance())
           ->SetRemoteDelay(delay_report);
+}
+
+btav_a2dp_codec_sample_rate_t get_supported_pcm_sample_rates() {
+  auto capabilities = BluetoothAudioClientInterface::GetAudioCapabilities(
+          SessionType::A2DP_SOFTWARE_ENCODING_DATAPATH);
+
+  btav_a2dp_codec_sample_rate_t sample_rates = BTAV_A2DP_CODEC_SAMPLE_RATE_NONE;
+  for (auto const& capability : capabilities) {
+    if (capability.getDiscriminator() != AudioCapabilities::hidl_discriminator::pcmCapabilities) {
+      continue;
+    }
+    auto const& pcm_caps = capability.pcmCapabilities();
+    if (pcm_caps.sampleRate & SampleRate::RATE_44100) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_44100;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_48000) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_48000;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_88200) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_88200;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_96000) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_96000;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_176400) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_176400;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_192000) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_192000;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_16000) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_16000;
+    }
+    if (pcm_caps.sampleRate & SampleRate::RATE_24000) {
+      sample_rates |= BTAV_A2DP_CODEC_SAMPLE_RATE_24000;
+    }
+  }
+  return sample_rates;
 }
 
 }  // namespace a2dp

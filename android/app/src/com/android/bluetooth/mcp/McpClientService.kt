@@ -20,13 +20,15 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemProperties
 import android.util.Log
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.flags.Flags
-import com.android.bluetooth.le_audio.LeAudioPeripheralService
 import com.android.bluetooth.media_audio.sink.MediaAudioServer
 import com.android.bluetooth.profile.ConnectableProfile
 import java.util.HashMap
+
+private const val TAG = "McpClientService"
 
 /** Service for the Media Control Profile (MCP) Client. */
 class McpClientService
@@ -35,12 +37,14 @@ constructor(
     adapterService: AdapterService,
     looper: Looper = Looper.getMainLooper(),
     initNativeInterface: McpClientNativeInterface? = null,
+    initImageStore: McpImageStore? = null,
 ) : ConnectableProfile(BluetoothProfile.MCP_CLIENT, adapterService) {
 
     private val handler: Handler = Handler(looper)
     private val nativeCallback = McpClientNativeCallback(adapterService, this)
     private var nativeInterface: McpClientNativeInterface =
         initNativeInterface ?: McpClientNativeInterface(nativeCallback)
+    internal val imageStore: McpImageStore = initImageStore ?: McpImageStore(this)
     private val stateMachines = HashMap<BluetoothDevice, McpClientStateMachine>()
     // TODO(Flags.mediaAudioServer): Remove ? when flag is cleaned up
     private val mediaAudioServer: MediaAudioServer? =
@@ -52,7 +56,9 @@ constructor(
 
     init {
         Log.d(TAG, "init()")
+        setComponentAvailable(MCP_FILE_PROVIDER, true)
         nativeInterface.init()
+        imageStore.removeAllImages()
     }
 
     override fun cleanup() {
@@ -65,11 +71,11 @@ constructor(
             }
             stateMachines.clear()
         }
+        imageStore.removeAllImages()
+        setComponentAvailable(MCP_FILE_PROVIDER, false)
     }
 
-    override fun initBinder(): IProfileServiceBinder? {
-        return null
-    }
+    override fun initBinder() = null
 
     override fun connect(device: BluetoothDevice): Boolean {
         Log.d(TAG, "connect(): $device")
@@ -133,22 +139,30 @@ constructor(
                     nativeInterface,
                     mediaAudioServer,
                     handler.looper,
+                    imageStore,
                 )
             stateMachines[device] = sm
             return sm
         }
     }
 
-    override fun handleBondStateChanged(device: BluetoothDevice, fromState: Int, toState: Int) {
-        handler.post { bondStateChanged(device, toState) }
+    override fun handleBondStateChanged(
+        device: BluetoothDevice,
+        fromState: Int,
+        toState: Int,
+        transport: Int,
+    ) {
+        handler.post { bondStateChanged(device, toState, transport) }
     }
 
-    private fun bondStateChanged(device: BluetoothDevice, bondState: Int) {
-        Log.d(TAG, "Bond state changed for device: $device state: $bondState")
-        if (bondState != BluetoothDevice.BOND_NONE) {
+    private fun bondStateChanged(device: BluetoothDevice, bondState: Int, transport: Int) {
+        Log.d(TAG, "Bond state changed for device: $device state: $bondState transport: $transport")
+        if (
+            bondState != BluetoothDevice.BOND_NONE ||
+                (Flags.manageBondsByTransport() && transport == BluetoothDevice.TRANSPORT_BREDR)
+        ) {
             return
         }
-
         synchronized(stateMachines) {
             val sm = stateMachines[device] ?: return
             if (sm.getConnectionState() != BluetoothProfile.STATE_DISCONNECTED) {
@@ -207,11 +221,6 @@ constructor(
     fun messageFromNative(event: McpStackEvent) {
         Log.d(TAG, "messageFromNative: $event")
         val device = event.device
-        if (device == null) {
-            Log.e(TAG, "Event device is null: $event")
-            return
-        }
-
         synchronized(stateMachines) {
             val sm = stateMachines[device]
             if (sm == null) {
@@ -232,12 +241,16 @@ constructor(
     }
 
     companion object {
-        private val TAG = McpClientService::class.java.simpleName
+        private val MCP_FILE_PROVIDER =
+            requireNotNull(androidx.core.content.FileProvider::class.java.canonicalName)
 
         @JvmStatic
         fun isEnabled(): Boolean {
             return Flags.leaudioPeripheralMcpLinkAbstractionLayer() &&
-                LeAudioPeripheralService.isEnabled()
+                SystemProperties.getBoolean(
+                    "bluetooth.profile.tmap.unicast_media_receiver.enabled",
+                    false,
+                )
         }
     }
 }

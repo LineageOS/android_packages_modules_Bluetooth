@@ -107,12 +107,12 @@ void PAN_Register(tPAN_REGISTER* p_register) {
  *
  ******************************************************************************/
 void PAN_Deregister(void) {
-  pan_cb.pan_bridge_req_cb = NULL;
-  pan_cb.pan_data_buf_ind_cb = NULL;
-  pan_cb.pan_data_ind_cb = NULL;
-  pan_cb.pan_conn_state_cb = NULL;
-  pan_cb.pan_pfilt_ind_cb = NULL;
-  pan_cb.pan_mfilt_ind_cb = NULL;
+  pan_cb.pan_bridge_req_cb = nullptr;
+  pan_cb.pan_data_buf_ind_cb = nullptr;
+  pan_cb.pan_data_ind_cb = nullptr;
+  pan_cb.pan_conn_state_cb = nullptr;
+  pan_cb.pan_pfilt_ind_cb = nullptr;
+  pan_cb.pan_mfilt_ind_cb = nullptr;
 
   PAN_SetRole(PAN_ROLE_INACTIVE, std::string(), std::string());
   BNEP_Deregister();
@@ -441,7 +441,7 @@ tPAN_RESULT PAN_WriteBuf(uint16_t handle, const RawAddress& dst, const RawAddres
   }
 
   /* Check if it is broadcast or multicast packet */
-  if (dst.address[0] & 0x01) {
+  if (dst.IsMulticast()) {
     uint8_t* data = reinterpret_cast<uint8_t*>(p_buf) + sizeof(BT_HDR) + p_buf->offset;
     for (i = 0; i < MAX_PAN_CONNS; ++i) {
       if (pan_cb.pcb[i].con_state == PAN_STATE_CONNECTED) {
@@ -563,9 +563,7 @@ void PAN_Dumpsys(int fd) {
     LOG_DUMPSYS(fd, "    tx_packets:%-5lu tx_octets:%-8lu tx_errors:%-5lu tx_drops:%-5lu",
                 (unsigned long)pcb->write.packets, (unsigned long)pcb->write.octets,
                 (unsigned long)pcb->write.errors, (unsigned long)pcb->write.drops);
-    LOG_DUMPSYS(fd,
-                "    src_uuid:0x%04x[prev:0x%04x] dst_uuid:0x%04x[prev:0x%04x] "
-                "bad_pkts:%hu",
+    LOG_DUMPSYS(fd, "    src_uuid:0x%04x[prev:0x%04x] dst_uuid:0x%04x[prev:0x%04x] bad_pkts:%hu",
                 pcb->src_uuid, pcb->dst_uuid, pcb->prv_src_uuid, pcb->prv_dst_uuid,
                 pcb->bad_pkts_rcvd);
   }

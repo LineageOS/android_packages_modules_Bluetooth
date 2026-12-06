@@ -24,10 +24,10 @@
 #
 #
 # Usage:
-# ./dump_le_audio.py BTSNOOP.cfa [-v] [--header] [--ase_handle ASE_HANDLE]
+# ./dump_le_audio.py BTSNOOP.cfa [-v] [--remove_header] [--ase_handle ASE_HANDLE]
 #
 # -v, --verbose: to enable the verbose log
-# --header: Add the header for LC3 Conformance Interoperability Test Software V.1.0.3 from LC3 test specification.
+# --remove_header: Skip adding the header for LC3 Conformance Interoperability Test Software V.1.0.3 from LC3 test specification.
 #  --ase_handle ASE_HANDLE: Set the ASE handle manually.
 #
 # NOTE:
@@ -70,6 +70,7 @@ PSM_EATT = 0x0027
 
 # opcode for att protocol
 OPCODE_ATT_READ_BY_TYPE_RSP = 0x09
+OPCODE_ATT_WRITE_REQ = 0x12
 OPCODE_ATT_WRITE_CMD = 0x52
 
 UUID_ASE_CONTROL_POINT = 0x2BC6
@@ -83,18 +84,21 @@ OPCODE_RELEASE = 0x08
 
 # opcode for hci command
 OPCODE_HCI_CREATE_CIS = 0x2064
+OPCODE_HCI_CREATE_CIS_V2 = 0xFBE8
 OPCODE_REMOVE_ISO_DATA_PATH = 0x206F
 OPCODE_LE_SET_PERIODIC_ADVERTISING_DATA = 0x203F
 OPCODE_LE_CREATE_BIG = 0x2068
 OPCODE_LE_SETUP_ISO_DATA_PATH = 0x206E
 
 # opcode for L2CAP channel
+OPCODE_L2CAP_FLOW_CONTROL_CREDIT_IND = 0x16
 OPCODE_L2CAP_CREDIT_BASED_CONNECTION_REQ = 0x17
 OPCODE_L2CAP_CREDIT_BASED_CONNECTION_RSP = 0x18
 
 # HCI event
 EVENT_CODE_LE_META_EVENT = 0x3E
 SUBEVENT_CODE_LE_CREATE_BIG_COMPLETE = 0x1B
+SUBEVENT_CIS_UPDATE_EVENT = 0xF7
 
 TYPE_STREAMING_AUDIO_CONTEXTS = 0x02
 
@@ -137,14 +141,16 @@ AUDIO_LOCATION_CENTER = 0x04
 AD_TYPE_SERVICE_DATA_16_BIT = 0x16
 BASIC_AUDIO_ANNOUNCEMENT_SERVICE = 0x1851
 
+CIS_UPDATE_INITIATED = 0x01
+
 packet_number = 0
 debug_enable = False
-add_header = False
+add_header = True
 ase_handle = 0xFFFF
 
 l2cap_identifier_set = set()
 source_cid = set()
-destinate_cid = set()
+destination_cid = set()
 
 
 class Connection:
@@ -320,6 +326,8 @@ def parse_att_read_by_type_rsp(packet, connection_handle):
 
 def parse_att_write_cmd(packet, connection_handle, timestamp):
     attribute_handle, packet = unpack_data(packet, 2, False)
+    if debug_enable:
+        debug_print("Write Cmd to handle 0x%04x: %s" % (attribute_handle, packet.hex()))
     global ase_handle
     if ase_handle != 0xFFFF:
         connection_map[connection_handle].ase_handle = ase_handle
@@ -330,6 +338,7 @@ def parse_att_write_cmd(packet, connection_handle, timestamp):
         opcode, packet = unpack_data(packet, 1, False)
         if opcode == OPCODE_CONFIG_CODEC:
             debug_print("config_codec")
+            dump_cis_audio_data_to_file(connection_handle)
             (connection_map[connection_handle].number_of_ases,
              packet) = unpack_data(packet, 1, False)
             for i in range(connection_map[connection_handle].number_of_ases):
@@ -374,12 +383,18 @@ def parse_att_write_cmd(packet, connection_handle, timestamp):
 
             if debug_enable:
                 connection_map[connection_handle].dump()
+        elif opcode == OPCODE_RELEASE:
+            debug_print("release")
+            dump_cis_audio_data_to_file(connection_handle)
 
 
 def parse_att_packet(packet, connection_handle, flags, timestamp):
     opcode, packet = unpack_data(packet, 1, False)
+    if debug_enable:
+        debug_print("parse_att_packet: opcode 0x%02x, flags %d" % (opcode, flags))
     packet_handle = {
         (OPCODE_ATT_READ_BY_TYPE_RSP, RECEIVED): (lambda x, y, z: parse_att_read_by_type_rsp(x, y)),
+        (OPCODE_ATT_WRITE_REQ, SENT): (lambda x, y, z: parse_att_write_cmd(x, y, z)),
         (OPCODE_ATT_WRITE_CMD, SENT): (lambda x, y, z: parse_att_write_cmd(x, y, z))
     }
     packet_handle.get((opcode, flags), lambda x, y, z: None)(packet, connection_handle, timestamp)
@@ -484,6 +499,30 @@ def parse_command_packet(packet, timestamp):
 
         if debug_enable:
             connection_map[acl_handle].dump()
+    elif opcode == OPCODE_HCI_CREATE_CIS_V2:
+        debug_print("OPCODE_HCI_CREATE_CIS_V2")
+
+        length, packet = unpack_data(packet, 1, False)
+        if length != len(packet):
+            debug_print("Invalid cmd length")
+            return
+        # ignore config id now
+        packet = unpack_data(packet, 1, True)
+        cis_count, packet = unpack_data(packet, 1, False)
+        for i in range(cis_count):
+            cis_handle, packet = unpack_data(packet, 2, False)
+            cis_handle &= 0x0FFF
+            acl_handle, packet = unpack_data(packet, 2, False)
+            if debug_enable:
+                debug_print("  CIS Handle: 0x%04x, ACL Handle: 0x%04x" % (cis_handle, acl_handle))
+            for ase in connection_map[acl_handle].ase.values():
+                if ase.cis_id == i:
+                    ase.cis_handle = cis_handle
+                    break
+            cis_acl_map[cis_handle] = acl_handle
+
+        if debug_enable:
+            connection_map[acl_handle].dump()
     elif opcode == OPCODE_REMOVE_ISO_DATA_PATH:
         debug_print("OPCODE_REMOVE_ISO_DATA_PATH")
 
@@ -545,6 +584,9 @@ def parse_command_packet(packet, timestamp):
             return
 
         iso_handle, packet = unpack_data(packet, 2, False)
+        iso_handle &= 0x0FFF
+        if debug_enable:
+            debug_print("  ISO Handle: 0x%04x" % iso_handle)
         if iso_handle in bis_stream_map:
             bis_stream_map[iso_handle].start_time = timestamp
 
@@ -579,6 +621,18 @@ def parse_event_packet(packet):
             bis_index = broadcast_map[adv_handle].bis_index_list[count]
             broadcast_map[adv_handle].bis_index_handle_map[bis_index] = bis_handle
             bis_stream_map[bis_handle] = broadcast_map[adv_handle].bis[bis_index]
+    elif subevent_code == SUBEVENT_CIS_UPDATE_EVENT:
+        status, packet = unpack_data(packet, 1, False)
+        if status != 0x00:
+            debug_print("CIS update failed")
+            return
+
+        iso_handle, packet = unpack_data(packet, 2, False)
+        # Ignore config id and tl group id now
+        packet = unpack_data(packet, 2, True)
+        state, packet = unpack_data(packet, 1, False)
+        if state == CIS_UPDATE_INITIATED:
+            debug_print("CIS_UPDATE_INITIATED for iso_handle 0x%04x" % iso_handle)
 
 
 def convert_time_str(timestamp):
@@ -642,7 +696,7 @@ def dump_cis_audio_data_to_file(acl_handle):
         if ase.input_dump != []:
             debug_print("Dump unicast input..." + str(file_name))
             f = open(file_name + "_input.bin", 'wb')
-            if add_header == True:
+            if add_header:
                 generate_header(f, connection_map[acl_handle], True)
             arr = bytearray(ase.input_dump)
             f.write(arr)
@@ -652,7 +706,7 @@ def dump_cis_audio_data_to_file(acl_handle):
         if ase.output_dump != []:
             debug_print("Dump unicast output..." + str(file_name))
             f = open(file_name + "_output.bin", 'wb')
-            if add_header == True:
+            if add_header:
                 generate_header(f, connection_map[acl_handle], True)
             arr = bytearray(ase.output_dump)
             f.write(arr)
@@ -697,7 +751,7 @@ def dump_bis_audio_data_to_file(iso_handle):
     if bis_stream_map[iso_handle].output_dump != []:
         debug_print("Dump broadcast output...")
         f = open(file_name + "_output.bin", 'wb')
-        if add_header == True:
+        if add_header:
             generate_header(f, bis_stream_map[iso_handle], False)
         arr = bytearray(bis_stream_map[iso_handle].output_dump)
         f.write(arr)
@@ -708,6 +762,11 @@ def dump_bis_audio_data_to_file(iso_handle):
 
 
 def parse_acl_packet(packet, flags, timestamp):
+    global l2cap_identifier_set
+    global source_cid
+    global destination_cid
+    if debug_enable:
+        debug_print("Raw ACL: %s" % packet.hex())
     # Check the minimum acl length, HCI leader (4 bytes)
     # + L2CAP header (4 bytes)
     if len(packet) < 8:
@@ -732,13 +791,16 @@ def parse_acl_packet(packet, flags, timestamp):
     if debug_enable:
         debug_print("ACL connection_handle - " + str(connection_handle) + " channel id - " +
                     (str(channel_id)))
+        if channel_id not in [
+                L2CAP_ATT_CID, L2CAP_CID
+        ] and channel_id not in source_cid and channel_id not in destination_cid:
+            debug_print("Unknown CID 0x%04x payload: %s" % (channel_id, packet.hex()[:30]))
 
     # Gather EATT CID
     if channel_id == L2CAP_CID:
-        global l2cap_identifier_set
-        global source_cid
-        global destinate_cid
         opcode, packet = unpack_data(packet, 1, False)
+        if debug_enable:
+            debug_print("L2CAP signaling: opcode 0x%02x" % opcode)
         identifier, packet = unpack_data(packet, 1, False)
         l2cap_length, packet = unpack_data(packet, 2, False)
         if opcode == OPCODE_L2CAP_CREDIT_BASED_CONNECTION_REQ:
@@ -757,7 +819,15 @@ def parse_acl_packet(packet, flags, timestamp):
                 packet = unpack_data(packet, 8, True)
                 for i in range(0, l2cap_length - 8, 2):
                     cid, packet = unpack_data(packet, 2, False)
-                    destinate_cid.add(cid)
+                    destination_cid.add(cid)
+
+        if opcode == OPCODE_L2CAP_FLOW_CONTROL_CREDIT_IND:
+            cid, packet = unpack_data(packet, 2, False)
+            credits, packet = unpack_data(packet, 2, False)
+            if debug_enable:
+                debug_print("  Flow Control Credit Ind: CID 0x%04x, Credits %d" % (cid, credits))
+            source_cid.add(cid)
+            destination_cid.add(cid)
 
     # Parse ATT protocol
     if channel_id == L2CAP_ATT_CID:
@@ -765,7 +835,7 @@ def parse_acl_packet(packet, flags, timestamp):
             debug_print("parse_att_packet")
         parse_att_packet(packet, connection_handle, flags, timestamp)
 
-    if channel_id in source_cid or channel_id in destinate_cid:
+    if channel_id in source_cid or channel_id in destination_cid:
         if debug_enable:
             debug_print("parse_eatt_packet")
         packet = unpack_data(packet, 2, True)
@@ -776,6 +846,9 @@ def parse_iso_packet(packet, flags):
     iso_handle, packet = unpack_data(packet, 2, False)
     ts_flag = (iso_handle & 0xc000) >> 14
     iso_handle &= 0x0FFF
+    if debug_enable:
+        debug_print("parse_iso_packet: flags %d, len %d, iso_handle 0x%04x" %
+                    (flags, len(packet) + 2, iso_handle))
     iso_data_load_length, packet = unpack_data(packet, 2, False)
     if iso_data_load_length != len(packet):
         debug_print("Invalid iso data load length")
@@ -844,15 +917,116 @@ def parse_next_packet(btsnoop_file):
     return True
 
 
+def pre_scan(btsnoop_file):
+    detected_eatt_cids = set()
+    detected_ase_handles = {}
+    discovered_ase_handles = set()
+
+    pos = btsnoop_file.tell()
+    btsnoop_file.seek(16)
+
+    while True:
+        packet_header = btsnoop_file.read(25)
+        if len(packet_header) != 25:
+            break
+
+        (length_original, length_captured, flags, dropped_packets, timestamp,
+         type) = struct.unpack(">IIIIqB", packet_header)
+
+        if length_original != length_captured:
+            btsnoop_file.seek(length_captured - 1, 1)
+            continue
+
+        packet = btsnoop_file.read(length_captured - 1)
+
+        if type == ACL_PACKET:
+            if len(packet) < 8:
+                continue
+            connection_handle, remaining = unpack_data(packet, 2, False)
+            connection_handle &= 0x0FFF
+            if connection_handle > 0x0EFF:
+                continue
+            total_length, remaining = unpack_data(remaining, 2, False)
+            if total_length != len(remaining):
+                continue
+            pdu_length, remaining = unpack_data(remaining, 2, False)
+            channel_id, remaining = unpack_data(remaining, 2, False)
+            if pdu_length != len(remaining):
+                continue
+
+            if channel_id == L2CAP_ATT_CID:
+                att_payload = remaining
+                has_sdu_len = False
+            elif channel_id > 0x0040:
+                att_payload = remaining
+                has_sdu_len = True
+            else:
+                continue
+
+            if has_sdu_len:
+                if len(att_payload) < 2:
+                    continue
+                sdu_len, att_payload = unpack_data(att_payload, 2, False)
+
+            if len(att_payload) < 1:
+                continue
+
+            att_opcode, att_data = unpack_data(att_payload, 1, False)
+
+            # 1. Check for GATT Read By Type Response (GATT Discovery for ASE Control Point UUID 0x2BC6)
+            if att_opcode == OPCODE_ATT_READ_BY_TYPE_RSP and flags == RECEIVED:
+                if len(att_data) >= 1:
+                    elem_length, att_elements = unpack_data(att_data, 1, False)
+                    if elem_length == 7:
+                        while len(att_elements) >= 7:
+                            att_elements = unpack_data(att_elements, 2, True)  # skip attr_handle
+                            att_elements = unpack_data(att_elements, 1, True)  # skip properties
+                            val_handle, att_elements = unpack_data(att_elements, 2, False)
+                            uuid, att_elements = unpack_data(att_elements, 2, False)
+                            if uuid == UUID_ASE_CONTROL_POINT:
+                                detected_ase_handles[connection_handle] = val_handle
+                                discovered_ase_handles.add(connection_handle)
+                                if channel_id > 0x0040:
+                                    detected_eatt_cids.add(channel_id)
+
+            # 2. Check for outgoing ATT Write Req / Write Cmd (flags == SENT only)
+            elif att_opcode in [OPCODE_ATT_WRITE_REQ, OPCODE_ATT_WRITE_CMD] and flags == SENT:
+                if len(att_data) >= 3:
+                    handle, ascs_payload = unpack_data(att_data, 2, False)
+                    if len(ascs_payload) >= 1:
+                        ascs_opcode, ascs_data = unpack_data(ascs_payload, 1, False)
+                        # Validate ASCS opcode and payload structure
+                        is_valid_ascs = False
+                        if ascs_opcode == OPCODE_CONFIG_CODEC and len(ascs_data) >= 10:
+                            is_valid_ascs = True
+                        elif ascs_opcode == OPCODE_CONFIG_QOS and len(ascs_data) >= 17:
+                            is_valid_ascs = True
+                        elif (ascs_opcode in [OPCODE_ENABLE, OPCODE_UPDATE_METADATA] and
+                              len(ascs_data) >= 3):
+                            is_valid_ascs = True
+                        elif ascs_opcode == OPCODE_RELEASE and len(ascs_data) >= 2:
+                            is_valid_ascs = True
+
+                        if is_valid_ascs:
+                            if connection_handle not in discovered_ase_handles:
+                                detected_ase_handles[connection_handle] = handle
+                            if channel_id > 0x0040:
+                                detected_eatt_cids.add(channel_id)
+
+    btsnoop_file.seek(pos)
+    return detected_ase_handles, detected_eatt_cids
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("btsnoop_file", help="btsnoop file contains LE audio start procedure")
     parser.add_argument("-v", "--verbose", help="Enable verbose log.", action="store_true")
     parser.add_argument(
-        "--header",
-        help="Add the header for LC3 Conformance Interoperability Test Software V.1.0.3.",
+        "--remove_header",
+        help="Skip adding the header for LC3 Conformance Interoperability Test Software V.1.0.3.",
         action="store_true")
     parser.add_argument("--ase_handle", help="Set the ASE handle manually.", type=int)
+    parser.add_argument("--eatt_cids", help="Set EATT CIDs manually (comma separated).")
 
     argv = parser.parse_args()
     BTSNOOP_FILE_NAME = argv.btsnoop_file
@@ -863,16 +1037,33 @@ def main():
     if argv.verbose:
         debug_enable = True
 
-    if argv.header:
-        add_header = True
+    if argv.remove_header:
+        add_header = False
 
     if argv.ase_handle:
-        ase_handle = int(argv.ase_handle)
+        ase_handle = argv.ase_handle
+
+    if argv.eatt_cids:
+        for cid_str in argv.eatt_cids.split(","):
+            cid = int(cid_str, 0)
+            source_cid.add(cid)
+            destination_cid.add(cid)
 
     with open(BTSNOOP_FILE_NAME, "rb") as btsnoop_file:
         if btsnoop_file.read(16) != BTSNOOP_HEADER:
             print("Invalid btsnoop header")
             exit(1)
+
+        detected_ase_handles, detected_eatt_cids = pre_scan(btsnoop_file)
+        if debug_enable:
+            debug_print("Auto-detected ASE handles: %s" % detected_ase_handles)
+            debug_print("Auto-detected EATT CIDs: %s" % detected_eatt_cids)
+
+        for conn_handle, ase_hdl in detected_ase_handles.items():
+            connection_map[conn_handle].ase_handle = ase_hdl
+        for cid in detected_eatt_cids:
+            source_cid.add(cid)
+            destination_cid.add(cid)
 
         while True:
             if not parse_next_packet(btsnoop_file):

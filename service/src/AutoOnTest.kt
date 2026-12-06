@@ -82,17 +82,25 @@ class AutoOnTest {
 
     @Before
     fun setUp() {
-
         Log.i("AutoOnTest", "\t--> setUp(${testName.methodName})")
         BluetoothRestrictionTest.setup()
 
         callback_count = 0
         AirplaneModeListener.setupAirplaneModeToOff(context.contentResolver, looper)
+        val component = BluetoothComponentTest.setupComponent()
         airplaneController =
-            AirplaneModeController(userContext, state, {}, {}, TimeSource.Monotonic)
-        autoOn = AutoOn(looper, userContext, user, state, this::callback_on, airplaneController)
+            AirplaneModeController(userContext, component, state, {}, {}, TimeSource.Monotonic)
+        autoOn =
+            AutoOn(
+                looper,
+                userContext,
+                component,
+                user,
+                state,
+                this::callback_on,
+                airplaneController,
+            )
         enableSetting()
-        BluetoothComponentTest.setup()
     }
 
     @After
@@ -243,6 +251,20 @@ class AutoOnTest {
         autoOn.notifyBluetoothOn()
 
         expectNoStorageTime()
+    }
+
+    @Test
+    fun apiIsSupported_whenNotSupported_isFalse() {
+        restoreSettings()
+
+        assertThat(autoOn.isSupported()).isFalse()
+    }
+
+    @Test
+    fun apiIsSupported_whenUserRestricted_isFalse() {
+        BluetoothRestrictionTest.disallowBluetooth()
+
+        assertThat(autoOn.isSupported()).isFalse()
     }
 
     @Test

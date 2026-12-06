@@ -37,86 +37,21 @@ tBTM_STATUS bluetooth::shim::BTM_ClearEventFilter() {
   return tBTM_STATUS::BTM_SUCCESS;
 }
 
-tBTM_STATUS bluetooth::shim::BTM_ClearEventMask() {
-  GetController()->SetEventMask(0);
-  GetController()->LeSetEventMask(0);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_ClearFilterAcceptList() {
-  Stack::GetInstance()->GetAcl()->ClearFilterAcceptList();
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
 tBTM_STATUS bluetooth::shim::BTM_DisconnectAllAcls() {
   Stack::GetInstance()->GetAcl()->DisconnectAllForSuspend();
   //  Stack::GetInstance()->GetAcl()->Shutdown();
   return tBTM_STATUS::BTM_SUCCESS;
 }
 
-tBTM_STATUS bluetooth::shim::BTM_SetEventFilterConnectionSetupAllDevices() {
-  // Autoplumbed
-  GetController()->SetEventFilterConnectionSetupAllDevices(
-          bluetooth::hci::AutoAcceptFlag::AUTO_ACCEPT_ON_ROLE_SWITCH_ENABLED);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
 tBTM_STATUS bluetooth::shim::BTM_AllowWakeByHid(
-        std::vector<RawAddress> classic_hid_devices,
-        std::vector<std::pair<RawAddress, uint8_t>> le_hid_devices) {
-  if (!com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-    // First set ACL to suspended state.
-    Stack::GetInstance()->GetAcl()->SetSystemSuspendState(/*suspended=*/true);
-  }
+        const std::vector<RawAddress>& classic_hid_devices,
+        const std::vector<std::pair<RawAddress, uint8_t>>& /* le_hid_devices */) {
   // Allow classic HID wake.
   auto controller = GetController();
   for (auto device : classic_hid_devices) {
     controller->SetEventFilterConnectionSetupAddress(device, hci::AutoAcceptFlag::AUTO_ACCEPT_OFF);
   }
 
-  if (com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-    return tBTM_STATUS::BTM_SUCCESS;
-  }
-  // Allow BLE HID
-  for (auto hid_address : le_hid_devices) {
-    tBLE_BD_ADDR bdaddr = BTM_Sec_GetAddressWithType(hid_address.first);
-    bluetooth::shim::GetAclManagerLe()->CreateLeConnection(ToAddressWithTypeFromLegacy(bdaddr),
-                                                           /*is_direct=*/false,
-                                                           /*prefer_relax_mode=*/false);
-  }
-
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_RestoreFilterAcceptList(
-        std::vector<std::pair<RawAddress, uint8_t>> le_devices) {
-  if (!com_android_bluetooth_flags_le_hid_connection_policy_suspend()) {
-    // First, mark ACL as no longer suspended.
-    Stack::GetInstance()->GetAcl()->SetSystemSuspendState(/*suspended=*/false);
-  }
-  // Next, Allow BLE connection from all devices that need to be restored.
-  // This will also re-arm the LE connection.
-  for (auto address_pair : le_devices) {
-    tBLE_BD_ADDR bdaddr = BTM_Sec_GetAddressWithType(address_pair.first);
-    bluetooth::shim::GetAclManagerLe()->CreateLeConnection(ToAddressWithTypeFromLegacy(bdaddr),
-                                                           /*is_direct=*/false,
-                                                           /*prefer_relax_mode=*/false);
-  }
-
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_SetDefaultEventMaskExcept(uint64_t mask, uint64_t le_mask) {
-  uint64_t applied_mask = bluetooth::hci::Controller::kDefaultEventMask & ~(mask);
-  uint64_t applied_le_mask = bluetooth::hci::Controller::kDefaultLeEventMask & ~(le_mask);
-  GetController()->SetEventMask(applied_mask);
-  GetController()->LeSetEventMask(applied_le_mask);
-  return tBTM_STATUS::BTM_SUCCESS;
-}
-
-tBTM_STATUS bluetooth::shim::BTM_SetEventFilterInquiryResultAllDevices() {
-  // Autoplumbed
-  GetController()->SetEventFilterInquiryResultAllDevices();
   return tBTM_STATUS::BTM_SUCCESS;
 }
 

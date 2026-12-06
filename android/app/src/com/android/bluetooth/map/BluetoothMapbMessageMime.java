@@ -20,14 +20,13 @@ import android.text.util.Rfc822Tokenizer;
 import android.util.Base64;
 import android.util.Log;
 
-import java.io.UnsupportedEncodingException;
 import java.nio.charset.Charset;
-import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.StandardCharsets;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -55,28 +54,17 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
                                             * jpeg data or the text.getBytes("utf-8") */
 
         public String getDataAsString() {
-            String charset = mCharsetName;
             // Figure out if we support the charset, else fall back to UTF-8, as this is what
             // the MAP specification suggest to use, and is compatible with US-ASCII.
-            if (charset == null) {
-                charset = "UTF-8";
-            } else {
-                charset = charset.toUpperCase(Locale.ROOT);
+            Charset cs = StandardCharsets.UTF_8;
+            if (mCharsetName != null) {
                 try {
-                    if (!Charset.isSupported(charset)) {
-                        charset = "UTF-8";
-                    }
-                } catch (IllegalCharsetNameException e) {
-                    Log.w(TAG, "Received unknown charset: " + charset + " - using UTF-8.");
-                    charset = "UTF-8";
+                    cs = Charset.forName(mCharsetName.toUpperCase(Locale.ROOT));
+                } catch (IllegalArgumentException e) {
+                    Log.w(TAG, "Received unknown charset: " + mCharsetName + " - using UTF-8.");
                 }
             }
-            try {
-                return new String(mData, charset);
-            } catch (UnsupportedEncodingException e) {
-                /* This cannot happen unless Charset.isSupported() is out of sync with String */
-                return new String(mData, StandardCharsets.UTF_8);
-            }
+            return new String(mData, cs);
         }
 
         public void encode(StringBuilder sb, String boundaryTag, boolean last) {
@@ -204,11 +192,11 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
         return newPart;
     }
 
-    @SuppressWarnings("JavaUtilDate") // TODO: b/365629730 -- prefer Instant or LocalDate
     public String getDateString() {
-        SimpleDateFormat format = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US);
-        Date dateObj = new Date(mDate);
-        return format.format(dateObj); // Format according to RFC 2822 page 14
+        DateTimeFormatter format =
+                DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US)
+                        .withZone(ZoneId.systemDefault());
+        return format.format(Instant.ofEpochMilli(mDate)); // Format according to RFC 2822 page 14
     }
 
     public long getDate() {
@@ -556,7 +544,7 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
 
         for (int i = 0, c = headers.length; i < c; i++) {
             header = headers[i];
-            Log.d(TAG, "Header[" + i + "]: " + header);
+            Log.v(TAG, "Header[" + i + "]: " + header);
             /* We need to figure out if any headers are present, in cases where devices do
              * not follow the e-mail RFCs.
              * Skip empty lines, and then parse headers until a non-header line is found,
@@ -624,7 +612,7 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
                                 && (mBoundary.charAt(mBoundary.length() - 1) == '\"')) {
                             mBoundary = mBoundary.substring(1, mBoundary.length() - 1);
                         }
-                        Log.d(TAG, "Boundary tag=" + mBoundary);
+                        Log.v(TAG, "Boundary tag=" + mBoundary);
                     } else if (contentTypeParts[j].contains("charset")) {
                         mCharset = CHARSET_PATTERN.split(contentTypeParts[j], 2)[1].trim();
                     }
@@ -645,7 +633,7 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
         String body;
 
         String[] headers = NEW_LINE.split(parts[0]);
-        Log.d(TAG, "parseMimePart: headers count=" + headers.length);
+        Log.v(TAG, "parseMimePart: headers count=" + headers.length);
 
         if (parts.length != 2) {
             body = partStr;
@@ -663,7 +651,7 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
                     Log.w(TAG, "part-Header not formatted correctly: ");
                     continue;
                 }
-                Log.d(TAG, "parseMimePart: header=" + header);
+                Log.v(TAG, "parseMimePart: header=" + header);
                 String headerType = headerParts[0].toUpperCase(Locale.ROOT);
                 String headerValue = headerParts[1].trim();
                 if (headerType.contains("CONTENT-TYPE")) {
@@ -751,7 +739,7 @@ public class BluetoothMapbMessageMime extends BluetoothMapbMessage {
             // If we have some text not being a header, add it to the message body.
             if (remaining != null) {
                 messageBody = remaining + messageParts[1];
-                Log.d(TAG, "parseMime remaining=" + remaining);
+                Log.v(TAG, "parseMime remaining=" + remaining);
             } else {
                 messageBody = messageParts[1];
             }

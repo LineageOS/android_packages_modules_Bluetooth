@@ -52,6 +52,7 @@ import java.time.Duration
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.awaitClose
@@ -64,39 +65,53 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import pandora.HostGrpc.HostImplBase
-import pandora.HostProto.*
+import pandora.HostProto.AdvertiseRequest
+import pandora.HostProto.AdvertiseResponse
+import pandora.HostProto.ConnectLERequest
+import pandora.HostProto.ConnectLEResponse
+import pandora.HostProto.ConnectRequest
+import pandora.HostProto.ConnectResponse
+import pandora.HostProto.ConnectabilityMode
+import pandora.HostProto.DataTypes
+import pandora.HostProto.DisconnectRequest
+import pandora.HostProto.DiscoverabilityMode
+import pandora.HostProto.InquiryResponse
+import pandora.HostProto.OwnAddressType
+import pandora.HostProto.PrimaryPhy
+import pandora.HostProto.ReadLocalAddressResponse
+import pandora.HostProto.ScanRequest
+import pandora.HostProto.ScanningResponse
+import pandora.HostProto.SecondaryPhy
+import pandora.HostProto.SetConnectabilityModeRequest
+import pandora.HostProto.SetDiscoverabilityModeRequest
+import pandora.HostProto.SetLocalNameRequest
+import pandora.HostProto.WaitConnectionRequest
+import pandora.HostProto.WaitConnectionResponse
+import pandora.HostProto.WaitDisconnectionRequest
 
 object ByteArrayOps {
-    fun getUShortAt(input: ByteArray, index: Int): UShort {
-        return (((input[index + 1].toUInt() and 0xffU) shl 8) or (input[index].toUInt() and 0xffU))
+    fun getUShortAt(input: ByteArray, index: Int): UShort =
+        (((input[index + 1].toUInt() and 0xffU) shl 8) or (input[index].toUInt() and 0xffU))
             .toUShort()
-    }
 
-    fun getShortAt(input: ByteArray, index: Int): Short {
-        return getUShortAt(input, index).toShort()
-    }
+    fun getShortAt(input: ByteArray, index: Int): Short = getUShortAt(input, index).toShort()
 
-    fun getUIntAt(input: ByteArray, index: Int): UInt {
-        return (((input[index + 3].toUInt() and 0xffU) shl 24) or
+    fun getUIntAt(input: ByteArray, index: Int): UInt =
+        (((input[index + 3].toUInt() and 0xffU) shl 24) or
             ((input[index + 2].toUInt() and 0xffU) shl 16) or
             ((input[index + 1].toUInt() and 0xffU) shl 8) or
             (input[index].toUInt() and 0xffU))
-    }
 
-    fun getIntAt(input: ByteArray, index: Int): Int {
-        return getUIntAt(input, index).toInt()
-    }
+    fun getIntAt(input: ByteArray, index: Int): Int = getUIntAt(input, index).toInt()
 
-    fun getUInt24At(input: ByteArray, index: Int): UInt {
-        return (((input[index + 2].toUInt() and 0xffU) shl 16) or
+    fun getUInt24At(input: ByteArray, index: Int): UInt =
+        (((input[index + 2].toUInt() and 0xffU) shl 16) or
             ((input[index + 1].toUInt() and 0xffU) shl 8) or
             (input[index].toUInt() and 0xffU))
-    }
 
-    fun getInt24At(input: ByteArray, index: Int): Int {
-        return getUInt24At(input, index).toInt()
-    }
+    fun getInt24At(input: ByteArray, index: Int): Int = getUInt24At(input, index).toInt()
 }
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -105,12 +120,13 @@ class Host(
     private val security: Security,
     private val server: Server,
 ) : HostImplBase(), Closeable {
-    private val TAG = "PandoraHost"
-
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
     private val flow: Flow<Intent>
 
-    private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)!!
+    private val bluetoothManager =
+        requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+            "BluetoothManager service not available"
+        }
     private val bluetoothAdapter = bluetoothManager.adapter
 
     private var connectability = ConnectabilityMode.NOT_CONNECTABLE
@@ -119,8 +135,6 @@ class Host(
     private val advertisers = mutableMapOf<UUID, AdvertiseCallback>()
 
     init {
-        scope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
-
         // Add all intent actions to be listened.
         val intentFilter =
             IntentFilter().apply {
@@ -149,16 +163,18 @@ class Host(
 
         val stateFlow =
             flow
-                .filter { it.getAction() == BluetoothAdapter.ACTION_BLE_STATE_CHANGED }
+                .filter { it.action == BluetoothAdapter.ACTION_BLE_STATE_CHANGED }
                 .map { it.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR) }
 
         if (bluetoothAdapter.isEnabled) {
+            val turningOff = scope.async { stateFlow.first { it == BluetoothAdapter.STATE_OFF } }
             bluetoothAdapter.disable()
-            stateFlow.filter { it == BluetoothAdapter.STATE_OFF }.first()
+            turningOff.await()
         }
 
+        val turningOn = scope.async { stateFlow.first { it == BluetoothAdapter.STATE_ON } }
         bluetoothAdapter.enable()
-        stateFlow.filter { it == BluetoothAdapter.STATE_ON }.first()
+        turningOn.await()
     }
 
     override fun factoryReset(request: Empty, responseObserver: StreamObserver<Empty>) {
@@ -176,17 +192,22 @@ class Host(
                     .shareIn(scope, SharingStarted.Eagerly)
                     .map { it.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR) }
 
-            val wasEnabled = bluetoothAdapter.isEnabled
-
-            bluetoothAdapter.clearBluetooth()
-
-            // Factory resets places Bluetooth in the same state as it was before the API
-            // call. Bluetooth must be manually turned on if it was off before.
-            if (!wasEnabled) {
-                bluetoothAdapter.enable()
+            withTimeout(30_000) {
+                if (bluetoothAdapter.isEnabled) {
+                    val turningOff = async { stateFlow.first { it == BluetoothAdapter.STATE_OFF } }
+                    val turningOn = async {
+                        turningOff.await()
+                        stateFlow.first { it == BluetoothAdapter.STATE_ON }
+                    }
+                    bluetoothAdapter.clearBluetooth()
+                    turningOn.await()
+                } else {
+                    bluetoothAdapter.clearBluetooth()
+                    val turningOn = async { stateFlow.first { it == BluetoothAdapter.STATE_ON } }
+                    bluetoothAdapter.enable()
+                    turningOn.await()
+                }
             }
-
-            stateFlow.filter { it == BluetoothAdapter.STATE_ON }.first()
 
             initiatedConnection.clear()
             waitedAclConnection.clear()
@@ -227,6 +248,17 @@ class Host(
             ReadLocalAddressResponse.newBuilder()
                 .setAddress(ByteString.copyFrom(localMacAddress.toByteArray()))
                 .build()
+        }
+    }
+
+    override fun setLocalName(
+        request: SetLocalNameRequest,
+        responseObserver: StreamObserver<Empty>,
+    ) {
+        grpcUnary<Empty>(scope, responseObserver) {
+            Log.i(TAG, "setLocalName(${request.name})")
+            bluetoothAdapter.name = request.name
+            Empty.getDefaultInstance()
         }
     }
 
@@ -449,7 +481,7 @@ class Host(
                 throw RuntimeException("connectLE: Unsupported OwnAddressType: $ownAddressType")
             }
             val (address, type) =
-                when (request.getAddressCase()!!) {
+                when (request.addressCase) {
                     ConnectLERequest.AddressCase.PUBLIC ->
                         Pair(request.public, BluetoothDevice.ADDRESS_TYPE_PUBLIC)
                     ConnectLERequest.AddressCase.RANDOM ->
@@ -562,10 +594,13 @@ class Host(
                             dataTypesRequest.includeShortenedLocalName
                     )
                     .setIncludeTxPowerLevel(dataTypesRequest.includeTxPowerLevel)
-                    .addManufacturerData(
+
+                if (!dataTypesRequest.manufacturerSpecificData.isEmpty) {
+                    advertisingDataBuilder.addManufacturerData(
                         BluetoothAssignedNumbers.GOOGLE,
                         dataTypesRequest.manufacturerSpecificData.toByteArray(),
                     )
+                }
                 val advertisingData = advertisingDataBuilder.build()
 
                 val ownAddressType =
@@ -585,7 +620,11 @@ class Host(
                         .setScannable(request.legacy && request.connectable)
                         .build()
 
-                bluetoothAdapter.bluetoothLeAdvertiser!!.startAdvertisingSet(
+                val advertiser =
+                    requireNotNull(bluetoothAdapter.bluetoothLeAdvertiser) {
+                        "BluetoothLeAdvertiser not available"
+                    }
+                advertiser.startAdvertisingSet(
                     advertisingSetParameters,
                     advertisingData,
                     null, /* scanResponse */
@@ -608,7 +647,7 @@ class Host(
                     }
                 }
 
-                awaitClose { bluetoothAdapter.bluetoothLeAdvertiser!!.stopAdvertisingSet(callback) }
+                awaitClose { advertiser.stopAdvertisingSet(callback) }
             }
         }
     }
@@ -821,9 +860,13 @@ class Host(
                         .setLegacy(request.legacy)
                         .setPhy(PHY_LE_ALL_SUPPORTED)
                         .build()
-                bluetoothAdapter.bluetoothLeScanner!!.startScan(null, scanSettings, callback)
+                val scanner =
+                    requireNotNull(bluetoothAdapter.bluetoothLeScanner) {
+                        "BluetoothLeScanner not available"
+                    }
+                scanner.startScan(null, scanSettings, callback)
 
-                awaitClose { bluetoothAdapter.bluetoothLeScanner!!.stopScan(callback) }
+                awaitClose { scanner.stopScan(callback) }
             }
         }
     }
@@ -855,7 +898,7 @@ class Host(
     ) {
         Log.d(TAG, "setDiscoverabilityMode")
         grpcUnary(scope, responseObserver) {
-            discoverability = request.mode!!
+            discoverability = request.mode
 
             val scanMode =
                 when (discoverability) {
@@ -877,7 +920,7 @@ class Host(
 
             if (discoverability == DiscoverabilityMode.DISCOVERABLE_LIMITED) {
                 bluetoothAdapter.setDiscoverableTimeout(
-                    Duration.ofSeconds(120)
+                    Duration.ofSeconds(LIMITED_DISCOVERABLE_TIMEOUT_SECONDS)
                 ) // limited discoverability needs a timeout, 120s is Android default
             }
             Empty.getDefaultInstance()
@@ -890,7 +933,7 @@ class Host(
     ) {
         grpcUnary(scope, responseObserver) {
             Log.d(TAG, "setConnectabilityMode")
-            connectability = request.mode!!
+            connectability = request.mode
 
             val scanMode =
                 when (connectability) {
@@ -914,5 +957,10 @@ class Host(
             }
             Empty.getDefaultInstance()
         }
+    }
+
+    private companion object {
+        const val TAG = "PandoraHost"
+        const val LIMITED_DISCOVERABLE_TIMEOUT_SECONDS = 120L
     }
 }

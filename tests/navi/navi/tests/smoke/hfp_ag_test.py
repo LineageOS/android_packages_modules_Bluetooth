@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@ import enum
 import io
 import itertools
 import re
+from unittest import mock
 import wave
 
 from bumble import core
@@ -39,6 +40,7 @@ from navi.utils import android_constants
 from navi.utils import audio
 from navi.utils import bl4a_api
 from navi.utils import constants
+from navi.utils import errors
 from navi.utils import lc3
 
 _DEFAULT_STEP_TIMEOUT_SECONDS = 15.0
@@ -52,8 +54,14 @@ _RECORDING_PATH = "/storage/self/primary/Recordings/record.wav"
 _HFP_FRAME_DURATION = 0.0075  # 7.5ms
 _MAX_FRAME_SIZE = 240
 _ACTION_VOICE_COMMAND = "android.intent.action.VOICE_COMMAND"
+_MOCK_CONNECTION_SERVICE_CLASS = (
+    f"{android_constants.PACKAGE_NAME_BLUETOOTH_SNIPPET}.MockConnectionService")
+_MOCK_CONNECTION_SERVICE_ID = "mock_connection_service"
 _MSBC_AUDIO_FILE = "navi/tests/data/sine1000hz_16khz_1s.sbc"
 _LC3_AUDIO_FILE = "navi/tests/data/sine1000hz_32khz_1s.lc3"
+_AG_SDP_FEATURE_MASK = (hfp.AgSdpFeature.THREE_WAY_CALLING | hfp.AgSdpFeature.EC_NR |
+                        hfp.AgSdpFeature.VOICE_RECOGNITION_FUNCTION |
+                        hfp.AgSdpFeature.IN_BAND_RING_TONE_CAPABILITY | hfp.AgSdpFeature.VOICE_TAG)
 
 _AudioCodec = hfp.AudioCodec
 _AgIndicator = hfp.AgIndicator
@@ -96,10 +104,14 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
         if self.dut.getprop(android_constants.Property.HFP_AG_ENABLED) != "true":
             raise signals.TestAbortClass("HFP(AG) is not enabled on DUT.")
 
+        self.logger.info("[DUT] Disable all notifications.")
+        self.dut.shell("cmd notification set_dnd on")
+        self.test_class_context.callback(lambda: self.dut.shell("cmd notification set_dnd off"))
+
         self.logger.info("[DUT] Disable all other voice command apps.")
         voice_command_packages: set[str] = set(
             re.findall(
-                r"packageName=(.+)",
+                r"packageName=([\w\.]+)",
                 self.dut.shell([
                     "pm",
                     "query-activities",
@@ -122,9 +134,26 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
             self.test_class_context.callback(callback, package)
 
     @override
+    async def async_setup_test(self) -> None:
+        await super().async_setup_test()
+        self.logger.info("[DUT] Disconnect all active calls.")
+        self.dut.bt.disconnectAllCalls()
+
+    @override
     async def async_teardown_test(self) -> None:
+        self.logger.info("[DUT] Disconnect all active calls.")
+        self.dut.bt.disconnectAllCalls()
         self.logger.info("[DUT] Stop audio.")
         self.dut.bt.audioStop()
+
+        self.logger.info("[DUT] Reset audio attributes.")
+        self.dut.bl4a.set_audio_attributes(
+            bl4a_api.AudioAttributes(
+                content_type=bl4a_api.AudioAttributes.ContentType.MUSIC,
+                usage=bl4a_api.AudioAttributes.Usage.MEDIA,
+            ),
+            handle_audio_focus=False,
+        )
 
         await super().async_teardown_test()
 
@@ -181,7 +210,14 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
         with self.dut.bl4a.register_callback(_Module.HFP_AG) as ag_cb:
             await self.test_pair_and_connect()
 
+            self.logger.info("[DUT] Wait for HFP connected.")
+            await ag_cb.wait_for_event(
+                bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address),)
+
             await self.disconnect_with_check(self.ref.address, android_constants.Transport.CLASSIC)
+
+            self.logger.info("[DUT] Wait for HFP disconnected.")
+            await ag_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=None),)
 
             self.logger.info("[DUT] Reconnect.")
             self.dut.bt.connect(self.ref.address)
@@ -212,7 +248,13 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
 
         await self.test_pair_and_connect()
 
+        self.logger.info("[DUT] Wait for HFP connected.")
+        await dut_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address),)
+
         await self.disconnect_with_check(self.ref.address, android_constants.Transport.CLASSIC)
+
+        self.logger.info("[DUT] Wait for HFP disconnected.")
+        await dut_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=None),)
 
         self.logger.info("[REF] Reconnect.")
         dut_ref_acl = await self.ref.device.connect(
@@ -263,7 +305,13 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
       2. Discover SDP records from REF.
       3. Verify SDP records.
     """
-        ref_acl_connection = await self.classic_connect_and_pair(connect_profiles=False)
+        await self.test_pair_and_connect()
+        ref_acl_connection = self.ref.device.find_connection_by_bd_addr(
+            hci.Address(self.dut.address),
+            transport=core.PhysicalTransport.BR_EDR,
+        )
+        if not ref_acl_connection:
+            self.fail("No ACL connection found.")
 
         self.logger.info("[REF] Discover SDP records.")
         async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
@@ -275,18 +323,20 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
         self.assertLen(records, 1)
         record = records[0]
         self.assertGreaterEqual(record.version, hfp.ProfileVersion.V1_6)
+        expected_features = self.dut.get_int_prop(android_constants.Property.HFP_AG_FEATURES_MASK)
+        if expected_features is None:
+            expected_features = (hfp.AgSdpFeature.THREE_WAY_CALLING | hfp.AgSdpFeature.EC_NR |
+                                 hfp.AgSdpFeature.VOICE_RECOGNITION_FUNCTION |
+                                 hfp.AgSdpFeature.IN_BAND_RING_TONE_CAPABILITY |
+                                 hfp.AgSdpFeature.WIDE_BAND_SPEECH)
+        else:
+            expected_features &= _AG_SDP_FEATURE_MASK
         self.assertContainsSubset(
-            [
-                hfp.AgSdpFeature.THREE_WAY_CALLING,
-                hfp.AgSdpFeature.EC_NR,
-                hfp.AgSdpFeature.VOICE_RECOGNITION_FUNCTION,
-                hfp.AgSdpFeature.IN_BAND_RING_TONE_CAPABILITY,
-                hfp.AgSdpFeature.WIDE_BAND_SPEECH,
-            ],
+            hfp.AgSdpFeature(expected_features),
             record.supported_features,
         )
         if (self.dut.getprop(_PROPERTY_SWB_SUPPORTED) == "true" or
-                self.dut.getprop(android_constants.Property.SW_PATH_ENABLED) == "true"):
+                self.dut.getprop(android_constants.Property.HFP_SW_PATH_ENABLED) == "true"):
             self.assertIn(
                 hfp.AgSdpFeature.SUPER_WIDE_BAND_SPEED_SPEECH,
                 record.supported_features,
@@ -397,8 +447,22 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
         ) as call:
             await self._wait_for_call_state(telecom_cb, _CallState.CONNECTING, _CallState.DIALING)
 
+            self.logger.info("[DUT] Answer call.")
+            call.answer()
+
+            await self._wait_for_call_state(telecom_cb, _CallState.ACTIVE)
+
             self.logger.info("[DUT] Set audio repeat mode to one.")
             self.dut.bt.audioSetRepeat(android_constants.RepeatMode.ONE)
+
+            self.logger.info("[DUT] Set audio attributes for voice communication.")
+            self.dut.bl4a.set_audio_attributes(
+                bl4a_api.AudioAttributes(
+                    content_type=bl4a_api.AudioAttributes.ContentType.SPEECH,
+                    usage=bl4a_api.AudioAttributes.Usage.VOICE_COMMUNICATION,
+                ),
+                handle_audio_focus=False,
+            )
 
             self.logger.info("[DUT] Start streaming.")
             self.dut.bt.audioPlaySine()
@@ -414,8 +478,7 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
             self.assertEqual(ref_hfp_protocol.active_codec, preferred_codec)
 
             self.logger.info("[DUT] Start recording.")
-            recorder = await asyncio.to_thread(
-                lambda: self.dut.bl4a.start_audio_recording(_RECORDING_PATH))
+            recorder = await self.dut.bl4a.start_audio_recording(_RECORDING_PATH)
             self.test_case_context.push(recorder)
 
             ref_received_packets = list[hci.HCI_SynchronousDataPacket]()
@@ -457,6 +520,8 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
             "cat",
             f"/data/media/{self.dut.adb.current_user_id}/Recordings/record.wav",
         ])
+
+        self.assertTrue(sco_links.empty(), "More than one SCO link is created.")
 
         return rx_received_buffer, ref_received_packets
 
@@ -550,7 +615,11 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
             self.logger.info("Skip codec check for emulator.")
             return
 
-        tx_dominant_frequency = audio.get_dominant_frequency(ref_rx_received_buffer, format="sbc")
+        tx_dominant_frequency = audio.get_dominant_frequency(
+            ref_rx_received_buffer,
+            format="sbc",
+            frame_rate=16000,
+        )
         self.logger.info("[Tx] Dominant frequency: %.2f", tx_dominant_frequency)
         rx_dominant_frequency = audio.get_dominant_frequency(dut_rx_received_buffer, format="wav")
         self.logger.info("[Rx] Dominant frequency: %.2f", rx_dominant_frequency)
@@ -571,7 +640,7 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
     """
 
         if (self.dut.getprop(_PROPERTY_SWB_SUPPORTED) != "true" and
-                self.dut.getprop(android_constants.Property.SW_PATH_ENABLED) != "true"):
+                self.dut.getprop(android_constants.Property.HFP_SW_PATH_ENABLED) != "true"):
             self.skipTest("LC3 SWB is not supported on DUT.")
 
         frame_size = 58
@@ -864,6 +933,15 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
             self.logger.info("[DUT] Set repeat mode to one.")
             self.dut.bt.audioSetRepeat(android_constants.RepeatMode.ONE)
 
+            self.logger.info("[DUT] Set audio attributes for voice communication.")
+            self.dut.bl4a.set_audio_attributes(
+                bl4a_api.AudioAttributes(
+                    content_type=bl4a_api.AudioAttributes.ContentType.SPEECH,
+                    usage=bl4a_api.AudioAttributes.Usage.VOICE_COMMUNICATION,
+                ),
+                handle_audio_focus=False,
+            )
+
             self.logger.info("[DUT] Play sine wave.")
             self.dut.bt.audioPlaySine()
 
@@ -915,6 +993,15 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
                 ),
         ):
             await self.classic_connect_and_pair(connect_profiles=True)
+
+            self.logger.info("[DUT] Set audio attributes for voice communication.")
+            self.dut.bl4a.set_audio_attributes(
+                bl4a_api.AudioAttributes(
+                    content_type=bl4a_api.AudioAttributes.ContentType.SPEECH,
+                    usage=bl4a_api.AudioAttributes.Usage.VOICE_COMMUNICATION,
+                ),
+                handle_audio_focus=False,
+            )
 
             self.dut.bt.audioSetRepeat(android_constants.RepeatMode.ONE)
             self.dut.bt.audioPlaySine()
@@ -1079,6 +1166,14 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
             self.logger.info("[DUT] Wait for call state to be ACTIVE.")
             await self._wait_for_call_state(telecom_cb, _CallState.ACTIVE)
 
+            self.logger.info("[REF] Wait for HFP AG call indicator to be ACTIVE.")
+            async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+                self.assertEqual(
+                    await ag_indicators[_AgIndicator.CALL].get(),
+                    _CallAgIndicator.ACTIVE,
+                    "[REF] HFP AG call indicator is not ACTIVE.",
+                )
+
             self.logger.info("[REF] Hold call.")
             await ref_hfp_protocol.execute_command("AT+CHLD=2")
 
@@ -1164,7 +1259,7 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
 
         voice_command_callback = self.dut.bl4a.register_voice_command_callback()
         self.test_case_context.push(voice_command_callback)
-        activation_task: asyncio.Task | None = None
+        activation_task: asyncio.Task[None] | None = None
         if initiator == constants.TestRole.REF:
             self.logger.info("[REF] Start voice recognition.")
             # Android stack doesn't reply BVRA until
@@ -1199,7 +1294,7 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
                     await condition.wait_for(lambda: vr_state[0] == hfp.VoiceRecognitionState.ENABLE
                                             )
 
-        recorder = self.dut.bl4a.start_audio_recording(_RECORDING_PATH)
+        recorder = await self.dut.bl4a.start_audio_recording(_RECORDING_PATH)
         self.test_case_context.push(recorder)
 
         self.logger.info("[DUT] Wait for SCO connected.")
@@ -1235,6 +1330,305 @@ class HfpAgTest(navi_test_base.TwoDevicesTestBase):
         self.logger.info("[DUT] Wait for SCO disconnected.")
         await ag_cb.wait_for_event(
             _HfpAgAudioStateChange(address=self.ref.address, state=_ScoState.DISCONNECTED))
+
+    async def test_switch_call_endpoint(self) -> None:
+        """Tests switching call endpoint.
+
+    Test steps:
+      1. Setup HFP connection.
+      2. Place a call.
+      3. Switch call endpoint from SCO to Speaker.
+      4. Switch call endpoint from Speaker to SCO.
+    """
+        if (self.dut.device.is_emulator and
+                self.dut.getprop(android_constants.Property.SCO_MANAGED_BY_AUDIO) != "true"):
+            self.skipTest("SCO endpoint switch is not supported with non-AMSCO emulator")
+
+        self.logger.info("[REF] Setup HFP server.")
+        hfp_ext.HfProtocol.setup_server(
+            self.ref.device,
+            sdp_handle=_HFP_SDP_HANDLE,
+            configuration=hfp_ext.make_hf_configuration(),
+        )
+
+        ag_cb = self.dut.bl4a.register_callback(_Module.HFP_AG)
+        self.test_case_context.push(ag_cb)
+
+        await self.classic_connect_and_pair(connect_profiles=True)
+
+        self.logger.info("[DUT] Wait for HFP connected.")
+        await ag_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address))
+
+        telecom_cb = self.dut.bl4a.register_callback(_Module.TELECOM)
+        self.test_case_context.push(telecom_cb)
+
+        self.logger.info("[DUT] Make outgoing call.")
+        call = self.dut.bl4a.make_phone_call(
+            _CALLER_NAME,
+            _CALLER_NUMBER,
+            constants.Direction.OUTGOING,
+        )
+        self.test_case_context.push(call)
+
+        self.logger.info("[DUT] Set repeat mode to one.")
+        self.dut.bt.audioSetRepeat(android_constants.RepeatMode.ONE)
+
+        self.logger.info("[DUT] Set audio attributes for voice communication.")
+        self.dut.bl4a.set_audio_attributes(
+            bl4a_api.AudioAttributes(
+                content_type=bl4a_api.AudioAttributes.ContentType.SPEECH,
+                usage=bl4a_api.AudioAttributes.Usage.VOICE_COMMUNICATION,
+            ),
+            handle_audio_focus=False,
+        )
+
+        self.logger.info("[DUT] Play sine wave.")
+        self.dut.bt.audioPlaySine()
+
+        self.logger.info("[DUT] Wait for SCO connected.")
+        await ag_cb.wait_for_event(
+            _HfpAgAudioStateChange(address=self.ref.address, state=_ScoState.CONNECTED))
+
+        self.logger.info("[DUT] Wait for 1 second.")
+        await asyncio.sleep(1.0)
+
+        self.logger.info("[DUT] Switch call endpoint to SPEAKER.")
+        await call.request_call_endpoint_switch(
+            endpoint_type=android_constants.CallEndpointType.SPEAKER)
+
+        self.logger.info("[DUT] Wait for SCO disconnected.")
+        await ag_cb.wait_for_event(
+            _HfpAgAudioStateChange(address=self.ref.address, state=_ScoState.DISCONNECTED))
+
+        self.logger.info("[DUT] Wait for 1 second.")
+        await asyncio.sleep(1.0)
+
+        self.logger.info("[DUT] Switch call endpoint to SCO.")
+        await call.request_call_endpoint_switch(
+            endpoint_type=android_constants.CallEndpointType.BLUETOOTH)
+
+        self.logger.info("[DUT] Wait for SCO connected.")
+        await ag_cb.wait_for_event(
+            _HfpAgAudioStateChange(address=self.ref.address, state=_ScoState.CONNECTED))
+
+    def _setup_mock_connection_service(self) -> None:
+        phone_account_handle = (
+            android_constants.PACKAGE_NAME_BLUETOOTH_SNIPPET,
+            _MOCK_CONNECTION_SERVICE_CLASS,
+            _MOCK_CONNECTION_SERVICE_ID,
+        )
+        self.logger.info("[DUT] Register mock phone account.")
+        self.dut.bt.registerPhoneAccount(*phone_account_handle, "Mock Connection Service")
+
+        self.logger.info("[DUT] Enable and set mock phone account as default.")
+        self.dut.bt.setPhoneAccountEnabled(
+            *phone_account_handle,
+            True,
+        )
+        self.dut.bt.setUserSelectedOutgoingPhoneAccount(*phone_account_handle)
+
+        def cleanup() -> None:
+            self.logger.info("[DUT] Clean up mock phone account.")
+            self.dut.bt.setUserSelectedOutgoingPhoneAccount()
+            self.dut.bt.setPhoneAccountEnabled(
+                *phone_account_handle,
+                False,
+            )
+            self.dut.bt.unregisterPhoneAccount(*phone_account_handle)
+
+        self.test_case_context.callback(cleanup)
+
+    async def test_dial_outgoing_call_from_ref(self) -> None:
+        """Tests outgoing dial from REF (ATD).
+
+    Test steps:
+      1. Set default dialer to snippet on DUT.
+      2. Enable and configure mock connection service on DUT.
+      3. Connect and pair REF (HFP connected).
+      4. Register Telecom callback on DUT.
+      5. Dial phone number from REF using ATD.
+      6. Verify call dialing event on DUT.
+    """
+        self._setup_mock_connection_service()
+
+        self.logger.info("[REF] Setup HFP server.")
+        ref_hfp_protocol_queue = hfp_ext.HfProtocol.setup_server(
+            self.ref.device,
+            sdp_handle=_HFP_SDP_HANDLE,
+            configuration=hfp_ext.make_hf_configuration(),
+        )
+
+        ag_cb = self.dut.bl4a.register_callback(_Module.HFP_AG)
+        telecom_cb = self.dut.bl4a.register_callback(_Module.TELECOM)
+        self.test_case_context.push(ag_cb)
+        self.test_case_context.push(telecom_cb)
+
+        await self.classic_connect_and_pair(connect_profiles=True)
+
+        self.logger.info("[DUT] Wait for HFP connected.")
+        await ag_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address),)
+
+        self.logger.info("[REF] Wait for HFP connected.")
+        async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+            ref_hfp_protocol = await ref_hfp_protocol_queue.get()
+
+            self.logger.info("[REF] Wait for SLC initialized.")
+            await ref_hfp_protocol.slc_initialized.wait()
+
+        dial_number = "123456789"
+        self.logger.info("[REF] Send ATD%s;", dial_number)
+        dial_task = asyncio.create_task(ref_hfp_protocol.execute_command(f"ATD{dial_number};"))
+
+        self.logger.info("[DUT] Wait for call dialing event.")
+        await telecom_cb.wait_for_event(
+            bl4a_api.CallStateChanged(
+                handle=f"tel:{dial_number}",
+                state=android_constants.CallState.DIALING,
+                name=mock.ANY,
+            ),)
+
+        async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+            self.logger.info("[REF] Wait for dial task to complete.")
+            await dial_task
+
+    async def test_last_number_redial_from_ref(self) -> None:
+        """Tests last number redial from REF (AT+BLDN).
+
+    Test steps:
+      1. Set default dialer to snippet on DUT.
+      2. Enable and configure mock connection service on DUT.
+      3. Connect and pair REF (HFP connected).
+      4. Register Telecom callback on DUT.
+      5. Inject an outgoing call log to call log database on DUT.
+      6. Redial from REF using AT+BLDN.
+      7. Verify call dialing event on DUT.
+    """
+        self._setup_mock_connection_service()
+
+        self.logger.info("[REF] Setup HFP server.")
+        ref_hfp_protocol_queue = hfp_ext.HfProtocol.setup_server(
+            self.ref.device,
+            sdp_handle=_HFP_SDP_HANDLE,
+            configuration=hfp_ext.make_hf_configuration(),
+        )
+
+        ag_cb = self.dut.bl4a.register_callback(_Module.HFP_AG)
+        telecom_cb = self.dut.bl4a.register_callback(_Module.TELECOM)
+        self.test_case_context.push(ag_cb)
+        self.test_case_context.push(telecom_cb)
+
+        # Clean and inject call logs.
+        self.logger.info("[DUT] Clear call logs.")
+        self.dut.bt.clearCallLogs()
+        self.test_case_context.callback(self.dut.bt.clearCallLogs)
+
+        redial_number = "987654321"
+        self.logger.info("[DUT] Add outgoing call log for %s.", redial_number)
+        self.dut.bt.addCallLogs([{
+            "number": redial_number,
+            "name": "Last Dialer Test",
+            "date": 1727273204595,
+            "duration": 10000,
+            "call_type": 2,  # OUTGOING_TYPE
+        }])
+
+        await self.classic_connect_and_pair(connect_profiles=True)
+
+        self.logger.info("[DUT] Wait for HFP connected.")
+        await ag_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address),)
+
+        self.logger.info("[REF] Wait for HFP connected.")
+        async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+            ref_hfp_protocol = await ref_hfp_protocol_queue.get()
+
+            self.logger.info("[REF] Wait for SLC initialized.")
+            await ref_hfp_protocol.slc_initialized.wait()
+
+        self.logger.info("[REF] Send AT+BLDN.")
+        redial_task = asyncio.create_task(ref_hfp_protocol.execute_command("AT+BLDN"))
+
+        self.logger.info("[DUT] Wait for call dialing event.")
+        await telecom_cb.wait_for_event(
+            bl4a_api.CallStateChanged(
+                handle=f"tel:{redial_number}",
+                state=android_constants.CallState.DIALING,
+                name=mock.ANY,
+            ),)
+
+        async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+            self.logger.info("[REF] Wait for redial task to complete.")
+            await redial_task
+
+    async def test_sink_audio_policy_connecting_policy_not_allowed(self) -> None:
+        """Tests sink audio policy not allowed for connecting time.
+
+    Test steps:
+      1. Setup HFP connection.
+      2. Verify REF is set as active device on DUT.
+      3. REF sends sink audio policy to NOT_ALLOWED for connecting time.
+      4. Verify DUT removes REF from active device.
+      5. Disconnect HFP.
+      6. Reconnect HFP.
+      7. Verify REF is not set active on reconnect.
+    """
+        self.logger.info("[REF] Setup HF server.")
+        hfp_configuration = hfp.HfConfiguration(
+            supported_hf_features=[],
+            supported_hf_indicators=[],
+            supported_audio_codecs=[],
+        )
+        ref_hfp_protocol_queue = hfp_ext.HfProtocol.setup_server(
+            self.ref.device,
+            sdp_handle=_HFP_SDP_HANDLE,
+            configuration=hfp_configuration,
+        )
+
+        ag_cb = self.dut.bl4a.register_callback(_Module.HFP_AG)
+        self.test_case_context.push(ag_cb)
+
+        await self.classic_connect_and_pair(connect_profiles=True)
+
+        self.logger.info("[DUT] Wait for HFP connected and active.")
+        await ag_cb.wait_for_event(bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address),)
+
+        async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+            self.logger.info("[REF] Wait for HFP connected.")
+            ref_hfp_protocol = await ref_hfp_protocol_queue.get()
+
+            self.logger.info("[REF] Wait for SLC initialized.")
+            await ref_hfp_protocol.slc_initialized.wait()
+
+        self.logger.info("[REF] Send SINKAUDIOPOLICY: UNCONFIGURED, NOT_ALLOWED, UNCONFIGURED")
+        await ref_hfp_protocol.set_sink_audio_policy(
+            call_establish=hfp_ext.SinkAudioPolicy.UNCONFIGURED,
+            connecting_time=hfp_ext.SinkAudioPolicy.NOT_ALLOWED,
+            in_band_ringtone=hfp_ext.SinkAudioPolicy.UNCONFIGURED,
+            timeout=_DEFAULT_STEP_TIMEOUT_SECONDS,
+        )
+
+        self.logger.info("[DUT] Wait for active device to become null.")
+        await ag_cb.wait_for_event(
+            bl4a_api.ProfileActiveDeviceChanged(address=None),
+            timeout=_DEFAULT_STEP_TIMEOUT_SECONDS,
+        )
+
+        self.logger.info("[DUT] Disconnect HFP.")
+        await self.disconnect_with_check(self.ref.address, android_constants.Transport.CLASSIC)
+
+        self.logger.info("[DUT] Reconnect HFP.")
+        self.dut.bt.connect(self.ref.address)
+
+        async with self.assert_not_timeout(_DEFAULT_STEP_TIMEOUT_SECONDS):
+            self.logger.info("[REF] Wait for HFP reconnected and SLC initialized.")
+            ref_hfp_protocol2 = await ref_hfp_protocol_queue.get()
+            await ref_hfp_protocol2.slc_initialized.wait()
+
+        self.logger.info("[DUT] Verify REF is not set active on reconnect")
+        with self.assertRaises(errors.AsyncTimeoutError):
+            await ag_cb.wait_for_event(
+                bl4a_api.ProfileActiveDeviceChanged(address=self.ref.address),
+                timeout=_DEFAULT_STEP_TIMEOUT_SECONDS,
+            )
 
 
 if __name__ == "__main__":

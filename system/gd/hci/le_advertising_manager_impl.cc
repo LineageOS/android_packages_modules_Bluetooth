@@ -16,9 +16,11 @@
 #include "hci/le_advertising_manager_impl.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/string_helpers.h>
 #include <com_android_bluetooth_flags.h>
 
+#include <algorithm>
 #include <atomic>
 #include <iterator>
 #include <memory>
@@ -32,7 +34,7 @@
 #include "hci/le_address_manager.h"
 #include "hci/le_advertising_interface.h"
 #include "os/handler.h"
-#include "os/system_properties.h"
+#include "os/rand.h"
 #include "packet/fragmenting_inserter.h"
 
 namespace bluetooth {
@@ -83,8 +85,10 @@ struct Advertiser {
   std::unique_ptr<os::Alarm> address_rotation_non_wake_alarm_;
 
   // Only used for logging error in address rotation time.
-  std::optional<std::chrono::time_point<std::chrono::system_clock>> address_rotation_interval_min;
-  std::optional<std::chrono::time_point<std::chrono::system_clock>> address_rotation_interval_max;
+  std::optional<std::chrono::time_point<std::chrono::system_clock>>
+          expected_address_rotation_interval_min;
+  std::optional<std::chrono::time_point<std::chrono::system_clock>>
+          expected_address_rotation_interval_max;
 };
 
 struct RemovedAdvertiser {
@@ -164,10 +168,6 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     } else if (controller_->IsSupported(hci::OpCode::LE_MULTI_ADVT)) {
       advertising_api_type_ = AdvertisingApiType::ANDROID_HCI;
       num_instances_ = controller_->GetVendorCapabilities().max_advt_instances_;
-      if (!com_android_bluetooth_flags_multi_adv_index()) {
-        // number of LE_MULTI_ADVT start from 1
-        num_instances_ += 1;
-      }
     } else {
       advertising_api_type_ = AdvertisingApiType::LEGACY;
       hci_->EnqueueCommand(
@@ -181,7 +181,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     le_tx_path_loss_comp_ = get_tx_path_loss_compensation();
   }
 
-  ~impl() {
+  ~impl() override {
     hci_->ReleaseLeAdvertisingInterface();
 
     if (address_manager_registered) {
@@ -225,8 +225,8 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
   }
 
   size_t GetNumberOfAdvertisingInstancesInUse() const {
-    return std::count_if(advertising_sets_.begin(), advertising_sets_.end(),
-                         [](const auto& set) { return set.second.in_use; });
+    return std::ranges::count_if(advertising_sets_,
+                                 [](const auto& set) { return set.second.in_use; });
   }
 
   int get_advertiser_reg_id(AdvertiserId advertiser_id) { return id_map_[advertiser_id]; }
@@ -237,7 +237,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     advertising_callbacks_ = advertising_callback;
   }
 
-  void multi_advertising_state_change(hci::VendorSpecificEventView event) {
+  void multi_advertising_state_change(const hci::VendorSpecificEventView& event) {
     auto view = hci::LEAdvertiseStateChangeEventView::Create(event);
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
 
@@ -268,7 +268,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     }
   }
 
-  void handle_event(LeMetaEventView event) {
+  void handle_event(const LeMetaEventView& event) {
     switch (event.GetSubeventCode()) {
       case hci::SubeventCode::SCAN_REQUEST_RECEIVED:
         log::info("Ignoring HCI Scan Request Received event");
@@ -277,11 +277,12 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
         handle_set_terminated(LeAdvertisingSetTerminatedView::Create(event));
         break;
       default:
-        log::info("Unknown subevent in scanner {}", hci::SubeventCodeText(event.GetSubeventCode()));
+        log::warn("Unknown subevent in advertiser {}",
+                  hci::SubeventCodeText(event.GetSubeventCode()));
     }
   }
 
-  void handle_set_terminated(LeAdvertisingSetTerminatedView event_view) {
+  void handle_set_terminated(const LeAdvertisingSetTerminatedView& event_view) {
     if (!event_view.IsValid()) {
       log::info("Dropping invalid advertising event");
       return;
@@ -327,11 +328,11 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
       advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_->Cancel();
       advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_.reset();
     }
-    if (advertising_sets_[advertiser_id].address_rotation_interval_min.has_value()) {
-      advertising_sets_[advertiser_id].address_rotation_interval_min.reset();
+    if (advertising_sets_[advertiser_id].expected_address_rotation_interval_min.has_value()) {
+      advertising_sets_[advertiser_id].expected_address_rotation_interval_min.reset();
     }
-    if (advertising_sets_[advertiser_id].address_rotation_interval_max.has_value()) {
-      advertising_sets_[advertiser_id].address_rotation_interval_max.reset();
+    if (advertising_sets_[advertiser_id].expected_address_rotation_interval_max.has_value()) {
+      advertising_sets_[advertiser_id].expected_address_rotation_interval_max.reset();
     }
 
     enabled_sets_[advertiser_id].advertising_handle_ = kInvalidHandle;
@@ -368,30 +369,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
           advertising_sets_[advertiser_id].max_extended_advertising_events == 0) {
         log::info("Reenable advertising");
         if (was_rotating_address) {
-          log::info("Scheduling address rotation for advertiser_id={}", advertiser_id);
-          advertising_sets_[advertiser_id].address_rotation_wake_alarm_ =
-                  std::make_unique<os::Alarm>(&handler_->thread(), true);
-          advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_ =
-                  std::make_unique<os::Alarm>(&handler_->thread(), false);
-
-          std::string client_name = "advertising_set_" + std::to_string(advertiser_id);
-          auto privateAddressIntervalRange =
-                  le_address_manager_->GetNextPrivateAddressIntervalRange(client_name);
-
-          advertising_sets_[advertiser_id].address_rotation_wake_alarm_->Schedule(
-                  common::BindOnce([]() { log::info("deadline wakeup in handle_set_terminated"); }),
-                  privateAddressIntervalRange.max);
-          advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_->Schedule(
-                  common::BindOnce(&impl::set_advertising_set_random_address_on_timer,
-                                   common::Unretained(this), advertiser_id),
-                  privateAddressIntervalRange.min);
-
-          // Update the expected range here.
-          auto now = std::chrono::system_clock::now();
-          advertising_sets_[advertiser_id].address_rotation_interval_min.emplace(
-                  now + privateAddressIntervalRange.min);
-          advertising_sets_[advertiser_id].address_rotation_interval_max.emplace(
-                  now + privateAddressIntervalRange.max);
+          schedule_advertising_address_rotation(advertiser_id, __func__);
         }
         enable_advertiser(advertiser_id, true, 0, 0);
       }
@@ -399,13 +377,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
   }
 
   AdvertiserId allocate_advertiser() {
-    AdvertiserId id;
-    if (com_android_bluetooth_flags_multi_adv_index()) {
-      id = 0;
-    } else {
-      // number of LE_MULTI_ADVT start from 1
-      id = advertising_api_type_ == AdvertisingApiType::ANDROID_HCI ? 1 : 0;
-    }
+    AdvertiserId id = 0;
     while (id < num_instances_ && advertising_sets_.contains(id) && advertising_sets_[id].in_use) {
       id++;
     }
@@ -450,11 +422,11 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
         advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_->Cancel();
         advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_.reset();
       }
-      if (advertising_sets_[advertiser_id].address_rotation_interval_min.has_value()) {
-        advertising_sets_[advertiser_id].address_rotation_interval_min.reset();
+      if (advertising_sets_[advertiser_id].expected_address_rotation_interval_min.has_value()) {
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_min.reset();
       }
-      if (advertising_sets_[advertiser_id].address_rotation_interval_max.has_value()) {
-        advertising_sets_[advertiser_id].address_rotation_interval_max.reset();
+      if (advertising_sets_[advertiser_id].expected_address_rotation_interval_max.has_value()) {
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_max.reset();
       }
     }
 
@@ -496,7 +468,53 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     }
   }
 
-  void create_advertiser(int reg_id, const AdvertisingConfig config, os::Handler* handler) {
+  bool should_rotate_nrpa_on_rpa_offload(AdvertiserId id) {
+    return com_android_bluetooth_flags_rotate_nrpa_on_rpa_offload() &&
+           controller_->IsRpaGenerationSupported() &&
+           advertising_sets_[id].address_type == AdvertiserAddressType::NONRESOLVABLE_RANDOM;
+  }
+
+  void schedule_advertising_address_rotation(AdvertiserId id, const std::string& caller_name) {
+    log::info("Scheduling address rotation for advertiser_id={}", id);
+    auto& adv_set = advertising_sets_[id];
+    if (adv_set.address_rotation_wake_alarm_ == nullptr) {
+      adv_set.address_rotation_wake_alarm_ = std::make_unique<os::Alarm>(&handler_->thread(), true);
+    }
+    if (adv_set.address_rotation_non_wake_alarm_ == nullptr) {
+      adv_set.address_rotation_non_wake_alarm_ =
+              std::make_unique<os::Alarm>(&handler_->thread(), false);
+    }
+
+    std::string client_name = "advertising_set_" + std::to_string(id);
+    auto range = le_address_manager_->GetNextPrivateAddressIntervalRange(client_name);
+
+    if (should_rotate_nrpa_on_rpa_offload(id)) {
+      constexpr auto kNrpaMaxRotationTime = std::chrono::minutes(90);
+      constexpr auto kNrpaRandomJitter = std::chrono::minutes(10);
+
+      auto nrpa_wake_delay = kNrpaMaxRotationTime -
+                             (std::chrono::milliseconds(os::GenerateRandom()) % kNrpaRandomJitter);
+      range.max = std::max(range.max, nrpa_wake_delay);
+      log::info("RPA offload supported, set NRPA wake alarm interval to {}m",
+                std::chrono::duration_cast<std::chrono::minutes>(range.max).count());
+    }
+
+    adv_set.address_rotation_non_wake_alarm_->Schedule(
+            common::BindOnce(&impl::set_advertising_set_random_address_on_timer,
+                             common::Unretained(this), id),
+            range.min);
+    adv_set.address_rotation_wake_alarm_->Schedule(
+            common::BindOnce(
+                    [](const std::string& caller) { log::info("deadline wakeup in {}", caller); },
+                    caller_name),
+            range.max);
+
+    auto now = std::chrono::system_clock::now();
+    adv_set.expected_address_rotation_interval_min.emplace(now + range.min);
+    adv_set.expected_address_rotation_interval_max.emplace(now + range.max);
+  }
+
+  void create_advertiser(int reg_id, const AdvertisingConfig& config, os::Handler* handler) {
     AdvertiserId id = allocate_advertiser();
     if (id == kInvalidId) {
       log::warn("Number of max instances reached");
@@ -507,7 +525,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     create_advertiser_with_id(reg_id, id, config, handler);
   }
 
-  void create_advertiser_with_id(int reg_id, AdvertiserId id, const AdvertisingConfig config,
+  void create_advertiser_with_id(int reg_id, AdvertiserId id, const AdvertisingConfig& config,
                                  os::Handler* handler) {
     // check advertising data is valid before start advertising
     if (!check_advertising_data(config.advertisement, config.connectable && config.discoverable) ||
@@ -571,7 +589,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     }
   }
 
-  void start_advertising(AdvertiserId id, const AdvertisingConfig config, uint16_t duration,
+  void start_advertising(AdvertiserId id, const AdvertisingConfig& config, uint16_t duration,
                          base::OnceCallback<void(uint8_t /* status */)> status_callback,
                          base::OnceCallback<void(uint8_t /* status */)> timeout_callback,
                          os::Handler* handler) {
@@ -583,7 +601,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
                                        handler);
   }
 
-  void create_extended_advertiser(uint8_t client_id, int reg_id, const AdvertisingConfig config,
+  void create_extended_advertiser(uint8_t app_id, int reg_id, const AdvertisingConfig& config,
                                   uint16_t duration, uint8_t max_ext_adv_events,
                                   os::Handler* handler) {
     AdvertiserId id = allocate_advertiser();
@@ -592,12 +610,12 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
       start_advertising_fail(reg_id, AdvertisingCallback::AdvertisingStatus::TOO_MANY_ADVERTISERS);
       return;
     }
-    create_extended_advertiser_with_id(client_id, reg_id, id, config, duration, max_ext_adv_events,
+    create_extended_advertiser_with_id(app_id, reg_id, id, config, duration, max_ext_adv_events,
                                        handler);
   }
 
-  void create_extended_advertiser_with_id(uint8_t client_id, int reg_id, AdvertiserId id,
-                                          const AdvertisingConfig config, uint16_t duration,
+  void create_extended_advertiser_with_id(uint8_t app_id, int reg_id, AdvertiserId id,
+                                          const AdvertisingConfig& config, uint16_t duration,
                                           uint8_t max_ext_adv_events, os::Handler* handler) {
     id_map_[id] = reg_id;
 
@@ -648,7 +666,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
                                    id, advertising_sets_[id].current_address));
 
       bool leaudio_requested_nrpa = false;
-      if (client_id == kAdvertiserClientIdLeAudio &&
+      if (app_id == kAdvertiserClientIdLeAudio &&
           advertising_sets_[id].address_type == AdvertiserAddressType::NONRESOLVABLE_RANDOM) {
         log::info("Advertiser started by le audio client with address type: {}",
                   advertising_sets_[id].address_type);
@@ -658,34 +676,10 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
       // but we only rotate if the AdvertiserAddressType is non-public
       // or non-rpa requested by leaudio(since static random addresses don't rotate)
       if (advertising_sets_[id].address_type != AdvertiserAddressType::PUBLIC &&
-          !leaudio_requested_nrpa && (!controller_->IsRpaGenerationSupported())) {
+          !leaudio_requested_nrpa &&
+          (!controller_->IsRpaGenerationSupported() || should_rotate_nrpa_on_rpa_offload(id))) {
         // start timer for random address
-        log::info("Scheduling address rotation for advertiser_id={}", id);
-        advertising_sets_[id].address_rotation_wake_alarm_ =
-                std::make_unique<os::Alarm>(&handler_->thread(), true);
-        advertising_sets_[id].address_rotation_non_wake_alarm_ =
-                std::make_unique<os::Alarm>(&handler_->thread(), false);
-
-        std::string client_name = "advertising_set_" + std::to_string(id);
-        auto privateAddressIntervalRange =
-                le_address_manager_->GetNextPrivateAddressIntervalRange(client_name);
-
-        advertising_sets_[id].address_rotation_wake_alarm_->Schedule(
-                common::BindOnce([]() {
-                  log::info("deadline wakeup in create_extended_advertiser_with_id");
-                }),
-                privateAddressIntervalRange.max);
-        advertising_sets_[id].address_rotation_non_wake_alarm_->Schedule(
-                common::BindOnce(&impl::set_advertising_set_random_address_on_timer,
-                                 common::Unretained(this), id),
-                privateAddressIntervalRange.min);
-
-        // Update the expected range here.
-        auto now = std::chrono::system_clock::now();
-        advertising_sets_[id].address_rotation_interval_min.emplace(
-                now + privateAddressIntervalRange.min);
-        advertising_sets_[id].address_rotation_interval_max.emplace(
-                now + privateAddressIntervalRange.max);
+        schedule_advertising_address_rotation(id, __func__);
       }
     }
     if (config.scannable) {
@@ -791,11 +785,11 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
         advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_->Cancel();
         advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_.reset();
       }
-      if (advertising_sets_[advertiser_id].address_rotation_interval_min.has_value()) {
-        advertising_sets_[advertiser_id].address_rotation_interval_min.reset();
+      if (advertising_sets_[advertiser_id].expected_address_rotation_interval_min.has_value()) {
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_min.reset();
       }
-      if (advertising_sets_[advertiser_id].address_rotation_interval_max.has_value()) {
-        advertising_sets_[advertiser_id].address_rotation_interval_max.reset();
+      if (advertising_sets_[advertiser_id].expected_address_rotation_interval_max.has_value()) {
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_max.reset();
       }
       return;
     }
@@ -827,32 +821,17 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
               handler_->BindOnce(check_complete<LeSetExtendedAdvertisingEnableCompleteView>));
     }
 
-    log::info("Scheduling address rotation for advertiser_id={}", advertiser_id);
-    std::string client_name = "advertising_set_" + std::to_string(advertiser_id);
-    auto privateAddressIntervalRange =
-            le_address_manager_->GetNextPrivateAddressIntervalRange(client_name);
-    advertising_sets_[advertiser_id].address_rotation_wake_alarm_->Schedule(
-            common::BindOnce([]() {
-              log::info("deadline wakeup in set_advertising_set_random_address_on_timer");
-            }),
-            privateAddressIntervalRange.max);
-    advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_->Schedule(
-            common::BindOnce(&impl::set_advertising_set_random_address_on_timer,
-                             common::Unretained(this), advertiser_id),
-            privateAddressIntervalRange.min);
-
     auto now = std::chrono::system_clock::now();
-    if (advertising_sets_[advertiser_id].address_rotation_interval_min.has_value()) {
+    if (advertising_sets_[advertiser_id].expected_address_rotation_interval_min.has_value() &&
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_max.has_value()) {
+      std::string client_name = "advertising_set_" + std::to_string(advertiser_id);
       le_address_manager_->CheckAddressRotationHappenedInExpectedTimeInterval(
-              *(advertising_sets_[advertiser_id].address_rotation_interval_min),
-              *(advertising_sets_[advertiser_id].address_rotation_interval_max), now, client_name);
+              *(advertising_sets_[advertiser_id].expected_address_rotation_interval_min),
+              *(advertising_sets_[advertiser_id].expected_address_rotation_interval_max), now,
+              client_name);
     }
 
-    // Update the expected range here.
-    advertising_sets_[advertiser_id].address_rotation_interval_min.emplace(
-            now + privateAddressIntervalRange.min);
-    advertising_sets_[advertiser_id].address_rotation_interval_max.emplace(
-            now + privateAddressIntervalRange.max);
+    schedule_advertising_address_rotation(advertiser_id, __func__);
   }
 
   void register_advertiser(
@@ -884,7 +863,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
       return;
     }
 
-    config.tx_power = get_tx_power_after_calibration(static_cast<int8_t>(config.tx_power));
+    config.tx_power = get_tx_power_after_calibration(config.tx_power);
     advertising_sets_[advertiser_id].is_legacy = config.legacy_pdus;
     advertising_sets_[advertiser_id].connectable = config.connectable;
     advertising_sets_[advertiser_id].discoverable = config.discoverable;
@@ -902,7 +881,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     if (controller_->IsRpaGenerationSupported() &&
         own_address_type != OwnAddressType::PUBLIC_DEVICE_ADDRESS &&
         advertising_sets_[advertiser_id].address_type !=
-            AdvertiserAddressType::NONRESOLVABLE_RANDOM) {
+                AdvertiserAddressType::NONRESOLVABLE_RANDOM) {
       log::info("Support RPA offload, set own address type RESOLVABLE_OR_RANDOM_ADDRESS");
       own_address_type = OwnAddressType::RESOLVABLE_OR_RANDOM_ADDRESS;
     }
@@ -991,7 +970,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     }
   }
 
-  AdvertisingType get_legacy_advertising_type(AdvertisingConfig config) {
+  AdvertisingType get_legacy_advertising_type(const AdvertisingConfig& config) {
     if (config.connectable && config.directed) {
       return config.high_duty_cycle ? AdvertisingType::ADV_DIRECT_IND_HIGH
                                     : AdvertisingType::ADV_DIRECT_IND_LOW;
@@ -1002,7 +981,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     return AdvertisingType::ADV_IND;
   }
 
-  bool data_has_flags(std::vector<GapData> data) {
+  bool data_has_flags(const std::vector<GapData>& data) {
     for (auto& gap_data : data) {
       if (gap_data.data_type_ == GapDataType::FLAGS) {
         return true;
@@ -1175,7 +1154,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
           std::vector<std::unique_ptr<packet::RawBuilder>> fragments;
           packet::FragmentingInserter it(kLeMaximumFragmentLength,
                                          std::back_insert_iterator(fragments));
-          for (auto gap_data : data) {
+          for (const auto& gap_data : data) {
             gap_data.Serialize(it);
           }
           it.finalize();
@@ -1191,8 +1170,8 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     }
   }
 
-  void send_data_fragment(AdvertiserId advertiser_id, bool set_scan_rsp, std::vector<GapData> data,
-                          Operation operation) {
+  void send_data_fragment(AdvertiserId advertiser_id, bool set_scan_rsp,
+                          const std::vector<GapData>& data, Operation operation) {
     // For first and intermediate fragment, do not trigger advertising_callbacks_.
     bool send_callback = (operation == Operation::COMPLETE_ADVERTISEMENT ||
                           operation == Operation::LAST_FRAGMENT);
@@ -1297,11 +1276,11 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
         advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_->Cancel();
         advertising_sets_[advertiser_id].address_rotation_non_wake_alarm_.reset();
       }
-      if (advertising_sets_[advertiser_id].address_rotation_interval_min.has_value()) {
-        advertising_sets_[advertiser_id].address_rotation_interval_min.reset();
+      if (advertising_sets_[advertiser_id].expected_address_rotation_interval_min.has_value()) {
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_min.reset();
       }
-      if (advertising_sets_[advertiser_id].address_rotation_interval_max.has_value()) {
-        advertising_sets_[advertiser_id].address_rotation_interval_max.reset();
+      if (advertising_sets_[advertiser_id].expected_address_rotation_interval_max.has_value()) {
+        advertising_sets_[advertiser_id].expected_address_rotation_interval_max.reset();
       }
     }
   }
@@ -1355,7 +1334,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
       std::vector<std::unique_ptr<packet::RawBuilder>> fragments;
       packet::FragmentingInserter it(kLeMaximumPeriodicDataFragmentLength,
                                      std::back_insert_iterator(fragments));
-      for (auto gap_data : data) {
+      for (const auto& gap_data : data) {
         gap_data.Serialize(it);
       }
       it.finalize();
@@ -1369,7 +1348,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     }
   }
 
-  void send_periodic_data_fragment(AdvertiserId advertiser_id, std::vector<GapData> data,
+  void send_periodic_data_fragment(AdvertiserId advertiser_id, const std::vector<GapData>& data,
                                    Operation operation) {
     // For first and intermediate fragment, do not trigger advertising_callbacks_.
     bool send_callback = (operation == Operation::COMPLETE_ADVERTISEMENT ||
@@ -1549,13 +1528,13 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
 
   AdvertisingApiType advertising_api_type_{0};
 
-  void on_read_advertising_physical_channel_tx_power(CommandCompleteView view) {
+  void on_read_advertising_physical_channel_tx_power(const CommandCompleteView& view) {
     auto complete_view = LeReadAdvertisingPhysicalChannelTxPowerCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       auto payload = view.GetPayload();
       if (payload.size() == 1 &&
           payload[0] == static_cast<uint8_t>(ErrorCode::UNKNOWN_HCI_COMMAND)) {
-        log::info("Unknown command, not setting tx power");
+        log::warn("Unknown command, not setting tx power");
         return;
       }
     }
@@ -1568,8 +1547,8 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
   }
 
   template <class View>
-  void on_set_advertising_enable_complete(bool enable, std::vector<EnabledSet> enabled_sets,
-                                          bool trigger_callbacks, CommandCompleteView view) {
+  void on_set_advertising_enable_complete(bool enable, const std::vector<EnabledSet>& enabled_sets,
+                                          bool trigger_callbacks, const CommandCompleteView& view) {
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
     auto complete_view = View::Create(view);
     log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
@@ -1582,7 +1561,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
     if (advertising_callbacks_ == nullptr) {
       return;
     }
-    for (EnabledSet enabled_set : enabled_sets) {
+    for (const EnabledSet& enabled_set : enabled_sets) {
       uint8_t id = enabled_set.advertising_handle_;
       if (id == kInvalidHandle) {
         continue;
@@ -1619,9 +1598,9 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
 
   template <class View>
   void on_set_extended_advertising_enable_complete(bool enable,
-                                                   std::vector<EnabledSet> enabled_sets,
+                                                   const std::vector<EnabledSet>& enabled_sets,
                                                    bool trigger_callbacks,
-                                                   CommandCompleteView view) {
+                                                   const CommandCompleteView& view) {
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
     auto complete_view = LeSetExtendedAdvertisingEnableCompleteView::Create(view);
     log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
@@ -1636,7 +1615,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
       return;
     }
 
-    for (EnabledSet enabled_set : enabled_sets) {
+    for (const EnabledSet& enabled_set : enabled_sets) {
       uint8_t id = enabled_set.advertising_handle_;
       if (id == kInvalidHandle) {
         continue;
@@ -1672,7 +1651,8 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
   }
 
   template <class View>
-  void on_set_extended_advertising_parameters_complete(AdvertiserId id, CommandCompleteView view) {
+  void on_set_extended_advertising_parameters_complete(AdvertiserId id,
+                                                       const CommandCompleteView& view) {
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
     auto complete_view = LeSetExtendedAdvertisingParametersCompleteView::Create(view);
     log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
@@ -1698,7 +1678,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
 
   template <class View>
   void on_set_periodic_advertising_enable_complete(bool enable, AdvertiserId id,
-                                                   CommandCompleteView view) {
+                                                   const CommandCompleteView& view) {
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
     auto complete_view = LeSetPeriodicAdvertisingEnableCompleteView::Create(view);
     log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
@@ -1725,7 +1705,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
   template <class View>
   void on_set_advertising_set_random_address_complete(AdvertiserId advertiser_id,
                                                       AddressWithType address_with_type,
-                                                      CommandCompleteView view) {
+                                                      const CommandCompleteView& view) {
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
     auto complete_view = LeSetAdvertisingSetRandomAddressCompleteView::Create(view);
     log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
@@ -1744,7 +1724,7 @@ struct LeAdvertisingManagerImpl::impl : public bluetooth::hci::LeAddressManagerC
   }
 
   template <class View>
-  void check_status_with_id(bool send_callback, AdvertiserId id, CommandCompleteView view) {
+  void check_status_with_id(bool send_callback, AdvertiserId id, const CommandCompleteView& view) {
     log::assert_that(view.IsValid(), "assert failed: view.IsValid()");
     auto status_view = View::Create(view);
     log::assert_that(status_view.IsValid(), "assert failed: status_view.IsValid()");
@@ -1858,7 +1838,7 @@ LeAdvertisingManagerImpl::LeAdvertisingManagerImpl(
 
 LeAdvertisingManagerImpl::~LeAdvertisingManagerImpl() {
   log::verbose("LeAdvertisingManager module stopped !!");
-};
+}
 
 size_t LeAdvertisingManagerImpl::GetNumberOfAdvertisingInstancesInUse() const {
   return pimpl_->GetNumberOfAdvertisingInstancesInUse();
@@ -1868,7 +1848,7 @@ int LeAdvertisingManagerImpl::GetAdvertiserRegId(AdvertiserId advertiser_id) {
   return pimpl_->get_advertiser_reg_id(advertiser_id);
 }
 
-void LeAdvertisingManagerImpl::ExtendedCreateAdvertiser(uint8_t client_id, int reg_id,
+void LeAdvertisingManagerImpl::ExtendedCreateAdvertiser(uint8_t app_id, int reg_id,
                                                         const AdvertisingConfig config,
                                                         uint16_t duration,
                                                         uint8_t max_extended_advertising_events,
@@ -1924,8 +1904,8 @@ void LeAdvertisingManagerImpl::ExtendedCreateAdvertiser(uint8_t client_id, int r
                              AdvertisingCallback::AdvertisingStatus::INTERNAL_ERROR);
     return;
   }
-  pimpl_->handler_->CallOn(pimpl_.get(), &impl::create_extended_advertiser, client_id, reg_id,
-                           config, duration, max_extended_advertising_events, handler);
+  pimpl_->handler_->CallOn(pimpl_.get(), &impl::create_extended_advertiser, app_id, reg_id, config,
+                           duration, max_extended_advertising_events, handler);
   return;
 }
 

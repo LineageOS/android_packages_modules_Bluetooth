@@ -21,13 +21,9 @@ import com.android.bluetooth.profile.NativeInterface
 class DistanceMeasurementNativeInterface(nativeCallback: DistanceMeasurementNativeCallback) :
     NativeInterface<DistanceMeasurementNativeCallback>(nativeCallback) {
 
-    fun init() {
-        initializeNative()
-    }
+    fun init() = initializeNative()
 
-    override fun cleanup() {
-        cleanupNative()
-    }
+    override fun cleanup() = cleanupNative()
 
     fun startDistanceMeasurement(
         appUid: Int,
@@ -36,13 +32,24 @@ class DistanceMeasurementNativeInterface(nativeCallback: DistanceMeasurementNati
         method: Int,
         sightType: Int,
         locationType: Int,
-    ) {
-        startDistanceMeasurementNative(appUid, address, interval, method, sightType, locationType)
-    }
+        csRole: Int,
+        sendDataToResponder: Boolean,
+    ) =
+        startDistanceMeasurementNative(
+            appUid,
+            address,
+            interval,
+            method,
+            sightType,
+            locationType,
+            csRole,
+            sendDataToResponder,
+        )
 
-    fun stopDistanceMeasurement(address: String, method: Int) {
+    fun stopDistanceMeasurement(address: String, method: Int) =
         stopDistanceMeasurementNative(address, method)
-    }
+
+    fun setBluetoothAudioStreaming(streaming: Boolean) = setBluetoothAudioStreamingNative(streaming)
 
     private external fun initializeNative()
 
@@ -55,7 +62,11 @@ class DistanceMeasurementNativeInterface(nativeCallback: DistanceMeasurementNati
         method: Int,
         sightType: Int,
         locationType: Int,
+        csRole: Int,
+        sendDataToResponder: Boolean,
     )
 
     private external fun stopDistanceMeasurementNative(address: String, method: Int)
+
+    private external fun setBluetoothAudioStreamingNative(streaming: Boolean)
 }

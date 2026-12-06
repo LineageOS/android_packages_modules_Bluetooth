@@ -36,7 +36,6 @@ import static com.android.bluetooth.sap.SapServer.SAP_PROXY_DEAD;
 import static com.android.bluetooth.sap.SapServer.SAP_RIL_SOCK_CLOSED;
 
 import static com.google.common.truth.Truth.assertThat;
-import static com.google.common.truth.Truth.assertWithMessage;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -65,10 +64,10 @@ import android.os.Message;
 import android.os.RemoteException;
 import android.telephony.TelephonyManager;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -86,7 +85,7 @@ import java.io.OutputStream;
 
 /** Test cases for {@link SapServer}. */
 @SmallTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class SapServerTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -104,7 +103,6 @@ public class SapServerTest {
 
     private HandlerThread mHandlerThread;
     private Handler mHandler;
-
     private SapServer mSapServer;
 
     @Before
@@ -287,11 +285,7 @@ public class SapServerTest {
 
     @Test
     public void handleRilInd_whenMessageIsNull() {
-        try {
-            mSapServer.handleRilInd(null);
-        } catch (Exception e) {
-            assertWithMessage("Exception should not happen.").fail();
-        }
+        mSapServer.handleRilInd(null);
     }
 
     @Test
@@ -332,12 +326,8 @@ public class SapServerTest {
 
     @Test
     public void handleRfcommReply_whenMessageIsNull() {
-        try {
-            mSapServer.changeState(SapServer.SAP_STATE.CONNECTED_BUSY);
-            mSapServer.handleRfcommReply(null);
-        } catch (Exception e) {
-            assertWithMessage("Exception should not happen.").fail();
-        }
+        mSapServer.changeState(SapServer.SAP_STATE.CONNECTED_BUSY);
+        mSapServer.handleRfcommReply(null);
     }
 
     @Test
@@ -692,11 +682,7 @@ public class SapServerTest {
     public void onReceive_unknownAction_doesNothing() {
         Intent intent = new Intent("random intent action");
 
-        try {
-            mSapServer.mIntentReceiver.onReceive(mContext, intent);
-        } catch (Exception e) {
-            assertWithMessage("Exception should not happen.").fail();
-        }
+        mSapServer.mIntentReceiver.onReceive(mContext, intent);
     }
 
     public static class TestHandlerCallback implements Handler.Callback {

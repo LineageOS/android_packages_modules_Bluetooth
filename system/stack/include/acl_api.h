@@ -22,6 +22,7 @@
 #include <bluetooth/types/hci_role.h>
 
 #include <cstdint>
+#include <optional>
 
 #include "stack/acl/acl.h"
 #include "stack/btm/btm_device_record.h"
@@ -97,7 +98,7 @@ tBTM_STATUS BTM_GetRole(const RawAddress& remote_bd_addr, tBT_TRANSPORT transpor
 
 /*******************************************************************************
  *
- * Function         BTM_SwitchRoleToCentral
+ * Function         BTM_SwitchRole
  *
  * Description      This function is called to switch role between central and
  *                  peripheral.  If role is already set it will do nothing.
@@ -111,7 +112,7 @@ tBTM_STATUS BTM_GetRole(const RawAddress& remote_bd_addr, tBT_TRANSPORT transpor
  *                                       role switching
  *
  ******************************************************************************/
-tBTM_STATUS BTM_SwitchRoleToCentral(const RawAddress& remote_bd_addr);
+tBTM_STATUS BTM_SwitchRole(const RawAddress& remote_bd_addr, tHCI_ROLE new_role);
 
 /*******************************************************************************
  *
@@ -144,11 +145,6 @@ uint16_t BTM_GetNumAclLinks(void);
 
 void btm_set_packet_types_from_address(const RawAddress& bda, uint16_t pkt_types);
 
-#define BLE_RESOLVE_ADDR_MASK 0xc0
-#define BLE_RESOLVE_ADDR_MSB 0x40
-
-bool BTM_BLE_IS_RESOLVE_BDA(const RawAddress& x);
-
 bool acl_refresh_remote_address(const RawAddress& identity_address,
                                 tBLE_ADDR_TYPE identity_address_type, const RawAddress& remote_bda,
                                 tBLE_RAND_ADDR_TYPE rra_type, const RawAddress& rpa);
@@ -164,6 +160,7 @@ void acl_ble_connection_parameters_request(uint16_t handle, uint16_t conn_int_mi
 bool acl_peer_supports_ble_packet_extension(uint16_t hci_handle);
 bool acl_peer_supports_ble_2m_phy(uint16_t hci_handle);
 bool acl_peer_supports_ble_coded_phy(uint16_t hci_handle);
+bool acl_peer_supports_ble_hdt_phy(uint16_t hci_handle);
 
 bool acl_is_switch_role_idle(const RawAddress& bd_addr, tBT_TRANSPORT transport);
 
@@ -249,8 +246,8 @@ bool acl_peer_supports_ble_connection_subrating(const RawAddress& remote_bda);
 bool acl_peer_supports_ble_connection_subrating_host(const RawAddress& remote_bda);
 
 bool acl_link_is_disconnecting(const RawAddress& remote_bdat, tBT_TRANSPORT transport);
-
-uint8_t btm_handle_to_acl_index(uint16_t hci_handle);
+std::optional<bool> acl_peer_supports_cis_parameter_update(const RawAddress& remote_bda);
+std::optional<bool> acl_peer_supports_cis_transport_latency_change(const RawAddress& remote_bda);
 
 tHCI_REASON btm_get_acl_disc_reason_code(void);
 

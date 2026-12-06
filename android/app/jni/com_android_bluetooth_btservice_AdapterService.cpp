@@ -19,6 +19,7 @@
 
 #include <android/log.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sdk_level.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
@@ -56,6 +57,7 @@ struct formatter<bt_discovery_state_t> : enum_formatter<bt_discovery_state_t> {}
 
 namespace {
 tBT_TRANSPORT to_bt_transport(jint val) {
+  namespace log = bluetooth::log;
   switch (val) {
     case 0:
       return BT_TRANSPORT_AUTO;
@@ -80,7 +82,6 @@ namespace android {
 const jint INVALID_FD = -1;
 
 static jmethodID method_oobDataReceivedCallback;
-static jmethodID method_stateChangeCallback;
 static jmethodID method_adapterPropertyChangedCallback;
 static jmethodID method_devicePropertyChangedCallback;
 static jmethodID method_deviceFoundCallback;
@@ -92,23 +93,22 @@ static jmethodID method_leAddressAssociateCallback;
 static jmethodID method_aclStateChangeCallback;
 static jmethodID method_discoveryStateChangeCallback;
 static jmethodID method_linkQualityReportCallback;
-static jmethodID method_switchBufferSizeCallback;
-static jmethodID method_switchCodecCallback;
 static jmethodID method_acquireWakeLock;
 static jmethodID method_releaseWakeLock;
 static jmethodID method_energyInfo;
-static jmethodID method_keyMissingCallback;
+static jmethodID method_bondLossCallback;
 static jmethodID method_encryptionChangeCallback;
+static jmethodID method_takSessionStatusChangeCallback;
 
 static struct {
   jclass clazz;
   jmethodID constructor;
 } android_bluetooth_UidTraffic;
 
-static const bt_interface_t* sBluetoothInterface = NULL;
-static const btsock_interface_t* sBluetoothSocketInterface = NULL;
-static JavaVM* vm = NULL;
-static JNIEnv* callbackEnv = NULL;
+static const bt_interface_t* sBluetoothInterface = nullptr;
+static const btsock_interface_t* sBluetoothSocketInterface = nullptr;
+static JavaVM* vm = nullptr;
+static JNIEnv* callbackEnv = nullptr;
 static pthread_t sCallbackThread;
 static bool sHaveCallbackThread;
 
@@ -129,22 +129,6 @@ bool isCallbackThread() {
                sHaveCallbackThread, curThread, sCallbackThread);
   }
   return isValid;
-}
-
-static void adapter_state_change_callback(bt_state_t status) {
-  std::shared_lock<std::shared_timed_mutex> lock(jniObjMutex);
-  if (!sJniCallbacksObj) {
-    log::error("JNI obj is null. Failed to call JNI callback");
-    return;
-  }
-
-  CallbackEnv sCallbackEnv(__func__);
-  if (!sCallbackEnv.valid()) {
-    return;
-  }
-  log::verbose("Status is: {}", status);
-
-  sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_stateChangeCallback, (jint)status);
 }
 
 static int get_properties(int num_properties, bt_property_t* properties, jintArray* types,
@@ -197,7 +181,7 @@ static void adapter_properties_callback(bt_status_t status, int num_properties,
    initialized array pointers alone to get_properties */
 
   ScopedLocalRef<jobjectArray> props(
-          sCallbackEnv.get(), sCallbackEnv->NewObjectArray(num_properties, mclass.get(), NULL));
+          sCallbackEnv.get(), sCallbackEnv->NewObjectArray(num_properties, mclass.get(), nullptr));
   if (!props.get()) {
     log::error("Error allocating object Array for properties");
     return;
@@ -255,7 +239,7 @@ static void remote_device_properties_callback(bt_status_t status, RawAddress bd_
    initialized array pointers alone to get_properties */
 
   ScopedLocalRef<jobjectArray> props(
-          sCallbackEnv.get(), sCallbackEnv->NewObjectArray(num_properties, mclass.get(), NULL));
+          sCallbackEnv.get(), sCallbackEnv->NewObjectArray(num_properties, mclass.get(), nullptr));
   if (!props.get()) {
     log::error("Error allocating object Array for properties");
     return;
@@ -580,14 +564,14 @@ static void generate_local_oob_data_callback(tBT_TRANSPORT transport, bt_oob_dat
   }
 
   if (transport == BT_TRANSPORT_BR_EDR) {
-    sCallbackEnv->CallVoidMethod(
-            sJniCallbacksObj, method_oobDataReceivedCallback, (jint)transport,
-            ((oob_data.is_valid) ? createClassicOobDataObject(sCallbackEnv.get(), oob_data)
-                                 : nullptr));
+    sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_oobDataReceivedCallback, (jint)transport,
+                                 (oob_data.is_valid)
+                                         ? createClassicOobDataObject(sCallbackEnv.get(), oob_data)
+                                         : nullptr);
   } else if (transport == BT_TRANSPORT_LE) {
     sCallbackEnv->CallVoidMethod(
             sJniCallbacksObj, method_oobDataReceivedCallback, (jint)transport,
-            ((oob_data.is_valid) ? createLeOobDataObject(sCallbackEnv.get(), oob_data) : nullptr));
+            (oob_data.is_valid) ? createLeOobDataObject(sCallbackEnv.get(), oob_data) : nullptr);
   } else {
     // TRANSPORT_AUTO is a concept, however, the host stack doesn't fully
     // implement it So passing it from the java layer is currently useless until
@@ -621,49 +605,11 @@ static void link_quality_report_callback(uint64_t timestamp, int report_id, int 
                                (jint)negative_acknowledgement_count);
 }
 
-static void switch_buffer_size_callback(bool is_low_latency_buffer_size) {
-  std::shared_lock<std::shared_timed_mutex> lock(jniObjMutex);
-  if (!sJniCallbacksObj) {
-    log::error("JNI obj is null. Failed to call JNI callback");
-    return;
-  }
-
-  CallbackEnv sCallbackEnv(__func__);
-  if (!sCallbackEnv.valid()) {
-    return;
-  }
-
-  log::verbose("SwitchBufferSizeCallback: {}", is_low_latency_buffer_size);
-
-  sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_switchBufferSizeCallback,
-                               (jboolean)is_low_latency_buffer_size);
-}
-
-static void switch_codec_callback(bool is_low_latency_buffer_size) {
-  log::assert_that(!com_android_bluetooth_flags_a2dp_handle_sa_reconfig_in_native(),
-                   "Reconfig is in native");
-  std::shared_lock<std::shared_timed_mutex> lock(jniObjMutex);
-  if (!sJniCallbacksObj) {
-    log::error("JNI obj is null. Failed to call JNI callback");
-    return;
-  }
-
-  CallbackEnv sCallbackEnv(__func__);
-  if (!sCallbackEnv.valid()) {
-    return;
-  }
-
-  log::verbose("SwitchCodecCallback: {}", is_low_latency_buffer_size);
-
-  sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_switchCodecCallback,
-                               (jboolean)is_low_latency_buffer_size);
-}
-
 static void le_rand_callback(uint64_t /* random */) {
   // Android doesn't support the LeRand API.
 }
 
-static void key_missing_callback(const RawAddress bd_addr, uint8_t reason) {
+static void bond_loss_callback(const RawAddress bd_addr, uint8_t reason) {
   std::shared_lock<std::shared_timed_mutex> lock(jniObjMutex);
   if (!sJniCallbacksObj) {
     log::error("JNI obj is null. Failed to call JNI callback");
@@ -677,8 +623,7 @@ static void key_missing_callback(const RawAddress bd_addr, uint8_t reason) {
 
   ScopedLocalRef<jbyteArray> addr = addressToJByteArray(sCallbackEnv, bd_addr);
 
-  sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_keyMissingCallback, addr.get(),
-                               (jint)reason);
+  sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_bondLossCallback, addr.get(), (jint)reason);
 }
 
 static void encryption_change_callback(const bt_encryption_change_evt encryption_change) {
@@ -701,13 +646,31 @@ static void encryption_change_callback(const bt_encryption_change_evt encryption
                                encryption_change.key_size);
 }
 
+static void tak_session_status_changed_callback(RawAddress bd_addr, TakState state, int reason) {
+  std::shared_lock<std::shared_timed_mutex> lock(jniObjMutex);
+  if (!sJniCallbacksObj) {
+    log::error("JNI obj is null. Failed to call JNI callback");
+    return;
+  }
+
+  CallbackEnv sCallbackEnv(__func__);
+  if (!sCallbackEnv.valid()) {
+    return;
+  }
+
+  ScopedLocalRef<jbyteArray> addr = addressToJByteArray(sCallbackEnv, bd_addr);
+
+  sCallbackEnv->CallVoidMethod(sJniCallbacksObj, method_takSessionStatusChangeCallback, addr.get(),
+                               (jint)state, (jint)reason);
+}
+
 static void callback_thread_event(bt_cb_thread_evt event) {
   if (event == ASSOCIATE_JVM) {
     JavaVMAttachArgs args;
     char name[] = "BT Service Callback Thread";
     args.version = JNI_VERSION_1_6;
     args.name = name;
-    args.group = NULL;
+    args.group = nullptr;
     vm->AttachCurrentThread(&callbackEnv, &args);
     sHaveCallbackThread = true;
     sCallbackThread = pthread_self();
@@ -719,7 +682,7 @@ static void callback_thread_event(bt_cb_thread_evt event) {
     }
     vm->DetachCurrentThread();
     sHaveCallbackThread = false;
-    callbackEnv = NULL;
+    callbackEnv = nullptr;
   }
 }
 
@@ -749,7 +712,7 @@ static void energy_info_recv_callback(bt_activity_energy_info* p_energy_info,
 
   ScopedLocalRef<jobjectArray> array(
           sCallbackEnv.get(),
-          sCallbackEnv->NewObjectArray(len, android_bluetooth_UidTraffic.clazz, NULL));
+          sCallbackEnv->NewObjectArray(len, android_bluetooth_UidTraffic.clazz, nullptr));
   jsize i = 0;
   for (bt_uid_traffic_t* data = uid_data; data->app_uid != -1; data++) {
     ScopedLocalRef<jobject> uidObj(
@@ -768,7 +731,6 @@ static void energy_info_recv_callback(bt_activity_energy_info* p_energy_info,
 
 static bt_callbacks_t sBluetoothCallbacks = {
         sizeof(sBluetoothCallbacks),
-        adapter_state_change_callback,
         adapter_properties_callback,
         remote_device_properties_callback,
         device_found_callback,
@@ -785,11 +747,10 @@ static bt_callbacks_t sBluetoothCallbacks = {
         energy_info_recv_callback,
         link_quality_report_callback,
         generate_local_oob_data_callback,
-        switch_buffer_size_callback,
-        switch_codec_callback,
         le_rand_callback,
-        key_missing_callback,
+        bond_loss_callback,
         encryption_change_callback,
+        tak_session_status_changed_callback,
 };
 
 class JNIThreadAttacher {
@@ -798,10 +759,7 @@ public:
     status_ = vm_->GetEnv(reinterpret_cast<void**>(&env_), JNI_VERSION_1_6);
 
     if (status_ != JNI_OK && status_ != JNI_EDETACHED) {
-      log::error(
-              "JNIThreadAttacher: unable to get environment for JNI CALL, status: "
-              "{}",
-              status_);
+      log::error("JNIThreadAttacher: unable to get environment for JNI CALL, status: {}", status_);
       env_ = nullptr;
       return;
     }
@@ -911,31 +869,31 @@ static bt_os_callouts_t sBluetoothOsCallouts = {
 };
 
 static bool initNative(JNIEnv* env, jobject obj, jboolean isGuest, jboolean isCommonCriteriaMode,
-                       int configCompareResult, jboolean isAtvDevice, jstring jHciInstanceName,
-                       jboolean platformSupportAutonomousRepairingInitiation) {
-  std::unique_lock<std::shared_timed_mutex> lock(jniObjMutex);
+                       int configCompareResult, jstring jHciInstanceName) {
+  {
+    std::unique_lock<std::shared_timed_mutex> lock(jniObjMutex);
 
-  log::verbose("");
+    log::verbose("");
 
-  android_bluetooth_UidTraffic.clazz =
-          (jclass)env->NewGlobalRef(env->FindClass("android/bluetooth/UidTraffic"));
+    android_bluetooth_UidTraffic.clazz =
+            (jclass)env->NewGlobalRef(env->FindClass("android/bluetooth/UidTraffic"));
 
-  sJniAdapterServiceObj = env->NewGlobalRef(obj);
-  sJniCallbacksObj = env->NewGlobalRef(env->GetObjectField(obj, sJniCallbacksField));
+    sJniAdapterServiceObj = env->NewGlobalRef(obj);
+    sJniCallbacksObj = env->NewGlobalRef(env->GetObjectField(obj, sJniCallbacksField));
+  }
 
   if (!sBluetoothInterface) {
     return JNI_FALSE;
   }
 
-  const std::string hci_instance_name = stringFromJstring(env, jHciInstanceName);
+  std::string hci_instance_name = stringFromJstring(env, jHciInstanceName);
 
   bluetooth_init(&sBluetoothCallbacks, isGuest == JNI_TRUE, isCommonCriteriaMode == JNI_TRUE,
-                 configCompareResult, isAtvDevice == JNI_TRUE, std::move(hci_instance_name),
-                 &sBluetoothOsCallouts, platformSupportAutonomousRepairingInitiation == JNI_TRUE);
+                 configCompareResult, std::move(hci_instance_name), &sBluetoothOsCallouts);
 
   sBluetoothSocketInterface = reinterpret_cast<const btsock_interface_t*>(
           sBluetoothInterface->get_profile_interface(BT_PROFILE_SOCKETS_ID));
-  if (sBluetoothSocketInterface == NULL) {
+  if (sBluetoothSocketInterface == nullptr) {
     log::error("Error getting socket interface");
   }
 
@@ -943,35 +901,34 @@ static bool initNative(JNIEnv* env, jobject obj, jboolean isGuest, jboolean isCo
 }
 
 static bool cleanupNative(JNIEnv* env, jobject /* obj */) {
-  std::unique_lock<std::shared_timed_mutex> lock(jniObjMutex);
-
   log::verbose("");
 
   bluetooth_cleanup();
   log::info("return from cleanup");
+  std::unique_lock<std::shared_timed_mutex> lock(jniObjMutex);
 
   if (sJniCallbacksObj) {
     env->DeleteGlobalRef(sJniCallbacksObj);
-    sJniCallbacksObj = NULL;
+    sJniCallbacksObj = nullptr;
   }
 
   if (sJniAdapterServiceObj) {
     env->DeleteGlobalRef(sJniAdapterServiceObj);
-    sJniAdapterServiceObj = NULL;
+    sJniAdapterServiceObj = nullptr;
   }
 
   if (android_bluetooth_UidTraffic.clazz) {
     env->DeleteGlobalRef(android_bluetooth_UidTraffic.clazz);
-    android_bluetooth_UidTraffic.clazz = NULL;
+    android_bluetooth_UidTraffic.clazz = nullptr;
   }
   return JNI_TRUE;
 }
 
 static void enableNative(JNIEnv* env, jobject /* obj */, jstring jLocalName) {
-  const std::string local_name = stringFromJstring(env, jLocalName);
-  log::verbose("lock_name={}", local_name);
+  std::string local_name = stringFromJstring(env, jLocalName);
+  log::verbose("local_name={}", local_name);
 
-  bluetooth_enable(std::move(local_name));
+  bluetooth_enable(local_name);
 }
 
 static void disableNative(JNIEnv* /* env */, jobject /* obj */) {
@@ -1045,7 +1002,7 @@ static jint callIntGetter(JNIEnv* env, jobject object, const char* className,
 
 static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_data_t* oob_data) {
   // Need both arguments to be non NULL
-  if (oobData == NULL) {
+  if (oobData == nullptr) {
     log::error("oobData is null! Nothing to do.");
     return JNI_FALSE;
   }
@@ -1065,8 +1022,8 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
 
   // Convert the address from byte[]
   {
-    jbyte* addressBytes = env->GetByteArrayElements(address, NULL);
-    if (addressBytes == NULL) {
+    jbyte* addressBytes = env->GetByteArrayElements(address, nullptr);
+    if (addressBytes == nullptr) {
       log::error("addressBytes cannot be null!");
       jniThrowIOException(env, EINVAL);
       return JNI_FALSE;
@@ -1081,14 +1038,12 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
 
   // Optional
   // Convert it to a jbyte* and copy it to the struct
-  if (deviceName != NULL) {
-    jbyte* deviceNameBytes = env->GetByteArrayElements(deviceName, NULL);
+  if (deviceName != nullptr) {
+    jbyte* deviceNameBytes = env->GetByteArrayElements(deviceName, nullptr);
     int len = env->GetArrayLength(deviceName);
     if (len > OOB_NAME_MAX_SIZE) {
-      log::info(
-              "wrong length of deviceName, should be empty or less than or equal "
-              "to {} bytes.",
-              OOB_NAME_MAX_SIZE);
+      log::info("wrong length of deviceName, should be empty or less than or equal to {} bytes.",
+                OOB_NAME_MAX_SIZE);
       jniThrowIOException(env, EINVAL);
       env->ReleaseByteArrayElements(deviceName, deviceNameBytes, 0);
       return JNI_FALSE;
@@ -1099,16 +1054,16 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
   // Used by both classic and LE
   jbyteArray confirmation =
           callByteArrayGetter(env, oobData, "android/bluetooth/OobData", "getConfirmationHash");
-  if (confirmation == NULL) {
+  if (confirmation == nullptr) {
     log::error("confirmation cannot be null!");
     jniThrowIOException(env, EINVAL);
     return JNI_FALSE;
   }
 
   // Confirmation is mandatory
-  jbyte* confirmationBytes = env->GetByteArrayElements(confirmation, NULL);
+  jbyte* confirmationBytes = env->GetByteArrayElements(confirmation, nullptr);
   len = env->GetArrayLength(confirmation);
-  if (confirmationBytes == NULL || len != OOB_C_SIZE) {
+  if (confirmationBytes == nullptr || len != OOB_C_SIZE) {
     log::info("wrong length of Confirmation, should be empty or {} bytes.", OOB_C_SIZE);
     jniThrowIOException(env, EINVAL);
     env->ReleaseByteArrayElements(confirmation, confirmationBytes, 0);
@@ -1120,10 +1075,10 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
   // Random is supposedly optional according to the specification
   jbyteArray randomizer =
           callByteArrayGetter(env, oobData, "android/bluetooth/OobData", "getRandomizerHash");
-  if (randomizer != NULL) {
-    jbyte* randomizerBytes = env->GetByteArrayElements(randomizer, NULL);
+  if (randomizer != nullptr) {
+    jbyte* randomizerBytes = env->GetByteArrayElements(randomizer, nullptr);
     int len = env->GetArrayLength(randomizer);
-    if (randomizerBytes == NULL || len != OOB_R_SIZE) {
+    if (randomizerBytes == nullptr || len != OOB_R_SIZE) {
       log::info("wrong length of Random, should be empty or {} bytes.", OOB_R_SIZE);
       jniThrowIOException(env, EINVAL);
       env->ReleaseByteArrayElements(randomizer, randomizerBytes, 0);
@@ -1139,21 +1094,21 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
     // Not optional
     jbyteArray oobDataLength =
             callByteArrayGetter(env, oobData, "android/bluetooth/OobData", "getClassicLength");
-    if (oobDataLength == NULL || env->GetArrayLength(oobDataLength) != OOB_DATA_LEN_SIZE) {
+    if (oobDataLength == nullptr || env->GetArrayLength(oobDataLength) != OOB_DATA_LEN_SIZE) {
       log::info("wrong length of oobDataLength, should be empty or {} bytes.", OOB_DATA_LEN_SIZE);
       jniThrowIOException(env, EINVAL);
       return JNI_FALSE;
     }
 
-    jbyte* oobDataLengthBytes = env->GetByteArrayElements(oobDataLength, NULL);
+    jbyte* oobDataLengthBytes = env->GetByteArrayElements(oobDataLength, nullptr);
     memcpy(oob_data->oob_data_length, oobDataLengthBytes, OOB_DATA_LEN_SIZE);
     env->ReleaseByteArrayElements(oobDataLength, oobDataLengthBytes, 0);
 
     // Optional
     jbyteArray classOfDevice =
             callByteArrayGetter(env, oobData, "android/bluetooth/OobData", "getClassOfDevice");
-    if (classOfDevice != NULL) {
-      jbyte* classOfDeviceBytes = env->GetByteArrayElements(classOfDevice, NULL);
+    if (classOfDevice != nullptr) {
+      jbyte* classOfDeviceBytes = env->GetByteArrayElements(classOfDevice, nullptr);
       int len = env->GetArrayLength(classOfDevice);
       if (len != OOB_COD_SIZE) {
         log::info("wrong length of classOfDevice, should be empty or {} bytes.", OOB_COD_SIZE);
@@ -1168,8 +1123,8 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
     // LE
     jbyteArray temporaryKey =
             callByteArrayGetter(env, oobData, "android/bluetooth/OobData", "getLeTemporaryKey");
-    if (temporaryKey != NULL) {
-      jbyte* temporaryKeyBytes = env->GetByteArrayElements(temporaryKey, NULL);
+    if (temporaryKey != nullptr) {
+      jbyte* temporaryKeyBytes = env->GetByteArrayElements(temporaryKey, nullptr);
       int len = env->GetArrayLength(temporaryKey);
       if (len != OOB_TK_SIZE) {
         log::info("wrong length of temporaryKey, should be empty or {} bytes.", OOB_TK_SIZE);
@@ -1183,8 +1138,8 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
 
     jbyteArray leAppearance =
             callByteArrayGetter(env, oobData, "android/bluetooth/OobData", "getLeAppearance");
-    if (leAppearance != NULL) {
-      jbyte* leAppearanceBytes = env->GetByteArrayElements(leAppearance, NULL);
+    if (leAppearance != nullptr) {
+      jbyte* leAppearanceBytes = env->GetByteArrayElements(leAppearance, nullptr);
       int len = env->GetArrayLength(leAppearance);
       if (len != OOB_LE_APPEARANCE_SIZE) {
         log::info("wrong length of leAppearance, should be empty or {} bytes.",
@@ -1193,7 +1148,7 @@ static jboolean set_data(JNIEnv* env, jobject oobData, jint transport, bt_oob_da
         env->ReleaseByteArrayElements(leAppearance, leAppearanceBytes, 0);
         return JNI_FALSE;
       }
-      memcpy(oob_data->le_appearance, leAppearanceBytes, OOB_LE_APPEARANCE_SIZE);
+      memcpy(&oob_data->le_appearance, leAppearanceBytes, OOB_LE_APPEARANCE_SIZE);
       env->ReleaseByteArrayElements(leAppearance, leAppearanceBytes, 0);
     }
 
@@ -1231,7 +1186,7 @@ static jboolean createBondOutOfBandNative(JNIEnv* env, jobject /* obj */, jbyteA
   }
 
   // No data? Can't do anything
-  if (p192Data == NULL && p256Data == NULL) {
+  if (p192Data == nullptr && p256Data == nullptr) {
     log::error("All OOB Data are null! Nothing to do.");
     jniThrowIOException(env, EINVAL);
     return JNI_FALSE;
@@ -1241,7 +1196,7 @@ static jboolean createBondOutOfBandNative(JNIEnv* env, jobject /* obj */, jbyteA
 
   // Convert P192 data from Java POJO to C Struct
   bt_oob_data_t p192_data = {};
-  if (p192Data != NULL) {
+  if (p192Data != nullptr) {
     if (set_data(env, p192Data, transport, &p192_data) == JNI_FALSE) {
       jniThrowIOException(env, EINVAL);
       return JNI_FALSE;
@@ -1250,7 +1205,7 @@ static jboolean createBondOutOfBandNative(JNIEnv* env, jobject /* obj */, jbyteA
 
   // Convert P256 data from Java POJO to C Struct
   bt_oob_data_t p256_data = {};
-  if (p256Data != NULL) {
+  if (p256Data != nullptr) {
     if (set_data(env, p256Data, transport, &p256_data) == JNI_FALSE) {
       jniThrowIOException(env, EINVAL);
       return JNI_FALSE;
@@ -1263,7 +1218,7 @@ static jboolean createBondOutOfBandNative(JNIEnv* env, jobject /* obj */, jbyteA
                  : JNI_FALSE;
 }
 
-static jboolean removeBondNative(JNIEnv* env, jobject /* obj */, jbyteArray address) {
+static jint removeBondNative(JNIEnv* env, jobject /* obj */, jbyteArray address) {
   log::verbose("");
 
   if (!sBluetoothInterface) {
@@ -1271,8 +1226,7 @@ static jboolean removeBondNative(JNIEnv* env, jobject /* obj */, jbyteArray addr
   }
 
   RawAddress bd_addr = addressFromJByteArray(env, address);
-  int ret = sBluetoothInterface->remove_bond(bd_addr);
-  return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
+  return sBluetoothInterface->remove_bond(bd_addr);
 }
 
 static jboolean cancelBondNative(JNIEnv* env, jobject /* obj */, jbyteArray address) {
@@ -1305,10 +1259,10 @@ static jboolean pinReplyNative(JNIEnv* env, jobject /* obj */, jbyteArray addres
     return JNI_FALSE;
   }
 
-  jbyte* pinPtr = NULL;
+  jbyte* pinPtr = nullptr;
   if (accept) {
-    pinPtr = env->GetByteArrayElements(pinArray, NULL);
-    if (pinPtr == NULL) {
+    pinPtr = env->GetByteArrayElements(pinArray, nullptr);
+    if (pinPtr == nullptr) {
       jniThrowIOException(env, EINVAL);
       return JNI_FALSE;
     }
@@ -1367,7 +1321,7 @@ static jboolean setAdapterPropertyNative(JNIEnv* env, jobject /* obj */, jint ty
     return JNI_FALSE;
   }
 
-  jbyte* val = env->GetByteArrayElements(value, NULL);
+  jbyte* val = env->GetByteArrayElements(value, nullptr);
   bt_property_t prop;
   prop.type = (bt_property_type_t)type;
   prop.len = env->GetArrayLength(value);
@@ -1411,8 +1365,8 @@ static jboolean setDevicePropertyNative(JNIEnv* env, jobject /* obj */, jbyteArr
     return JNI_FALSE;
   }
 
-  jbyte* val = env->GetByteArrayElements(value, NULL);
-  if (val == NULL) {
+  jbyte* val = env->GetByteArrayElements(value, nullptr);
+  if (val == nullptr) {
     jniThrowIOException(env, EINVAL);
     return JNI_FALSE;
   }
@@ -1474,7 +1428,7 @@ static void dumpNative(JNIEnv* env, jobject /* obj */, jobject fdObj, jobjectArr
 
   for (int i = 0; i < numArgs; i++) {
     argObjs[i] = (jstring)env->GetObjectArrayElement(argArray, i);
-    args[i] = env->GetStringUTFChars(argObjs[i], NULL);
+    args[i] = env->GetStringUTFChars(argObjs[i], nullptr);
   }
 
   sBluetoothInterface->dump(fd, args);
@@ -1639,14 +1593,9 @@ static void metadataChangedNative(JNIEnv* env, jobject /* obj */, jbyteArray add
     return;
   }
 
-  if (value == NULL) {
-    log::error("metadataChangedNative() ignoring NULL array");
-    return;
-  }
-
   uint16_t len = (uint16_t)env->GetArrayLength(value);
-  jbyte* p_value = env->GetByteArrayElements(value, NULL);
-  if (p_value == NULL) {
+  jbyte* p_value = env->GetByteArrayElements(value, nullptr);
+  if (p_value == nullptr) {
     return;
   }
 
@@ -1668,7 +1617,7 @@ static jboolean interopMatchAddrOrNameNative(JNIEnv* env, jclass /* clazz */, js
     return JNI_FALSE;
   }
 
-  const char* tmp_addr = env->GetStringUTFChars(address, NULL);
+  const char* tmp_addr = env->GetStringUTFChars(address, nullptr);
   if (!tmp_addr) {
     log::warn("address is null.");
     return JNI_FALSE;
@@ -1683,7 +1632,7 @@ static jboolean interopMatchAddrOrNameNative(JNIEnv* env, jclass /* clazz */, js
     return JNI_FALSE;
   }
 
-  const char* feature_name_str = env->GetStringUTFChars(feature_name, NULL);
+  const char* feature_name_str = env->GetStringUTFChars(feature_name, nullptr);
   if (!feature_name_str) {
     log::warn("feature name is null.");
     return JNI_FALSE;
@@ -1709,7 +1658,7 @@ static void interopDatabaseAddRemoveAddrNative(JNIEnv* env, jclass /* clazz */, 
     return;
   }
 
-  const char* tmp_addr = env->GetStringUTFChars(address, NULL);
+  const char* tmp_addr = env->GetStringUTFChars(address, nullptr);
   if (!tmp_addr) {
     log::warn("address is null.");
     return;
@@ -1724,7 +1673,7 @@ static void interopDatabaseAddRemoveAddrNative(JNIEnv* env, jclass /* clazz */, 
     return;
   }
 
-  const char* feature_name_str = env->GetStringUTFChars(feature_name, NULL);
+  const char* feature_name_str = env->GetStringUTFChars(feature_name, nullptr);
   if (!feature_name_str) {
     log::warn("feature name is null.");
     return;
@@ -1745,20 +1694,20 @@ static void interopDatabaseAddRemoveNameNative(JNIEnv* env, jclass /* clazz */, 
     return;
   }
 
-  const char* feature_name_str = env->GetStringUTFChars(feature_name, NULL);
+  const char* feature_name_str = env->GetStringUTFChars(feature_name, nullptr);
   if (!feature_name_str) {
     log::warn("feature name is null.");
     return;
   }
 
-  const char* name_str = env->GetStringUTFChars(name, NULL);
+  const char* name_str = env->GetStringUTFChars(name, nullptr);
   if (!name_str) {
     log::warn("name is null.");
     env->ReleaseStringUTFChars(feature_name, feature_name_str);
     return;
   }
 
-  sBluetoothInterface->interop_database_add_remove_name((do_add == JNI_TRUE), feature_name_str,
+  sBluetoothInterface->interop_database_add_remove_name(do_add == JNI_TRUE, feature_name_str,
                                                         name_str);
 
   env->ReleaseStringUTFChars(feature_name, feature_name_str);
@@ -1772,7 +1721,7 @@ static int getRemotePbapPceVersionNative(JNIEnv* env, jobject /* obj */, jstring
     return JNI_FALSE;
   }
 
-  const char* tmp_addr = env->GetStringUTFChars(address, NULL);
+  const char* tmp_addr = env->GetStringUTFChars(address, nullptr);
   if (!tmp_addr) {
     log::warn("address is null.");
     return JNI_FALSE;
@@ -1794,18 +1743,6 @@ static jboolean pbapPseDynamicVersionUpgradeIsEnabledNative(JNIEnv* /* env */, j
   return JNI_FALSE;
 }
 
-static jboolean setDefaultEventMaskExceptNative(JNIEnv* /* env */, jobject /* obj */, jlong mask,
-                                                jlong le_mask) {
-  log::verbose("");
-
-  if (!sBluetoothInterface) {
-    return JNI_FALSE;
-  }
-
-  int ret = sBluetoothInterface->set_default_event_mask_except(mask, le_mask);
-  return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
-}
-
 static jboolean clearEventFilterNative(JNIEnv* /* env */, jobject /* obj */) {
   log::verbose("");
 
@@ -1814,17 +1751,6 @@ static jboolean clearEventFilterNative(JNIEnv* /* env */, jobject /* obj */) {
   }
 
   int ret = sBluetoothInterface->clear_event_filter();
-  return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
-}
-
-static jboolean clearFilterAcceptListNative(JNIEnv* /* env */, jobject /* obj */) {
-  log::verbose("");
-
-  if (!sBluetoothInterface) {
-    return JNI_FALSE;
-  }
-
-  int ret = sBluetoothInterface->clear_filter_accept_list();
   return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1862,17 +1788,6 @@ static jboolean allowWakeByHidNative(JNIEnv* /* env */, jobject /* obj */) {
   return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
 }
 
-static jboolean restoreFilterAcceptListNative(JNIEnv* /* env */, jobject /* obj */) {
-  log::verbose("");
-
-  if (!sBluetoothInterface) {
-    return JNI_FALSE;
-  }
-
-  int ret = sBluetoothInterface->restore_filter_accept_list();
-  return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
-}
-
 static jboolean setSuspendStateNative(JNIEnv* /* env */, jobject /* obj */, jboolean suspend) {
   log::verbose("");
 
@@ -1884,9 +1799,32 @@ static jboolean setSuspendStateNative(JNIEnv* /* env */, jobject /* obj */, jboo
   return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
 }
 
+static jboolean startTakSessionNative(JNIEnv* env, jobject /* obj */, jbyteArray address,
+                                      jbyteArray key) {
+  log::verbose("");
+  if (!sBluetoothInterface) {
+    return JNI_FALSE;
+  }
+
+  RawAddress bd_addr = addressFromJByteArray(env, address);
+  if (key == nullptr) {
+    jniThrowIOException(env, EINVAL);
+    return JNI_FALSE;
+  }
+  if (env->GetArrayLength(key) < 16) {
+    jniThrowIOException(env, EINVAL);
+    return JNI_FALSE;
+  }
+  Tak tak;
+  env->GetByteArrayRegion(key, 0, 16, reinterpret_cast<jbyte*>(tak.data()));
+
+  int ret = sBluetoothInterface->start_tak_session(bd_addr, tak);
+  return (ret == BT_STATUS_SUCCESS) ? JNI_TRUE : JNI_FALSE;
+}
+
 static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env) {
   const JNINativeMethod methods[] = {
-          {"initNative", "(ZZIZLjava/lang/String;Z)Z", reinterpret_cast<void*>(initNative)},
+          {"initNative", "(ZZILjava/lang/String;)Z", reinterpret_cast<void*>(initNative)},
           {"cleanupNative", "()V", reinterpret_cast<void*>(cleanupNative)},
           {"enableNative", "(Ljava/lang/String;)V", reinterpret_cast<void*>(enableNative)},
           {"disableNative", "()V", reinterpret_cast<void*>(disableNative)},
@@ -1903,7 +1841,7 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env) 
           {"createBondOutOfBandNative",
            "([BILandroid/bluetooth/OobData;Landroid/bluetooth/OobData;)Z",
            reinterpret_cast<void*>(createBondOutOfBandNative)},
-          {"removeBondNative", "([B)Z", reinterpret_cast<void*>(removeBondNative)},
+          {"removeBondNative", "([B)I", reinterpret_cast<void*>(removeBondNative)},
           {"cancelBondNative", "([B)Z", reinterpret_cast<void*>(cancelBondNative)},
           {"pairingIsBusyNative", "()Z", reinterpret_cast<void*>(pairingIsBusyNative)},
           {"generateLocalOobDataNative", "(I)V",
@@ -1937,17 +1875,12 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env) 
            reinterpret_cast<void*>(getRemotePbapPceVersionNative)},
           {"pbapPseDynamicVersionUpgradeIsEnabledNative", "()Z",
            reinterpret_cast<void*>(pbapPseDynamicVersionUpgradeIsEnabledNative)},
-          {"setDefaultEventMaskExceptNative", "(JJ)Z",
-           reinterpret_cast<void*>(setDefaultEventMaskExceptNative)},
           {"clearEventFilterNative", "()Z", reinterpret_cast<void*>(clearEventFilterNative)},
-          {"clearFilterAcceptListNative", "()Z",
-           reinterpret_cast<void*>(clearFilterAcceptListNative)},
           {"disconnectAllAclsNative", "()Z", reinterpret_cast<void*>(disconnectAllAclsNative)},
           {"disconnectAclNative", "([BI)Z", reinterpret_cast<void*>(disconnectAclNative)},
           {"allowWakeByHidNative", "()Z", reinterpret_cast<void*>(allowWakeByHidNative)},
-          {"restoreFilterAcceptListNative", "()Z",
-           reinterpret_cast<void*>(restoreFilterAcceptListNative)},
           {"setSuspendStateNative", "(Z)Z", reinterpret_cast<void*>(setSuspendStateNative)},
+          {"startTakSessionNative", "([B[B)Z", reinterpret_cast<void*>(startTakSessionNative)},
   };
   const int result = REGISTER_NATIVE_METHODS(
           env, "com/android/bluetooth/btservice/AdapterNativeInterface", methods);
@@ -1964,7 +1897,6 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env) 
   const JNIJavaMethod javaMethods[] = {
           {"oobDataReceivedCallback", "(ILandroid/bluetooth/OobData;)V",
            &method_oobDataReceivedCallback},
-          {"stateChangeCallback", "(I)V", &method_stateChangeCallback},
           {"adapterPropertyChangedCallback", "([I[[B)V", &method_adapterPropertyChangedCallback},
           {"discoveryStateChangeCallback", "(I)V", &method_discoveryStateChangeCallback},
           {"devicePropertyChangedCallback", "([BI[I[[B)V", &method_devicePropertyChangedCallback},
@@ -1976,13 +1908,12 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env) 
           {"leAddressAssociateCallback", "([B[BI)V", &method_leAddressAssociateCallback},
           {"aclStateChangeCallback", "(I[BIIIII)V", &method_aclStateChangeCallback},
           {"linkQualityReportCallback", "(JIIIIII)V", &method_linkQualityReportCallback},
-          {"switchBufferSizeCallback", "(Z)V", &method_switchBufferSizeCallback},
-          {"switchCodecCallback", "(Z)V", &method_switchCodecCallback},
           {"acquireWakeLock", "(Ljava/lang/String;)Z", &method_acquireWakeLock},
           {"releaseWakeLock", "(Ljava/lang/String;)Z", &method_releaseWakeLock},
           {"energyInfoCallback", "(IIJJJJ[Landroid/bluetooth/UidTraffic;)V", &method_energyInfo},
-          {"keyMissingCallback", "([BI)V", &method_keyMissingCallback},
+          {"bondLossCallback", "([BI)V", &method_bondLossCallback},
           {"encryptionChangeCallback", "([BIZIII)V", &method_encryptionChangeCallback},
+          {"takSessionStatusChangeCallback", "([BII)V", &method_takSessionStatusChangeCallback},
   };
   GET_JAVA_METHODS(env, "com/android/bluetooth/btservice/AdapterNativeCallback", javaMethods);
 
@@ -2005,6 +1936,7 @@ static int register_com_android_bluetooth_btservice_AdapterService(JNIEnv* env) 
  * JNI Initialization
  */
 jint JNI_OnLoad(JavaVM* jvm, void* /* reserved */) {
+  namespace log = bluetooth::log;
   /* Set the default logging level for the process using the tag
    *  "log.tag.bluetooth" and/or "persist.log.tag.bluetooth" via the android
    * logging framework.
@@ -2036,6 +1968,12 @@ jint JNI_OnLoad(JavaVM* jvm, void* /* reserved */) {
   // Check JNI version
   if (jvm->GetEnv(reinterpret_cast<void**>(&e), JNI_VERSION_1_6)) {
     log::error("JNI version mismatch error");
+    return JNI_ERR;
+  }
+
+  status = android::register_com_android_bluetooth(e);
+  if (status < 0) {
+    log::error("jni common registration failure, status: {}", status);
     return JNI_ERR;
   }
 
@@ -2155,6 +2093,12 @@ jint JNI_OnLoad(JavaVM* jvm, void* /* reserved */) {
   status = android::register_com_android_bluetooth_mcp_client(e);
   if (status < 0) {
     log::error("jni le_audio mcp client registration failure: {}", status);
+    return JNI_ERR;
+  }
+
+  status = android::register_com_android_bluetooth_ccp_client(e);
+  if (status < 0) {
+    log::error("jni le_audio ccp client registration failure: {}", status);
     return JNI_ERR;
   }
 

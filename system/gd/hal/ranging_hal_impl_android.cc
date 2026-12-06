@@ -83,7 +83,8 @@ public:
         for_vendor_specific_reply_(for_vendor_specific_reply),
         hal_ver_(hal_ver) {}
 
-  ::ndk::ScopedAStatus onOpened(::aidl::android::hardware::bluetooth::ranging::Reason in_reason) {
+  ::ndk::ScopedAStatus onOpened(
+          ::aidl::android::hardware::bluetooth::ranging::Reason in_reason) override {
     log::info("connection_handle 0x{:04x}, reason {}", connection_handle_, (uint16_t)in_reason);
     if (for_vendor_specific_reply_) {
       ranging_hal_callback_->OnHandleVendorSpecificReplyComplete(connection_handle_, true);
@@ -92,7 +93,7 @@ public:
   }
 
   ::ndk::ScopedAStatus onOpenFailed(
-          ::aidl::android::hardware::bluetooth::ranging::Reason in_reason) {
+          ::aidl::android::hardware::bluetooth::ranging::Reason in_reason) override {
     log::info("connection_handle 0x{:04x}, reason {}", connection_handle_, (uint16_t)in_reason);
     bluetooth_channel_sounding_session_ = nullptr;
     if (for_vendor_specific_reply_) {
@@ -104,7 +105,7 @@ public:
   }
 
   ::ndk::ScopedAStatus onResult(
-          const ::aidl::android::hardware::bluetooth::ranging::RangingResult& in_result) {
+          const ::aidl::android::hardware::bluetooth::ranging::RangingResult& in_result) override {
     log::verbose("resultMeters {}", in_result.resultMeters);
     hal::RangingResult ranging_result = {
             .result_meters_ = in_result.resultMeters,
@@ -121,14 +122,15 @@ public:
     return ::ndk::ScopedAStatus::ok();
   }
 
-  ::ndk::ScopedAStatus onClose(::aidl::android::hardware::bluetooth::ranging::Reason in_reason) {
+  ::ndk::ScopedAStatus onClose(
+          ::aidl::android::hardware::bluetooth::ranging::Reason in_reason) override {
     log::info("reason {}", (uint16_t)in_reason);
     bluetooth_channel_sounding_session_ = nullptr;
     ranging_hal_callback_->OnClosed(connection_handle_, static_cast<hal::Reason>(in_reason));
     return ::ndk::ScopedAStatus::ok();
   }
   ::ndk::ScopedAStatus onCloseFailed(
-          ::aidl::android::hardware::bluetooth::ranging::Reason in_reason) {
+          ::aidl::android::hardware::bluetooth::ranging::Reason in_reason) override {
     log::info("reason {}", (uint16_t)in_reason);
     return ::ndk::ScopedAStatus::ok();
   }
@@ -226,7 +228,7 @@ static void get_step_mode_data(
 static std::vector<StepData> get_group_step_data(
         const std::vector<StepSpecificData>& step_specific_data_list, hci::CsRole cs_role) {
   std::vector<StepData> group_step_data;
-  for (auto step_specific_data : step_specific_data_list) {
+  for (const auto& step_specific_data : step_specific_data_list) {
     StepData step_data{
             .stepChannel = static_cast<int8_t>(step_specific_data.step_channel_),
             .stepMode = static_cast<ModeType>(step_specific_data.mode_type_),
@@ -240,7 +242,7 @@ static std::vector<StepData> get_group_step_data(
 static std::vector<SubeventResultData> get_subevent_result_data(
         const std::vector<std::shared_ptr<SubeventResult>>& subevent_results, hci::CsRole cs_role) {
   std::vector<SubeventResultData> hal_subevents;
-  for (auto subevent_result : subevent_results) {
+  for (const auto& subevent_result : subevent_results) {
     SubeventResultData aidl_subevent_result{
             .startAclConnEventCounter = subevent_result->start_acl_conn_event_counter_,
             .frequencyCompensation = ConvertToSigned<kInitiatorMeasuredOffsetBits>(

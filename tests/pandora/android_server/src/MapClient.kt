@@ -31,14 +31,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import pandora.MapClientGrpc.MapClientImplBase
-import pandora.MapClientProto.*
+import pandora.MapClientProto.ConnectionPolicy
+import pandora.MapClientProto.SendMessageRequest
+import pandora.MapClientProto.SetConnectionPolicyRequest
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
 class MapClient(context: Context) : MapClientImplBase(), Closeable {
 
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
 
-    private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)
+    private val bluetoothManager =
+        requireNotNull(context.getSystemService(BluetoothManager::class.java)) {
+            "BluetoothManager service not available"
+        }
     private val bluetoothAdapter = bluetoothManager.adapter
     private val bluetoothMapClient =
         getProfileProxy<BluetoothMapClient>(context, BluetoothProfile.MAP_CLIENT)
@@ -84,7 +89,7 @@ class MapClient(context: Context) : MapClientImplBase(), Closeable {
         scope.cancel()
     }
 
-    companion object {
-        private const val TAG = "PandoraMapClient"
+    private companion object {
+        const val TAG = "PandoraMapClient"
     }
 }

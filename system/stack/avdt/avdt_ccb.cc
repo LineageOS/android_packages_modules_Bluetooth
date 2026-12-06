@@ -365,15 +365,18 @@ void avdt_ccb_event(AvdtpCcb* p_ccb, uint8_t event, tAVDT_CCB_EVT* p_data) {
   uint8_t action;
   int i;
 
-  log::verbose("CCB ccb={} event={} state={} p_ccb={}", avdt_ccb_to_idx(p_ccb),
-               avdt_ccb_evt_str[event], avdt_ccb_st_str[p_ccb->state], std::format_ptr(p_ccb));
+  log::verbose("CCB ccb={} event={} state={}", avdt_ccb_to_idx(p_ccb), avdt_ccb_evt_str[event],
+               avdt_ccb_st_str[p_ccb->state]);
 
   /* look up the state table for the current state */
   state_table = avdt_ccb_st_tbl[p_ccb->state];
 
   /* set next state */
-  if (p_ccb->state != state_table[event][AVDT_CCB_NEXT_STATE]) {
-    p_ccb->state = state_table[event][AVDT_CCB_NEXT_STATE];
+  auto next_state = state_table[event][AVDT_CCB_NEXT_STATE];
+  if (p_ccb->state != next_state) {
+    log::debug("CCB ccb={} event={} state={} next_state={}", avdt_ccb_to_idx(p_ccb),
+               avdt_ccb_evt_str[event], avdt_ccb_st_str[p_ccb->state], avdt_ccb_st_str[next_state]);
+    p_ccb->state = next_state;
   }
 
   /* execute action functions */
@@ -412,7 +415,7 @@ AvdtpCcb* avdt_ccb_by_bd(const RawAddress& bd_addr) {
 
   if (i == AVDT_NUM_LINKS) {
     /* if no ccb found */
-    p_ccb = NULL;
+    p_ccb = nullptr;
 
     log::verbose("No ccb for addr {}", bd_addr);
   }
@@ -520,7 +523,7 @@ AvdtpCcb* avdt_ccb_by_idx(uint8_t idx) {
   if (idx < AVDT_NUM_LINKS) {
     p_ccb = &avdtp_cb.ccb[idx];
   } else {
-    p_ccb = NULL;
+    p_ccb = nullptr;
     log::warn("No ccb for idx {}", idx);
   }
   return p_ccb;

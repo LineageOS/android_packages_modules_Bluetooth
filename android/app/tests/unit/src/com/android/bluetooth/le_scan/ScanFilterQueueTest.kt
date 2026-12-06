@@ -20,8 +20,8 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothUuid
 import android.bluetooth.le.ScanFilter
 import android.os.ParcelUuid
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.google.common.primitives.Bytes
 import com.google.common.truth.Truth.assertThat
 import java.util.UUID
@@ -33,7 +33,7 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [ScanFilterQueue]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class ScanFilterQueueTest {
     @Test
     fun scanFilterQueueParams() {
@@ -79,7 +79,7 @@ class ScanFilterQueueTest {
         assertThat(entries.size).isEqualTo(entriesLength)
 
         for (entry in entries) {
-            when (entry.type.toInt()) {
+            when (entry.type) {
                 ScanFilterQueue.TYPE_DEVICE_ADDRESS -> {
                     assertThat(entry.address).isEqualTo(address)
                     assertThat(entry.addr_type).isEqualTo(type)
@@ -125,7 +125,8 @@ class ScanFilterQueueTest {
         queue.addServiceData(serviceData, serviceDataMask)
 
         val entry = queue.pop()
-        assertThat(entry.data).isEqualTo(serviceData)
+        assertThat(entry).isNotNull()
+        assertThat(entry!!.data).isEqualTo(serviceData)
         assertThat(entry.data_mask).isEqualTo(serviceDataMask)
     }
 
@@ -137,7 +138,7 @@ class ScanFilterQueueTest {
         val serviceDataMask = byteArrayOf(0x04)
         queue.addServiceData(serviceData, serviceDataMask)
 
-        val feature = 1 shl ScanFilterQueue.TYPE_SERVICE_DATA
+        val feature = 1 shl ScanFilterQueue.TYPE_SERVICE_DATA.toInt()
         assertThat(queue.getFeatureSelection()).isEqualTo(feature)
     }
 
@@ -276,8 +277,13 @@ class ScanFilterQueueTest {
         val queue = ScanFilterQueue()
         queue.addScanFilter(filter)
         val entry = queue.pop()
-        assertThat(entry.type).isEqualTo(ScanFilterQueue.TYPE_SERVICE_DATA)
-        assertThat(entry.data)
+        assertThat(entry).isNotNull()
+        assertThat(entry!!.type).isEqualTo(ScanFilterQueue.TYPE_SERVICE_DATA)
+        assertThat(entry.data).isNotNull()
+        assertThat(entry.data_mask).isNotNull()
+        val entryData = entry.data!!
+        val entryDataMask = entry.data_mask!!
+        assertThat(entryData)
             .isEqualTo(
                 Bytes.concat(
                     BluetoothUuid.uuidToBytes(ParcelUuid.fromString(TEST_UUID_STRING)),
@@ -286,45 +292,45 @@ class ScanFilterQueueTest {
             )
         assertThat(
                 serviceDataMatches(
-                    entry.data,
+                    entryData,
                     Bytes.concat(
                         BluetoothUuid.uuidToBytes(ParcelUuid.fromString(TEST_UUID_STRING)),
                         TEST_SERVICE_DATA,
                     ),
-                    entry.data_mask,
+                    entryDataMask,
                 )
             )
             .isTrue()
         assertThat(
                 serviceDataMatches(
-                    entry.data,
+                    entryData,
                     Bytes.concat(
                         BluetoothUuid.uuidToBytes(ParcelUuid.fromString(UNMATCHED_UUID_STRING)),
                         TEST_SERVICE_DATA,
                     ),
-                    entry.data_mask,
+                    entryDataMask,
                 )
             )
             .isFalse()
         assertThat(
                 serviceDataMatches(
-                    entry.data,
+                    entryData,
                     Bytes.concat(
                         BluetoothUuid.uuidToBytes(ParcelUuid.fromString(TEST_UUID_STRING)),
                         UNMATCHED_SERVICE_DATA,
                     ),
-                    entry.data_mask,
+                    entryDataMask,
                 )
             )
             .isFalse()
         assertThat(
                 serviceDataMatches(
-                    entry.data,
+                    entryData,
                     Bytes.concat(
                         BluetoothUuid.uuidToBytes(ParcelUuid.fromString(TEST_UUID_STRING)),
                         PARTIALLY_MATCHED_SERVICE_DATA,
                     ),
-                    entry.data_mask,
+                    entryDataMask,
                 )
             )
             .isEqualTo(partialServiceDataMatchResult)

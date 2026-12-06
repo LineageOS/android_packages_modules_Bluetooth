@@ -16,6 +16,7 @@
 
 package com.android.pandora
 
+import android.app.Instrumentation
 import android.content.Context
 import android.os.Bundle
 import android.os.Debug
@@ -26,14 +27,11 @@ import androidx.test.runner.MonitoringInstrumentation
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
 class Main : MonitoringInstrumentation() {
-
-    private val TAG = "PandoraMain"
-
     override fun onCreate(arguments: Bundle) {
         super.onCreate(arguments)
 
         // Activate debugger.
-        if (arguments.getString("debug").toBoolean()) {
+        if (arguments.getString(DEBUG_ARG).toBoolean()) {
             Log.i(TAG, "Waiting for debugger to connect...")
             Debug.waitForDebugger()
             Log.i(TAG, "Debugger connected")
@@ -47,14 +45,28 @@ class Main : MonitoringInstrumentation() {
         super.onStart()
 
         val context: Context = getApplicationContext()
-        val uiAutomation = InstrumentationRegistry.getInstrumentation().getUiAutomation()
+        val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
         // Adopt all the permissions of the shell
         uiAutomation.adoptShellPermissionIdentity()
 
         while (true) {
             val server = Server(context)
+            sendString(READY_STATUS)
             server.awaitTermination()
             server.deinit()
         }
+    }
+
+    private fun sendString(string: String) {
+        Log.i(TAG, "Sending protocol message: $string")
+        val bundle =
+            Bundle().apply { putString(Instrumentation.REPORT_KEY_STREAMRESULT, "$string\n") }
+        sendStatus(0, bundle)
+    }
+
+    private companion object {
+        const val TAG = "PandoraMain"
+        const val DEBUG_ARG = "debug"
+        const val READY_STATUS = "READY"
     }
 }

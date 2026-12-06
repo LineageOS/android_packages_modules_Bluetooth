@@ -134,7 +134,7 @@ struct SbcEncParams {
 }
 
 #[rustfmt::skip]
-extern "C" {
+unsafe extern "C" {
     fn SBC_Encoder_Init(params: *mut SbcEncParams);
     fn SBC_Encode(params: *mut SbcEncParams, input: *const i16, output: *mut u8) -> u32;
 }
@@ -388,7 +388,7 @@ impl SbcEncoder {
         let bitrate_num =
             BITS_PER_BYTE as u32 * bytes_per_single_sbc_frame as u32 * config.sample_rate;
         let bitrate_den = num_subbands * num_blocks * KBPS_CONVERSION_FACTOR;
-        let target_bitrate = bitrate_num / bitrate_den;
+        let target_bitrate = bitrate_num.div_ceil(bitrate_den);
         params.u16_bit_rate = target_bitrate as u16;
 
         if max_encoded_bytes_per_packet < max_sbc_frames_per_packet * bytes_per_single_sbc_frame {
@@ -571,8 +571,14 @@ impl Encode for SbcEncoder {
             self.pcm_int16_per_sbc_frame * self.current_sbc_frames_per_packet;
         let bytes_per_pcm_frame = self.pcm_int16_per_packet * BYTES_PER_PCM_SAMPLE;
         self.pending_bytes -= bytes_per_pcm_frame as u64;
-        log::debug!("SbcEncoder::get_pcm_frame_len: this_tick_duration_us: {}, pending_bytes: {}, nof: {}, current_sbc_frames_per_packet: {}, bytes_per_pcm_frame: {}",
-            this_tick_duration_us, self.pending_bytes, nof, self.current_sbc_frames_per_packet, bytes_per_pcm_frame);
+        log::debug!(
+            "SbcEncoder::get_pcm_frame_len: this_tick_duration_us: {}, pending_bytes: {}, nof: {}, current_sbc_frames_per_packet: {}, bytes_per_pcm_frame: {}",
+            this_tick_duration_us,
+            self.pending_bytes,
+            nof,
+            self.current_sbc_frames_per_packet,
+            bytes_per_pcm_frame
+        );
         bytes_per_pcm_frame
     }
 }

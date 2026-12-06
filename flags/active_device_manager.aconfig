@@ -22,16 +22,6 @@ flag {
 }
 
 flag {
-    name: "adm_remove_hap_variables"
-    namespace: "bluetooth"
-    description: "For LE Audio hearing aids it's sufficient to listen to only LE Audio events."
-    bug: "450220555"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "adm_suspend_fallback_during_change"
     namespace: "bluetooth"
     description: "Suspend active device disconnection fallback mechanism when active device change is pending"
@@ -52,10 +42,30 @@ flag {
 }
 
 flag {
-    name: "adm_clear_active_device_on_disconnect"
+     name: "adm_improve_active_device_handling"
+     namespace: "bluetooth"
+     description: "Improves tracking and handling of active devices"
+     bug: "495282580"
+     metadata {
+         purpose: PURPOSE_BUGFIX
+     }
+}
+
+flag {
+    name: "adm_fix_le_active_device_fallback"
     namespace: "bluetooth"
-    description: "Clear active device when it disconnects"
-    bug: "479649175"
+    description: "Attempt active device fallback only if the LE active device has changed"
+    bug: "538710664"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "adm_le_active_device_change_forbid_connection_policies"
+    namespace: "bluetooth"
+    description: "Forbid classic audio and ASHA connection policies upon LE active device change"
+    bug: "540526772"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

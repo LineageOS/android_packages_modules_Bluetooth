@@ -16,17 +16,25 @@
 
 #include "audio_hal_interface/le_audio_peripheral.h"
 
+#include <base/functional/bind.h>
+#include <base/memory/weak_ptr.h>
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
+#include <com_android_bluetooth_flags.h>
 
+#include "audio_hal_interface/le_audio_peripheral_impl.h"
 #include "bta/le_audio/le_audio_types.h"
 #include "bta/le_audio/le_audio_utils.h"
+#include "hal_version_manager.h"
 #include "le_audio_software.h"
 
 namespace bluetooth::audio::le_audio {
-
-namespace {
 using namespace bluetooth::le_audio::codec_spec_caps;
 using namespace bluetooth::le_audio::types;
+
+// Do not test the legacy workaround
+#if !defined(UNIT_TESTS)
+namespace {
 
 static void EndpointConfigResponseLegacyBuilder(const std::vector<endpoint_config_req>& requests,
                                                 endpoint_config_rsp& result) {
@@ -34,7 +42,10 @@ static void EndpointConfigResponseLegacyBuilder(const std::vector<endpoint_confi
   for (const auto& request : requests) {
     log::debug("ASE: {}", request.ase_id);
 
-    std::variant_alternative_t<0, endpoint_config_rsp::value_type::second_type> ase_configured;
+    std::variant_alternative_t<0, endpoint_config_rsp::value_type::second_type>
+            ase_config_datapath_pair;
+    auto& [ase_configured, datapath_configured] = ase_config_datapath_pair;
+
     ase_configured.codec_id = request.codec_configuration.codec_id;
     ase_configured.codec_spec_conf = request.codec_configuration.codec_spec_conf;
 
@@ -85,8 +96,16 @@ static void EndpointConfigResponseLegacyBuilder(const std::vector<endpoint_confi
     ase_configured.preferred_pres_delay_min = bluetooth::le_audio::types::kPresDelayNoPreference;
     ase_configured.preferred_pres_delay_max = bluetooth::le_audio::types::kPresDelayNoPreference;
 
+    // Populate the data path configuration
+    auto offload_enabled =
+            bluetooth::os::GetSystemPropertyBool("ro.bluetooth.leaudio_offload.supported", false) &&
+            !bluetooth::os::GetSystemPropertyBool("persist.bluetooth.leaudio_offload.disabled",
+                                                  true);
+    datapath_configured =
+            bluetooth::le_audio::utils::GetDefaultDataPathConfiguration(offload_enabled);
+
     // Push a static config result
-    result.insert_or_assign(request.ase_id, ase_configured);
+    result.insert_or_assign(request.ase_id, ase_config_datapath_pair);
   }
 }
 
@@ -98,16 +117,24 @@ class PeripheralAudioOutLegacyAdapter : public IPeripheralAudioOut {
 public:
   PeripheralAudioOutLegacyAdapter(const PeripheralStreamCallbacks& callbacks,
                                   common::MessageLoopThread* message_loop) {
-    // Translate our new peripheral callbacks to the legacy StreamCallbacks
-    legacy_callbacks_.on_resume_ = [cb_on_resume = callbacks.OnStartRequest](bool) -> bool {
+    auto confirm_task = base::BindRepeating(
+            &PeripheralAudioOutLegacyAdapter::ConfirmStreamingRequest, weak_factory_.GetWeakPtr());
+    legacy_callbacks_.on_resume_ = [cb_on_resume = callbacks.OnStartRequest, confirm_task,
+                                    message_loop](bool) -> bool {
       if (cb_on_resume) {
-        cb_on_resume();
+        auto status = cb_on_resume();
+        if (status == BluetoothAudioStatus::SUCCESS && message_loop) {
+          message_loop->DoInThread(
+                  base::BindOnce([](const base::RepeatingClosure& c) { c.Run(); }, confirm_task));
+        }
+        return (status == BluetoothAudioStatus::SUCCESS || status == BluetoothAudioStatus::PENDING);
       }
-      return true;
+      return false;
     };
     legacy_callbacks_.on_suspend_ = [cb_on_suspend = callbacks.OnSuspendRequest]() -> bool {
       if (cb_on_suspend) {
-        cb_on_suspend();
+        auto status = cb_on_suspend();
+        return (status == BluetoothAudioStatus::SUCCESS || status == BluetoothAudioStatus::PENDING);
       }
       return true;
     };
@@ -186,6 +213,7 @@ private:
   LeAudioClientInterface* legacy_interface_ = nullptr;
   LeAudioClientInterface::Source* legacy_source_ = nullptr;
   StreamCallbacks legacy_callbacks_;
+  base::WeakPtrFactory<PeripheralAudioOutLegacyAdapter> weak_factory_{this};
 };
 
 /*
@@ -195,15 +223,24 @@ class PeripheralAudioInLegacyAdapter : public IPeripheralAudioIn {
 public:
   PeripheralAudioInLegacyAdapter(const PeripheralStreamCallbacks& callbacks,
                                  common::MessageLoopThread* message_loop) {
-    legacy_callbacks_.on_resume_ = [cb_on_resume = callbacks.OnStartRequest](bool) -> bool {
+    auto confirm_task = base::BindRepeating(
+            &PeripheralAudioInLegacyAdapter::ConfirmStreamingRequest, weak_factory_.GetWeakPtr());
+    legacy_callbacks_.on_resume_ = [cb_on_resume = callbacks.OnStartRequest, confirm_task,
+                                    message_loop](bool) -> bool {
       if (cb_on_resume) {
-        cb_on_resume();
+        auto status = cb_on_resume();
+        if (status == BluetoothAudioStatus::SUCCESS && message_loop) {
+          message_loop->DoInThread(
+                  base::BindOnce([](const base::RepeatingClosure& c) { c.Run(); }, confirm_task));
+        }
+        return (status == BluetoothAudioStatus::SUCCESS || status == BluetoothAudioStatus::PENDING);
       }
-      return true;
+      return false;
     };
     legacy_callbacks_.on_suspend_ = [cb_on_suspend = callbacks.OnSuspendRequest]() -> bool {
       if (cb_on_suspend) {
-        cb_on_suspend();
+        auto status = cb_on_suspend();
+        return (status == BluetoothAudioStatus::SUCCESS || status == BluetoothAudioStatus::PENDING);
       }
       return true;
     };
@@ -284,8 +321,8 @@ private:
   LeAudioClientInterface* legacy_interface_ = nullptr;
   LeAudioClientInterface::Sink* legacy_sink_ = nullptr;
   StreamCallbacks legacy_callbacks_;
+  base::WeakPtrFactory<PeripheralAudioInLegacyAdapter> weak_factory_{this};
 };
-}  // namespace
 
 class LegacyAudioProviderImpl : public IPeripheralAudioProvider {
 public:
@@ -295,18 +332,12 @@ public:
   std::vector<AudioHalCapability> GetProviderCapabilities() override {
     // This is a helper map to convert sample rate in hertz to a BAP-defined enum
     const std::map<uint32_t, uint16_t> sample_rate_map = {
-            {8000, kLeAudioSamplingFreq8000Hz},
-            {11025, kLeAudioSamplingFreq11025Hz},
-            {16000, kLeAudioSamplingFreq16000Hz},
-            {22050, kLeAudioSamplingFreq22050Hz},
-            {24000, kLeAudioSamplingFreq24000Hz},
-            {32000, kLeAudioSamplingFreq32000Hz},
-            {44100, kLeAudioSamplingFreq44100Hz},
-            {48000, kLeAudioSamplingFreq48000Hz},
-            {88200, kLeAudioSamplingFreq88200Hz},
-            {96000, kLeAudioSamplingFreq96000Hz},
-            {176400, kLeAudioSamplingFreq176400Hz},
-            {192000, kLeAudioSamplingFreq192000Hz},
+            {8000, kLeAudioSamplingFreq8000Hz},     {11025, kLeAudioSamplingFreq11025Hz},
+            {16000, kLeAudioSamplingFreq16000Hz},   {22050, kLeAudioSamplingFreq22050Hz},
+            {24000, kLeAudioSamplingFreq24000Hz},   {32000, kLeAudioSamplingFreq32000Hz},
+            {44100, kLeAudioSamplingFreq44100Hz},   {48000, kLeAudioSamplingFreq48000Hz},
+            {88200, kLeAudioSamplingFreq88200Hz},   {96000, kLeAudioSamplingFreq96000Hz},
+            {176400, kLeAudioSamplingFreq176400Hz}, {192000, kLeAudioSamplingFreq192000Hz},
             {384000, kLeAudioSamplingFreq384000Hz},
     };
 
@@ -401,17 +432,37 @@ public:
 private:
   bool is_playback_;
 };
+}  // namespace
+#endif  // UNIT_TESTS
 
 class PeripheralAudioProviderFactoryImpl : public IPeripheralAudioProviderFactory {
 public:
   std::unique_ptr<IPeripheralAudioProvider> GetPlaybackSessionAudioProvider() override {
+    const auto isPeripheralHalSupported =
+            (HalVersionManager::GetHalTransport() == BluetoothAudioHalTransport::AIDL) &&
+            (HalVersionManager::GetHalVersion() >= BluetoothAudioHalVersion::VERSION_AIDL_V6);
+#if !defined(UNIT_TESTS)
     // TODO: b/480075117 - Update once HAL adapter is ready
-    return std::make_unique<LegacyAudioProviderImpl>(true);
+    if (!isPeripheralHalSupported ||
+        !com::android::bluetooth::flags::leaudio_peripheral_use_dedicated_hal_client()) {
+      return std::make_unique<LegacyAudioProviderImpl>(true);
+    }
+#endif  // UNIT_TESTS
+    return std::make_unique<PeripheralAudioProviderImpl>(true);
   }
 
   std::unique_ptr<IPeripheralAudioProvider> GetRecordingSessionAudioProvider() override {
+    const auto isPeripheralHalSupported =
+            (HalVersionManager::GetHalTransport() == BluetoothAudioHalTransport::AIDL) &&
+            (HalVersionManager::GetHalVersion() >= BluetoothAudioHalVersion::VERSION_AIDL_V6);
+#if !defined(UNIT_TESTS)
     // TODO: b/480075117 - Update once HAL adapter is ready
-    return std::make_unique<LegacyAudioProviderImpl>(false);
+    if (!isPeripheralHalSupported ||
+        !com::android::bluetooth::flags::leaudio_peripheral_use_dedicated_hal_client()) {
+      return std::make_unique<LegacyAudioProviderImpl>(false);
+    }
+#endif  // UNIT_TESTS
+    return std::make_unique<PeripheralAudioProviderImpl>(false);
   }
 };
 
@@ -429,8 +480,21 @@ public:
   std::unique_ptr<IPeripheralAudioOut> AcquirePlaybackSession(
           const PeripheralStreamCallbacks& callbacks,
           common::MessageLoopThread* message_loop) override {
-    // TODO: b/480075117 - Update once HAL adapter is ready
-    return std::make_unique<PeripheralAudioOutLegacyAdapter>(callbacks, message_loop);
+    const auto isPeripheralHalSupported =
+            (HalVersionManager::GetHalTransport() == BluetoothAudioHalTransport::AIDL) &&
+            (HalVersionManager::GetHalVersion() >= BluetoothAudioHalVersion::VERSION_AIDL_V6);
+    log::debug("HAL version: {}, isPeripheralHalSupported: {}",
+               (HalVersionManager::GetHalTransport() == BluetoothAudioHalTransport::AIDL)
+                       ? HalVersionManager::GetHalVersion().toString()
+                       : BluetoothAudioHalVersion::VERSION_UNAVAILABLE.toString(),
+               isPeripheralHalSupported);
+#if !defined(UNIT_TESTS)
+    if (!isPeripheralHalSupported ||
+        !com::android::bluetooth::flags::leaudio_peripheral_use_dedicated_hal_client()) {
+      return std::make_unique<PeripheralAudioOutLegacyAdapter>(callbacks, message_loop);
+    }
+#endif  // UNIT_TESTS
+    return std::make_unique<PeripheralAudioOutImpl>(callbacks, message_loop);
   }
 
   void ReleasePlaybackSession(std::unique_ptr<IPeripheralAudioOut> /*session*/) override {
@@ -440,8 +504,17 @@ public:
   std::unique_ptr<IPeripheralAudioIn> AcquireRecordingSession(
           const PeripheralStreamCallbacks& callbacks,
           common::MessageLoopThread* message_loop) override {
-    // TODO: b/480075117 - Update once HAL adapter is ready
-    return std::make_unique<PeripheralAudioInLegacyAdapter>(callbacks, message_loop);
+    const auto isPeripheralHalSupported =
+            (HalVersionManager::GetHalTransport() == BluetoothAudioHalTransport::AIDL) &&
+            (HalVersionManager::GetHalVersion() >= BluetoothAudioHalVersion::VERSION_AIDL_V6);
+#if !defined(UNIT_TESTS)
+    if (!isPeripheralHalSupported ||
+        !com::android::bluetooth::flags::leaudio_peripheral_use_dedicated_hal_client()) {
+      return std::make_unique<PeripheralAudioInLegacyAdapter>(callbacks, message_loop);
+    }
+#endif  // UNIT_TESTS
+
+    return std::make_unique<PeripheralAudioInImpl>(callbacks, message_loop);
   }
 
   void ReleaseRecordingSession(std::unique_ptr<IPeripheralAudioIn> /*session*/) override {

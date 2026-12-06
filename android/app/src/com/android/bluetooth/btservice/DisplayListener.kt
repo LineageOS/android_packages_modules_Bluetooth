@@ -22,6 +22,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import android.view.Display
+import com.android.bluetooth.flags.Flags
 
 private const val TAG = "DisplayListener"
 
@@ -30,8 +31,8 @@ class DisplayListener(
     looper: Looper,
     private val powerManager: PowerManager,
 ) : DisplayManager.DisplayListener {
-    val displayManager = adapterService.getSystemService(DisplayManager::class.java)
-    val handler = Handler(looper)
+    private val displayManager = adapterService.getSystemService(DisplayManager::class.java)
+    private val handler = Handler(looper)
 
     init {
         displayManager.registerDisplayListener(this, handler)
@@ -48,14 +49,33 @@ class DisplayListener(
 
     override fun onDisplayChanged(displayId: Int) {
         val isScreenOn = isScreenOn()
-        val isInteractive = powerManager.isInteractive()
+        val isInteractive = powerManager.isInteractive
         Log.d(TAG, "Display=$displayId isScreenOn=$isScreenOn isInteractive=$isInteractive")
 
-        val scanController = adapterService.getBluetoothScanController()
-        scanController?.doOnScanThread { scanController.onDisplayChanged(isScreenOn) }
+        if (!Flags.fixScanOrderOnResume()) {
+            updateScanController(isScreenOn)
+            updateAdapterSuspend(isScreenOn)
+            return
+        }
 
-        if (isInteractive == isScreenOn) {
-            adapterService.adapterSuspend.orElse(null)?.onDisplayChanged(isScreenOn)
+        if (isScreenOn) {
+            updateAdapterSuspend(true)
+            updateScanController(true)
+        } else {
+            updateScanController(false)
+            updateAdapterSuspend(false)
+        }
+    }
+
+    fun updateAdapterSuspend(isScreenOn: Boolean) {
+        if (powerManager.isInteractive == isScreenOn) {
+            adapterService.adapterSuspend.ifPresent { it.onDisplayChanged(isScreenOn) }
+        }
+    }
+
+    fun updateScanController(isScreenOn: Boolean) {
+        adapterService.profileManager.scanController?.let { scan ->
+            scan.post { scan.onDisplayChanged(isScreenOn) }
         }
     }
 

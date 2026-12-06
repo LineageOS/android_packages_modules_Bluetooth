@@ -28,6 +28,8 @@
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/uuid.h>
 
@@ -41,7 +43,6 @@
 #include "bta_ag_api.h"
 #include "bta_api.h"
 #include "bta_sys.h"
-#include "btif/include/btif_config.h"
 #include "common/time_util.h"
 #include "device/include/interop.h"
 #include "device/include/interop_config.h"
@@ -56,7 +57,6 @@
 #include "stack/include/sdp_discovery_db.h"
 #include "stack/include/sdp_status.h"
 #include "stack/include/sdpdefs.h"
-#include "storage/config_keys.h"
 
 using namespace bluetooth::legacy::stack::sdp;
 using namespace bluetooth;
@@ -545,7 +545,7 @@ void bta_ag_do_disc(tBTA_AG_SCB* p_scb, tBTA_SERVICE_MASK service) {
     } else {
       log::error("failed to start SDP discovery for {}", p_scb->peer_addr);
       bta_collect_rfc_metrics_after_sdp_fail(tBTA_JV_STATUS::FAILURE, p_scb->peer_addr, 0,
-                                             BTA_SEC_AUTHENTICATE | BTA_SEC_ENCRYPT, false, 0);
+                                             BTM_SEC_AUTHENTICATE | BTM_SEC_ENCRYPT, false, 0);
     }
   } else {
     log::error("failed to init SDP discovery database for {}", p_scb->peer_addr);

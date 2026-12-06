@@ -40,7 +40,7 @@ static jmethodID method_onConnectionStateChanged;
 static jmethodID method_onAudioStateChanged;
 static jmethodID method_onAudioConfigChanged;
 
-static jobject mCallbacksObj = NULL;
+static jobject mCallbacksObj = nullptr;
 static jfieldID sCallbacksField;
 static std::shared_timed_mutex callbacks_mutex;
 
@@ -76,8 +76,7 @@ static void a2dp_sink_audio_state_callback(const RawAddress& bd_addr, btav_audio
   }
 
   ScopedLocalRef<jbyteArray> jaddr = addressToJByteArray(sCallbackEnv, bd_addr);
-  sCallbackEnv->CallVoidMethod(mCallbacksObj, method_onAudioStateChanged, jaddr.get(),
-                               (jint)state);
+  sCallbackEnv->CallVoidMethod(mCallbacksObj, method_onAudioStateChanged, jaddr.get(), (jint)state);
 }
 
 static void a2dp_sink_audio_config_callback(const RawAddress& bd_addr, uint32_t sample_rate,
@@ -109,15 +108,15 @@ static void initNative(JNIEnv* env, jobject object, jint maxConnectedAudioDevice
   std::unique_lock<std::shared_timed_mutex> lock(callbacks_mutex);
 
   const bt_interface_t* btInf = getBluetoothInterface();
-  if (btInf == NULL) {
+  if (btInf == nullptr) {
     log::error("Bluetooth module is not loaded");
     return;
   }
 
-  if (mCallbacksObj != NULL) {
+  if (mCallbacksObj != nullptr) {
     log::warn("Cleaning up A2DP callback object");
     env->DeleteGlobalRef(mCallbacksObj);
-    mCallbacksObj = NULL;
+    mCallbacksObj = nullptr;
   }
 
   BtStatus status = btif_av_sink_init(&sBluetoothA2dpCallbacks, maxConnectedAudioDevices);
@@ -136,16 +135,16 @@ static void cleanupNative(JNIEnv* env, jobject /* object */) {
   std::unique_lock<std::shared_timed_mutex> lock(callbacks_mutex);
   const bt_interface_t* btInf = getBluetoothInterface();
 
-  if (btInf == NULL) {
+  if (btInf == nullptr) {
     log::error("Bluetooth module is not loaded");
     return;
   }
 
   btif_av_sink_cleanup();
 
-  if (mCallbacksObj != NULL) {
+  if (mCallbacksObj != nullptr) {
     env->DeleteGlobalRef(mCallbacksObj);
-    mCallbacksObj = NULL;
+    mCallbacksObj = nullptr;
   }
 }
 
@@ -181,6 +180,17 @@ static void informAudioTrackGainNative(JNIEnv* /* env */, jobject /* object */, 
   btif_av_sink_set_audio_track_gain(static_cast<float>(gain));
 }
 
+static jboolean setConnectionPolicyNative(JNIEnv* env, jobject /* object */, jbyteArray address,
+                                          jint connection_policy) {
+  RawAddress bd_addr = addressFromJByteArray(env, address);
+
+  log::info("{}, policy={}", bd_addr, connection_policy);
+  btif_av_sink_set_connection_policy(bd_addr,
+                                     static_cast<btav_connection_policy_t>(connection_policy));
+
+  return JNI_TRUE;
+}
+
 static jboolean setActiveDeviceNative(JNIEnv* env, jobject /* object */, jbyteArray address) {
   RawAddress bd_addr = addressFromJByteArray(env, address);
 
@@ -205,6 +215,8 @@ int register_com_android_bluetooth_a2dp_sink(JNIEnv* env) {
           {"informAudioTrackGainNative", "(F)V",
            reinterpret_cast<void*>(informAudioTrackGainNative)},
           {"setActiveDeviceNative", "([B)Z", reinterpret_cast<void*>(setActiveDeviceNative)},
+          {"setConnectionPolicyNative", "([BI)Z",
+           reinterpret_cast<void*>(setConnectionPolicyNative)},
   };
   const char* jniNativeInterfaceClass = "com/android/bluetooth/a2dpsink/A2dpSinkNativeInterface";
   const int result = REGISTER_NATIVE_METHODS(env, jniNativeInterfaceClass, methods);

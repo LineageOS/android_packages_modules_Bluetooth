@@ -18,29 +18,14 @@ package com.android.bluetooth.le_scan
 
 import android.bluetooth.le.ScanFilter
 import android.os.ParcelUuid
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Test cases for [MsftAdvMonitorMergedFilterList]. */
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class MsftAdvMonitorMergedFilterListTest {
-
-    companion object {
-        private val SERVICE_DATA_UUID =
-            ParcelUuid.fromString("01234567-890A-BCDE-F123-4567890ABCDE")
-        private val SERVICE_DATA = byteArrayOf(0x01, 0x02, 0x03)
-        private val ANOTHER_SERVICE_DATA_UUID =
-            ParcelUuid.fromString("12345678-90AB-CDEF-1234-567890ABCDEF")
-
-        private val SERVICE_UUID = ParcelUuid.fromString("AAAA5555-890A-BCDE-F123-4567890ABCDE")
-        private val ANOTHER_SERVICE_UUID =
-            ParcelUuid.fromString("BBBB6666-90AB-CDEF-1234-567890ABCDEF")
-
-        private const val DEVICE_ADDRESS = "00:11:22:33:44:55"
-        private const val ANOTHER_DEVICE_ADDRESS = "AA:BB:CC:DD:EE:FF"
-    }
 
     @Test
     fun testAddAndRemovePattern() {
@@ -53,7 +38,7 @@ class MsftAdvMonitorMergedFilterListTest {
             MsftAdvMonitor(
                 ScanFilter.Builder().setServiceData(SERVICE_DATA_UUID, SERVICE_DATA).build()
             )
-        assertThat(filterList.addPattern(filterIndex, monitor.patterns)).isEqualTo(filterIndex)
+        assertThat(filterList.addPattern(filterIndex, monitor.getPatterns())).isEqualTo(filterIndex)
 
         // Add a different pattern and ensure returned filter index is the same as passed filter
         // index
@@ -62,13 +47,14 @@ class MsftAdvMonitorMergedFilterListTest {
             MsftAdvMonitor(
                 ScanFilter.Builder().setServiceData(ANOTHER_SERVICE_DATA_UUID, SERVICE_DATA).build()
             )
-        assertThat(filterList.addPattern(filterIndex, anotherMonitor.patterns))
+        assertThat(filterList.addPattern(filterIndex, anotherMonitor.getPatterns()))
             .isEqualTo(filterIndex)
 
         // Add the same first pattern with different filter index and confirm previous filter index
         // was returned
         filterIndex++
-        assertThat(filterList.addPattern(filterIndex, monitor.patterns)).isEqualTo(addedFilterIndex)
+        assertThat(filterList.addPattern(filterIndex, monitor.getPatterns()))
+            .isEqualTo(addedFilterIndex)
 
         // Only removing the last filter index should result in successful removal
         assertThat(filterList.remove(addedFilterIndex)).isFalse()
@@ -127,5 +113,19 @@ class MsftAdvMonitorMergedFilterListTest {
         // Only removing the last filter index should result in successful removal
         assertThat(filterList.remove(addedFilterIndex)).isFalse()
         assertThat(filterList.remove(addedFilterIndex)).isTrue()
+    }
+
+    companion object {
+        private val SERVICE_DATA_UUID =
+            ParcelUuid.fromString("01234567-890A-BCDE-F123-4567890ABCDE")
+        private val SERVICE_DATA = byteArrayOf(0x01, 0x02, 0x03)
+        private val ANOTHER_SERVICE_DATA_UUID =
+            ParcelUuid.fromString("12345678-90AB-CDEF-1234-567890ABCDEF")
+        private val SERVICE_UUID = ParcelUuid.fromString("AAAA5555-890A-BCDE-F123-4567890ABCDE")
+        private val ANOTHER_SERVICE_UUID =
+            ParcelUuid.fromString("BBBB6666-90AB-CDEF-1234-567890ABCDEF")
+
+        private const val DEVICE_ADDRESS = "00:11:22:33:44:55"
+        private const val ANOTHER_DEVICE_ADDRESS = "AA:BB:CC:DD:EE:FF"
     }
 }

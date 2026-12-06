@@ -53,7 +53,6 @@ import java.util.List;
  *
  * <p>Each method is protected with its appropriate permission.
  */
-@Hide
 @SystemApi
 public final class BluetoothHidHost implements BluetoothProfile {
     private static final String TAG = BluetoothHidHost.class.getSimpleName();
@@ -154,14 +153,6 @@ public final class BluetoothHidHost implements BluetoothProfile {
             "android.bluetooth.BluetoothHidHost.extra.PROTOCOL_MODE";
 
     @Hide
-    public static final String EXTRA_REPORT_TYPE =
-            "android.bluetooth.BluetoothHidHost.extra.REPORT_TYPE";
-
-    @Hide
-    public static final String EXTRA_REPORT_ID =
-            "android.bluetooth.BluetoothHidHost.extra.REPORT_ID";
-
-    @Hide
     public static final String EXTRA_REPORT_BUFFER_SIZE =
             "android.bluetooth.BluetoothHidHost.extra.REPORT_BUFFER_SIZE";
 
@@ -234,11 +225,7 @@ public final class BluetoothHidHost implements BluetoothProfile {
      */
     @Hide
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public boolean connect(BluetoothDevice device) {
         log("connect(" + device + ")");
         final IBluetoothHidHost service = getService();
@@ -274,11 +261,7 @@ public final class BluetoothHidHost implements BluetoothProfile {
      */
     @Hide
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public boolean disconnect(BluetoothDevice device) {
         log("disconnect(" + device + ")");
         final IBluetoothHidHost service = getService();
@@ -296,7 +279,6 @@ public final class BluetoothHidHost implements BluetoothProfile {
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -318,7 +300,6 @@ public final class BluetoothHidHost implements BluetoothProfile {
     }
 
     /** {@inheritDoc} */
-    @Hide
     @Override
     @RequiresBluetoothConnectPermission
     @RequiresPermission(BLUETOOTH_CONNECT)
@@ -340,7 +321,6 @@ public final class BluetoothHidHost implements BluetoothProfile {
     }
 
     /** {@inheritDoc} */
-    @Hide
     @SystemApi
     @Override
     @RequiresBluetoothConnectPermission
@@ -374,14 +354,9 @@ public final class BluetoothHidHost implements BluetoothProfile {
      * @param connectionPolicy is the connection policy to set to for this profile
      * @return true if connectionPolicy is set, false on error
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public boolean setConnectionPolicy(
             @NonNull BluetoothDevice device, @ConnectionPolicy int connectionPolicy) {
         log("setConnectionPolicy(" + device + ", " + connectionPolicy + ")");
@@ -415,14 +390,9 @@ public final class BluetoothHidHost implements BluetoothProfile {
      * @return true if preferred transport is set, false on error
      * @throws IllegalArgumentException if the {@code device} invalid.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public boolean setPreferredTransport(
             @NonNull BluetoothDevice device, @Transport int transport) {
         log("setPreferredTransport(" + device + ", " + transport + ")");
@@ -463,14 +433,9 @@ public final class BluetoothHidHost implements BluetoothProfile {
      * @param device Bluetooth device
      * @return connection policy of the device
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public @ConnectionPolicy int getConnectionPolicy(@NonNull BluetoothDevice device) {
         if (device == null) {
             throw new IllegalArgumentException("device must not be null");
@@ -496,14 +461,9 @@ public final class BluetoothHidHost implements BluetoothProfile {
      * @return preferred transport for the device
      * @throws IllegalArgumentException if the {@code device} invalid.
      */
-    @Hide
     @SystemApi
     @RequiresBluetoothConnectPermission
-    @RequiresPermission(
-            allOf = {
-                BLUETOOTH_CONNECT,
-                BLUETOOTH_PRIVILEGED,
-            })
+    @RequiresPermission(allOf = {BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED})
     public @Transport int getPreferredTransport(@NonNull BluetoothDevice device) {
         requireNonNull(device);
 
@@ -527,32 +487,6 @@ public final class BluetoothHidHost implements BluetoothProfile {
 
     private boolean isEnabled() {
         return mAdapter.getState() == BluetoothAdapter.STATE_ON;
-    }
-
-    /**
-     * Initiate virtual unplug for a HID input device.
-     *
-     * @param device Remote Bluetooth Device
-     * @return false on immediate error, true otherwise
-     */
-    @Hide
-    @RequiresLegacyBluetoothAdminPermission
-    @RequiresBluetoothConnectPermission
-    @RequiresPermission(BLUETOOTH_CONNECT)
-    public boolean virtualUnplug(BluetoothDevice device) {
-        log("virtualUnplug(" + device + ")");
-        final IBluetoothHidHost service = getService();
-        if (service == null) {
-            Log.w(TAG, "Proxy not attached to service");
-            log(Log.getStackTraceString(new Throwable()));
-        } else if (isEnabled() && isValidDevice(device)) {
-            try {
-                return service.virtualUnplug(device, mAttributionSource);
-            } catch (RemoteException e) {
-                Log.e(TAG, e.toString() + "\n" + Log.getStackTraceString(new Throwable()));
-            }
-        }
-        return false;
     }
 
     /**

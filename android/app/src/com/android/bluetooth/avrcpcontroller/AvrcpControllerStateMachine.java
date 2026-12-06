@@ -29,6 +29,7 @@ import android.bluetooth.BluetoothProfile;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Looper;
 import android.os.Message;
 import android.support.v4.media.MediaBrowserCompat.MediaItem;
 import android.support.v4.media.session.MediaSessionCompat;
@@ -156,8 +157,9 @@ class AvrcpControllerStateMachine extends StateMachine {
             AvrcpControllerService service,
             MediaAudioServer mediaAudioServer,
             BluetoothDevice device,
-            AvrcpControllerNativeInterface nativeInterface) {
-        super(TAG);
+            AvrcpControllerNativeInterface nativeInterface,
+            Looper looper) {
+        super(TAG, looper);
         mAdapterService = adapterService;
         mDevice = device;
         mDeviceAddress = Util.getByteAddress(mDevice);
@@ -535,7 +537,9 @@ class AvrcpControllerStateMachine extends StateMachine {
 
                     int state = msg.arg1;
                     if (state == AvrcpControllerService.DEVICE_STATE_ACTIVE) {
-                        BluetoothMediaBrowserService.onAddressedPlayerChanged(mSessionCallbacks);
+                        // The callbacks will be run on this state machine's Looper
+                        BluetoothMediaBrowserService.onAddressedPlayerChanged(
+                                mSessionCallbacks, getHandler().getLooper());
                         BluetoothMediaBrowserService.onTrackChanged(
                                 mAddressedPlayer.getCurrentTrack());
                         BluetoothMediaBrowserService.onPlaybackStateChanged(
@@ -1284,7 +1288,16 @@ class AvrcpControllerStateMachine extends StateMachine {
     private void handleSetAbsVolumeRequest(int absVol, int label) {
         debug("handleSetAbsVolumeRequest: absVol = " + absVol + ", label = " + label);
         int newVol = mVolumeHandler.setAbsoluteVolume(absVol, label);
-        mNativeInterface.sendSetAbsVolRsp(mDeviceAddress, newVol, label);
+
+        if (newVol == AvrcpControllerVolumeHandler.ABS_VOL_ERROR) {
+            error(
+                    "handleAbsVolumeRequest: Not configured to support absolute volume."
+                            + " Responding Not Implemented to label: "
+                            + label);
+            mNativeInterface.sendSetAbsVolNotImplementedRsp(mDeviceAddress, label);
+        } else {
+            mNativeInterface.sendSetAbsVolAcceptRsp(mDeviceAddress, newVol, label);
+        }
     }
 
     private void registerAbsoluteVolumeChanged(int label) {
@@ -1300,8 +1313,17 @@ class AvrcpControllerStateMachine extends StateMachine {
 
         mVolumeNotificationLabel = label;
         int absVol = mVolumeHandler.getAbsoluteVolume();
-        mNativeInterface.sendRegisterAbsVolInterimRsp(
-                mDeviceAddress, absVol, mVolumeNotificationLabel);
+
+        if (absVol == AvrcpControllerVolumeHandler.ABS_VOL_ERROR) {
+            error(
+                    "registerAbsoluteVolumeChanged: Not configured to support absolute volume."
+                            + " Responding Not Implemented to label: "
+                            + label);
+            mNativeInterface.sendRegisterAbsVolNotImplementedRsp(mDeviceAddress, label);
+        } else {
+            mNativeInterface.sendRegisterAbsVolInterimRsp(
+                    mDeviceAddress, absVol, mVolumeNotificationLabel);
+        }
     }
 
     private void notifyAbsoluteVolumeChanged(int absVol) {
@@ -1343,7 +1365,8 @@ class AvrcpControllerStateMachine extends StateMachine {
     // or make decisions based on focus anymore. MediaAudioServer does this.
     private int getFocusState() {
         return mAdapterService
-                .getA2dpSinkService()
+                .getProfileManager()
+                .getA2dpSink()
                 .map(A2dpSinkService::getFocusState)
                 .orElse(AudioManager.ERROR);
     }
@@ -1416,7 +1439,8 @@ class AvrcpControllerStateMachine extends StateMachine {
                 public void onPrepare() {
                     debug("onPrepare");
                     mAdapterService
-                            .getA2dpSinkService()
+                            .getProfileManager()
+                            .getA2dpSink()
                             .ifPresent(a2dpSink -> a2dpSink.requestAudioFocus(mDevice, true));
                 }
 
@@ -1466,9 +1490,6 @@ class AvrcpControllerStateMachine extends StateMachine {
             new AvrcpControllerVolumeHandler.Callback() {
                 @Override
                 public void onAbsoluteVolumeChanged(int absVol) {
-                    if (!Flags.avrcpControllerAbsVolChangedNotification()) {
-                        return;
-                    }
                     debug("onAbsoluteVolumeChanged: absVol=" + absVol);
                     sendMessage(MESSAGE_PROCESS_VOLUME_CHANGED_NOTIFICATION, absVol);
                 }
@@ -1747,15 +1768,13 @@ class AvrcpControllerStateMachine extends StateMachine {
                 return null;
             }
 
+            String title = "";
+            if (track.getDescription().getTitle() != null) {
+                title = track.getDescription().getTitle().toString();
+            }
+
             return new MediaSource.Metadata(
-                    track.getDescription().getTitle().toString(),
-                    "",
-                    "",
-                    0,
-                    0,
-                    "",
-                    0,
-                    track.getDescription().getIconUri());
+                    title, "", "", 0, 0, "", 0, track.getDescription().getIconUri());
         }
 
         private static MediaSource.PlaybackStatus toPlaybackStatus(

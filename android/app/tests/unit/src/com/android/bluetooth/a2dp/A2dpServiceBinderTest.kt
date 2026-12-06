@@ -21,14 +21,17 @@ import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecConfig.SOURCE_CODEC_TYPE_INVALID
 import android.bluetooth.BluetoothProfile.CONNECTION_POLICY_ALLOWED
 import android.bluetooth.BluetoothProfile.STATE_CONNECTED
+import android.companion.CompanionDeviceManager
 import android.content.AttributionSource
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.platform.test.flag.junit.DeviceFlagsValueProvider
 import android.platform.test.flag.junit.SetFlagsRule
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import androidx.test.platform.app.InstrumentationRegistry
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import org.junit.After
 import org.junit.Before
@@ -38,13 +41,15 @@ import org.junit.runner.RunWith
 import org.mockito.Mock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 /** Test cases for [A2dpServiceBinder]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class A2dpServiceBinderTest {
+    @get:Rule val checkFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule()
     @get:Rule val setFlagsRule = SetFlagsRule()
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -61,6 +66,7 @@ class A2dpServiceBinderTest {
         val context = InstrumentationRegistry.getInstrumentation().context
         doReturn(context.packageName).whenever(source).packageName
         doReturn(packageManager).whenever(a2dpService).packageManager
+        doReturn(mock<CompanionDeviceManager>()).whenever(a2dpService).companionDeviceManager
         val appInfo = ApplicationInfo()
         appInfo.targetSdkVersion = android.os.Build.VERSION_CODES.CUR_DEVELOPMENT
         doReturn(appInfo).whenever(packageManager).getApplicationInfo(any<String>(), any<Int>())
@@ -169,13 +175,23 @@ class A2dpServiceBinderTest {
     @Test
     fun enableOptionalCodecs() {
         binder.enableOptionalCodecs(device, source)
-        verify(a2dpService).enableOptionalCodecs(device)
+        if (Flags.a2dpMergeOptionalCodecsEnableDisableApi()) {
+            verify(a2dpService)
+                .setOptionalCodecsEnabled(device, BluetoothA2dp.OPTIONAL_CODECS_PREF_ENABLED)
+        } else {
+            verify(a2dpService).enableOptionalCodecs(device)
+        }
     }
 
     @Test
     fun disableOptionalCodecs() {
         binder.disableOptionalCodecs(device, source)
-        verify(a2dpService).disableOptionalCodecs(device)
+        if (Flags.a2dpMergeOptionalCodecsEnableDisableApi()) {
+            verify(a2dpService)
+                .setOptionalCodecsEnabled(device, BluetoothA2dp.OPTIONAL_CODECS_PREF_DISABLED)
+        } else {
+            verify(a2dpService).disableOptionalCodecs(device)
+        }
     }
 
     @Test

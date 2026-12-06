@@ -88,6 +88,15 @@
     *(p)++ = (uint8_t)((u64) >> 8);  \
     *(p)++ = (uint8_t)(u64);         \
   }
+#define UINT48_TO_STREAM(p, u64)     \
+  {                                  \
+    *(p)++ = (uint8_t)(u64);         \
+    *(p)++ = (uint8_t)((u64) >> 8);  \
+    *(p)++ = (uint8_t)((u64) >> 16); \
+    *(p)++ = (uint8_t)((u64) >> 24); \
+    *(p)++ = (uint8_t)((u64) >> 32); \
+    *(p)++ = (uint8_t)((u64) >> 40); \
+  }
 #define UINT32_TO_STREAM(p, u32)     \
   {                                  \
     *(p)++ = (uint8_t)(u32);         \
@@ -107,9 +116,13 @@
     *(p)++ = (uint8_t)((u16) >> 8); \
   }
 #define UINT8_TO_STREAM(p, u8) \
-  { *(p)++ = (uint8_t)(u8); }
+  {                            \
+    *(p)++ = (uint8_t)(u8);    \
+  }
 #define INT8_TO_STREAM(p, u8) \
-  { *(p)++ = (int8_t)(u8); }
+  {                           \
+    *(p)++ = (int8_t)(u8);    \
+  }
 #define ARRAY16_TO_STREAM(p, a)        \
   {                                    \
     unsigned int ijk;                  \
@@ -154,6 +167,13 @@
     (u32) = (((uint32_t)(*(p))) + ((((uint32_t)(*((p) + 1)))) << 8) + \
              ((((uint32_t)(*((p) + 2)))) << 16));                     \
     (p) += 3;                                                         \
+  }
+#define STREAM_TO_UINT48(u64, p)                                                       \
+  {                                                                                    \
+    (u64) = (((uint64_t)(*(p))) + ((((uint64_t)(*((p) + 1)))) << 8) +                  \
+             ((((uint64_t)(*((p) + 2)))) << 16) + ((((uint64_t)(*((p) + 3)))) << 24) + \
+             ((((uint64_t)(*((p) + 4)))) << 32) + ((((uint64_t)(*((p) + 5)))) << 40)); \
+    (p) += 6;                                                                          \
   }
 #define STREAM_TO_UINT32(u32, p)                                                       \
   {                                                                                    \
@@ -212,16 +232,13 @@
 #define BD_ADDR_LEN 6 /* Device address length */
 
 inline void BDADDR_TO_STREAM(uint8_t*& p, const RawAddress& a) {
-  for (int ijk = 0; ijk < BD_ADDR_LEN; ijk++) {
-    *(p)++ = a.address[BD_ADDR_LEN - 1 - ijk];
-  }
+  a.ToLittleEndianOctets(p);
+  p += BD_ADDR_LEN;
 }
 
 inline void STREAM_TO_BDADDR(RawAddress& a, const uint8_t*& p) {
-  uint8_t* pbda = a.address.data() + BD_ADDR_LEN - 1;
-  for (int ijk = 0; ijk < BD_ADDR_LEN; ijk++) {
-    *pbda-- = *(p)++;
-  }
+  a = RawAddress::FromLittleEndianOctets(p);
+  p += BD_ADDR_LEN;
 }
 
 /*******************************************************************************
@@ -246,7 +263,9 @@ inline void STREAM_TO_BDADDR(RawAddress& a, const uint8_t*& p) {
     *(p)++ = (uint8_t)(u16);        \
   }
 #define UINT8_TO_BE_STREAM(p, u8) \
-  { *(p)++ = (uint8_t)(u8); }
+  {                               \
+    *(p)++ = (uint8_t)(u8);       \
+  }
 #define ARRAY_TO_BE_STREAM(p, a, len)                          \
   {                                                            \
     unsigned int ijk;                                          \

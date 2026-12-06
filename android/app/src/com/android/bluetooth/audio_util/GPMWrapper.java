@@ -23,6 +23,8 @@ import android.util.Log;
 
 import com.android.bluetooth.avrcpcontroller.AvrcpControllerUtils;
 
+import java.util.List;
+
 /**
  * Google Play Music hides some of the metadata behind a specific key in the Extras of the
  * MediaDescription in the MediaSession.QueueItem. This class exists to provide alternate methods to
@@ -38,15 +40,17 @@ class GPMWrapper extends MediaPlayerWrapper {
 
     @Override
     boolean isMetadataSynced() {
-        if (getQueue() == null) {
+        List<MediaSession.QueueItem> queue = getQueue();
+        if (queue == null) {
             return false;
         }
 
         // Check if currentPlayingQueueId is in the queue
         MediaSession.QueueItem currItem = null;
-        for (MediaSession.QueueItem item : getQueue()) {
+        long activeQueueId = getActiveQueueID();
+        for (MediaSession.QueueItem item : queue) {
             // The item exists in the current queue
-            if (item.getQueueId() == getActiveQueueID()) {
+            if (item.getQueueId() == activeQueueId) {
                 currItem = item;
                 break;
             }
@@ -56,9 +60,9 @@ class GPMWrapper extends MediaPlayerWrapper {
         Metadata qitem = Util.toMetadata(mContext, currItem);
         Metadata mdata = Util.toMetadata(mContext, getMetadata());
         if (currItem == null || !qitem.equals(mdata)) {
-            Log.d(TAG, "Metadata currently out of sync for Google Play Music");
-            Log.d(TAG, "  └ Current queueItem: " + qitem);
-            Log.d(TAG, "  └ Current metadata : " + mdata);
+            Log.v(TAG, "Metadata currently out of sync for Google Play Music");
+            Log.v(TAG, "  └ Current queueItem: " + qitem);
+            Log.v(TAG, "  └ Current metadata : " + mdata);
             return false;
         }
 

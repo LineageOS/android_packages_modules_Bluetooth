@@ -16,6 +16,7 @@
 
 #include "hci/acl_manager/round_robin_scheduler.h"
 
+#include <com_android_bluetooth_flags.h>
 #include <gtest/gtest.h>
 
 #include "common/bidi_queue.h"
@@ -84,7 +85,7 @@ public:
     hci_queue_.GetDownEnd()->UnregisterDequeue();
     round_robin_scheduler_.reset();
     controller_.reset();
-    handler_->Clear();
+    handler_->ClearAndWaitUntilStopped();
     delete handler_;
     delete thread_;
   }
@@ -410,7 +411,7 @@ TEST_F(RoundRobinSchedulerTest, receive_le_credit_when_next_fragment_is_classic)
 
   // Trigger start_round_robin
   controller_->SendCompletedAclPacketsCallback(0x02, 1);
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  std::this_thread::sleep_for(20ms);
 
   ASSERT_EQ(round_robin_scheduler_->GetCredits(), 0);
   ASSERT_EQ(round_robin_scheduler_->GetLeCredits(), 1);

@@ -423,9 +423,6 @@ void PORT_ParNegCnf(tRFC_MCB* p_mcb, uint8_t dlci, uint16_t mtu, uint8_t cl, uin
 void PORT_DlcEstablishInd(tRFC_MCB* p_mcb, uint8_t dlci, uint16_t mtu) {
   tPORT* p_port = port_find_mcb_dlci_port(p_mcb, dlci);
 
-  log::verbose("p_mcb:{}, dlci:{}, mtu:{}, port_handle:{}, bd_addr:{}", std::format_ptr(p_mcb),
-               dlci, mtu, p_port->handle, p_mcb->bd_addr);
-
   if (p_port == nullptr) {
     /* This can be a first request for this port */
     p_port = port_find_dlci_port(dlci);
@@ -435,6 +432,9 @@ void PORT_DlcEstablishInd(tRFC_MCB* p_mcb, uint8_t dlci, uint16_t mtu) {
     }
     p_mcb->port_handles[dlci] = p_port->handle;
   }
+
+  log::verbose("p_mcb:{}, dlci:{}, mtu:{}, port_handle:{}, bd_addr:{}", std::format_ptr(p_mcb),
+               dlci, mtu, p_port->handle, p_mcb->bd_addr);
 
   /* If L2CAP's mtu less then RFCOMM's take it */
   if (mtu && (mtu < p_port->peer_mtu)) {
@@ -459,6 +459,13 @@ void PORT_DlcEstablishInd(tRFC_MCB* p_mcb, uint8_t dlci, uint16_t mtu) {
   }
 
   p_port->state = PORT_CONNECTION_STATE_OPENED;
+
+  if (com::android::bluetooth::flags::rfcomm_devb_send_msc()) {
+    if (!(p_port->port_ctrl & PORT_CTRL_REQ_SENT)) {
+      log::info("rfcomm_devb_send_msc: proactively sending MSC as DevB");
+      RFCOMM_ControlReq(p_mcb, p_port->dlci, &p_port->local_ctrl);
+    }
+  }
 }
 
 /*******************************************************************************
@@ -844,8 +851,10 @@ void PORT_DataInd(tRFC_MCB* p_mcb, uint8_t dlci, BT_HDR* p_buf) {
   /* Check if rx queue exceeds the limit */
   if ((p_port->rx.queue_size + p_buf->len > PORT_RX_CRITICAL_WM) ||
       (fixed_queue_length(p_port->rx.queue) + 1 > p_port->rx_buf_critical)) {
-    log::verbose("PORT_DataInd. Buffer over run. Dropping the buffer, queue_size={}, "
-                 "rx_buf_critical={}", p_port->rx.queue_size, p_port->rx_buf_critical);
+    log::verbose(
+            "PORT_DataInd. Buffer over run. Dropping the buffer, queue_size={}, "
+            "rx_buf_critical={}",
+            p_port->rx.queue_size, p_port->rx_buf_critical);
     osi_free(p_buf);
     RFCOMM_LineStatusReq(p_mcb, dlci, LINE_STATUS_OVERRUN);
     return;

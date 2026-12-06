@@ -48,7 +48,7 @@ import android.util.Log;
 
 import androidx.annotation.VisibleForTesting;
 
-import com.android.bluetooth.Utils;
+import com.android.bluetooth.Util;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.hfp.HeadsetService;
@@ -377,7 +377,7 @@ public class BluetoothInCallService extends InCallService {
 
     Optional<HeadsetService> getHeadsetService() {
         return Optional.ofNullable(AdapterService.deprecatedGetAdapterService())
-                .flatMap(AdapterService::getHeadsetService);
+                .flatMap(adapterService -> adapterService.getProfileManager().getHeadset());
     }
 
     public static BluetoothInCallService getInstance() {
@@ -413,16 +413,14 @@ public class BluetoothInCallService extends InCallService {
                     && conferenceCall.getState() == Call.STATE_ACTIVE) {
                 Log.i(TAG, "hangupCall conference call");
                 call = conferenceCall;
-            } else if (Flags.nonConferenceCallHangup()
-                    && !mCallInfo.isNullCall(conferenceCall)
+            } else if (!mCallInfo.isNullCall(conferenceCall)
                     && conferenceCall.getState() == Call.STATE_HOLDING) {
                 Log.i(TAG, "hangupCall active non conference call");
                 /* Find active call other than conference */
                 call = getNonConferenceActiveCall();
             }
             if (call.getState() == Call.STATE_RINGING
-                    || (Flags.hangupCallstateSimulatedRinging()
-                            && call.getState() == Call.STATE_SIMULATED_RINGING)) {
+                    || call.getState() == Call.STATE_SIMULATED_RINGING) {
                 call.reject(false, "");
             } else {
                 call.disconnect();
@@ -732,6 +730,15 @@ public class BluetoothInCallService extends InCallService {
     }
 
     @Override
+    public void onSilenceRinger() {
+        super.onSilenceRinger();
+        Log.i(TAG, "onSilenceRinger called");
+        if (Flags.silenceRingerDuringIncomingCall()) {
+            getHeadsetService().ifPresent(HeadsetService::silenceRinger);
+        }
+    }
+
+    @Override
     public void onCreate() {
         super.onCreate();
         synchronized (LOCK) {
@@ -808,7 +815,10 @@ public class BluetoothInCallService extends InCallService {
                 conferenceCallChildrenNotReady = call;
             }
         }
-        if (conferenceCallChildrenNotReady != null) {
+        if (conferenceCallChildrenNotReady != null
+                || (Flags.nonEmptyCalllistOnConfMerging()
+                        && calls.isEmpty()
+                        && !mBluetoothConferenceCallInference.isEmpty())) {
             SortedMap<Integer, Object[]> clccResponseMap = new TreeMap<>();
             for (BluetoothCall inferredCall : mBluetoothConferenceCallInference.values()) {
                 if (inferredCall.isCallNull() || inferredCall.getHandle() == null) {
@@ -872,7 +882,7 @@ public class BluetoothInCallService extends InCallService {
                 }
                 Log.i(
                         TAG,
-                        Utils.formatSimple(
+                        Util.formatSimple(
                                 "sending inferred clcc for BluetoothCall: index %d, direction"
                                         + " %d, state %d, isPartOfConference %b, addressType %d",
                                 (int) response[0],
@@ -1157,12 +1167,10 @@ public class BluetoothInCallService extends InCallService {
                 heldCall.unhold();
                 return true;
             } else if (!mCallInfo.isNullCall(activeCall)) {
-                if (Flags.holdConferenceCallFromRemote()) {
-                    BluetoothCall conferenceCall = getBluetoothCallById(activeCall.getParentId());
-                    if (!mCallInfo.isNullCall(conferenceCall)) {
-                        Log.i(TAG, "Hold conference call");
-                        activeCall = conferenceCall;
-                    }
+                BluetoothCall conferenceCall = getBluetoothCallById(activeCall.getParentId());
+                if (!mCallInfo.isNullCall(conferenceCall)) {
+                    Log.i(TAG, "Hold conference call");
+                    activeCall = conferenceCall;
                 }
                 if (activeCall.can(Connection.CAPABILITY_HOLD)) {
                     activeCall.hold();
@@ -1176,12 +1184,10 @@ public class BluetoothInCallService extends InCallService {
                     activeCall.mergeConference();
                     return true;
                 } else {
-                    if (Flags.mergeCallWithHeldConference()) {
-                        // Find the conferenceable active call if there is conference call
-                        if (!mCallInfo.isNullCall(getBluetoothCallById(activeCall.getParentId()))) {
-                            Log.i(TAG, "Find active call other than conference call to merge");
-                            activeCall = getNonConferenceActiveCall();
-                        }
+                    // Find the conferenceable active call if there is conference call
+                    if (!mCallInfo.isNullCall(getBluetoothCallById(activeCall.getParentId()))) {
+                        Log.i(TAG, "Find active call other than conference call to merge");
+                        activeCall = getNonConferenceActiveCall();
                     }
                     List<BluetoothCall> conferenceable =
                             getBluetoothCallsByIds(activeCall.getConferenceableCalls());
@@ -1710,7 +1716,7 @@ public class BluetoothInCallService extends InCallService {
         // BluetoothInCallService
         private static Optional<TbsService> getTbsService() {
             return Optional.ofNullable(AdapterService.deprecatedGetAdapterService())
-                    .flatMap(AdapterService::getTbsService);
+                    .flatMap(adapterService -> adapterService.getProfileManager().getTbs());
         }
 
         @Override

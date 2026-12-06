@@ -16,55 +16,55 @@
 
 package com.android.bluetooth.hfp
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Test cases for [HeadsetAgIndicatorEnableState]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class HeadsetAgIndicatorEnableStateTest {
 
     @Test
     fun hashCode_returnsCorrectResult() {
         assertThat(
                 HeadsetAgIndicatorEnableState(
-                        /* newService = */ false,
-                        /* newRoam = */ false,
-                        /* newSignal = */ false,
-                        /* newBattery = */ false,
+                        service = false,
+                        roam = false,
+                        signal = false,
+                        battery = false,
                     )
                     .hashCode()
             )
             .isEqualTo(0)
         assertThat(
                 HeadsetAgIndicatorEnableState(
-                        /* newService = */ true,
-                        /* newRoam = */ false,
-                        /* newSignal = */ false,
-                        /* newBattery = */ false,
+                        service = true,
+                        roam = false,
+                        signal = false,
+                        battery = false,
                     )
                     .hashCode()
             )
             .isEqualTo(1)
         assertThat(
                 HeadsetAgIndicatorEnableState(
-                        /* newService = */ false,
-                        /* newRoam = */ true,
-                        /* newSignal = */ false,
-                        /* newBattery = */ false,
+                        service = false,
+                        roam = true,
+                        signal = false,
+                        battery = false,
                     )
                     .hashCode()
             )
             .isEqualTo(2)
         assertThat(
                 HeadsetAgIndicatorEnableState(
-                        /* newService = */ true,
-                        /* newRoam = */ true,
-                        /* newSignal = */ true,
-                        /* newBattery = */ true,
+                        service = true,
+                        roam = true,
+                        signal = true,
+                        battery = true,
                     )
                     .hashCode()
             )

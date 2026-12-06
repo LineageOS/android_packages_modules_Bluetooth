@@ -17,17 +17,23 @@
 #pragma once
 
 #include <base/strings/string_number_conversions.h>
+#include <bluetooth/storage/btif_config.h>
 #include <bluetooth/types/hci_role.h>
 
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "bta/le_audio/le_audio_types.h"
 #include "bta_gatt_api.h"
 #include "stack/include/acl_api.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/btm_client_interface.h"
+#include "stack/include/btm_sec_api.h"
 
 namespace bluetooth {
 /**
@@ -54,6 +60,63 @@ namespace bluetooth {
 template <typename T>
 class GattClientDataTracker {
 public:
+  GattClientDataTracker(std::string storage_prefix = "")
+      : storage_prefix_(std::move(storage_prefix)) {}
+
+  void EnablePersistence(uint16_t handle, const std::string& logical_key) {
+    handle_to_logical_key_[handle] = logical_key;
+  }
+
+  void PersistAttribute(const RawAddress& addr, const std::string& logical_key,
+                        const std::vector<uint8_t>& value) {
+    if (storage_prefix_.empty()) {
+      return;
+    }
+    std::string key = storage_prefix_ + "_" + logical_key;
+    btif_config_set_bin(addr.ToString(), key, value.data(), value.size());
+  }
+
+  void PersistAttribute(const RawAddress& addr, uint16_t handle,
+                        const std::vector<uint8_t>& value) {
+    auto it = handle_to_logical_key_.find(handle);
+    if (it != handle_to_logical_key_.end()) {
+      PersistAttribute(addr, it->second, value);
+    } else {
+      log::error("No logical key found for handle: 0x{:04x}", handle);
+    }
+  }
+
+  bool LoadAttribute(const RawAddress& addr, const std::string& logical_key,
+                     std::vector<uint8_t>& value) {
+    if (storage_prefix_.empty()) {
+      return false;
+    }
+    std::string key = storage_prefix_ + "_" + logical_key;
+    size_t len = btif_config_get_bin_length(addr.ToString(), key);
+    if (len == 0) {
+      return false;
+    }
+    value.resize(len);
+    btif_config_get_bin(addr.ToString(), key, value.data(), &len);
+    return true;
+  }
+
+  void PersistAttribute(const RawAddress& addr, const std::string& logical_key, int value) {
+    if (storage_prefix_.empty()) {
+      return;
+    }
+    std::string key = storage_prefix_ + "_" + logical_key;
+    btif_config_set_int(addr.ToString(), key, value);
+  }
+
+  bool LoadAttribute(const RawAddress& addr, const std::string& logical_key, int& value) {
+    if (storage_prefix_.empty()) {
+      return false;
+    }
+    std::string key = storage_prefix_ + "_" + logical_key;
+    return btif_config_get_int(addr.ToString(), key, &value);
+  }
+
   /**
    * Represents a connected device and its associated data.
    * An instance of this struct is created for each connected GATT client.
@@ -67,7 +130,7 @@ public:
     T data;
 
     DeviceEntry(bool is_stale, RawAddress pseudo_addr, T data)
-        : is_stale(is_stale), pseudo_addr(pseudo_addr), data(data) {}
+        : is_stale(is_stale), pseudo_addr(pseudo_addr), data(std::move(data)) {}
 
     uint16_t GetDescriptorValueAsU16(uint16_t descriptor_handle) const {
       uint16_t u16_value = 0x0000;
@@ -174,6 +237,18 @@ public:
     std::copy(value, value + len, dest.data() + offset);
 
     log::info("offset: {}, value: {}", offset, base::HexEncode(value + offset, len));
+
+    auto it = handle_to_logical_key_.find(handle);
+    if (it != handle_to_logical_key_.end()) {
+      int val = 0;
+      if (dest.size() >= 2) {
+        val = dest[0] | (dest[1] << 8);
+      } else if (!dest.empty()) {
+        val = dest[0];
+      }
+      PersistAttribute(device->pseudo_addr, it->second, val);
+    }
+
     if (need_rsp) {
       BTA_GATTS_SendRsp(conn_id, trans_id, GATT_SUCCESS, std::move(p_msg));
     }
@@ -218,6 +293,18 @@ public:
 
     connected_devices_[conn_id] =
             std::make_shared<DeviceEntry>(false, pseudo_addr, std::move(init_data));
+
+    if (get_security_client_interface().BTM_IsBonded(pseudo_addr, BT_TRANSPORT_LE)) {
+      for (auto const& [handle, logical_key] : handle_to_logical_key_) {
+        int value;
+        if (LoadAttribute(pseudo_addr, logical_key, value)) {
+          uint16_t u16_val = value;
+          connected_devices_[conn_id]->descriptor_value_by_handle_[handle] =
+                  UINT16_TO_VEC_UINT8(u16_val);
+        }
+      }
+    }
+
     return connected_devices_.at(conn_id);
   }
 
@@ -299,7 +386,7 @@ public:
    * @param dump_device A lambda function to dump device-specific data.
    */
   void Dump(std::stringstream& stream, const std::string& indent,
-            std::function<void(std::stringstream&, const T&)> dump_device) const {
+            const std::function<void(std::stringstream&, const T&)>& dump_device) const {
     if (connected_devices_.empty()) {
       stream << indent << "No connected devices.\n";
       return;
@@ -316,5 +403,8 @@ public:
 private:
   /** Map of connection ID to device data entry for active connections. */
   std::map<uint16_t, std::shared_ptr<DeviceEntry>> connected_devices_;
+
+  std::string storage_prefix_;
+  std::map<uint16_t, std::string> handle_to_logical_key_;
 };
 }  // namespace bluetooth

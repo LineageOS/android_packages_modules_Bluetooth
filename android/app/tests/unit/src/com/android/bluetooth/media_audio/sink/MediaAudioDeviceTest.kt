@@ -16,9 +16,9 @@
 
 package com.android.bluetooth.media_audio.sink
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.android.bluetooth.TestUtils.getTestDevice
 import com.android.dx.mockito.inline.extended.ExtendedMockito
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.staticMockitoRule
 import com.google.common.truth.Truth.assertThat
 import java.util.concurrent.Executors
@@ -40,21 +40,19 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class MediaAudioDeviceTest {
     @get:Rule val sMockitoRule = staticMockitoRule<Executors>()
 
     @Mock private lateinit var deviceCallback: MediaAudioDevice.Callback
 
     private val executor = TestExecutor()
+    private val device = getTestDevice(34)
 
     private lateinit var mediaSourceClassic: MediaSource
     private lateinit var mediaSourceLe: MediaSource
     private lateinit var audioSourceClassic: AudioSource
     private lateinit var audioSourceLe: AudioSource
-
-    private val device = getTestDevice(34)
-
     private lateinit var mediaAudioDevice: MediaAudioDevice
 
     @Before
@@ -126,7 +124,7 @@ class MediaAudioDeviceTest {
         assertThat(mediaAudioDevice.getMediaProtocols().size).isEqualTo(1)
         assertThat(mediaAudioDevice.getMediaProtocols()).contains(mediaSourceClassic.protocol)
 
-        verify(mediaSourceClassic, times(1)).registerCallback(any<MediaSource.Callback>())
+        verify(mediaSourceClassic).registerCallback(any<MediaSource.Callback>())
         assertThat(mediaAudioDevice.getPreferredMediaSource()).isEqualTo(mediaSourceClassic)
         assertThat(mediaAudioDevice.getPreferredAudioSource()).isNull()
     }
@@ -243,7 +241,7 @@ class MediaAudioDeviceTest {
         assertThat(mediaAudioDevice.getAudioProtocols().size).isEqualTo(1)
         assertThat(mediaAudioDevice.getAudioProtocols()).contains(audioSourceClassic.protocol)
 
-        verify(audioSourceClassic, times(1)).registerCallback(any<AudioSource.Callback>())
+        verify(audioSourceClassic).registerCallback(any<AudioSource.Callback>())
         assertThat(mediaAudioDevice.getPreferredAudioSource()).isEqualTo(audioSourceClassic)
         assertThat(mediaAudioDevice.getPreferredMediaSource()).isNull()
     }
@@ -609,6 +607,27 @@ class MediaAudioDeviceTest {
         mediaAudioDevice.setActiveSource(false)
         assertThat(mediaAudioDevice.isActiveSource()).isFalse()
 
+        verifyNoMoreInteractions(mediaSourceClassic)
+        verifyNoMoreInteractions(audioSourceClassic)
+    }
+
+    @Test
+    fun setActive_toTrueWhenAlreadyActive_noOp() {
+        addMediaSource(expectedCount = 1, mediaSourceClassic)
+        addAudioSource(expectedCount = 1, audioSourceClassic)
+
+        mediaAudioDevice.setActiveSource(true)
+
+        assertThat(mediaAudioDevice.isActiveSource()).isTrue()
+        verify(audioSourceClassic).prepare()
+
+        clearInvocations(mediaSourceClassic, audioSourceClassic)
+
+        // Act: set active again
+        mediaAudioDevice.setActiveSource(true)
+
+        // There should be no repeated preparation or pause
+        assertThat(mediaAudioDevice.isActiveSource()).isTrue()
         verifyNoMoreInteractions(mediaSourceClassic)
         verifyNoMoreInteractions(audioSourceClassic)
     }

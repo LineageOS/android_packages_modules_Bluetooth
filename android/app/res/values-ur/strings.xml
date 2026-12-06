@@ -71,6 +71,9 @@
     <string name="upload_fail_line1" msgid="7044307783071776426">"فائل \"<xliff:g id="RECIPIENT">%1$s</xliff:g>\" کو نہیں بھیجی گئی۔"</string>
     <string name="upload_fail_line1_2" msgid="6102642590057711459">"فائل: <xliff:g id="FILE">%1$s</xliff:g>"</string>
     <string name="upload_fail_cancel" msgid="1632528037932779727">"بند کریں"</string>
+    <string name="bluetooth_obex_attribution_label" msgid="5994979205221072554">"‏بلوٹوتھ OBEX کا اشتراک"</string>
+    <string name="battery_service_attribution_label" msgid="3574940996872815275">"بیٹری کی سروس"</string>
+    <string name="bass_client_attribution_label" msgid="24060015908238118">"‏‫BassClient سروس"</string>
     <string name="bt_error_btn_ok" msgid="2802751202009957372">"ٹھیک ہے"</string>
     <string name="unknown_file" msgid="3719981572107052685">"نامعلوم فائل"</string>
     <string name="unknown_file_desc" msgid="9185609398960437760">"اس قسم کی فائل کو ہینڈل کرنے کیلئے کوئی ایپ نہیں ہے۔ \n"</string>
@@ -137,8 +140,13 @@
     <string name="auracast_notification_subtext" msgid="4696155233480316395">"‏‫LE آڈیو"</string>
     <string name="auracast_connect_device_message" msgid="4461776363082532493">"‏سننا شروع کرنے کے لیے ایک LE آڈیو آلہ منسلک کریں"</string>
     <string name="auracast_listen_on_device_message" msgid="3719491065367993094">"اپنے <xliff:g id="DEVICE_NAME">%2$s</xliff:g> پر <xliff:g id="STREAM_NAME">%1$s</xliff:g> آڈیو سلسلہ سنیں"</string>
+    <string name="auracast_multiple_notification_title" msgid="2349651456460128518">"اوپن آڈیو سلسلے دستیاب ہیں"</string>
+    <string name="auracast_multiple_listen_on_device_message" msgid="746802855378674404">"اپنے <xliff:g id="DEVICE_NAME">%1$s</xliff:g> پر سننے کے لیے ایک آڈیو سلسلہ منتخب کریں"</string>
     <string name="auracast_connect_action" msgid="7157544449029291355">"منسلک کریں"</string>
     <string name="auracast_connection_failed_message" msgid="6490085541428198952">"آپ کے <xliff:g id="DEVICE_NAME">%2$s</xliff:g> پر <xliff:g id="STREAM_NAME">%1$s</xliff:g> آڈیو سلسلہ سے منسلک ہونے میں ناکام۔"</string>
+    <string name="auracast_poor_quality_toast" msgid="5636961387582469837">"سگنل کی کم قوت کی وجہ سے آڈیو سلسلہ غیر منسلک ہو گیا"</string>
+    <string name="auracast_poor_quality_warning_toast" msgid="5061321766900992962">"سگنل کی کم قوت کی وجہ سے آڈیو سلسلہ غیر مستحکم ہو سکتا ہے"</string>
     <string name="auracast_default_stream_name" msgid="2824625871526576239">"قریبی"</string>
+    <string name="auracast_unknown_stream_name" msgid="2320757329915877836">"نامعلوم سلسلہ"</string>
     <string name="auracast_default_device_name" msgid="15748131701036354">"آلات"</string>
 </resources>

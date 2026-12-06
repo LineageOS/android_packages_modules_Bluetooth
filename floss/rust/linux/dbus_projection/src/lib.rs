@@ -56,8 +56,8 @@ use std::sync::{Arc, Mutex};
 
 pub mod prelude {
     pub use super::{
-        dbus_generated, impl_dbus_arg_enum, impl_dbus_arg_from_into, ClientDBusProxy, DBusLog,
-        DBusLogOptions, DBusLogVerbosity, DisconnectWatcher,
+        ClientDBusProxy, DisconnectWatcher, dbus_generated, impl_dbus_arg_enum,
+        impl_dbus_arg_from_into,
     };
 }
 
@@ -286,10 +286,6 @@ macro_rules! impl_dbus_arg_enum {
             fn to_dbus(data: $enum_type) -> Result<u32, Box<dyn std::error::Error>> {
                 return Ok(data.to_u32().unwrap());
             }
-
-            fn log(data: &$enum_type) -> String {
-                format!("{:?}", data)
-            }
         }
     };
 }
@@ -328,10 +324,6 @@ macro_rules! impl_dbus_arg_from_into {
                     Ok(result) => Ok(result),
                 }
             }
-
-            fn log(data: &$rust_type) -> String {
-                format!("{:?}", data)
-            }
         }
     };
 }
@@ -344,43 +336,4 @@ macro_rules! dbus_generated {
         // return type.
         panic!("To be implemented by dbus_projection macros");
     };
-}
-
-pub enum DBusLogOptions {
-    LogAll,
-    LogMethodNameOnly,
-}
-
-pub enum DBusLogVerbosity {
-    Error,
-    Warn,
-    Info,
-    Verbose,
-}
-
-pub enum DBusLog {
-    Enable(DBusLogOptions, DBusLogVerbosity),
-    Disable,
-}
-
-impl DBusLog {
-    pub fn log(logging: DBusLog, prefix: &str, iface_name: &str, func_name: &str, param: &str) {
-        match logging {
-            Self::Enable(option, verbosity) => {
-                let part_before_param = format!("{}: {}: {}", prefix, iface_name, func_name);
-                let output = match option {
-                    DBusLogOptions::LogAll => format!("{}: {}", part_before_param, param),
-                    DBusLogOptions::LogMethodNameOnly => part_before_param,
-                };
-
-                match verbosity {
-                    DBusLogVerbosity::Error => log::error!("{}", output),
-                    DBusLogVerbosity::Warn => log::warn!("{}", output),
-                    DBusLogVerbosity::Info => log::info!("{}", output),
-                    DBusLogVerbosity::Verbose => log::debug!("{}", output),
-                }
-            }
-            Self::Disable => {}
-        }
-    }
 }

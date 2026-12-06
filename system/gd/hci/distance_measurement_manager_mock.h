@@ -53,12 +53,14 @@ public:
               (int32_t app_uid, const Address&, uint16_t connection_handle,
                hci::Role local_hci_role, uint16_t interval, DistanceMeasurementMethod method,
                DistanceMeasurementSightType sight_type,
-               DistanceMeasurementLocationType location_type),
+               DistanceMeasurementLocationType location_type, CsRole cs_role,
+               bool send_data_to_responder),
               (override));
   MOCK_METHOD(void, StopDistanceMeasurement,
               (const Address& address, uint16_t connection_handle,
                DistanceMeasurementMethod method),
               (override));
+  MOCK_METHOD(void, SetBluetoothAudioStreaming, (bool streaming), (override));
   MOCK_METHOD(void, HandleRasClientConnectedEvent,
               (const Address& address, uint16_t connection_handle, uint16_t att_handle,
                const std::vector<hal::VendorSpecificCharacteristic>& vendor_specific_data,

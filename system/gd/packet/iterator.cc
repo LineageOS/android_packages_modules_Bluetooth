@@ -18,6 +18,7 @@
 
 #undef NDEBUG
 #include <cassert>
+#include <cstdlib>
 
 namespace bluetooth {
 namespace packet {
@@ -34,7 +35,7 @@ Iterator<little_endian>::Iterator(const std::forward_list<View>& data, size_t of
 }
 
 template <bool little_endian>
-Iterator<little_endian>::Iterator(std::shared_ptr<std::vector<uint8_t>> data) {
+Iterator<little_endian>::Iterator(const std::shared_ptr<std::vector<uint8_t>>& data) {
   data_.emplace_front(data, 0, data->size());
   index_ = 0;
   begin_ = 0;
@@ -134,7 +135,7 @@ uint8_t Iterator<little_endian>::operator*() const {
   assert(NumBytesRemaining() > 0);
   size_t index = index_;
 
-  for (auto view : data_) {
+  for (const auto& view : data_) {
     if (index < view.size()) {
       return view[index];
     }

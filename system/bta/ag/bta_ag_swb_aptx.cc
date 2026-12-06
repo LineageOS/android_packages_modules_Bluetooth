@@ -16,8 +16,9 @@
 
 #include "bta_ag_swb_aptx.h"
 
-#include <android_bluetooth_sysprop.h>
 #include <bluetooth/log.h>
+#include <bluetooth/metrics/bluetooth_event.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/string_helpers.h>
 #include <string.h>
@@ -37,16 +38,14 @@
 
 using namespace bluetooth;
 
-bool is_hfp_aptx_voice_enabled() {
-  return android::sysprop::bluetooth::Hfp::codec_aptx_voice().value_or(false);
-}
+bool is_hfp_aptx_voice_enabled() { return android::sysprop::bluetooth::Hfp::codec_aptx_voice(); }
 
 static bool aptx_swb_codec_status;
 
 static bool get_lc3_swb_codec_status(RawAddress bd_addr) {
   uint16_t p_scb_idx = bta_ag_idx_by_bdaddr(&bd_addr);
   tBTA_AG_SCB* p_scb = bta_ag_scb_by_idx(p_scb_idx);
-  if (p_scb != NULL) {
+  if (p_scb != nullptr) {
     return bta_ag_get_swb_supported() && (p_scb->peer_codecs & BTM_SCO_CODEC_LC3) &&
            !(p_scb->disabled_codecs & BTM_SCO_CODEC_LC3);
   }
@@ -137,6 +136,10 @@ void bta_ag_swb_handle_vs_at_events(tBTA_AG_SCB* p_scb, uint16_t cmd, int16_t in
         codec_sent = BTM_SCO_CODEC_MSBC;
       } else {
         codec_sent = p_scb->sco_codec;
+      }
+
+      if (codec_type != codec_sent) {
+        bluetooth::metrics::LogMetricHfpCodecNegotiationMismatch(p_scb->peer_addr);
       }
 
       bta_ag_sco_codec_nego(p_scb, codec_type == codec_sent);

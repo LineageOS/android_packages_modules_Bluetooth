@@ -16,6 +16,7 @@
 
 package android.bluetooth.pairing
 
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.PandoraDevice
@@ -29,13 +30,12 @@ import android.bluetooth.test_utils.EnableBluetoothRule
 import android.bluetooth.toAddressBytes
 import android.bluetooth.toAddressString
 import android.content.Context
+import android.content.Intent
 import android.os.ParcelUuid
-import android.platform.test.annotations.RequiresFlagsEnabled
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra
-import com.android.bluetooth.flags.Flags
 import com.android.compatibility.common.util.AdoptShellPermissionsRule
 import com.google.common.truth.Truth.assertThat
 import com.google.protobuf.ByteString
@@ -58,11 +58,11 @@ private const val TAG = "PairingDualModeTest"
 
 @RunWith(TestParameterInjector::class)
 class PairingDualModeTest {
-    @get:Rule val mockitoRule = MockitoJUnit.rule()
-    @get:Rule(order = 0) val permissionRule = AdoptShellPermissionsRule()
-    @get:Rule(order = 1) val bumble = PandoraDevice()
-    @get:Rule(order = 2) val secondBumble = PandoraDevice.createSecondPandoraDevice()
-    @get:Rule(order = 3) val enableBluetoothRule = EnableBluetoothRule(false, true)
+    @get:Rule(order = 0) val mockitoRule = MockitoJUnit.rule()
+    @get:Rule(order = 1) val permissionRule = AdoptShellPermissionsRule()
+    @get:Rule(order = 2) val bumble = PandoraDevice()
+    @get:Rule(order = 3) val secondBumble = PandoraDevice.createSecondPandoraDevice()
+    @get:Rule(order = 4) val enableBluetoothRule = EnableBluetoothRule(false, true)
 
     @Mock private lateinit var profileServiceListener: BluetoothProfile.ServiceListener
 
@@ -74,7 +74,6 @@ class PairingDualModeTest {
     private lateinit var currentDevice: PandoraDevice
 
     @Before
-    @Throws(Exception::class)
     fun setUp() {
         util =
             TestUtil.Builder(context)
@@ -108,11 +107,35 @@ class PairingDualModeTest {
     }
 
     @After
-    @Throws(Exception::class)
     fun tearDown() {
         Log.i(TAG, "Tearing Down")
-        for (device in adapter.bondedDevices) {
-            util.removeBond(null, device)
+        assertThat(BlockingBluetoothAdapter.enable()).isTrue()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val hasTurnedOff = java.util.concurrent.atomic.AtomicBoolean(false)
+        val receiver =
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    val state =
+                        intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    if (
+                        state == BluetoothAdapter.STATE_OFF ||
+                            state == BluetoothAdapter.STATE_TURNING_OFF
+                    ) {
+                        hasTurnedOff.set(true)
+                    } else if (state == BluetoothAdapter.STATE_ON && hasTurnedOff.get()) {
+                        latch.countDown()
+                    }
+                }
+            }
+        context.registerReceiver(
+            receiver,
+            android.content.IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+        )
+        try {
+            assertThat(adapter.clearBluetooth()).isTrue()
+            assertThat(latch.await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+        } finally {
+            context.unregisterReceiver(receiver)
         }
     }
 
@@ -295,7 +318,6 @@ class PairingDualModeTest {
      * device over BR/EDR. After restart link is encryption.
      */
     @Test
-    @Throws(Exception::class)
     fun testReconnection_OverTransportBrEdr() {
         val intentReceiver =
             IntentReceiver.Builder(
@@ -375,7 +397,6 @@ class PairingDualModeTest {
      * Bluetooth restart.
      */
     @Test
-    @Throws(Exception::class)
     fun testProperties_IntactAfterRestart() {
         testStep_BondBrEdr(null)
         // Retrieve all the properties from remote device
@@ -424,7 +445,6 @@ class PairingDualModeTest {
      * Expectation: After immediate disconnection Bumble should still be bonded
      */
     @Test
-    @Throws(Exception::class)
     fun testBondState_OnImmediateDisconnectionFromRef() {
         val intentReceiver =
             IntentReceiver.Builder(
@@ -530,12 +550,7 @@ class PairingDualModeTest {
      * 3. Remove Bond
      * 4. Call getBondStatus()
      */
-    @RequiresFlagsEnabled(
-        "com.android.bluetooth.flags.provide_pairing_algo",
-        "com.android.bluetooth.flags.enable_get_bond_status",
-    )
     @Test
-    @Throws(Exception::class)
     fun testGetBondStatus() {
         testStep_BondBrEdr(null)
         val bondStatus = bumbleDevice.getBondStatus(BluetoothDevice.TRANSPORT_BREDR)
@@ -557,12 +572,7 @@ class PairingDualModeTest {
      * 3. Remove Bond
      * 4. Call getBondStatus()
      */
-    @RequiresFlagsEnabled(
-        "com.android.bluetooth.flags.provide_pairing_algo",
-        "com.android.bluetooth.flags.enable_get_bond_status",
-    )
     @Test
-    @Throws(Exception::class)
     fun testLe_GetBondStatus() {
         testStep_BondLe(null, remoteLeDevice, OwnAddressType.RANDOM)
         val bondStatus = remoteLeDevice.getBondStatus(BluetoothDevice.TRANSPORT_LE)
@@ -616,29 +626,15 @@ class PairingDualModeTest {
             hasExtra(BluetoothDevice.EXTRA_TRANSPORT, BluetoothDevice.TRANSPORT_LE),
         )
         responseObserver.cancel("Canceling advertise request")
-        if (Flags.providePairingAlgo()) {
-            intentReceiver.verifyReceived(
-                hasAction(BluetoothDevice.ACTION_PAIRING_REQUEST),
-                hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
-                hasExtra(
-                    BluetoothDevice.EXTRA_PAIRING_VARIANT,
-                    BluetoothDevice.PAIRING_VARIANT_CONSENT,
-                ),
-                hasExtra(
-                    BluetoothDevice.EXTRA_PAIRING_ALGORITHM,
-                    BluetoothDevice.PAIRING_ALGORITHM_SC,
-                ),
-            )
-        } else {
-            intentReceiver.verifyReceived(
-                hasAction(BluetoothDevice.ACTION_PAIRING_REQUEST),
-                hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
-                hasExtra(
-                    BluetoothDevice.EXTRA_PAIRING_VARIANT,
-                    BluetoothDevice.PAIRING_VARIANT_CONSENT,
-                ),
-            )
-        }
+        intentReceiver.verifyReceived(
+            hasAction(BluetoothDevice.ACTION_PAIRING_REQUEST),
+            hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
+            hasExtra(
+                BluetoothDevice.EXTRA_PAIRING_VARIANT,
+                BluetoothDevice.PAIRING_VARIANT_CONSENT,
+            ),
+            hasExtra(BluetoothDevice.EXTRA_PAIRING_ALGORITHM, BluetoothDevice.PAIRING_ALGORITHM_SC),
+        )
 
         // Approve pairing from Android
         assertThat(device.setPairingConfirmation(true)).isTrue()
@@ -721,29 +717,15 @@ class PairingDualModeTest {
             hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
             hasExtra(BluetoothDevice.EXTRA_TRANSPORT, transport),
         )
-        if (Flags.providePairingAlgo()) {
-            intentReceiver.verifyReceived(
-                hasAction(BluetoothDevice.ACTION_PAIRING_REQUEST),
-                hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
-                hasExtra(
-                    BluetoothDevice.EXTRA_PAIRING_VARIANT,
-                    BluetoothDevice.PAIRING_VARIANT_CONSENT,
-                ),
-                hasExtra(
-                    BluetoothDevice.EXTRA_PAIRING_ALGORITHM,
-                    BluetoothDevice.PAIRING_ALGORITHM_SC,
-                ),
-            )
-        } else {
-            intentReceiver.verifyReceived(
-                hasAction(BluetoothDevice.ACTION_PAIRING_REQUEST),
-                hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
-                hasExtra(
-                    BluetoothDevice.EXTRA_PAIRING_VARIANT,
-                    BluetoothDevice.PAIRING_VARIANT_CONSENT,
-                ),
-            )
-        }
+        intentReceiver.verifyReceived(
+            hasAction(BluetoothDevice.ACTION_PAIRING_REQUEST),
+            hasExtra(BluetoothDevice.EXTRA_DEVICE, device),
+            hasExtra(
+                BluetoothDevice.EXTRA_PAIRING_VARIANT,
+                BluetoothDevice.PAIRING_VARIANT_CONSENT,
+            ),
+            hasExtra(BluetoothDevice.EXTRA_PAIRING_ALGORITHM, BluetoothDevice.PAIRING_ALGORITHM_SC),
+        )
     }
 
     private fun testStep_restartBt() {

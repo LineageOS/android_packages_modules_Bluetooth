@@ -33,6 +33,15 @@ pub enum CCodecType {
     Opus,
 }
 
+/// Data path direction
+#[repr(u8)]
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwoffDirection {
+    Input = 0,
+    Output = 1,
+}
+
 /// Codec configuration, match C union `swoff_audio_config.codec`.
 /// The structure type is discriminated by `CCodecType`.
 #[repr(C)]
@@ -73,7 +82,7 @@ pub struct CCallbacks {
 }
 
 //SAFETY: CCallbacks is safe to send between threads because we require the C code
-//        which initialises it to only use pointers to functions which are safe
+//        which initializes it to only use pointers to functions which are safe
 //        to call from any thread.
 unsafe impl Send for CCallbacks {}
 
@@ -93,13 +102,14 @@ impl CCallbacks {
 
 /// C Interface that setup an input PCM audio stream transported on one or more
 /// CIS/BIS Isochronous streams
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn swoff_leaudio_setup(
     iso_streams: *const CIsoStream,
     num_iso_streams: usize,
     audio: *const CAudioConfig,
     anchor_delay_us: c_uint,
     callbacks: *const CCallbacks,
+    direction: SwoffDirection,
 ) -> *mut Stream {
     crate::utils::init_logging();
 
@@ -112,6 +122,7 @@ pub extern "C" fn swoff_leaudio_setup(
         Duration::from_micros(anchor_delay_us.into()),
         // SAFETY: `callbacks` points to `CCallbacks`, valid until this function returns.
         unsafe { callbacks.as_ref() }.unwrap(),
+        direction,
     ) {
         Ok(stream) => Box::into_raw(Box::new(stream)),
         Err(e) => {
@@ -122,7 +133,7 @@ pub extern "C" fn swoff_leaudio_setup(
 }
 
 /// C Interface that drop the allocated `handle`, returned by `swoff_leaudio_setup()`
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn swoff_leaudio_drop(handle: *mut Stream) {
     // SAFETY: The C code returns `handle` pointing `Stream` object, which has been
     //         allocated by `swoff_leaudio_setup()`. It's required that this function
@@ -132,7 +143,7 @@ pub extern "C" fn swoff_leaudio_drop(handle: *mut Stream) {
 }
 
 /// C Interface writing the PCM input stream
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn swoff_leaudio_write(
     handle: *mut Stream,
     data: *const c_void,
@@ -154,4 +165,22 @@ pub extern "C" fn swoff_leaudio_write(
 
     let _ = Box::into_raw(stream);
     result
+}
+
+/// C Interface reading the PCM output stream
+#[no_mangle]
+pub extern "C" fn swoff_leaudio_read(handle: *mut Stream, data: *mut c_void, len: usize) -> usize {
+    // SAFETY: The C code returns `handle` pointing `Stream` object, which has been
+    //         allocated by `swoff_leaudio_setup()`. It's required that this function
+    //         is not called after `swoff_leaudio_drop()`, that drops the object.
+    let stream = unsafe { &*handle };
+
+    // SAFETY: `data` points to a buffer of `len` bytes valid until the function returns.
+    match stream.read(unsafe { slice::from_raw_parts_mut(data.cast::<u8>(), len) }) {
+        Ok(n) => n,
+        Err(reason) => {
+            log::warn!("Unable to read PCM data: {reason}");
+            0
+        }
+    }
 }

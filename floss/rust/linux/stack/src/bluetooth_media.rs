@@ -1,9 +1,11 @@
 //! Anything related to audio and media API.
 
+use bt_logger_attr::LogRecursive;
 use bt_topshim::btif::{
     BluetoothInterface, BtBondState, BtStatus, BtTransport, DisplayAddress, RawAddress,
     ToggleableProfile,
 };
+use bt_topshim::profiles::ProfileConnectionState;
 use bt_topshim::profiles::a2dp::{
     A2dp, A2dpCallbacks, A2dpCallbacksDispatcher, A2dpCodecBitsPerSample, A2dpCodecChannelMode,
     A2dpCodecConfig, A2dpCodecIndex, A2dpCodecPriority, A2dpCodecSampleRate, BtavAudioState,
@@ -16,10 +18,10 @@ use bt_topshim::profiles::csis::{
     BtCsisConnectionState, CsisClient, CsisClientCallbacks, CsisClientCallbacksDispatcher,
 };
 use bt_topshim::profiles::hfp::{
-    interop_disable_hf_profile, interop_insert_call_when_sco_start, BthfAudioState,
-    BthfConnectionState, CallHoldCommand, CallInfo, CallState, EscoCodingFormat, Hfp, HfpCallbacks,
-    HfpCallbacksDispatcher, HfpCodecBitId, HfpCodecFormat, HfpCodecId, PhoneState,
-    TelephonyDeviceStatus,
+    BthfAudioState, BthfConnectionState, CallHoldCommand, CallInfo, CallState, EscoCodingFormat,
+    Hfp, HfpCallbacks, HfpCallbacksDispatcher, HfpCodecBitId, HfpCodecFormat, HfpCodecId,
+    PhoneState, TelephonyDeviceStatus, interop_disable_hf_profile,
+    interop_insert_call_when_sco_start,
 };
 use bt_topshim::profiles::le_audio::{
     BtLeAudioConnectionState, BtLeAudioContentType, BtLeAudioDirection, BtLeAudioGroupNodeStatus,
@@ -31,14 +33,13 @@ use bt_topshim::profiles::le_audio::{
 use bt_topshim::profiles::vc::{
     BtVcConnectionState, VolumeControl, VolumeControlCallbacks, VolumeControlCallbacksDispatcher,
 };
-use bt_topshim::profiles::ProfileConnectionState;
 use bt_topshim::{metrics, topstack};
 use bt_utils::at_command_parser::{calculate_battery_percent, parse_at_command_data};
 use bt_utils::features;
 use bt_utils::uhid_hfp::{
-    OutputEvent, UHidHfp, BLUETOOTH_TELEPHONY_UHID_REPORT_ID, UHID_INPUT_DROP,
-    UHID_INPUT_HOOK_SWITCH, UHID_INPUT_NONE, UHID_INPUT_PHONE_MUTE, UHID_OUTPUT_MUTE,
-    UHID_OUTPUT_NONE, UHID_OUTPUT_OFF_HOOK, UHID_OUTPUT_RING,
+    BLUETOOTH_TELEPHONY_UHID_REPORT_ID, OutputEvent, UHID_INPUT_DROP, UHID_INPUT_HOOK_SWITCH,
+    UHID_INPUT_NONE, UHID_INPUT_PHONE_MUTE, UHID_OUTPUT_MUTE, UHID_OUTPUT_NONE,
+    UHID_OUTPUT_OFF_HOOK, UHID_OUTPUT_RING, UHidHfp,
 };
 use bt_utils::uinput::UInput;
 
@@ -52,7 +53,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, Duration, Instant};
+use tokio::time::{Duration, Instant, sleep};
 
 use crate::battery_manager::{Battery, BatterySet};
 use crate::battery_provider_manager::{
@@ -62,7 +63,7 @@ use crate::bluetooth::{Bluetooth, BluetoothDevice, IBluetooth};
 use crate::bluetooth_admin::BluetoothAdminPolicyHelper;
 use crate::callbacks::Callbacks;
 use crate::uuid::{Profile, UuidHelper};
-use crate::{make_message_dispatcher, uuid, APIMessage, BluetoothAPI, Message, RPCProxy};
+use crate::{APIMessage, BluetoothAPI, Message, RPCProxy, make_message_dispatcher, uuid};
 
 use num_derive::FromPrimitive;
 
@@ -310,6 +311,12 @@ pub trait IBluetoothMediaCallback: RPCProxy {
     fn on_lea_group_volume_changed(&mut self, group_id: i32, volume: u8);
 }
 
+impl bt_logger::LoggerFormatter for Box<dyn IBluetoothMediaCallback + Send> {
+    fn log(_data: &Self) -> String {
+        String::from("Box<dyn IBluetoothMediaCallback>")
+    }
+}
+
 pub trait IBluetoothTelephony {
     fn register_telephony_callback(
         &mut self,
@@ -358,8 +365,14 @@ pub trait IBluetoothTelephonyCallback: RPCProxy {
     fn on_telephony_event(&mut self, addr: RawAddress, event: u8, state: u8);
 }
 
+impl bt_logger::LoggerFormatter for Box<dyn IBluetoothTelephonyCallback + Send> {
+    fn log(_data: &Self) -> String {
+        String::from("Box<dyn IBluetoothTelephonyCallback>")
+    }
+}
+
 /// Serializable device used in.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, LogRecursive)]
 pub struct BluetoothAudioDevice {
     pub address: RawAddress,
     pub name: String,
@@ -1118,7 +1131,10 @@ impl BluetoothMedia {
                         self.le_audio_node_to_group.remove(&addr);
                     }
                     _ => {
-                        warn!("LeAudioClientCallbacks::GroupNodeStatus: Unknown status for GroupNodeStatus {:?}", status);
+                        warn!(
+                            "LeAudioClientCallbacks::GroupNodeStatus: Unknown status for GroupNodeStatus {:?}",
+                            status
+                        );
                     }
                 }
 
@@ -1165,7 +1181,11 @@ impl BluetoothMedia {
                 }
             }
             LeAudioClientCallbacks::SinkAudioLocationAvailable(addr, snk_audio_locations) => {
-                info!("LeAudioClientCallbacks::SinkAudioLocationAvailable: [{}]: snk_audio_locations={:?}", DisplayAddress(&addr), snk_audio_locations);
+                info!(
+                    "LeAudioClientCallbacks::SinkAudioLocationAvailable: [{}]: snk_audio_locations={:?}",
+                    DisplayAddress(&addr),
+                    snk_audio_locations
+                );
             }
             LeAudioClientCallbacks::AudioLocalCodecCapabilities(
                 local_input_codec_conf,
@@ -1183,8 +1203,10 @@ impl BluetoothMedia {
                 input_caps,
                 output_caps,
             ) => {
-                info!("LeAudioClientCallbacks::AudioGroupCodecConf: group_id={}, input_codec_conf={:?}, output_codec_conf={:?}, input_caps={:?}, output_caps={:?}",
-                      group_id, input_codec_conf, output_codec_conf, input_caps, output_caps);
+                info!(
+                    "LeAudioClientCallbacks::AudioGroupCodecConf: group_id={}, input_codec_conf={:?}, output_codec_conf={:?}, input_caps={:?}, output_caps={:?}",
+                    group_id, input_codec_conf, output_codec_conf, input_caps, output_caps
+                );
             }
             LeAudioClientCallbacks::UnicastMonitorModeStatus(direction, status) => {
                 if self.le_audio_unicast_monitor_mode_status.contains_key(&direction.into())
@@ -1366,12 +1388,12 @@ impl BluetoothMedia {
                 // Notify change via callback if device is added.
                 if self.absolute_volume != supported {
                     let guard = self.fallback_tasks.lock().unwrap();
-                    if let Some(task) = guard.get(&addr) {
-                        if task.is_none() {
-                            self.callbacks.lock().unwrap().for_all_callbacks(|callback| {
-                                callback.on_absolute_volume_supported_changed(supported);
-                            });
-                        }
+                    if let Some(task) = guard.get(&addr)
+                        && task.is_none()
+                    {
+                        self.callbacks.lock().unwrap().for_all_callbacks(|callback| {
+                            callback.on_absolute_volume_supported_changed(supported);
+                        });
                     }
                 }
 
@@ -1812,7 +1834,9 @@ impl BluetoothMedia {
             }
             HfpCallbacks::AnswerCall(addr) => {
                 if !self.phone_ops_enabled && !self.mps_qualification_enabled {
-                    warn!("Unexpected answer call. phone_ops_enabled and mps_qualification_enabled does not enabled.");
+                    warn!(
+                        "Unexpected answer call. phone_ops_enabled and mps_qualification_enabled does not enabled."
+                    );
                     return;
                 }
                 if self.mps_qualification_enabled {
@@ -1831,7 +1855,9 @@ impl BluetoothMedia {
             }
             HfpCallbacks::HangupCall(addr) => {
                 if !self.phone_ops_enabled && !self.mps_qualification_enabled {
-                    warn!("Unexpected hangup call. phone_ops_enabled and mps_qualification_enabled does not enabled.");
+                    warn!(
+                        "Unexpected hangup call. phone_ops_enabled and mps_qualification_enabled does not enabled."
+                    );
                     return;
                 }
                 if self.mps_qualification_enabled {
@@ -2080,7 +2106,9 @@ impl BluetoothMedia {
 
     pub fn dispatch_uhid_hfp_output_callback(&mut self, addr: RawAddress, id: u8, data: u8) {
         if !self.phone_ops_enabled {
-            warn!("Unexpected dispatch_uhid_hfp_output_callback uhid output. phone_ops_enabled does not enabled.");
+            warn!(
+                "Unexpected dispatch_uhid_hfp_output_callback uhid output. phone_ops_enabled does not enabled."
+            );
             return;
         }
 
@@ -2806,11 +2834,7 @@ impl BluetoothMedia {
         if self.mps_qualification_enabled {
             // Find a connected HFP and try to establish an SCO.
             if let Some(addr) = self.hfp_states.iter().find_map(|(addr, state)| {
-                if *state == BthfConnectionState::SlcConnected {
-                    Some(addr)
-                } else {
-                    None
-                }
+                if *state == BthfConnectionState::SlcConnected { Some(addr) } else { None }
             }) {
                 info!("Start SCO call due to call answered");
                 self.start_sco_call_impl(*addr, false, HfpCodecBitId::NONE);
@@ -3036,12 +3060,16 @@ impl BluetoothMedia {
     //   - Phone state is idle (phone_state.state == CallState::Idle)
     fn place_active_call(&mut self) {
         if self.phone_state.num_active != 0 {
-            warn!("Unexpected usage. phone_state.num_active can only be 0 when calling place_active_call");
+            warn!(
+                "Unexpected usage. phone_state.num_active can only be 0 when calling place_active_call"
+            );
             return;
         }
 
         if self.phone_state.state != CallState::Idle {
-            warn!("Unexpected usage. phone_state.state can only be idle when calling place_active_call");
+            warn!(
+                "Unexpected usage. phone_state.state can only be idle when calling place_active_call"
+            );
             return;
         }
 
@@ -3965,7 +3993,9 @@ impl IBluetoothTelephony for BluetoothMedia {
 
     fn incoming_call(&mut self, number: String) -> bool {
         if !self.mps_qualification_enabled {
-            warn!("Unexpected incoming_call dbus command. mps_qualification_enabled does not enabled.");
+            warn!(
+                "Unexpected incoming_call dbus command. mps_qualification_enabled does not enabled."
+            );
             return false;
         }
         self.incoming_call_impl(number)
@@ -3973,7 +4003,9 @@ impl IBluetoothTelephony for BluetoothMedia {
 
     fn dialing_call(&mut self, number: String) -> bool {
         if !self.mps_qualification_enabled {
-            warn!("Unexpected incoming_call dbus command. mps_qualification_enabled does not enabled.");
+            warn!(
+                "Unexpected incoming_call dbus command. mps_qualification_enabled does not enabled."
+            );
             return false;
         }
         self.dialing_call_impl(number, None)
@@ -4001,7 +4033,9 @@ impl IBluetoothTelephony for BluetoothMedia {
 
     fn set_memory_call(&mut self, number: Option<String>) -> bool {
         if !self.mps_qualification_enabled {
-            warn!("Unexpected set_memory_call dbus command. mps_qualification_enabled does not enabled.");
+            warn!(
+                "Unexpected set_memory_call dbus command. mps_qualification_enabled does not enabled."
+            );
             return false;
         }
         self.memory_dialing_number = number;
@@ -4010,7 +4044,9 @@ impl IBluetoothTelephony for BluetoothMedia {
 
     fn set_last_call(&mut self, number: Option<String>) -> bool {
         if !self.mps_qualification_enabled {
-            warn!("Unexpected set_last_call dbus command. mps_qualification_enabled does not enabled.");
+            warn!(
+                "Unexpected set_last_call dbus command. mps_qualification_enabled does not enabled."
+            );
             return false;
         }
         self.last_dialing_number = number;
@@ -4029,7 +4065,9 @@ impl IBluetoothTelephony for BluetoothMedia {
 
     fn release_active_accept_held(&mut self) -> bool {
         if !self.mps_qualification_enabled {
-            warn!("Unexpected release_active_accept_held dbus command. mps_qualification_enabled does not enabled.");
+            warn!(
+                "Unexpected release_active_accept_held dbus command. mps_qualification_enabled does not enabled."
+            );
             return false;
         }
         self.release_active_accept_held_impl(None)
@@ -4037,7 +4075,9 @@ impl IBluetoothTelephony for BluetoothMedia {
 
     fn hold_active_accept_held(&mut self) -> bool {
         if !self.mps_qualification_enabled {
-            warn!("Unexpected hold_active_accept_held dbus command. mps_qualification_enabled does not enabled.");
+            warn!(
+                "Unexpected hold_active_accept_held dbus command. mps_qualification_enabled does not enabled."
+            );
             return false;
         }
         self.hold_active_accept_held_impl(None)

@@ -113,14 +113,14 @@ static void smp_proc_passkey(tSMP_CB* p_cb, uint64_t rand) {
   }
 
   if (p_cb->selected_association_model == SMP_MODEL_SEC_CONN_PASSKEY_DISP) {
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.passkey = passkey;
     smp_sm_event(&smp_cb, SMP_KEY_READY_EVT, &smp_int_data);
   } else {
-    tSMP_KEY key;
+    tSMP_KEY key = {};
     key.key_type = SMP_KEY_TYPE_TK;
     key.p_data = p_cb->tk.data();
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.key = key;
     smp_sm_event(p_cb, SMP_KEY_READY_EVT, &smp_int_data);
   }
@@ -184,7 +184,7 @@ static void smp_compute_csrk(uint16_t div, tSMP_CB* p_cb) {
   UINT16_TO_STREAM(p, r);
 
   p_cb->csrk = aes_128(er, buffer);
-  smp_send_csrk_info(p_cb, NULL);
+  smp_send_csrk_info(p_cb, nullptr);
 }
 
 /**
@@ -362,17 +362,17 @@ static void smp_generate_confirm(tSMP_CB* p_cb) {
   Octet16 output;
   tSMP_STATUS status = smp_calculate_confirm(p_cb, p_cb->rand, &output);
   if (status != SMP_SUCCESS) {
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.status = status;
     smp_sm_event(p_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
     return;
   }
-  tSMP_KEY key;
+  tSMP_KEY key = {};
   p_cb->confirm = output;
   smp_debug_print_nbyte_little_endian(p_cb->confirm, "Local Confirm generated", 16);
   key.key_type = SMP_KEY_TYPE_CFM;
   key.p_data = output.data();
-  tSMP_INT_DATA smp_int_data;
+  tSMP_INT_DATA smp_int_data = {};
   smp_int_data.key = key;
   smp_sm_event(p_cb, SMP_KEY_READY_EVT, &smp_int_data);
 }
@@ -424,16 +424,16 @@ void smp_generate_compare(tSMP_CB* p_cb, tSMP_INT_DATA* /* p_data */) {
   Octet16 output;
   tSMP_STATUS status = smp_calculate_confirm(p_cb, p_cb->rrand, &output);
   if (status != SMP_SUCCESS) {
-    tSMP_INT_DATA smp_int_data;
+    tSMP_INT_DATA smp_int_data = {};
     smp_int_data.status = status;
     smp_sm_event(p_cb, SMP_AUTH_CMPL_EVT, &smp_int_data);
     return;
   }
-  tSMP_KEY key;
+  tSMP_KEY key = {};
   smp_debug_print_nbyte_little_endian(output.data(), "Remote Confirm generated", 16);
   key.key_type = SMP_KEY_TYPE_CMP;
   key.p_data = output.data();
-  tSMP_INT_DATA smp_int_data;
+  tSMP_INT_DATA smp_int_data = {};
   smp_int_data.key = key;
   smp_sm_event(p_cb, SMP_KEY_READY_EVT, &smp_int_data);
 }
@@ -461,7 +461,7 @@ static void smp_process_stk(tSMP_CB* p_cb, Octet16* p) {
 
 /** This function calculates EDIV = Y xor DIV */
 static void smp_process_ediv(tSMP_CB* p_cb, Octet16& p) {
-  tSMP_KEY key;
+  tSMP_KEY key = {};
   uint8_t* pp = p.data();
   uint16_t y;
 
@@ -474,7 +474,7 @@ static void smp_process_ediv(tSMP_CB* p_cb, Octet16& p) {
   key.key_type = SMP_KEY_TYPE_LTK;
   key.p_data = p.data();
 
-  tSMP_INT_DATA smp_int_data;
+  tSMP_INT_DATA smp_int_data = {};
   smp_int_data.key = key;
   smp_sm_event(p_cb, SMP_KEY_READY_EVT, &smp_int_data);
 }
@@ -535,15 +535,14 @@ void smp_generate_ltk(tSMP_CB* p_cb, tSMP_INT_DATA* /* p_data */) {
   log::verbose("addr:{}", p_cb->pairing_bda);
 
   if (smp_get_br_state() == SMP_BR_STATE_BOND_PENDING) {
-    smp_br_process_link_key(p_cb, NULL);
+    smp_br_process_link_key(p_cb, nullptr);
     return;
   } else if (p_cb->sc_mode_required_by_peer) {
     smp_process_secure_connection_long_term_key();
     return;
   }
 
-  bool div_status =
-          get_security_client_interface().BTM_GetLocalDiv(p_cb->pairing_bda, &p_cb->div);
+  bool div_status = get_security_client_interface().BTM_GetLocalDiv(p_cb->pairing_bda, &p_cb->div);
 
   if (div_status) {
     smp_generate_ltk_cont(p_cb->div, p_cb);
@@ -690,7 +689,7 @@ void smp_use_oob_private_key(tSMP_CB* p_cb, tSMP_INT_DATA* /* p_data */) {
     default:
       log::info("create secret key anew");
       smp_set_state(SMP_STATE_PAIR_REQ_RSP);
-      smp_decide_association_model(p_cb, NULL);
+      smp_decide_association_model(p_cb, nullptr);
       break;
   }
 }
@@ -724,7 +723,7 @@ void smp_process_private_key(tSMP_CB* p_cb) {
   smp_debug_print_nbyte_little_endian(p_cb->loc_publ_key.y.data(), "local public(y)",
                                       p_cb->loc_publ_key.y.size());
   p_cb->flags |= SMP_PAIR_FLAG_HAVE_LOCAL_PUBL_KEY;
-  smp_sm_event(p_cb, SMP_LOC_PUBL_KEY_CRTD_EVT, NULL);
+  smp_sm_event(p_cb, SMP_LOC_PUBL_KEY_CRTD_EVT, nullptr);
 }
 
 /*******************************************************************************
@@ -908,7 +907,7 @@ void smp_calculate_local_dhkey_check(tSMP_CB* p_cb, tSMP_INT_DATA* /* p_data */)
  ******************************************************************************/
 void smp_calculate_peer_dhkey_check(tSMP_CB* p_cb, tSMP_INT_DATA* /* p_data */) {
   uint8_t iocap[3], a[7], b[7];
-  tSMP_KEY key;
+  tSMP_KEY key = {};
 
   log::verbose("addr:{}", p_cb->pairing_bda);
 
@@ -920,9 +919,29 @@ void smp_calculate_peer_dhkey_check(tSMP_CB* p_cb, tSMP_INT_DATA* /* p_data */) 
                                          iocap, b, a);
   key.key_type = SMP_KEY_TYPE_PEER_DHK_CHCK;
   key.p_data = param_buf.data();
-  tSMP_INT_DATA smp_int_data;
+  tSMP_INT_DATA smp_int_data = {};
   smp_int_data.key = key;
   smp_sm_event(p_cb, SMP_SC_KEY_READY_EVT, &smp_int_data);
+}
+
+static PairingVariant smp_assoc_to_variant(tSMP_ASSO_MODEL model) {
+  switch (model) {
+    case SMP_MODEL_OOB:
+    case SMP_MODEL_SEC_CONN_OOB:
+      return PairingVariant::OOB;
+    case SMP_MODEL_PASSKEY:
+    case SMP_MODEL_SEC_CONN_PASSKEY_ENT:
+      return PairingVariant::PASSKEY_ENTRY;
+    case SMP_MODEL_KEY_NOTIF:
+    case SMP_MODEL_SEC_CONN_PASSKEY_DISP:
+      return PairingVariant::PASSKEY_NOTIFICATION;
+    case SMP_MODEL_SEC_CONN_NUM_COMP:
+      return PairingVariant::PASSKEY_CONFIRMATION;
+    case SMP_MODEL_ENCRYPTION_ONLY:
+    case SMP_MODEL_SEC_CONN_JUSTWORKS:
+    default:
+      return PairingVariant::CONSENT;
+  }
 }
 
 /*******************************************************************************
@@ -954,7 +973,7 @@ bool smp_calculate_link_key_from_long_term_key(tSMP_CB* p_cb) {
   }
 
   p_device = btm_find_dev(p_cb->pairing_bda);
-  if (p_device == NULL) {
+  if (p_device == nullptr) {
     log::error("failed to find Security Record");
     return false;
   }
@@ -985,11 +1004,10 @@ bool smp_calculate_link_key_from_long_term_key(tSMP_CB* p_cb) {
     return false;
   }
 
-  link_key_type += BTM_LTK_DERIVED_LKEY_OFFSET;
-
   Octet16 notif_link_key;
   std::reverse_copy(link_key.begin(), link_key.end(), notif_link_key.begin());
-  btm_sec_link_key_notification(bda_for_lk, notif_link_key, link_key_type);
+  PairingVariant variant = smp_assoc_to_variant(p_cb->selected_association_model);
+  btm_sec_link_key_notification(bda_for_lk, notif_link_key, link_key_type, variant);
 
   return true;
 }
@@ -1001,14 +1019,13 @@ bool smp_calculate_long_term_key_from_link_key(tSMP_CB* p_cb) {
   log::verbose("addr:{}", p_cb->pairing_bda);
 
   p_device = btm_find_dev(p_cb->pairing_bda);
-  if (p_device == NULL) {
+  if (p_device == nullptr) {
     log::error("ailed to find Security Record");
     return false;
   }
 
   uint8_t br_link_key_type;
-  br_link_key_type =
-          get_security_client_interface().BTM_SecGetDeviceLinkKeyType(p_cb->pairing_bda);
+  br_link_key_type = get_security_client_interface().BTM_SecGetDeviceLinkKeyType(p_cb->pairing_bda);
   if (br_link_key_type == BTM_LKEY_TYPE_IGNORE) {
     log::error("failed to retrieve BR link type");
     return false;
@@ -1044,7 +1061,7 @@ void smp_start_nonce_generation(tSMP_CB* p_cb) {
                              sizeof(uint64_t));
                       log::verbose("round {}, done", p_cb->round);
                       /* notifies SM that it has new nonce. */
-                      smp_sm_event(p_cb, SMP_HAVE_LOC_NONCE_EVT, NULL);
+                      smp_sm_event(p_cb, SMP_HAVE_LOC_NONCE_EVT, nullptr);
                     },
                     p_cb));
           },

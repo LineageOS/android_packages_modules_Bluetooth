@@ -18,6 +18,7 @@ package com.android.bluetooth.media_audio.sink;
 
 import static android.Manifest.permission.BLUETOOTH_CONNECT;
 
+import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.RequiresPermission;
 import android.app.PendingIntent;
@@ -28,6 +29,8 @@ import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.support.v4.media.MediaBrowserCompat.MediaItem;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
@@ -130,7 +133,8 @@ public class BluetoothMediaBrowserService extends MediaBrowserServiceCompat {
      * <p>This object is a singleton, as their can only be one service instance active for a process
      * at a time.
      */
-    private static void setInstance(BluetoothMediaBrowserService service) {
+    @VisibleForTesting
+    static void setInstance(BluetoothMediaBrowserService service) {
         synchronized (INSTANCE_LOCK) {
             sService = service;
             Log.i(TAG, "Service set to " + service);
@@ -138,6 +142,8 @@ public class BluetoothMediaBrowserService extends MediaBrowserServiceCompat {
     }
 
     /** Get the BluetoothMediaBrowserService instance */
+    // TODO(Flags.media_audio_server): make this private once this flag is removed, as the AVRCP
+    // controller tests shouldn't need this anymore
     @VisibleForTesting
     public static BluetoothMediaBrowserService getInstance() {
         synchronized (INSTANCE_LOCK) {
@@ -304,7 +310,7 @@ public class BluetoothMediaBrowserService extends MediaBrowserServiceCompat {
     BrowseResult getContents(final String parentMediaId) {
         final var avrcpController =
                 Optional.ofNullable(AdapterService.deprecatedGetAdapterService())
-                        .flatMap(AdapterService::getAvrcpControllerService);
+                        .flatMap(aS -> aS.getProfileManager().getAvrcpController());
         if (avrcpController.isEmpty()) {
             Log.w(TAG, "getContents(id=" + parentMediaId + "): AVRCP Controller Service not ready");
             return new BrowseResult(null, BrowseResult.ERROR_NO_AVRCP_SERVICE);
@@ -489,7 +495,8 @@ public class BluetoothMediaBrowserService extends MediaBrowserServiceCompat {
         service.setNowPlayingList(node.getContents());
     }
 
-    public static synchronized void onAddressedPlayerChanged(MediaSessionCompat.Callback callback) {
+    public static synchronized void onAddressedPlayerChanged(
+            MediaSessionCompat.Callback callback, @NonNull Looper looper) {
         BluetoothMediaBrowserService service = BluetoothMediaBrowserService.getInstance();
         if (service == null) {
             Log.w(TAG, "addressedPlayerChanged(callback=" + callback + "): Service not available");
@@ -500,7 +507,9 @@ public class BluetoothMediaBrowserService extends MediaBrowserServiceCompat {
             service.setErrorPlaybackState();
             service.mSession.setQueue(null);
         }
-        service.mSession.setCallback(callback);
+
+        // The callbacks will be run on the Looper provided
+        service.mSession.setCallback(callback, new Handler(looper));
     }
 
     public static synchronized void onBrowseNodeChanged(BrowseTree.BrowseNode node) {

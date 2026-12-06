@@ -62,6 +62,7 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioDeviceVolumeManager;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.ParcelUuid;
 import android.os.PowerManager;
 import android.os.RemoteException;
@@ -79,12 +80,14 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.android.bluetooth.TestLooper;
 import com.android.bluetooth.Util;
 import com.android.bluetooth.btservice.ActiveDeviceManager;
-import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.btservice.ProfileManager;
 import com.android.bluetooth.btservice.RemoteDevices;
 import com.android.bluetooth.btservice.SilenceDeviceManager;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.le_audio.LeAudioService;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.modules.utils.build.SdkLevel;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
@@ -102,7 +105,6 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
 import java.util.ArrayList;
@@ -111,10 +113,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
-/** Test cases for {@link HeadsetServiceAndStateMachine}. */
+/** Test cases for {@link HeadsetService} and StateMachine. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
-public class HeadsetServiceAndStateMachineTest {
+@RunWith(BluetoothTestRunner.class)
+public class HeadsetServiceAndStateMachineTest extends BaseRealStorageManagerTest {
     @Rule public final SetFlagsRule mSetFlagsRule;
     @Rule public final CheckFlagsRule mCheckFlagsRule = createCheckFlagsRule();
 
@@ -123,13 +125,12 @@ public class HeadsetServiceAndStateMachineTest {
 
     @Spy private HeadsetObjectsFactory mObjectsFactory = HeadsetObjectsFactory.getInstance();
 
+    @Mock private ProfileManager mProfileManager;
     @Mock private BluetoothSinkAudioPolicy sinkAudioPolicy;
     @Mock private HeadsetNativeInterface mNativeInterface;
     @Mock private LeAudioService mLeAudioService;
-    @Mock private AdapterService mAdapterService;
     @Mock private ActiveDeviceManager mActiveDeviceManager;
     @Mock private SilenceDeviceManager mSilenceDeviceManager;
-    @Mock private BluetoothStorageManager mStorage;
     @Mock private HeadsetSystemInterface mSystemInterface;
     @Mock private AudioManager mAudioManager;
     @Mock private AudioDeviceVolumeManager mAudioDeviceVolumeManager;
@@ -139,8 +140,6 @@ public class HeadsetServiceAndStateMachineTest {
     @Mock private AudioDeviceInfo mAudioDeviceInfo2;
 
     @Captor private ArgumentCaptor<AudioDeviceCallback> mAudioDeviceCallbackArgumentCaptor;
-
-    private static final String TAG = HeadsetServiceAndStateMachineTest.class.getSimpleName();
 
     private static final int MAX_HEADSET_CONNECTIONS = 5;
     private static final ParcelUuid[] FAKE_HEADSET_UUID = {BluetoothUuid.HFP};
@@ -172,6 +171,7 @@ public class HeadsetServiceAndStateMachineTest {
         doReturn(mContext.getPackageManager()).when(mAdapterService).getPackageManager();
         doReturn(mContext.getResources()).when(mAdapterService).getResources();
         doReturn(mContext.getContentResolver()).when(mAdapterService).getContentResolver();
+        doReturn(mProfileManager).when(mAdapterService).getProfileManager();
 
         PowerManager powerManager = mContext.getSystemService(PowerManager.class);
         mVoiceRecognitionWakeLock =
@@ -197,14 +197,11 @@ public class HeadsetServiceAndStateMachineTest {
         doReturn(mAudioManager).when(mSystemInterface).getAudioManager();
         doReturn(mAudioDeviceVolumeManager).when(mSystemInterface).getAudioDeviceVolumeManager();
         doReturn(true).when(mSystemInterface).activateVoiceRecognition(any(BluetoothDevice.class));
-        doReturn(true)
-                .when(mSystemInterface)
-                .deactivateVoiceRecognition(any(BluetoothDevice.class));
         doReturn(mVoiceRecognitionWakeLock).when(mSystemInterface).getVoiceRecognitionWakeLock();
         doReturn(true).when(mSystemInterface).isCallIdle();
         doReturn(false).when(mSystemInterface).isScoManagedByAudioEnabled();
         doReturn(true).when(mSystemInterface).requestBluetoothAudio(any(BluetoothDevice.class));
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             doReturn(true).when(mSystemInterface).isScoManagedByAudioEnabled();
         }
         // Mock methods in HeadsetNativeInterface
@@ -240,16 +237,14 @@ public class HeadsetServiceAndStateMachineTest {
                         mTestLooper.getLooper());
         mHeadsetService.setAvailable(true);
         if (!Flags.admCentralizeActiveDeviceHandling()) {
-            if (android.media.audio.Flags.scoManagedByAudio()) {
+            if (SdkLevel.isAtLeastC()) {
                 verify(mAudioManager)
                         .registerAudioDeviceCallback(
                                 mAudioDeviceCallbackArgumentCaptor.capture(), any());
             }
         }
-
         verify(mNativeInterface).init(MAX_HEADSET_CONNECTIONS + 1, true /* inband ringtone */);
-        verify(mNativeInterface)
-                .setIsScoManagedByAudio(android.media.audio.Flags.scoManagedByAudio());
+        verify(mNativeInterface).setIsScoManagedByAudio(SdkLevel.isAtLeastC());
 
         // Set up the Connection State Changed receiver
         BluetoothDevice device = mHeadsetService.getActiveDevice();
@@ -356,7 +351,10 @@ public class HeadsetServiceAndStateMachineTest {
         verifyConnectionStateIntent(device, STATE_DISCONNECTED, STATE_CONNECTING);
 
         mHeadsetService.handleBondStateChanged(
-                device, BluetoothDevice.BOND_BONDED, BluetoothDevice.BOND_NONE);
+                device,
+                BluetoothDevice.BOND_BONDED,
+                BluetoothDevice.BOND_NONE,
+                BluetoothDevice.TRANSPORT_BREDR);
         mTestLooper.dispatchAll();
         // Check that the state machine is actually destroyed
         ArgumentCaptor<HeadsetStateMachine> stateMachineArgument =
@@ -492,7 +490,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(activeDevice)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(activeDevice);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(activeDevice);
         } else {
             verifyActiveDeviceChangedIntent(activeDevice);
@@ -540,7 +538,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(activeDevice)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(activeDevice);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(activeDevice);
         } else {
             verifyActiveDeviceChangedIntent(activeDevice);
@@ -594,7 +592,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(activeDevice)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(activeDevice);
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChangedIntent(activeDevice);
         } else {
             verifyActiveDeviceChanged_scoManagement(activeDevice);
@@ -610,7 +608,7 @@ public class HeadsetServiceAndStateMachineTest {
         Uri dialOutUri = Uri.fromParts(PhoneAccount.SCHEME_TEL, TEST_PHONE_NUMBER, null);
         mHeadsetService.messageFromNative(dialingOutEvent);
         mTestLooper.dispatchAll();
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChangedIntent(dialingOutDevice);
         } else {
             verifyActiveDeviceChanged_scoManagement(dialingOutDevice);
@@ -691,7 +689,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(activeDevice)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(activeDevice);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(activeDevice);
         } else {
             verifyActiveDeviceChangedIntent(activeDevice);
@@ -712,7 +710,7 @@ public class HeadsetServiceAndStateMachineTest {
         Uri dialOutUri = Uri.fromParts(PhoneAccount.SCHEME_TEL, TEST_PHONE_NUMBER, null);
         mHeadsetService.messageFromNative(dialingOutEvent);
         mTestLooper.dispatchAll();
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(dialingOutDevice);
         } else {
             verifyActiveDeviceChangedIntent(dialingOutDevice);
@@ -793,13 +791,13 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
         verify(mNativeInterface).sendBsir(eq(device), eq(true));
         // Start voice recognition
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf(device);
         } else {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
@@ -829,10 +827,13 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(stopVrEvent);
         mTestLooper.dispatchAll();
         mTestLooper.dispatchAll();
-        verify(mSystemInterface).deactivateVoiceRecognition(device);
+        // deactivateVoiceRecognition uses Intent.ACTION_STOP_VOICE_COMMAND, available since 36.1
+        if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            verify(mSystemInterface).deactivateVoiceRecognition(device);
+        }
         verify(mNativeInterface, times(2))
                 .atResponseCode(device, HeadsetHalConstants.AT_RESPONSE_OK, 0);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verify(mAudioManager).clearCommunicationDevice();
         } else {
             verify(mNativeInterface).disconnectAudio(device);
@@ -843,7 +844,7 @@ public class HeadsetServiceAndStateMachineTest {
                         anyBoolean(),
                         eq(device));
 
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             // Extra interaction since disconnectAudio calls setActiveDevice which calls
             // sendBsir.  ClearCommunicationDevice would trigger the audio framework callback
             // if it's not mocked.
@@ -869,7 +870,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -885,8 +886,7 @@ public class HeadsetServiceAndStateMachineTest {
         verify(mSystemInterface).activateVoiceRecognition(device);
         verify(mNativeInterface).atResponseCode(device, HeadsetHalConstants.AT_RESPONSE_ERROR, 0);
         verifyNoMoreInteractions(ignoreStubs(mNativeInterface));
-        if (!android.media.audio.Flags.unifyAbsoluteVolumeManagement()
-                && !android.media.audio.Flags.scoManagedByAudio()) {
+        if (!android.media.audio.Flags.unifyAbsoluteVolumeManagement() && !SdkLevel.isAtLeastC()) {
             verifyNoMoreInteractions(mAudioManager);
         }
     }
@@ -907,7 +907,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -932,8 +932,7 @@ public class HeadsetServiceAndStateMachineTest {
                         anyBoolean(),
                         eq(device));
         verifyNoMoreInteractions(ignoreStubs(mNativeInterface));
-        if (!android.media.audio.Flags.unifyAbsoluteVolumeManagement()
-                && !android.media.audio.Flags.scoManagedByAudio()) {
+        if (!android.media.audio.Flags.unifyAbsoluteVolumeManagement() && !SdkLevel.isAtLeastC()) {
             verifyNoMoreInteractions(mAudioManager);
         }
     }
@@ -1001,13 +1000,13 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
         verify(mNativeInterface).sendBsir(eq(device), eq(true));
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromAg_ScoManagedByAudio();
         } else {
             startVoiceRecognitionFromAg();
@@ -1016,7 +1015,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.stopVoiceRecognition(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).stopVoiceRecognition(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verify(mAudioManager).clearCommunicationDevice();
         } else {
             verify(mNativeInterface).disconnectAudio(device);
@@ -1062,7 +1061,7 @@ public class HeadsetServiceAndStateMachineTest {
         connectTestDevice(deviceA);
         BluetoothDevice deviceB = getTestDevice(1);
         connectTestDevice(deviceB);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             doReturn(AudioDeviceInfo.TYPE_BLUETOOTH_SCO).when(mAudioDeviceInfo).getType();
             final String deviceBAddress = deviceB.getAddress();
             doReturn(deviceBAddress).when(mAudioDeviceInfo).getAddress();
@@ -1084,7 +1083,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(deviceB)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(deviceB);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(deviceB);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(deviceB);
@@ -1099,7 +1098,7 @@ public class HeadsetServiceAndStateMachineTest {
         verify(mSystemInterface).activateVoiceRecognition(deviceA);
         // Active device should have been swapped to device A
         verify(mNativeInterface).setActiveDevice(deviceA);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(deviceA);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(deviceA);
@@ -1116,7 +1115,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.startVoiceRecognition(deviceA);
         mTestLooper.dispatchAll();
         verify(mNativeInterface).atResponseCode(deviceA, HeadsetHalConstants.AT_RESPONSE_OK, 0);
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             verify(mAudioManager).setA2dpSuspended(true);
             verify(mAudioManager).setLeAudioSuspended(true);
             verify(mNativeInterface).connectAudio(deviceA);
@@ -1153,7 +1152,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(deviceB)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(deviceB);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(deviceB);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(deviceB);
@@ -1168,7 +1167,7 @@ public class HeadsetServiceAndStateMachineTest {
         verify(mSystemInterface).activateVoiceRecognition(deviceA);
         // Active device should have been swapped to device A
         verify(mNativeInterface).setActiveDevice(deviceA);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(deviceA);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(deviceA);
@@ -1186,7 +1185,7 @@ public class HeadsetServiceAndStateMachineTest {
         mTestLooper.dispatchAll();
         // We still continue on the initiating HF
         verify(mNativeInterface).atResponseCode(deviceA, HeadsetHalConstants.AT_RESPONSE_OK, 0);
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             verify(mAudioManager).setA2dpSuspended(true);
             verify(mAudioManager).setLeAudioSuspended(true);
             verify(mNativeInterface).connectAudio(deviceA);
@@ -1222,12 +1221,12 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(deviceB)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(deviceB);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(deviceB);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(deviceB);
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromAg_ScoManagedByAudio();
         } else {
             startVoiceRecognitionFromAg();
@@ -1241,7 +1240,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(startVrEventA);
         mTestLooper.dispatchAll();
         verify(mNativeInterface).stopVoiceRecognition(deviceB);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verify(mAudioManager).clearCommunicationDevice();
         } else {
             verify(mNativeInterface).disconnectAudio(deviceB);
@@ -1279,7 +1278,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(deviceB)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(deviceB);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             if (!Flags.admCentralizeActiveDeviceHandling()) {
                 AudioDeviceCallback callbackVal = mAudioDeviceCallbackArgumentCaptor.getValue();
                 doReturn(AudioDeviceInfo.TYPE_BLUETOOTH_SCO).when(mAudioDeviceInfo).getType();
@@ -1310,7 +1309,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.startVoiceRecognition(deviceA)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(deviceA);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             if (!Flags.admCentralizeActiveDeviceHandling()) {
                 AudioDeviceCallback callbackVal = mAudioDeviceCallbackArgumentCaptor.getValue();
                 doReturn(AudioDeviceInfo.TYPE_BLUETOOTH_SCO).when(mAudioDeviceInfo).getType();
@@ -1338,7 +1337,7 @@ public class HeadsetServiceAndStateMachineTest {
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(deviceA);
         verify(mNativeInterface).startVoiceRecognition(deviceA, true);
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             verify(mAudioManager).setA2dpSuspended(true);
             verify(mAudioManager).setLeAudioSuspended(true);
             verify(mNativeInterface).connectAudio(deviceA);
@@ -1430,7 +1429,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1464,7 +1463,7 @@ public class HeadsetServiceAndStateMachineTest {
         verifyCallStateToNativeInvocation(incomingCallState, connectedDevices);
         doReturn(true).when(mSystemInterface).isRinging();
         // Check aptx when sco management feature is not active
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             // Connect Audio
             assertThat(mHeadsetService.connectAudio()).isEqualTo(BluetoothStatusCodes.SUCCESS);
             mTestLooper.dispatchAll();
@@ -1521,7 +1520,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1555,7 +1554,7 @@ public class HeadsetServiceAndStateMachineTest {
         verifyCallStateToNativeInvocation(incomingCallState, connectedDevices);
         // TestUtils.waitForLooperToFinishScheduledTask(mTestLooper.getLooper());
         // Aptx is only enabled with the non sco management path
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             doReturn(true).when(mSystemInterface).isRinging();
             // Connect Audio
             assertThat(mHeadsetService.connectAudio()).isEqualTo(BluetoothStatusCodes.SUCCESS);
@@ -1603,7 +1602,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1617,7 +1616,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(event);
         mTestLooper.dispatchAll();
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
         } else {
             startVoiceRecognitionFromHf(device);
@@ -1641,7 +1640,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1655,7 +1654,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(event);
         mTestLooper.dispatchAll();
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
         } else {
             startVoiceRecognitionFromHf(device);
@@ -1678,7 +1677,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1692,7 +1691,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(event);
         mTestLooper.dispatchAll();
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
         } else {
             startVoiceRecognitionFromHf(device);
@@ -1716,7 +1715,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1728,7 +1727,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(event);
         mTestLooper.dispatchAll();
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
         } else {
             startVoiceRecognitionFromHf(device);
@@ -1751,7 +1750,7 @@ public class HeadsetServiceAndStateMachineTest {
         // Make device active
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1763,7 +1762,7 @@ public class HeadsetServiceAndStateMachineTest {
         mHeadsetService.messageFromNative(event);
         mTestLooper.dispatchAll();
         // Start voice recognition
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
         } else {
             startVoiceRecognitionFromHf(device);
@@ -1788,13 +1787,13 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
         verify(mNativeInterface).sendBsir(eq(device), eq(true));
         // Start voice recognition to connect audio
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             startVoiceRecognitionFromHf_ScoManagedByAudio(device);
         } else {
             startVoiceRecognitionFromHf(device);
@@ -1810,7 +1809,7 @@ public class HeadsetServiceAndStateMachineTest {
     public void testHfpOnlyHandoverToLeAudioAfterScoDisconnect() {
         BluetoothDevice device = getTestDevice(0);
 
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
+        doReturn(Optional.of(mLeAudioService)).when(mProfileManager).getLeAudio();
 
         doReturn(List.of(device)).when(mLeAudioService).getConnectedDevices();
         List<BluetoothDevice> activeDeviceList = new ArrayList<>();
@@ -1823,7 +1822,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1886,7 +1885,7 @@ public class HeadsetServiceAndStateMachineTest {
                         HeadsetHalConstants.AUDIO_STATE_DISCONNECTED,
                         device));
         mTestLooper.dispatchAll();
-        if (!android.media.audio.Flags.scoManagedByAudio()) {
+        if (!SdkLevel.isAtLeastC()) {
             verify(mLeAudioService, atLeastOnce()).setActiveAfterHfpHandover();
         }
     }
@@ -1895,7 +1894,7 @@ public class HeadsetServiceAndStateMachineTest {
     public void testStopVoiceRecognitionBeforeStop_returnsFalse() {
         BluetoothDevice device = getTestDevice(0);
 
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
+        doReturn(Optional.of(mLeAudioService)).when(mProfileManager).getLeAudio();
 
         doReturn(List.of(device)).when(mLeAudioService).getConnectedDevices();
         List<BluetoothDevice> activeDeviceList = new ArrayList<>();
@@ -1908,7 +1907,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
@@ -1923,7 +1922,7 @@ public class HeadsetServiceAndStateMachineTest {
         BluetoothDevice device = getTestDevice(0);
         doReturn(false).when(mNativeInterface).isVoiceRecognitionSupported(device);
 
-        doReturn(Optional.of(mLeAudioService)).when(mAdapterService).getLeAudioService();
+        doReturn(Optional.of(mLeAudioService)).when(mProfileManager).getLeAudio();
 
         doReturn(List.of(device)).when(mLeAudioService).getConnectedDevices();
         List<BluetoothDevice> activeDeviceList = new ArrayList<>();
@@ -1936,7 +1935,7 @@ public class HeadsetServiceAndStateMachineTest {
         assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
         mTestLooper.dispatchAll();
         verify(mNativeInterface).setActiveDevice(device);
-        if (android.media.audio.Flags.scoManagedByAudio()) {
+        if (SdkLevel.isAtLeastC()) {
             verifyActiveDeviceChanged_scoManagement(device);
         }
         assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);

@@ -24,18 +24,13 @@ import android.content.Context
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra
 import com.google.common.truth.Truth.assertThat
-import java.security.InvalidKeyException
-import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
 import java.time.Duration
-import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
-import javax.crypto.IllegalBlockSizeException
-import javax.crypto.NoSuchPaddingException
 import javax.crypto.spec.SecretKeySpec
-import org.mockito.ArgumentCaptor
 import org.mockito.Mockito.timeout
 import org.mockito.Mockito.verify
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 
 class TestUtil
@@ -99,10 +94,10 @@ private constructor(
         }
 
         adapter.getProfileProxy(context, profileServiceListener, profile)
-        val proxyCaptor = ArgumentCaptor.forClass(BluetoothProfile::class.java)
+        val proxyCaptor = argumentCaptor<BluetoothProfile>()
         verify(profileServiceListener, timeout(BOND_INTENT_TIMEOUT.toMillis()))
             .onServiceConnected(eq(profile), proxyCaptor.capture())
-        return proxyCaptor.value
+        return proxyCaptor.firstValue
     }
 
     companion object {
@@ -114,7 +109,6 @@ private constructor(
          * @param irk irk to be used for generating RPA
          * @return RPA address string
          */
-        @Throws(Exception::class)
         fun generateRpa(irk: ByteArray?): String {
             if (irk == null) {
                 return ""
@@ -156,7 +150,6 @@ private constructor(
          * @param prand random bytes
          * @return Address hash byte array
          */
-        @Throws(Exception::class)
         fun generateAddressHash(irk: ByteArray, prand: ByteArray): ByteArray {
             // Padding of 13 zero bytes
             val padding = ByteArray(13)
@@ -178,13 +171,6 @@ private constructor(
          * @param data Random data
          * @return Byte Array of encrypted data
          */
-        @Throws(
-            NoSuchPaddingException::class,
-            NoSuchAlgorithmException::class,
-            InvalidKeyException::class,
-            BadPaddingException::class,
-            IllegalBlockSizeException::class,
-        )
         private fun encryptWithIrk(key: ByteArray, data: ByteArray): ByteArray {
             val swappedKey = reverseByteArray(key)
             val swappedData = reverseByteArray(data)

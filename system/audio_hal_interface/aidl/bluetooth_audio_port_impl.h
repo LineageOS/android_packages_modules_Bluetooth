@@ -53,16 +53,16 @@ public:
   ndk::ScopedAStatus updateSinkLatency(int64_t in_latency_ms) override;
 
 protected:
-  virtual ~BluetoothAudioPortImpl();
+  ~BluetoothAudioPortImpl() override;
 
   IBluetoothTransportInstance* transport_instance_;
   const std::shared_ptr<IBluetoothAudioProvider> provider_;
   PresentationPosition::TimeSpec timespec_convert_to_hal(const timespec& ts);
 
+  ndk::SpAIBinder createBinder() override;
+
 private:
   ndk::ScopedAStatus switchCodec(bool isLowLatency);
-
-  ndk::SpAIBinder createBinder() override;
 };
 
 }  // namespace aidl

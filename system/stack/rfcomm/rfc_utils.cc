@@ -142,10 +142,9 @@ tRFC_MCB* rfc_alloc_multiplexer_channel(const RawAddress& bd_addr, bool is_initi
       if (rfc_cb.port.rfc_mcb[i].state == RFC_MX_STATE_CONNECTED) {
         rfc_timer_stop(&rfc_cb.port.rfc_mcb[i]);
       }
-      log::verbose(
-              "rfc_alloc_multiplexer_channel:is_initiator:{}, found, state:{}, "
-              "p_mcb:{}",
-              is_initiator, rfc_cb.port.rfc_mcb[i].state, std::format_ptr(&rfc_cb.port.rfc_mcb[i]));
+      log::verbose("rfc_alloc_multiplexer_channel:is_initiator:{}, found, state:{}, p_mcb:{}",
+                   is_initiator, rfc_cb.port.rfc_mcb[i].state,
+                   std::format_ptr(&rfc_cb.port.rfc_mcb[i]));
       return &rfc_cb.port.rfc_mcb[i];
     }
   }
@@ -160,13 +159,11 @@ tRFC_MCB* rfc_alloc_multiplexer_channel(const RawAddress& bd_addr, bool is_initi
     if (rfc_cb.port.rfc_mcb[j].state == RFC_MX_STATE_IDLE) {
       /* New multiplexer control block */
       alarm_free(p_mcb->mcb_timer);
-      fixed_queue_free(p_mcb->cmd_q, NULL);
+      fixed_queue_free(p_mcb->cmd_q, nullptr);
       memset(p_mcb, 0, sizeof(tRFC_MCB));
       p_mcb->bd_addr = bd_addr;
-      log::verbose(
-              "rfc_alloc_multiplexer_channel:is_initiator:{}, create new p_mcb:{}, "
-              "index:{}",
-              is_initiator, std::format_ptr(&rfc_cb.port.rfc_mcb[j]), j);
+      log::verbose("rfc_alloc_multiplexer_channel:is_initiator:{}, create new p_mcb:{}, index:{}",
+                   is_initiator, std::format_ptr(&rfc_cb.port.rfc_mcb[j]), j);
 
       p_mcb->mcb_timer = alarm_new("rfcomm_mcb.mcb_timer");
       p_mcb->cmd_q = fixed_queue_new(SIZE_MAX);

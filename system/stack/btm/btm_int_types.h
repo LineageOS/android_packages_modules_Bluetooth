@@ -30,6 +30,7 @@
 #include "stack/btm/btm_sco.h"
 #include "stack/btm/neighbor_inquiry.h"
 #include "stack/include/btm_ble_api_types.h"
+#include "stack/include/hfp_ag_callbacks.h"
 #include "stack/rnr/remote_name_request.h"
 
 using TimestampedStringCircularBuffer = bluetooth::common::TimestampedStringCircularBuffer;
@@ -52,8 +53,8 @@ typedef struct tBTM_DEVCB {
   tBTM_READ_RSSI_CB* p_rssi_cmpl_cb; /* Callback function to be called when  */
                                      /* read RSSI function completes */
 
-  alarm_t* read_automatic_flush_timeout_timer;     /* Read Automatic Flush Timeout */
-                                                   /* timer */
+  alarm_t* read_automatic_flush_timeout_timer; /* Read Automatic Flush Timeout */
+                                               /* timer */
   tBTM_READ_AUTOMATIC_FLUSH_TIMEOUT_CB*
           p_automatic_flush_timeout_cmpl_cb; /* Callback function to be */
                                              /* called when read Automatic Flush Timeout function
@@ -99,6 +100,8 @@ public:
   *****************************************************/
   tBTM_INQUIRY_VAR_ST btm_inq_vars;
 
+  tHFP_AG_CALLBACKS ag_callbacks;
+
   /*****************************************************
   **      SCO Management
   *****************************************************/
@@ -107,7 +110,7 @@ public:
 #define BTM_CODEC_TYPE_MAX_RECORDS 32
   tBTM_BT_DYNAMIC_AUDIO_BUFFER_CB dynamic_audio_buffer_cb[BTM_CODEC_TYPE_MAX_RECORDS];
 
-  tACL_CB acl_cb_;
+  BtmLinkCb acl_cb_;
 
   std::shared_ptr<TimestampedStringCircularBuffer> history_{nullptr};
 
@@ -129,6 +132,7 @@ public:
     memset(&ble_ctr_cb, 0, sizeof(ble_ctr_cb));
     memset(&cmn_ble_vsc_cb, 0, sizeof(cmn_ble_vsc_cb));
     memset(&btm_inq_vars, 0, sizeof(btm_inq_vars));
+    memset(&ag_callbacks, 0, sizeof(ag_callbacks));
     memset(&sco_cb, 0, sizeof(sco_cb));
 
     acl_cb_ = {};

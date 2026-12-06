@@ -15,26 +15,17 @@ service HFP {
   rpc DisableSlc(DisableSlcRequest) returns (google.protobuf.Empty);
   // Change the battery level to the one requested
   rpc SetBatteryLevel(SetBatteryLevelRequest) returns (google.protobuf.Empty);
-  // Make a call
-  rpc MakeCall(MakeCallRequest) returns (MakeCallResponse);
-  // Answer a call
-  rpc AnswerCall(AnswerCallRequest) returns (AnswerCallResponse);
-  // Decline a call
-  rpc DeclineCall(DeclineCallRequest) returns (DeclineCallResponse);
-  // Set the audio path
-  rpc SetAudioPath(SetAudioPathRequest) returns (SetAudioPathResponse);
-  // Swap the active and held call
-  rpc SwapActiveCall(SwapActiveCallRequest) returns (SwapActiveCallResponse);
   // Set in-band ringtone
   rpc SetInBandRingtone(SetInBandRingtoneRequest) returns (SetInBandRingtoneResponse);
   // Set voice recognition
   rpc SetVoiceRecognition(SetVoiceRecognitionRequest) returns (SetVoiceRecognitionResponse);
-  // Clear the call history
-  rpc ClearCallHistory(ClearCallHistoryRequest) returns (ClearCallHistoryResponse);
   // Answer an incoming call from a peer device (as a handsfree)
   rpc AnswerCallAsHandsfree(AnswerCallAsHandsfreeRequest) returns (AnswerCallAsHandsfreeResponse);
   // End a call from a peer device (as a handsfree)
   rpc EndCallAsHandsfree(EndCallAsHandsfreeRequest) returns (EndCallAsHandsfreeResponse);
+  // Release a specific call identified by its index
+  rpc ReleaseCallByIndexAsHandsfree(ReleaseCallByIndexAsHandsfreeRequest)
+      returns (ReleaseCallByIndexAsHandsfreeResponse);
   // Decline an incoming call from a peer device (as a handsfree)
   rpc DeclineCallAsHandsfree(DeclineCallAsHandsfreeRequest)
       returns (DeclineCallAsHandsfreeResponse);
@@ -67,6 +58,8 @@ service HFP {
   // Hold all active calls except the one specified by the index (as a handsfree)
   rpc ConsultCallByIndexAsHandsfree(ConsultCallByIndexAsHandsfreeRequest)
       returns (ConsultCallByIndexAsHandsfreeResponse);
+  // Wait for SCO audio to reach a specific state
+  rpc WaitScoAudioState(WaitScoAudioStateRequest) returns (WaitScoAudioStateResponse);
 }
 
 // Request of the `EnableSlc` method.
@@ -89,41 +82,11 @@ message SetBatteryLevelRequest {
   int32 battery_percentage = 2;
 }
 
-message AnswerCallRequest {}
-
-message AnswerCallResponse {}
-
-message DeclineCallRequest {}
-
-message DeclineCallResponse {}
-
-enum AudioPath {
-  AUDIO_PATH_UNKNOWN = 0;
-  AUDIO_PATH_SPEAKERS = 1;
-  AUDIO_PATH_HANDSFREE = 2;
-}
-
-message SetAudioPathRequest {
-  AudioPath audio_path = 1;
-}
-
-message SetAudioPathResponse {}
-
-message SwapActiveCallRequest {}
-
-message SwapActiveCallResponse {}
-
 message SetInBandRingtoneRequest {
   bool enabled = 1;
 }
 
 message SetInBandRingtoneResponse {}
-
-message MakeCallRequest {
-  string number = 1;
-}
-
-message MakeCallResponse {}
 
 message SetVoiceRecognitionRequest {
   Connection connection = 1;
@@ -131,10 +94,6 @@ message SetVoiceRecognitionRequest {
 }
 
 message SetVoiceRecognitionResponse {}
-
-message ClearCallHistoryRequest {}
-
-message ClearCallHistoryResponse {}
 
 message AnswerCallAsHandsfreeRequest {
   Connection connection = 1;
@@ -147,6 +106,13 @@ message EndCallAsHandsfreeRequest {
 }
 
 message EndCallAsHandsfreeResponse {}
+
+message ReleaseCallByIndexAsHandsfreeRequest {
+  Connection connection = 1;
+  int32 index = 2;
+}
+
+message ReleaseCallByIndexAsHandsfreeResponse {}
 
 message DeclineCallAsHandsfreeRequest {
   Connection connection = 1;
@@ -219,3 +185,18 @@ message ConsultCallByIndexAsHandsfreeRequest {
 }
 
 message ConsultCallByIndexAsHandsfreeResponse {}
+
+enum ScoAudioState {
+  SCO_AUDIO_STATE_UNKNOWN = 0;
+  SCO_AUDIO_STATE_DISCONNECTED = 1;
+  SCO_AUDIO_STATE_CONNECTING = 2;
+  SCO_AUDIO_STATE_CONNECTED = 3;
+}
+
+message WaitScoAudioStateRequest {
+  ScoAudioState state = 1;
+}
+
+message WaitScoAudioStateResponse {
+  ScoAudioState state = 1;
+}

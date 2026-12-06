@@ -88,6 +88,8 @@ public:
   uint16_t service_handle = GAP_INVALID_HANDLE;
   bool is_connecting_actively = false;
 
+  bool known_service_handles = false;
+
   uint8_t gatt_svc_validation_steps = 0xFE;
   bool isGattServiceValid() { return gatt_svc_validation_steps == 0; }
 
@@ -197,6 +199,7 @@ public:
   void ClearSvcData() {
     GattServiceDevice::service_handle = GAP_INVALID_HANDLE;
     GattServiceDevice::gatt_svc_validation_steps = 0xFE;
+    GattServiceDevice::known_service_handles = false;
 
     active_preset_handle = GAP_INVALID_HANDLE;
     active_preset_ccc_handle = GAP_INVALID_HANDLE;
@@ -277,10 +280,10 @@ public:
   }
 
   /* Calculates the buffer space that all the preset will use when serialized */
-  uint8_t SerializedPresetsSize() const {
+  size_t SerializedPresetsSize() const {
     /* Two additional bytes are for the header and the number of presets */
-    return std::accumulate(has_presets.begin(), has_presets.end(), 0,
-                           [](uint8_t current, auto const& preset) {
+    return std::accumulate(has_presets.begin(), has_presets.end(), size_t{0},
+                           [](size_t current, auto const& preset) {
                              return current + preset.SerializedSize();
                            }) +
            2;
@@ -293,13 +296,13 @@ public:
 
     out.resize(out.size() + buffer_size);
     auto p_out = out.data() + buffer_offset;
+    auto* const p_end = p_out + buffer_size;
 
     UINT8_TO_STREAM(p_out, kHasDeviceBinaryBlobHdr);
     UINT8_TO_STREAM(p_out, has_presets.size());
 
-    auto* const p_end = p_out + buffer_size;
     for (auto& preset : has_presets) {
-      if (p_out + preset.SerializedSize() >= p_end) {
+      if (p_out + preset.SerializedSize() > p_end) {
         bluetooth::log::error("Serialization error.");
         return false;
       }

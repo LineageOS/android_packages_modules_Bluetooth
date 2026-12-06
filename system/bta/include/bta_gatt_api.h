@@ -34,10 +34,10 @@
 #include <string>
 #include <vector>
 
-#include "bta/gatt/database.h"
 #include "hardware/bt_gatt_types.h"
 #include "macros.h"
 #include "stack/include/gatt_api.h"
+#include "stack/include/gatt_database.h"
 #include "stack/include/stack_app.h"
 
 #ifndef BTA_GATT_DEBUG
@@ -56,124 +56,18 @@ typedef struct {
   uint8_t inst_id;      /* instance ID */
 } __attribute__((packed)) tBTA_GATT_ID;
 
-/* Client callback function events */
-typedef enum : uint8_t {
-  BTA_GATTC_OPEN_EVT = 2,                         /* GATTC open request status  event */
-  BTA_GATTC_CLOSE_EVT = 5,                        /* GATTC  close request status event */
-  BTA_GATTC_SEARCH_CMPL_EVT = 6,                  /* GATT discovery complete event */
-  BTA_GATTC_SRVC_DISC_DONE_EVT = 8,               /* GATT service discovery done event */
-  BTA_GATTC_NOTIF_EVT = 10,                       /* GATT attribute notification event */
-  BTA_GATTC_EXEC_EVT = 12,                        /* execute write complete event */
-  BTA_GATTC_SRVC_CHG_EVT = 15,                    /* service change event */
-  BTA_GATTC_ENC_CMPL_CB_EVT = 17,                 /* encryption complete callback event */
-  BTA_GATTC_CFG_MTU_EVT = 18,                     /* configure MTU complete event */
-  BTA_GATTC_CONGEST_EVT = 24,                     /* Congestion event */
-  BTA_GATTC_PHY_UPDATE_EVT = 25,                  /* PHY change event */
-  BTA_GATTC_CONN_UPDATE_EVT = 26,                 /* Connection parameters update event */
-  BTA_GATTC_SUBRATE_CHG_EVT = 27,                 /* Subrate Change event */
-  BTA_GATTC_CHARACTERISTICS_UNOFFLOADED_EVT = 28, /* Characteristics unoffloaded event */
-} tBTA_GATTC_EVT;
-
-inline std::string gatt_client_event_text(const tBTA_GATTC_EVT& event) {
-  switch (event) {
-    CASE_RETURN_TEXT(BTA_GATTC_OPEN_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_CLOSE_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_SEARCH_CMPL_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_SRVC_DISC_DONE_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_NOTIF_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_EXEC_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_SRVC_CHG_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_ENC_CMPL_CB_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_CFG_MTU_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_CONGEST_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_PHY_UPDATE_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_CONN_UPDATE_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_SUBRATE_CHG_EVT);
-    CASE_RETURN_TEXT(BTA_GATTC_CHARACTERISTICS_UNOFFLOADED_EVT);
-    default:
-      return std::format("UNKNOWN[{}]", static_cast<uint8_t>(event));
-  }
-}
-
-typedef struct {
-  uint16_t unit;  /* as UUIUD defined by SIG */
-  uint16_t descr; /* as UUID as defined by SIG */
-  tGATT_FORMAT format;
-  int8_t exp;
-  uint8_t name_spc; /* The name space of the description */
-} tBTA_GATT_CHAR_PRES;
-
-/* Characteristic Aggregate Format attribute value
- */
-#define BTA_GATT_AGGR_HANDLE_NUM_MAX 10
-typedef struct {
-  uint8_t num_handle;
-  uint16_t handle_list[BTA_GATT_AGGR_HANDLE_NUM_MAX];
-} tBTA_GATT_CHAR_AGGRE;
-
-typedef struct {
-  uint16_t len;
-  uint8_t* p_value;
-} tBTA_GATT_UNFMT;
-
 typedef struct {
   uint8_t num_attr;
   uint16_t handles[GATT_MAX_READ_MULTI_HANDLES];
 } tBTA_GATTC_MULTI;
 
-/* callback data structure */
-typedef struct {
-  tGATT_STATUS status;
-  tGATT_IF client_if;
-} tBTA_GATTC_REG;
-
-typedef struct {
-  tCONN_ID conn_id;
-  tGATT_STATUS status;
-  uint16_t handle;
-  uint16_t len;
-  uint8_t value[GATT_MAX_ATTR_LEN];
-} tBTA_GATTC_READ;
-
-typedef struct {
-  tCONN_ID conn_id;
-  tGATT_STATUS status;
-  uint16_t handle;
-} tBTA_GATTC_WRITE;
-
-typedef struct {
-  tCONN_ID conn_id;
-  tGATT_STATUS status;
-} tBTA_GATTC_EXEC_CMPL;
-
-typedef struct {
-  tCONN_ID conn_id;
-  tGATT_STATUS status;
-} tBTA_GATTC_SEARCH_CMPL;
-
-typedef struct {
-  tCONN_ID conn_id;
-  tGATT_STATUS status;
-  uint16_t mtu;
-} tBTA_GATTC_CFG_MTU;
-
 typedef struct {
   tGATT_STATUS status;
   tCONN_ID conn_id;
-  tGATT_IF client_if;
+  AppId app_id;
   RawAddress remote_bda;
   tBT_TRANSPORT transport;
-  uint16_t mtu;
 } tBTA_GATTC_OPEN;
-
-typedef struct {
-  tCONN_ID conn_id;
-  tGATT_STATUS status;
-  tGATT_IF client_if;
-  RawAddress remote_bda;
-  tBT_TRANSPORT transport;
-  tGATT_DISCONN_REASON reason;
-} tBTA_GATTC_CLOSE;
 
 typedef struct {
   tCONN_ID conn_id;
@@ -185,93 +79,31 @@ typedef struct {
   uint16_t cid;
 } tBTA_GATTC_NOTIFY;
 
-typedef struct {
-  tCONN_ID conn_id;
-  bool congested; /* congestion indicator */
-} tBTA_GATTC_CONGEST;
-
-typedef struct {
-  tGATT_STATUS status;
-  tGATT_IF client_if;
-  tCONN_ID conn_id;
-  RawAddress remote_bda;
-} tBTA_GATTC_OPEN_CLOSE;
-
-typedef struct {
-  tGATT_IF client_if;
-  RawAddress remote_bda;
-} tBTA_GATTC_ENC_CMPL_CB;
-
-typedef struct {
-  tGATT_IF server_if;
-  tCONN_ID conn_id;
-  uint8_t tx_phy;
-  uint8_t rx_phy;
-  tGATT_STATUS status;
-} tBTA_GATTC_PHY_UPDATE;
-
-typedef struct {
-  tGATT_IF server_if;
-  tCONN_ID conn_id;
-  uint16_t interval;
-  uint16_t latency;
-  uint16_t timeout;
-  tGATT_STATUS status;
-} tBTA_GATTC_CONN_UPDATE;
-
-typedef struct {
-  RawAddress remote_bda;
-  tCONN_ID conn_id;
-} tBTA_GATTC_SERVICE_CHANGED;
-
-typedef struct {
-  RawAddress remote_bda;
-} tBTA_GATTC_SERVICE_DISCOVERY_DONE;
-
-typedef struct {
-  tGATT_IF server_if;
-  tCONN_ID conn_id;
-  uint16_t subrate_factor;
-  uint16_t latency;
-  uint16_t cont_num;
-  uint16_t timeout;
-  tGATT_SUBRATE_MODE subrate_mode;
-  tGATT_STATUS status;
-} tBTA_GATTC_SUBRATE_CHG;
-
-typedef struct {
-  tCONN_ID conn_id;
-  uint32_t session_id;
-  tGATT_STATUS status;
-} tBTA_GATTC_CHARACTERISTICS_UNOFFLOADED;
-
-typedef union {
-  tGATT_STATUS status;
-
-  tBTA_GATTC_SEARCH_CMPL search_cmpl; /* discovery complete */
-  tBTA_GATTC_REG reg_oper;            /* registration data */
-  tBTA_GATTC_OPEN open;
-  tBTA_GATTC_CLOSE close;
-  tBTA_GATTC_READ read;           /* read attribute/descriptor data */
-  tBTA_GATTC_WRITE write;         /* write complete data */
-  tBTA_GATTC_EXEC_CMPL exec_cmpl; /*  execute complete */
-  tBTA_GATTC_NOTIFY notify;       /* notification/indication event data */
-  tBTA_GATTC_ENC_CMPL_CB enc_cmpl;
-  tBTA_GATTC_CFG_MTU cfg_mtu; /* configure MTU operation */
-  tBTA_GATTC_CONGEST congest;
-  tBTA_GATTC_PHY_UPDATE phy_update;
-  tBTA_GATTC_CONN_UPDATE conn_update;
-  tBTA_GATTC_SERVICE_CHANGED service_changed;
-  tBTA_GATTC_SERVICE_DISCOVERY_DONE service_discovery_done;
-  tBTA_GATTC_SUBRATE_CHG subrate_chg;
-  tBTA_GATTC_CHARACTERISTICS_UNOFFLOADED characteristics_unoffloaded;
-} tBTA_GATTC;
-
 /* GATTC enable callback function */
 typedef void(tBTA_GATTC_ENB_CBACK)(tGATT_STATUS status);
 
 /* Client callback function */
-typedef void(tBTA_GATTC_CBACK)(tBTA_GATTC_EVT event, tBTA_GATTC* p_data);
+struct tBTA_GATTC_CBACK {
+  void (*p_open_cb)(tCONN_ID conn_id, tGATT_STATUS status, AppId app_id,
+                    const RawAddress& remote_bda, tBT_TRANSPORT transport){nullptr};
+  void (*p_close_cb)(tCONN_ID conn_id, tGATT_STATUS status, AppId app_id,
+                     const RawAddress& remote_bda, tBT_TRANSPORT transport,
+                     tGATT_DISCONN_REASON reason){nullptr};
+  void (*p_search_cmpl_cb)(tCONN_ID conn_id, tGATT_STATUS status){nullptr};
+  void (*p_srvc_disc_done_cb)(const RawAddress& remote_bda){nullptr};
+  void (*p_notif_cb)(tCONN_ID conn_id, const RawAddress& remote_bda, uint16_t handle, uint16_t len,
+                     const uint8_t* value, bool is_notify, uint16_t cid,
+                     bool maybe_truncated){nullptr};
+  void (*p_exec_cb)(tCONN_ID conn_id, tGATT_STATUS status){nullptr};
+  void (*p_srvc_chg_cb)(const RawAddress& remote_bda, tCONN_ID conn_id){nullptr};
+  bluetooth::stack::tGATT_ENC_CMPL_CB* p_enc_cmpl_cb{nullptr};
+  bluetooth::stack::tGATT_MTU_CHANGED_CBACK* p_cfg_mtu_cb{nullptr};
+  bluetooth::stack::tGATT_CONGESTION_CBACK* p_congest_cb{nullptr};
+  bluetooth::stack::tGATT_PHY_UPDATE_CB* p_phy_update_cb{nullptr};
+  bluetooth::stack::tGATT_CONN_UPDATE_CB* p_conn_update_cb{nullptr};
+  bluetooth::stack::tGATT_SUBRATE_CHG_CB* p_subrate_chg_cb{nullptr};
+  bluetooth::stack::tGATT_CHARACTERISTICS_UNOFFLOADED_CB* p_characteristics_unoffloaded_cb{nullptr};
+};
 
 #define BTA_GATTS_INVALID_APP 0xff
 
@@ -298,15 +130,13 @@ typedef void(tBTA_GATTC_CBACK)(tBTA_GATTC_EVT event, tBTA_GATTC* p_data);
  ******************************************************************************/
 void BTA_GATTC_Disable(void);
 
-using BtaAppRegisterCallback = base::OnceCallback<void(uint8_t /* app_id */, uint8_t /* status */)>;
-
 /**
  * This function is called to register application callbacks with BTA GATTC
  *module.
  * p_client_cb - pointer to the application callback function.
  **/
-void BTA_GATTC_AppRegister(const std::string& name, tBTA_GATTC_CBACK* p_client_cb,
-                           BtaAppRegisterCallback cb, bool eatt_support);
+AppId BTA_GATTC_AppRegister(const std::string& name, const tBTA_GATTC_CBACK* p_client_cb,
+                            bool eatt_support);
 
 /*******************************************************************************
  *
@@ -315,12 +145,12 @@ void BTA_GATTC_AppRegister(const std::string& name, tBTA_GATTC_CBACK* p_client_c
  * Description      This function is called to deregister an application
  *                  from BTA GATTC module.
  *
- * Parameters       client_if - client interface identifier.
+ * Parameters       app_id - client interface identifier.
  *
  * Returns          None
  *
  ******************************************************************************/
-void BTA_GATTC_AppDeregister(tGATT_IF client_if);
+void BTA_GATTC_AppDeregister(AppId app_id);
 
 /*******************************************************************************
  *
@@ -329,7 +159,7 @@ void BTA_GATTC_AppDeregister(tGATT_IF client_if);
  * Description      Open a direct connection or add a background auto connection
  *                  bd address
  *
- * Parameters       client_if: server interface.
+ * Parameters       app_id: server interface.
  *                  remote_bda: remote device BD address.
  *                  connection_type: connection type used for the peer device
  *                  transport: Transport to be used for GATT connection
@@ -339,11 +169,12 @@ void BTA_GATTC_AppDeregister(tGATT_IF client_if);
  *                  auto_mtu_enabled: triggers mtu exchange with default mtu on connection
  *
  ******************************************************************************/
-void BTA_GATTC_Open(tGATT_IF client_if, const RawAddress& remote_bda,
-                    tBTM_BLE_CONN_TYPE connection_type);
-void BTA_GATTC_Open(tGATT_IF client_if, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
+void BTA_GATTC_Open(AppId app_id, const RawAddress& remote_bda, tBTM_BLE_CONN_TYPE connection_type);
+void BTA_GATTC_Open(AppId app_id, const RawAddress& remote_bda, tBLE_ADDR_TYPE addr_type,
                     tBTM_BLE_CONN_TYPE connection_type, tBT_TRANSPORT transport,
-                    uint16_t preferred_mtu, bool prefer_relax_mode, bool auto_mtu_enabled = false);
+                    bool prefer_relax_mode, bool auto_mtu_enabled = false,
+                    int8_t path_loss_threshold = BTGATT_PATH_LOSS_THRESHOLD_NO_FILTERING,
+                    int8_t rssi_threshold = BTGATT_RSSI_THRESHOLD_NO_FILTERING);
 
 /*******************************************************************************
  *
@@ -352,14 +183,14 @@ void BTA_GATTC_Open(tGATT_IF client_if, const RawAddress& remote_bda, tBLE_ADDR_
  * Description      Open a direct connection or add a background auto connection
  *                  bd address
  *
- * Parameters       client_if: server interface.
+ * Parameters       app_id: server interface.
  *                  remote_bda: remote device BD address.
  *                  is_direct: direct connection or background auto connection
  *
  * Returns          void
  *
  ******************************************************************************/
-void BTA_GATTC_CancelOpen(tGATT_IF client_if, const RawAddress& remote_bda, bool is_direct);
+void BTA_GATTC_CancelOpen(AppId app_id, const RawAddress& remote_bda, bool is_direct);
 
 /*******************************************************************************
  *
@@ -463,11 +294,24 @@ const gatt::Service* BTA_GATTC_GetOwningService(tCONN_ID conn_id, uint16_t handl
 void BTA_GATTC_GetGattDb(tCONN_ID conn_id, uint16_t start_handle, uint16_t end_handle,
                          btgatt_db_element_t** db, int* count);
 
+/*******************************************************************************
+ *
+ * Function         BTA_GATTC_PreloadGattDb
+ *
+ * Description      This function is called to preload the GATT database.
+ *
+ * Parameters       db: list of GATT database elements.
+ *                  p_hash: pointer to 16-byte array to receive the database hash.
+ *
+ * Returns          tGATT_STATUS: GATT_SUCCESS if successful, error code otherwise.
+ *
+ ******************************************************************************/
+tGATT_STATUS BTA_GATTC_PreloadGattDb(const std::vector<btgatt_db_element_t>& db, Octet16* p_hash);
+
 typedef void (*GATT_READ_OP_CB)(tCONN_ID conn_id, tGATT_STATUS status, uint16_t handle,
                                 uint16_t len, uint8_t* value, void* data);
 typedef void (*GATT_WRITE_OP_CB)(tCONN_ID conn_id, tGATT_STATUS status, uint16_t handle,
                                  uint16_t len, const uint8_t* value, void* data);
-typedef void (*GATT_CONFIGURE_MTU_OP_CB)(tCONN_ID conn_id, tGATT_STATUS status, void* data);
 typedef void (*GATT_READ_MULTI_OP_CB)(tCONN_ID conn_id, tGATT_STATUS status,
                                       tBTA_GATTC_MULTI& handles, uint16_t len, uint8_t* value,
                                       void* data);
@@ -564,14 +408,14 @@ void BTA_GATTC_SendIndConfirm(tCONN_ID conn_id, uint16_t cid);
  * Description      This function is called to register for notification of a
  *                  service.
  *
- * Parameters       client_if - client interface.
+ * Parameters       app_id - client interface.
  *                  remote_bda - target GATT server.
  *                  handle - GATT characteristic handle.
  *
  * Returns          OK if registration succeed, otherwise failed.
  *
  ******************************************************************************/
-tGATT_STATUS BTA_GATTC_RegisterForNotifications(tGATT_IF client_if, const RawAddress& remote_bda,
+tGATT_STATUS BTA_GATTC_RegisterForNotifications(AppId app_id, const RawAddress& remote_bda,
                                                 uint16_t handle);
 
 /*******************************************************************************
@@ -581,14 +425,14 @@ tGATT_STATUS BTA_GATTC_RegisterForNotifications(tGATT_IF client_if, const RawAdd
  * Description      This function is called to de-register for notification of a
  *                  service.
  *
- * Parameters       client_if - client interface.
+ * Parameters       app_id - client interface.
  *                  remote_bda - target GATT server.
  *                  handle - GATT characteristic handle.
  *
  * Returns          OK if deregistration succeed, otherwise failed.
  *
  ******************************************************************************/
-tGATT_STATUS BTA_GATTC_DeregisterForNotifications(tGATT_IF client_if, const RawAddress& remote_bda,
+tGATT_STATUS BTA_GATTC_DeregisterForNotifications(AppId app_id, const RawAddress& remote_bda,
                                                   uint16_t handle);
 
 /*******************************************************************************
@@ -649,13 +493,13 @@ void BTA_GATTC_ReadMultiple(tCONN_ID conn_id, tBTA_GATTC_MULTI& p_read_multi, bo
  *
  * Description      Refresh the server cache of the remote device
  *
- * Parameters       client_if - the client requesting refresh.
+ * Parameters       app_id - the client requesting refresh.
  *                  remote_bda - remote device BD address.
  *
  * Returns          void
  *
  ******************************************************************************/
-void BTA_GATTC_Refresh(tGATT_IF client_if, const RawAddress& remote_bda);
+void BTA_GATTC_Refresh(AppId app_id, const RawAddress& remote_bda);
 
 /*******************************************************************************
  *
@@ -671,8 +515,6 @@ void BTA_GATTC_Refresh(tGATT_IF client_if, const RawAddress& remote_bda);
  *
  ******************************************************************************/
 void BTA_GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu);
-void BTA_GATTC_ConfigureMTU(tCONN_ID conn_id, uint16_t mtu, GATT_CONFIGURE_MTU_OP_CB callback,
-                            void* cb_data);
 
 /*******************************************************************************
  *
@@ -743,15 +585,15 @@ void BTA_GATTS_Disable(void);
  * Description      This function is called to register application callbacks
  *                    with BTA GATTS module.
  *
- * Parameters       p_app_uuid - application UUID
+ * Parameters       name - application name
  *                  p_cback - pointer to the application callback function.
  *                  eatt_support: indicate eatt support.
  *
- * Returns          GATT_IF_INVALID for error, otherwise the app id
+ * Returns          APP_ID_INVALID for error, otherwise the app id
  *
  ******************************************************************************/
-tGATT_IF BTA_GATTS_AppRegister(const bluetooth::Uuid& app_uuid,
-                               const bluetooth::stack::tGATT_CBACK* p_cback, bool eatt_support);
+AppId BTA_GATTS_AppRegister(const std::string& name, const bluetooth::stack::AppCallbacks* p_cback,
+                            bool eatt_support);
 
 /*******************************************************************************
  *
@@ -759,12 +601,12 @@ tGATT_IF BTA_GATTS_AppRegister(const bluetooth::Uuid& app_uuid,
  *
  * Description      De-register with BTA GATT Server.
  *
- * Parameters       server_if: server interface
+ * Parameters       app_id: server interface
  *
  * Returns          void
  *
  ******************************************************************************/
-void BTA_GATTS_AppDeregister(tGATT_IF server_if);
+void BTA_GATTS_AppDeregister(AppId app_id);
 
 /*******************************************************************************
  *
@@ -774,14 +616,14 @@ void BTA_GATTS_AppDeregister(tGATT_IF server_if);
  *                  GATT database. a |BTA_GATTS_ADD_SRVC_EVT| is triggered to
  *                  report the status and attribute handles.
  *
- * Parameters       server_if: server interface.
+ * Parameters       app_id: server interface.
  *                  service: pointer to vector describing service.
  *
  * Returns          Returns |GATT_SERVICE_STARTED| on success or error if the
  *                  service cannot be added.
  *
  ******************************************************************************/
-tGATT_STATUS BTA_GATTS_AddService(tGATT_IF server_if, std::vector<btgatt_db_element_t>* service);
+tGATT_STATUS BTA_GATTS_AddService(AppId app_id, std::vector<btgatt_db_element_t>* service);
 
 /*******************************************************************************
  *
@@ -796,26 +638,39 @@ tGATT_STATUS BTA_GATTS_AddService(tGATT_IF server_if, std::vector<btgatt_db_elem
  * Returns          returns true on success, false otherwise.
  *
  ******************************************************************************/
-bool BTA_GATTS_DeleteService(tGATT_IF server_if, uint16_t service_id);
+bool BTA_GATTS_DeleteService(AppId app_id, uint16_t service_id, bool is_teardown);
 
 /*******************************************************************************
  *
  * Function         BTA_GATTS_HandleValueIndication
  *
- * Description      This function is called to read a characteristics
- *                  descriptor.
+ * Description      This function is called to send Indication
  *
  * Parameters       conn_id - connection identifier.
  *                  attr_id - attribute ID to indicate.
  *                  value - data to indicate.
- *                  need_confirm - if this indication expects a confirmation or
- *                                 not.
  *
  * Returns          GATT_SUCCESS or error code
  *
  ******************************************************************************/
 tGATT_STATUS BTA_GATTS_HandleValueIndication(tCONN_ID conn_id, uint16_t attr_id,
-                                             std::vector<uint8_t> value, bool need_confirm);
+                                             std::vector<uint8_t> value);
+
+/*******************************************************************************
+ *
+ * Function         BTA_GATTS_HandleValueNotification
+ *
+ * Description      This function is called to send Notification
+ *
+ * Parameters       conn_id - connection identifier.
+ *                  attr_id - attribute ID to indicate.
+ *                  value - data to indicate.
+ *
+ * Returns          GATT_SUCCESS or error code
+ *
+ ******************************************************************************/
+tGATT_STATUS BTA_GATTS_HandleValueNotification(uint16_t conn_id, uint16_t attr_id,
+                                               std::vector<uint8_t> value);
 
 /*******************************************************************************
  *
@@ -839,10 +694,5 @@ void BTA_GATTS_InitBonded(void);
 
 /* Initialize power management callbacks for GATT */
 extern void BTA_GATT_Init_gatt_pm_callbacks();
-
-namespace std {
-template <>
-struct formatter<tBTA_GATTC_EVT> : enum_formatter<tBTA_GATTC_EVT> {};
-}  // namespace std
 
 #endif /* BTA_GATT_API_H */

@@ -23,6 +23,7 @@
 #include <hidl/MQDescriptor.h>
 
 #include <future>
+#include <utility>
 #include <vector>
 
 #include "common/stop_watch_legacy.h"
@@ -186,7 +187,7 @@ BluetoothAudioClientInterface::BluetoothAudioClientInterface(
       session_started_(false),
       mDataMQ(nullptr),
       transport_(instance) {
-  death_recipient_ = death_recipient;
+  death_recipient_ = std::move(death_recipient);
 }
 
 bool BluetoothAudioClientInterface::IsValid() const {
@@ -201,6 +202,38 @@ std::vector<AudioCapabilities_2_1> BluetoothAudioClientInterface::GetAudioCapabi
   return capabilities_2_1_;
 }
 
+android::sp<IBluetoothAudioProvidersFactory_2_0>
+BluetoothAudioClientInterface::GetProvidersFactory_2_0() {
+  if (HalVersionManager::GetHalVersion() == BluetoothAudioHalVersion::VERSION_2_1) {
+    return GetProvidersFactory_2_1();
+  }
+  android::sp<IBluetoothAudioProvidersFactory_2_0> providers_factory =
+          IBluetoothAudioProvidersFactory_2_0::getService();
+  log::assert_that(providers_factory != nullptr,
+                   "V2_0::IBluetoothAudioProvidersFactory::getService() failed");
+
+  log::info("V2_0::IBluetoothAudioProvidersFactory::getService() returned {}{}",
+            std::format_ptr(providers_factory.get()),
+            providers_factory->isRemote() ? " (remote)" : " (local)");
+  return providers_factory;
+}
+
+android::sp<IBluetoothAudioProvidersFactory_2_1>
+BluetoothAudioClientInterface::GetProvidersFactory_2_1() {
+  if (HalVersionManager::GetHalVersion() != BluetoothAudioHalVersion::VERSION_2_1) {
+    return nullptr;
+  }
+  android::sp<IBluetoothAudioProvidersFactory_2_1> providers_factory =
+          IBluetoothAudioProvidersFactory_2_1::getService();
+  log::assert_that(providers_factory != nullptr,
+                   "V2_1::IBluetoothAudioProvidersFactory::getService() failed");
+
+  log::info("V2_1::IBluetoothAudioProvidersFactory::getService() returned {}{}",
+            std::format_ptr(providers_factory.get()),
+            providers_factory->isRemote() ? " (remote)" : " (local)");
+  return providers_factory;
+}
+
 std::vector<AudioCapabilities> BluetoothAudioClientInterface::GetAudioCapabilities(
         SessionType session_type) {
   std::vector<AudioCapabilities> capabilities(0);
@@ -210,14 +243,13 @@ std::vector<AudioCapabilities> BluetoothAudioClientInterface::GetAudioCapabiliti
     return capabilities;
   }
 
-  android::sp<IBluetoothAudioProvidersFactory_2_0> providersFactory =
-          HalVersionManager::GetProvidersFactory_2_0();
+  android::sp<IBluetoothAudioProvidersFactory_2_0> providersFactory = GetProvidersFactory_2_0();
   log::assert_that(providersFactory != nullptr,
                    "IBluetoothAudioProvidersFactory::getService() failed");
 
   auto getProviderCapabilities_cb =
           [&capabilities](const hidl_vec<AudioCapabilities>& audioCapabilities) {
-            for (auto capability : audioCapabilities) {
+            for (const auto& capability : audioCapabilities) {
               capabilities.push_back(capability);
             }
           };
@@ -237,14 +269,13 @@ std::vector<AudioCapabilities_2_1> BluetoothAudioClientInterface::GetAudioCapabi
     return capabilities_2_1;
   }
 
-  android::sp<IBluetoothAudioProvidersFactory_2_1> providersFactory =
-          HalVersionManager::GetProvidersFactory_2_1();
+  android::sp<IBluetoothAudioProvidersFactory_2_1> providersFactory = GetProvidersFactory_2_1();
   log::assert_that(providersFactory != nullptr,
                    "IBluetoothAudioProvidersFactory::getService() failed");
 
   auto getProviderCapabilities_cb =
           [&capabilities_2_1](const hidl_vec<AudioCapabilities_2_1>& audioCapabilities_2_1) {
-            for (auto capability_2_1 : audioCapabilities_2_1) {
+            for (const auto& capability_2_1 : audioCapabilities_2_1) {
               capabilities_2_1.push_back(capability_2_1);
             }
           };
@@ -261,15 +292,14 @@ void BluetoothAudioClientInterface::FetchAudioProvider() {
     log::warn("reflash");
   }
 
-  android::sp<IBluetoothAudioProvidersFactory_2_0> providersFactory =
-          HalVersionManager::GetProvidersFactory_2_0();
+  android::sp<IBluetoothAudioProvidersFactory_2_0> providersFactory = GetProvidersFactory_2_0();
   log::assert_that(providersFactory != nullptr,
                    "IBluetoothAudioProvidersFactory::getService() failed");
 
   auto getProviderCapabilities_cb = [&capabilities = this->capabilities_](
                                             const hidl_vec<AudioCapabilities>& audioCapabilities) {
     capabilities.clear();
-    for (auto capability : audioCapabilities) {
+    for (const auto& capability : audioCapabilities) {
       capabilities.push_back(capability);
     }
   };
@@ -321,8 +351,7 @@ void BluetoothAudioClientInterface::FetchAudioProvider_2_1() {
     log::warn("reflash");
   }
 
-  android::sp<IBluetoothAudioProvidersFactory_2_1> providersFactory =
-          HalVersionManager::GetProvidersFactory_2_1();
+  android::sp<IBluetoothAudioProvidersFactory_2_1> providersFactory = GetProvidersFactory_2_1();
   log::assert_that(providersFactory != nullptr,
                    "IBluetoothAudioProvidersFactory_2_1::getService() failed");
 
@@ -330,7 +359,7 @@ void BluetoothAudioClientInterface::FetchAudioProvider_2_1() {
           [&capabilities_2_1 = this->capabilities_2_1_](
                   const hidl_vec<AudioCapabilities_2_1>& audioCapabilities_2_1) {
             capabilities_2_1.clear();
-            for (auto capability_2_1 : audioCapabilities_2_1) {
+            for (const auto& capability_2_1 : audioCapabilities_2_1) {
               capabilities_2_1.push_back(capability_2_1);
             }
           };

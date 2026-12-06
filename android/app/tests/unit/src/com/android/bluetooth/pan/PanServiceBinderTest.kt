@@ -18,9 +18,9 @@ package com.android.bluetooth.pan
 
 import android.bluetooth.BluetoothProfile
 import android.content.AttributionSource
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import org.junit.Before
 import org.junit.Rule
@@ -28,10 +28,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mock
 import org.mockito.Mockito.verify
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.whenever
 
 /** Test cases for [PanServiceBinder]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class PanServiceBinderTest {
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -44,6 +46,7 @@ class PanServiceBinderTest {
 
     @Before
     fun setUp() {
+        doReturn(PanServiceBinderTest::class.java.packageName).whenever(source).packageName
         binder = PanServiceBinder(service)
     }
 

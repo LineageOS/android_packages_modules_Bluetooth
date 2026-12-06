@@ -33,12 +33,14 @@
 #include "bta/include/bta_ras_api.h"
 #include "bta/ras/ras_types.h"
 #include "gd/hci/controller.h"
-#include "gd/os/rand.h"
 #include "hardware/bt_common_types.h"
 #include "main/shim/entry.h"
+#include "stack/btm/btm_dev.h"
+#include "stack/btm/btm_device_record.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/btm_ble_addr.h"
 #include "stack/include/btm_ble_api_types.h"
+#include "stack/include/btm_sec_api.h"
 #include "stack/include/gatt_api.h"
 #include "stack/include/main_thread.h"
 
@@ -55,6 +57,7 @@ RasServerImpl* instance = nullptr;
 
 static constexpr uint32_t kSupportedFeatures = feature::kRealTimeRangingData;
 static constexpr uint16_t kBufferSize = 3;
+static constexpr uint8_t kMinEncryptionKeySize = 16;
 
 class RasServerImpl : public bluetooth::ras::RasServer {
 public:
@@ -95,8 +98,8 @@ public:
     do_in_main_thread(base::BindOnce(&RasServerImpl::do_initialize, base::Unretained(this)));
   }
 
-  static void OnGattConnStatic(tGATT_IF /*server_if*/, const RawAddress& remote_bda,
-                               tCONN_ID conn_id, bool connected, tGATT_DISCONN_REASON /*reason*/,
+  static void OnGattConnStatic(AppId /*app_id*/, const RawAddress& remote_bda, tCONN_ID conn_id,
+                               bool connected, tGATT_DISCONN_REASON /*reason*/,
                                tBT_TRANSPORT transport) {
     if (instance) {
       if (connected) {
@@ -143,9 +146,9 @@ public:
     }
   }
 
-  static void OnGattMtuChangedStatic(tCONN_ID conn_id, const RawAddress& remote_bda, uint16_t mtu) {
+  static void OnGattMtuChangedStatic(tCONN_ID conn_id, uint16_t mtu, tGATT_STATUS status) {
     if (instance) {
-      instance->OnGattMtuChanged(conn_id, remote_bda, mtu);
+      instance->OnGattMtuChanged(conn_id, mtu, status);
     }
   }
 
@@ -155,34 +158,29 @@ public:
       log::info("controller does not support channel sounding.");
       return;
     }
-    Uuid uuid = Uuid::From128BitBE(bluetooth::os::GenerateRandom<Uuid::kNumBytes128>());
-    app_uuid_ = uuid;
-    log::info("Register server with uuid:{}", app_uuid_.ToString());
-
     static bluetooth::stack::tGATT_REQ_CBACK ras_p_req_cb = {
             .read_characteristic_cb = OnGattReadCharacteristicStatic,
             .read_descriptor_cb = OnGattReadDescriptorStatic,
             .write_characteristic_cb = OnGattWriteCharacteristicStatic,
             .write_descriptor_cb = OnGattWriteDescriptorStatic,
             .exec_write_cb = tGATT_REQ_CBACK::do_nothing,
-            .mtu_changed_cb = OnGattMtuChangedStatic,
             .conf_cb = tGATT_REQ_CBACK::do_nothing,
     };
 
-    static const stack::tGATT_CBACK ras_ops = {
+    static const stack::AppCallbacks ras_ops = {
             .p_conn_cb = OnGattConnStatic,
             .p_req_cb = &ras_p_req_cb,
+            .p_mtu_changed_cb = OnGattMtuChangedStatic,
     };
 
-    server_if_ = BTA_GATTS_AppRegister(app_uuid_, &ras_ops, false);
-    log::info("server_if: {}", server_if_);
+    server_if_ = BTA_GATTS_AppRegister("RasServer", &ras_ops, false);
+    log::info("app_id: {}", server_if_);
 
-    if (server_if_ == stack::GATT_IF_INVALID) {
+    if (server_if_ == stack::APP_ID_INVALID) {
       log::warn("Register Server fail");
       return;
     }
 
-    constexpr uint16_t key_mask = ((16 - 7) << 12);
     std::vector<btgatt_db_element_t> service = {
             // RAS service
             btgatt_db_element_t{.uuid = kRangingService, .type = BTGATT_DB_PRIMARY_SERVICE},
@@ -190,69 +188,69 @@ public:
             btgatt_db_element_t{.uuid = kRasFeaturesCharacteristic,
                                 .type = BTGATT_DB_CHARACTERISTIC,
                                 .properties = GATT_CHAR_PROP_BIT_READ,
-                                .permissions = GATT_PERM_READ_ENCRYPTED | key_mask},
+                                .permissions = GATT_PERM_READ},
 
             // Real-time Ranging Data (Optional)
             btgatt_db_element_t{
                     .uuid = kRasRealTimeRangingDataCharacteristic,
                     .type = BTGATT_DB_CHARACTERISTIC,
                     .properties = GATT_CHAR_PROP_BIT_NOTIFY | GATT_CHAR_PROP_BIT_INDICATE,
-                    .permissions = GATT_PERM_READ_ENCRYPTED | key_mask},
+                    .permissions = GATT_PERM_READ},
             btgatt_db_element_t{.uuid = kClientCharacteristicConfiguration,
                                 .type = BTGATT_DB_DESCRIPTOR,
-                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ | key_mask},
+                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ},
 
             // On-demand Ranging Data
             btgatt_db_element_t{
                     .uuid = kRasOnDemandDataCharacteristic,
                     .type = BTGATT_DB_CHARACTERISTIC,
                     .properties = GATT_CHAR_PROP_BIT_NOTIFY | GATT_CHAR_PROP_BIT_INDICATE,
-                    .permissions = GATT_PERM_READ_ENCRYPTED | key_mask},
+                    .permissions = GATT_PERM_READ},
             btgatt_db_element_t{.uuid = kClientCharacteristicConfiguration,
                                 .type = BTGATT_DB_DESCRIPTOR,
-                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ | key_mask},
+                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ},
 
             // RAS Control Point (RAS-CP)
             btgatt_db_element_t{
                     .uuid = kRasControlPointCharacteristic,
                     .type = BTGATT_DB_CHARACTERISTIC,
                     .properties = GATT_CHAR_PROP_BIT_WRITE_NR | GATT_CHAR_PROP_BIT_INDICATE,
-                    .permissions = GATT_PERM_WRITE_ENCRYPTED | key_mask},
+                    .permissions = GATT_PERM_WRITE},
             btgatt_db_element_t{.uuid = kClientCharacteristicConfiguration,
                                 .type = BTGATT_DB_DESCRIPTOR,
-                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ | key_mask},
+                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ},
 
             // Ranging Data Ready
             btgatt_db_element_t{.uuid = kRasRangingDataReadyCharacteristic,
                                 .type = BTGATT_DB_CHARACTERISTIC,
                                 .properties = GATT_CHAR_PROP_BIT_READ | GATT_CHAR_PROP_BIT_NOTIFY |
                                               GATT_CHAR_PROP_BIT_INDICATE,
-                                .permissions = GATT_PERM_READ_ENCRYPTED | key_mask},
+                                .permissions = GATT_PERM_READ},
             btgatt_db_element_t{.uuid = kClientCharacteristicConfiguration,
                                 .type = BTGATT_DB_DESCRIPTOR,
-                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ | key_mask},
+                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ},
 
             // Ranging Data Overwritten
             btgatt_db_element_t{.uuid = kRasRangingDataOverWrittenCharacteristic,
                                 .type = BTGATT_DB_CHARACTERISTIC,
                                 .properties = GATT_CHAR_PROP_BIT_READ | GATT_CHAR_PROP_BIT_NOTIFY |
                                               GATT_CHAR_PROP_BIT_INDICATE,
-                                .permissions = GATT_PERM_READ_ENCRYPTED | key_mask},
+                                .permissions = GATT_PERM_READ},
             btgatt_db_element_t{.uuid = kClientCharacteristicConfiguration,
                                 .type = BTGATT_DB_DESCRIPTOR,
-                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ | key_mask}};
+                                .permissions = GATT_PERM_WRITE | GATT_PERM_READ}};
 
     for (auto& vsc : vendor_specific_characteristics_) {
-      service.push_back(btgatt_db_element_t{
-              .uuid = vsc.characteristicUuid_,
-              .type = BTGATT_DB_CHARACTERISTIC,
-              .properties = GATT_CHAR_PROP_BIT_READ | GATT_CHAR_PROP_BIT_WRITE,
-              .permissions = GATT_PERM_READ_ENCRYPTED | GATT_PERM_WRITE_ENCRYPTED | key_mask});
+      service.push_back(
+              btgatt_db_element_t{.uuid = vsc.characteristicUuid_,
+                                  .type = BTGATT_DB_CHARACTERISTIC,
+                                  .properties = GATT_CHAR_PROP_BIT_READ | GATT_CHAR_PROP_BIT_WRITE,
+                                  .permissions = GATT_PERM_READ | GATT_PERM_WRITE});
       log::info("Push vendor_specific_characteristics uuid {}", vsc.characteristicUuid_);
     }
 
     auto status = BTA_GATTS_AddService(server_if_, &service);
-    log::info("status: {}, server_if: {}", gatt_status_text(status), server_if_);
+    log::info("status: {}, app_id: {}", gatt_status_text(status), server_if_);
     RasCharacteristic* current_characteristic;
     for (uint16_t i = 0; i < service.size(); i++) {
       uint16_t attribute_handle = service[i].attribute_handle;
@@ -273,14 +271,16 @@ public:
     }
   }
 
-  void RegisterCallbacks(bluetooth::ras::RasServerCallbacks* callbacks) { callbacks_ = callbacks; }
+  void RegisterCallbacks(bluetooth::ras::RasServerCallbacks* callbacks) override {
+    callbacks_ = callbacks;
+  }
 
-  void SetVendorSpecificCharacteristic(
-          const std::vector<VendorSpecificCharacteristic>& vendor_specific_characteristics) {
+  void SetVendorSpecificCharacteristic(const std::vector<VendorSpecificCharacteristic>&
+                                               vendor_specific_characteristics) override {
     vendor_specific_characteristics_ = vendor_specific_characteristics;
   }
 
-  void HandleVendorSpecificReplyComplete(RawAddress address, bool success) {
+  void HandleVendorSpecificReplyComplete(RawAddress address, bool success) override {
     log::info("address:{}, success:{}", address, success);
     tBLE_BD_ADDR ble_bd_addr;
     ResolveAddress(ble_bd_addr, address);
@@ -296,7 +296,7 @@ public:
   }
 
   void PushProcedureData(RawAddress address, uint16_t procedure_counter, bool is_last,
-                         std::vector<uint8_t> data) {
+                         std::vector<uint8_t> data) override {
     log::debug("{}, counter:{}, is_last:{}, with size {}", address, procedure_counter, is_last,
                data.size());
     tBLE_BD_ADDR ble_bd_addr;
@@ -315,8 +315,12 @@ public:
       bool use_notification = ccc_real_time & GATT_CLT_CONFIG_NOTIFICATION;
       uint16_t attr_id =
               GetCharacteristic(kRasRealTimeRangingDataCharacteristic)->attribute_handle_;
-      log::debug("Send Real-time Ranging Data is_last {}", is_last);
-      BTA_GATTS_HandleValueIndication(tracker.conn_id_, attr_id, data, !use_notification);
+      log::verbose("Send Real-time Ranging Data is_last {}", is_last);
+      if (use_notification) {
+        BTA_GATTS_HandleValueNotification(tracker.conn_id_, attr_id, data);
+      } else {
+        BTA_GATTS_HandleValueIndication(tracker.conn_id_, attr_id, data);
+      }
     }
 
     if (ccc_data_ready == GATT_CLT_CONFIG_NONE && ccc_data_over_written == GATT_CLT_CONFIG_NONE) {
@@ -339,7 +343,11 @@ public:
         std::vector<uint8_t> value(kRingingCounterSize);
         value[0] = (procedure_counter & 0xFF);
         value[1] = (procedure_counter >> 8) & 0xFF;
-        BTA_GATTS_HandleValueIndication(tracker.conn_id_, attr_id, value, need_confirm);
+        if (need_confirm) {
+          BTA_GATTS_HandleValueIndication(tracker.conn_id_, attr_id, value);
+        } else {
+          BTA_GATTS_HandleValueNotification(tracker.conn_id_, attr_id, value);
+        }
       }
     }
 
@@ -359,7 +367,11 @@ public:
       std::vector<uint8_t> value(kRingingCounterSize);
       value[0] = (begin->ranging_counter_ & 0xFF);
       value[1] = (begin->ranging_counter_ >> 8) & 0xFF;
-      BTA_GATTS_HandleValueIndication(tracker.conn_id_, attr_id, value, need_confirm);
+      if (need_confirm) {
+        BTA_GATTS_HandleValueIndication(tracker.conn_id_, attr_id, value);
+      } else {
+        BTA_GATTS_HandleValueNotification(tracker.conn_id_, attr_id, value);
+      }
       tracker.buffers_.erase(begin);
     }
   }
@@ -384,13 +396,14 @@ public:
     callbacks_->OnRasServerConnected(identity_address);
   }
 
-  void OnGattMtuChanged(tCONN_ID /*conn_id*/, const RawAddress& remote_bda, uint16_t mtu) {
+  void OnGattMtuChanged(tCONN_ID conn_id, uint16_t mtu, tGATT_STATUS) {
     log::info("mtu is changed as {}", mtu);
-    auto it = trackers_.find(remote_bda);
+    auto it = std::find_if(trackers_.begin(), trackers_.end(),
+                           [conn_id](const auto& pair) { return pair.second.conn_id_ == conn_id; });
     if (it != trackers_.end()) {
       it->second.mtu = mtu;
 
-      RawAddress address = remote_bda;
+      RawAddress address = it->first;
       tBLE_ADDR_TYPE address_type = BLE_ADDR_PUBLIC_ID;
       btm_random_pseudo_to_identity_addr(&address, &address_type);
       callbacks_->OnMtuChangedFromServer(address, it->second.mtu);
@@ -423,6 +436,13 @@ public:
     if (characteristics_.find(handle) == characteristics_.end()) {
       log::error("Invalid handle 0x{:04x}", handle);
       BTA_GATTS_SendRsp(conn_id, trans_id, GATT_INVALID_HANDLE, std::move(p_msg));
+      return;
+    }
+
+    tGATT_STATUS security_status = ValidateSecurity(remote_bda);
+    if (security_status != GATT_SUCCESS) {
+      log::error("{}", gatt_status_text(security_status));
+      BTA_GATTS_SendRsp(conn_id, trans_id, security_status, std::move(p_msg));
       return;
     }
 
@@ -482,6 +502,13 @@ public:
       BTA_GATTS_SendRsp(conn_id, trans_id, GATT_INVALID_HANDLE, std::move(p_msg));
       return;
     }
+
+    tGATT_STATUS security_status = ValidateSecurity(remote_bda);
+    if (security_status != GATT_SUCCESS) {
+      log::error("{}", gatt_status_text(security_status));
+      BTA_GATTS_SendRsp(conn_id, trans_id, security_status, std::move(p_msg));
+      return;
+    }
     log::info("Read CCC for uuid, {}", getUuidName(characteristic->uuid_));
     uint16_t ccc_value = 0;
     if (trackers_.find(remote_bda) != trackers_.end()) {
@@ -505,6 +532,13 @@ public:
     if (characteristics_.find(handle) == characteristics_.end()) {
       log::error("Invalid handle {}", handle);
       BTA_GATTS_SendRsp(conn_id, trans_id, GATT_INVALID_HANDLE, std::move(p_msg));
+      return;
+    }
+
+    tGATT_STATUS security_status = ValidateSecurity(remote_bda);
+    if (security_status != GATT_SUCCESS) {
+      log::error("{}", gatt_status_text(security_status));
+      BTA_GATTS_SendRsp(conn_id, trans_id, security_status, std::move(p_msg));
       return;
     }
 
@@ -586,6 +620,13 @@ public:
     if (characteristic == nullptr) {
       log::warn("Can't find Characteristic for CCC Descriptor, handle 0x{:04x}", handle);
       BTA_GATTS_SendRsp(conn_id, trans_id, GATT_INVALID_HANDLE, std::move(p_msg));
+      return;
+    }
+
+    tGATT_STATUS security_status = ValidateSecurity(remote_bda);
+    if (security_status != GATT_SUCCESS) {
+      log::error("{}", gatt_status_text(security_status));
+      BTA_GATTS_SendRsp(conn_id, trans_id, security_status, std::move(p_msg));
       return;
     }
 
@@ -677,8 +718,11 @@ public:
           break;
         }
         log::info("Send On Demand Ranging Data, segment {}", i);
-        BTA_GATTS_HandleValueIndication(tracker->conn_id_, attr_id, it->segments_[i],
-                                        !use_notification);
+        if (use_notification) {
+          BTA_GATTS_HandleValueNotification(tracker->conn_id_, attr_id, it->segments_[i]);
+        } else {
+          BTA_GATTS_HandleValueIndication(tracker->conn_id_, attr_id, it->segments_[i]);
+        }
       }
       log::info("Send COMPLETE_RANGING_DATA_RESPONSE, ranging_counter:{}", ranging_counter);
       std::vector<uint8_t> response(3, 0);
@@ -687,7 +731,7 @@ public:
       response[2] = (ranging_counter >> 8) & 0xFF;
       BTA_GATTS_HandleValueIndication(
               tracker->conn_id_,
-              GetCharacteristic(kRasControlPointCharacteristic)->attribute_handle_, response, true);
+              GetCharacteristic(kRasControlPointCharacteristic)->attribute_handle_, response);
       tracker->handling_control_point_command_ = false;
       return;
     } else {
@@ -726,7 +770,7 @@ public:
     response[1] = (uint8_t)response_code_value;
     BTA_GATTS_HandleValueIndication(
             tracker->conn_id_, GetCharacteristic(kRasControlPointCharacteristic)->attribute_handle_,
-            response, true);
+            response);
     tracker->handling_control_point_command_ = false;
   }
 
@@ -749,9 +793,28 @@ public:
   }
 
   void ResolveAddress(tBLE_BD_ADDR& ble_bd_addr, const RawAddress& address) {
+    const BtmDevice* p_device = btm_find_dev(address);
+    if (p_device != nullptr) {
+      ble_bd_addr.bda = p_device->ble.pseudo_addr.IsEmpty() ? address : p_device->ble.pseudo_addr;
+      ble_bd_addr.type = p_device->ble.AddressType();
+      return;
+    }
     ble_bd_addr.bda = address;
     ble_bd_addr.type = BLE_ADDR_RANDOM;
     maybe_resolve_address(&ble_bd_addr.bda, &ble_bd_addr.type);
+  }
+
+  tGATT_STATUS ValidateSecurity(const RawAddress& remote_bda) const {
+    if (get_security_client_interface().BTM_IsTakEncrypted(remote_bda)) {
+      return GATT_SUCCESS;
+    }
+    if (!get_security_client_interface().BTM_IsEncrypted(remote_bda, BT_TRANSPORT_LE)) {
+      return GATT_INSUF_ENCRYPTION;
+    }
+    if (get_security_client_interface().BTM_BleReadSecKeySize(remote_bda) < kMinEncryptionKeySize) {
+      return GATT_INSUF_KEY_SIZE;
+    }
+    return GATT_SUCCESS;
   }
 
   DataBuffer& InitDataBuffer(RawAddress address, uint16_t procedure_counter) {
@@ -778,7 +841,6 @@ public:
   }
 
 private:
-  bluetooth::Uuid app_uuid_;
   uint16_t server_if_;
   // A map to associate characteristics with handles
   std::unordered_map<uint16_t, RasCharacteristic> characteristics_;

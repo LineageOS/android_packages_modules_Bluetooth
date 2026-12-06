@@ -20,9 +20,12 @@ import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothProfile.STATE_CONNECTED
 import android.bluetooth.BluetoothProfile.STATE_CONNECTING
 import android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.BluetoothUuid
+import android.platform.test.annotations.DisableFlags
+import android.platform.test.annotations.EnableFlags
+import android.platform.test.flag.junit.SetFlagsRule
 import android.provider.Settings
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import androidx.test.platform.app.InstrumentationRegistry
 import com.android.bluetooth.BluetoothMetricsProto
@@ -32,16 +35,21 @@ import com.android.bluetooth.BluetoothStatsLog.HEARING_DEVICE_ACTIVE_EVENT_REPOR
 import com.android.bluetooth.BluetoothStatsLog.HEARING_DEVICE_ACTIVE_EVENT_REPORTED__DEVICE_TYPE__CLASSIC
 import com.android.bluetooth.BluetoothStatsLog.HEARING_DEVICE_ACTIVE_EVENT_REPORTED__DEVICE_TYPE__LE_AUDIO_DUAL
 import com.android.bluetooth.BluetoothStatsLog.HEARING_DEVICE_ACTIVE_EVENT_REPORTED__DEVICE_TYPE__LE_AUDIO_ONLY
+import com.android.bluetooth.R
 import com.android.bluetooth.TestUtils
 import com.android.bluetooth.btservice.AdapterService
 import com.android.bluetooth.btservice.RemoteDevices
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.getTestDevice
+import com.android.bluetooth.storage.BluetoothStorageManager
+import com.android.bluetooth.storage.CarKitInfo
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.hash.BloomFilter
 import com.google.common.hash.Funnels
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import com.google.protobuf.InvalidProtocolBufferException
-import java.io.ByteArrayInputStream
 import java.time.LocalDateTime
 import java.time.ZoneId
 import org.junit.After
@@ -62,12 +70,14 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [MetricsLogger]. */
 @MediumTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class MetricsLoggerTest {
     @get:Rule val mockitoRule = MockitoRule()
+    @get:Rule val setFlagsRule = SetFlagsRule()
 
     @Mock private lateinit var adapterService: AdapterService
     @Mock private lateinit var remoteDevices: RemoteDevices
+    @Mock private lateinit var storageManager: BluetoothStorageManager
 
     private val device = getTestDevice(0)
 
@@ -77,27 +87,23 @@ class MetricsLoggerTest {
             "AirpoDs-pro" to "airpodspro",
             "Someone's AirpoDs" to "airpods",
             "Galaxy Buds pro" to "galaxybudspro",
-            "Someone's AirpoDs" to "airpods",
-            "My BMW X5" to "bmwx5",
             "Jane Doe's Tesla Model--X" to "teslamodelx",
             "TESLA of Jane DOE" to "tesla",
             "SONY WH-1000XM4" to "sonywh1000xm4",
             "Amazon Echo Dot" to "amazonechodot",
             "Chevy my link" to "chevymylink",
-            "Dad's Hyundai i10" to "hyundai",
+            "Dad's Hyundai i10" to "hyundaii10",
             "Mike's new Galaxy Buds 2" to "galaxybuds2",
-            "My third Ford F-150" to "fordf150",
-            "Bose QuietComfort 35 Series 2" to "bosequietcomfort35",
-            "Fitbit versa 3 band" to "fitbitversa3",
+            "Bose QuietComfort 35 Series 2" to "bosequietcomfort35series2",
             "my vw bt" to "myvw",
             "SomeDevice1" to "",
             "My traverse" to "traverse",
             "My Xbox wireless" to "xboxwireless",
             "Your buds3 lite NC" to "buds3lite",
-            "MC's razer" to "razer",
+            "My BMW X5" to "bmwx5",
+            "My third Ford F-150" to "fordf150",
             "Tim's Google Pixel Watch" to "googlepixelwatch",
             "lexus is connected" to "lexusis",
-            "My wireless flash x earbuds" to "wirelessflashx",
         )
 
     private lateinit var testableMetricsLogger: TestableMetricsLogger
@@ -122,6 +128,10 @@ class MetricsLoggerTest {
 
     @Before
     fun setUp() {
+        val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+        doReturn(targetContext.resources).whenever(adapterService).resources
+        doReturn(storageManager).whenever(adapterService).storage
+
         testableMetricsLogger = TestableMetricsLogger()
         testableMetricsLogger.init(adapterService, remoteDevices)
     }
@@ -193,6 +203,64 @@ class MetricsLoggerTest {
     }
 
     @Test
+    @EnableFlags(Flags.FLAG_METRICS_RAW_BLOOMFILTER)
+    fun testInitBloomFilter_flagEnabled_initializesFromRawResource() {
+        // Close the globally initialized one
+        testableMetricsLogger.close()
+
+        val logger = TestableMetricsLogger()
+        logger.init(adapterService, remoteDevices)
+
+        assertThat(logger.isInitialized).isTrue()
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_METRICS_RAW_BLOOMFILTER)
+    fun testInitBloomFilter_flagEnabled_inputStreamNull() {
+        testableMetricsLogger.close()
+        val mockResources = Mockito.mock(android.content.res.Resources::class.java)
+        doReturn(mockResources).whenever(adapterService).resources
+        doReturn(null).whenever(mockResources).openRawResource(any<Int>())
+
+        val logger = TestableMetricsLogger()
+        logger.init(adapterService, remoteDevices)
+
+        assertThat(logger.isInitialized).isTrue()
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_METRICS_RAW_BLOOMFILTER)
+    fun testInitBloomFilter_flagEnabled_ioException() {
+        testableMetricsLogger.close()
+        val mockResources = Mockito.mock(android.content.res.Resources::class.java)
+        doReturn(mockResources).whenever(adapterService).resources
+        val exceptionInputStream =
+            object : java.io.InputStream() {
+                override fun read(): Int {
+                    throw java.io.IOException("Test Exception")
+                }
+            }
+        doReturn(exceptionInputStream).whenever(mockResources).openRawResource(any<Int>())
+
+        val logger = TestableMetricsLogger()
+        logger.init(adapterService, remoteDevices)
+
+        assertThat(logger.isInitialized).isTrue()
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_METRICS_RAW_BLOOMFILTER)
+    fun testInitBloomFilter_flagDisabled_initializesFromFileFallback() {
+        testableMetricsLogger.close()
+
+        val logger = TestableMetricsLogger()
+        // With flag off, it will try to access /data/misc... fail, and fallback to hardcoded string
+        logger.init(adapterService, remoteDevices)
+
+        assertThat(logger.isInitialized).isTrue()
+    }
+
+    @Test
     fun testDeviceNameToSha() {
         initTestingBloomfilter()
         for (entry in SANITIZED_DEVICE_NAME_MAP.entries) {
@@ -223,6 +291,196 @@ class MetricsLoggerTest {
     }
 
     @Test
+    fun testDeviceTypeMetadataFromBluetoothDevice() {
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+        doReturn("Watch".toByteArray(Charsets.UTF_8))
+            .whenever(adapterService)
+            .getMetadata(bluetoothDevice, android.bluetooth.BluetoothDevice.METADATA_DEVICE_TYPE)
+
+        val remoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+        try {
+            val bluetoothRemoteDeviceInformation =
+                BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                    remoteDeviceInformationBytes
+                )
+            assertThat(bluetoothRemoteDeviceInformation.deviceTypeMetadata.number)
+                .isEqualTo(android.bluetooth.BluetoothProtoEnums.WATCH)
+        } catch (e: InvalidProtocolBufferException) {
+            assertThat(e.message).isNull() // test failure here
+        }
+    }
+
+    @Test
+    fun testDisManufacturerAndModelFromBluetoothDevice() {
+        initTestingBloomfilter()
+        initTestingMedicalBloomfilter()
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+        val manufacturer = "rphonakhearingaid"
+        val model = "rphonakhearingaid"
+
+        doReturn(manufacturer.toByteArray(Charsets.UTF_8))
+            .whenever(adapterService)
+            .getMetadata(
+                bluetoothDevice,
+                android.bluetooth.BluetoothDevice.METADATA_MANUFACTURER_NAME,
+            )
+        doReturn(model.toByteArray(Charsets.UTF_8))
+            .whenever(adapterService)
+            .getMetadata(bluetoothDevice, android.bluetooth.BluetoothDevice.METADATA_MODEL_NAME)
+
+        val remoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+        try {
+            val bluetoothRemoteDeviceInformation =
+                BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                    remoteDeviceInformationBytes
+                )
+            val expectedMfgHash = MetricsLogger.getSha256String("rphonakhearingaid")
+            val expectedModelHash = MetricsLogger.getSha256String("rphonakhearingaid")
+
+            assertThat(bluetoothRemoteDeviceInformation.allowlistedDisManufacturerHash)
+                .isEqualTo(expectedMfgHash)
+            assertThat(bluetoothRemoteDeviceInformation.allowlistedDisModelHash)
+                .isEqualTo(expectedModelHash)
+        } catch (e: InvalidProtocolBufferException) {
+            assertThat(e.message).isNull() // test failure here
+        }
+    }
+
+    @Test
+    fun testCarkitInformationFromBluetoothDevice() {
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+
+        val carKitInfo =
+            CarKitInfo.newBuilder()
+                .setManufacturerName("Google Companion Test")
+                .setModelName("Grizzly Headset 2026")
+                .setModelYear("2026")
+                .setHeadUnitManufacturerName("Pixel Auto HU")
+                .setHeadUnitModelName("HeadUnit-Companion")
+                .setHeadUnitBuild("Build-999")
+                .setHeadUnitSoftwareVersion("v1.0.0")
+                .build()
+        doReturn(carKitInfo).whenever(storageManager).getCarKitInfo(bluetoothDevice)
+
+        val remoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+        val bluetoothRemoteDeviceInformation =
+            BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                remoteDeviceInformationBytes
+            )
+
+        assertThat(bluetoothRemoteDeviceInformation.hasCarkitInformation()).isTrue()
+        val carkitInfoProto = bluetoothRemoteDeviceInformation.carkitInformation
+        assertThat(carkitInfoProto.carManufacturerName).isEqualTo("Google Companion Test")
+        assertThat(carkitInfoProto.carModelName).isEqualTo("Grizzly Headset 2026")
+        assertThat(carkitInfoProto.carModelYear).isEqualTo("2026")
+        assertThat(carkitInfoProto.headUnitManufacturerName).isEqualTo("Pixel Auto HU")
+        assertThat(carkitInfoProto.headUnitModelName).isEqualTo("HeadUnit-Companion")
+        assertThat(carkitInfoProto.headUnitBuild).isEqualTo("Build-999")
+        assertThat(carkitInfoProto.headUnitSoftwareVersion).isEqualTo("v1.0.0")
+    }
+
+    @Test
+    fun testNullCarkitInformationNotLogged() {
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+
+        doReturn(null).whenever(storageManager).getCarKitInfo(bluetoothDevice)
+
+        val remoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+        val bluetoothRemoteDeviceInformation =
+            BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                remoteDeviceInformationBytes
+            )
+
+        assertThat(bluetoothRemoteDeviceInformation.hasCarkitInformation()).isFalse()
+    }
+
+    @Test
+    fun testEmptyCarkitInformationNotLogged() {
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+
+        val emptyCarKitInfo = CarKitInfo.getDefaultInstance()
+        doReturn(emptyCarKitInfo).whenever(storageManager).getCarKitInfo(bluetoothDevice)
+
+        val remoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+        val bluetoothRemoteDeviceInformation =
+            BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                remoteDeviceInformationBytes
+            )
+
+        assertThat(bluetoothRemoteDeviceInformation.hasCarkitInformation()).isFalse()
+    }
+
+    @Test
+    fun testPartialCarkitInformationLogged() {
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+
+        val partialCarKitInfo =
+            CarKitInfo.newBuilder().setManufacturerName("Honda").setModelYear("2025").build()
+        doReturn(partialCarKitInfo).whenever(storageManager).getCarKitInfo(bluetoothDevice)
+
+        val remoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+        val bluetoothRemoteDeviceInformation =
+            BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                remoteDeviceInformationBytes
+            )
+
+        assertThat(bluetoothRemoteDeviceInformation.hasCarkitInformation()).isTrue()
+        val carkitInfoProto = bluetoothRemoteDeviceInformation.carkitInformation
+        assertThat(carkitInfoProto.carManufacturerName).isEqualTo("Honda")
+        assertThat(carkitInfoProto.carModelYear).isEqualTo("2025")
+        assertThat(carkitInfoProto.carModelName).isEmpty()
+        assertThat(carkitInfoProto.headUnitManufacturerName).isEmpty()
+        assertThat(carkitInfoProto.headUnitModelName).isEmpty()
+        assertThat(carkitInfoProto.headUnitBuild).isEmpty()
+        assertThat(carkitInfoProto.headUnitSoftwareVersion).isEmpty()
+    }
+
+    @Test
+    fun testEachIndividualCarkitFieldTriggersLogging() {
+        val bluetoothDevice = TestUtils.getTestDevice(0)
+
+        val fieldSetters: List<Pair<String, (CarKitInfo.Builder) -> CarKitInfo.Builder>> =
+            listOf(
+                "carManufacturerName" to { b -> b.setManufacturerName("TestMfg") },
+                "carModelName" to { b -> b.setModelName("TestModel") },
+                "carModelYear" to { b -> b.setModelYear("2026") },
+                "headUnitManufacturerName" to { b -> b.setHeadUnitManufacturerName("TestHuMfg") },
+                "headUnitModelName" to { b -> b.setHeadUnitModelName("TestHuModel") },
+                "headUnitBuild" to { b -> b.setHeadUnitBuild("TestBuild") },
+                "headUnitSoftwareVersion" to { b -> b.setHeadUnitSoftwareVersion("TestSwVer") },
+            )
+
+        for ((fieldName, setter) in fieldSetters) {
+            val singleFieldInfo = setter(CarKitInfo.newBuilder()).build()
+            doReturn(singleFieldInfo).whenever(storageManager).getCarKitInfo(bluetoothDevice)
+
+            val remoteDeviceInformationBytes =
+                testableMetricsLogger.getRemoteDeviceInfoProto(bluetoothDevice)
+
+            val proto =
+                BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                    remoteDeviceInformationBytes
+                )
+
+            assertWithMessage("hasCarkitInformation for field $fieldName")
+                .that(proto.hasCarkitInformation())
+                .isTrue()
+        }
+    }
+
+    @Test
     fun testGetAllowlistedDeviceNameHashForMedicalDevice() {
         val deviceName = "Sam's rphonak hearing aid"
         val expectMedicalDeviceSha256 = MetricsLogger.getSha256String("rphonakhearingaid")
@@ -231,17 +489,13 @@ class MetricsLoggerTest {
             testableMetricsLogger.getAllowlistedDeviceNameHash(deviceName, true)
 
         assertThat(actualMedicalDeviceSha256).isEqualTo(expectMedicalDeviceSha256)
-    }
 
-    @Test
-    fun testGetAllowlistedDeviceNameHashForMedicalDeviceIdentifiedLogging() {
-        val deviceName = "Sam's rphonak hearing aid"
-        val expectMedicalDeviceSha256 = ""
+        val demantDeviceName = "Sam's demant device"
+        val expectDemantSha256 = MetricsLogger.getSha256String("demant")
+        val actualDemantSha256 =
+            testableMetricsLogger.getAllowlistedDeviceNameHash(demantDeviceName, true)
 
-        val actualMedicalDeviceSha256 =
-            testableMetricsLogger.getAllowlistedDeviceNameHash(deviceName, false)
-
-        assertThat(actualMedicalDeviceSha256).isEqualTo(expectMedicalDeviceSha256)
+        assertThat(actualDemantSha256).isEqualTo(expectDemantSha256)
     }
 
     @Test
@@ -451,23 +705,287 @@ class MetricsLoggerTest {
     }
 
     private fun initTestingBloomfilter() {
-        val bloomfilterData =
-            DeviceBloomfilterGenerator.hexStringToByteArray(
-                DeviceBloomfilterGenerator.BLOOM_FILTER_DEFAULT
-            )
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val inputStream =
+            DeviceBloomfilterGenerator.getBloomfilterInputStream(context, R.raw.default_bloomfilter)
         testableMetricsLogger.setBloomfilter(
-            BloomFilter.readFrom(ByteArrayInputStream(bloomfilterData), Funnels.byteArrayFunnel())
+            BloomFilter.readFrom(inputStream, Funnels.byteArrayFunnel())
         )
     }
 
     private fun initTestingMedicalBloomfilter() {
-        val bloomfilterData =
-            MedicalDeviceBloomfilterGenerator.hexStringToByteArray(
-                MedicalDeviceBloomfilterGenerator.BLOOM_FILTER_DEFAULT
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val inputStream =
+            DeviceBloomfilterGenerator.getBloomfilterInputStream(
+                context,
+                R.raw.medical_default_bloomfilter,
             )
         testableMetricsLogger.setMedicalDeviceBloomfilter(
-            BloomFilter.readFrom(ByteArrayInputStream(bloomfilterData), Funnels.byteArrayFunnel())
+            BloomFilter.readFrom(inputStream, Funnels.byteArrayFunnel())
         )
         testableMetricsLogger.mMedicalDeviceBloomFilterInitialized = true
+    }
+
+    @Test
+    fun testLogAppScanStateChanged() {
+        // Test different app importances: <125, ==125, >125
+        testableMetricsLogger.logAppScanStateChanged(
+            intArrayOf(1),
+            arrayOf("tag"),
+            true,
+            false,
+            true,
+            1,
+            2,
+            3,
+            100L,
+            200L,
+            5,
+            true,
+            false,
+            100,
+            "attr",
+        )
+        testableMetricsLogger.logAppScanStateChanged(
+            intArrayOf(1),
+            arrayOf("tag"),
+            true,
+            false,
+            true,
+            1,
+            2,
+            3,
+            100L,
+            200L,
+            5,
+            true,
+            false,
+            125,
+            "attr",
+        )
+        testableMetricsLogger.logAppScanStateChanged(
+            intArrayOf(1),
+            arrayOf("tag"),
+            true,
+            false,
+            true,
+            1,
+            2,
+            3,
+            100L,
+            200L,
+            5,
+            true,
+            false,
+            150,
+            "attr",
+        )
+    }
+
+    @Test
+    fun testLogRadioScanStopped() {
+        testableMetricsLogger.logRadioScanStopped(
+            intArrayOf(1),
+            arrayOf("tag"),
+            1,
+            2,
+            100L,
+            200L,
+            true,
+            300L,
+            100,
+            "attr",
+        )
+    }
+
+    @Test
+    fun testLogAdvStateChanged() {
+        testableMetricsLogger.logAdvStateChanged(
+            intArrayOf(1),
+            arrayOf("tag"),
+            true,
+            1,
+            2,
+            true,
+            false,
+            true,
+            false,
+            5,
+            100L,
+            100,
+            "attr",
+        )
+    }
+
+    @Test
+    fun testUploadRestrictedBluetoothDeviceName() {
+        testableMetricsLogger.uploadRestrictedBluetoothDeviceName(listOf("word1", "word2"))
+    }
+
+    @Test
+    fun testLogBluetoothEvent() {
+        doReturn(1).whenever(adapterService).getMetricId(any())
+        testableMetricsLogger.logBluetoothEvent(device, 1, 2, 3)
+    }
+
+    @Test
+    fun testLogBluetoothEvent_notInitialized() {
+        val logger = TestableMetricsLogger()
+        doReturn(1).whenever(adapterService).getMetricId(any())
+        logger.logBluetoothEvent(device, 1, 2, 3)
+    }
+
+    @Test
+    fun testLogProfileConnectionStateChange() {
+        doReturn(1).whenever(adapterService).getMetricId(any())
+
+        testableMetricsLogger.logProfileConnectionStateChange(
+            device,
+            BluetoothProfile.A2DP,
+            android.bluetooth.BluetoothAdapter.STATE_CONNECTED,
+            android.bluetooth.BluetoothAdapter.STATE_CONNECTING,
+        )
+        testableMetricsLogger.logProfileConnectionStateChange(
+            device,
+            BluetoothProfile.HEADSET,
+            android.bluetooth.BluetoothAdapter.STATE_DISCONNECTED,
+            android.bluetooth.BluetoothAdapter.STATE_CONNECTING,
+        )
+        testableMetricsLogger.logProfileConnectionStateChange(
+            device,
+            BluetoothProfile.PAN,
+            android.bluetooth.BluetoothAdapter.STATE_CONNECTING,
+            android.bluetooth.BluetoothAdapter.STATE_DISCONNECTED,
+        )
+
+        val profiles =
+            intArrayOf(
+                BluetoothProfile.A2DP_SINK,
+                BluetoothProfile.HEADSET_CLIENT,
+                BluetoothProfile.MAP_CLIENT,
+                BluetoothProfile.HID_HOST,
+                BluetoothProfile.PAN,
+                BluetoothProfile.PBAP_CLIENT,
+                BluetoothProfile.HEARING_AID,
+                BluetoothProfile.HAP_CLIENT,
+                BluetoothProfile.VOLUME_CONTROL,
+                BluetoothProfile.CSIP_SET_COORDINATOR,
+                BluetoothProfile.LE_AUDIO,
+                BluetoothProfile.LE_AUDIO_BROADCAST_ASSISTANT,
+                BluetoothProfile.BATTERY,
+                0,
+            )
+        for (profile in profiles) {
+            testableMetricsLogger.logProfileConnectionStateChange(
+                device,
+                profile,
+                android.bluetooth.BluetoothAdapter.STATE_CONNECTED,
+                android.bluetooth.BluetoothAdapter.STATE_CONNECTING,
+            )
+        }
+    }
+
+    @Test
+    fun testLogLeAudioBroadcastAudioSession() {
+        testableMetricsLogger.logLeAudioBroadcastAudioSession(
+            1,
+            intArrayOf(1, 2),
+            3,
+            100L,
+            20L,
+            30L,
+            1,
+        )
+        val logger = TestableMetricsLogger()
+        logger.logLeAudioBroadcastAudioSession(1, intArrayOf(1, 2), 3, 100L, 20L, 30L, 1)
+    }
+
+    @Test
+    fun testGetDeviceTypeMetaData_withVariousTypes() {
+        val types =
+            mapOf(
+                "Watch" to android.bluetooth.BluetoothProtoEnums.WATCH,
+                "Untethered Headset" to android.bluetooth.BluetoothProtoEnums.UNTETHERED_HEADSET,
+                "Stylus" to android.bluetooth.BluetoothProtoEnums.STYLUS,
+                "Speaker" to android.bluetooth.BluetoothProtoEnums.SPEAKER,
+                "Headset" to android.bluetooth.BluetoothProtoEnums.HEADSET,
+                "Carkit" to android.bluetooth.BluetoothProtoEnums.CARKIT,
+                "Default" to android.bluetooth.BluetoothProtoEnums.DEFAULT,
+                "UnknownType" to android.bluetooth.BluetoothProtoEnums.NOT_AVAILABLE,
+            )
+
+        for ((metadataString, expectedEnum) in types) {
+            doReturn(metadataString.toByteArray(Charsets.UTF_8))
+                .whenever(adapterService)
+                .getMetadata(device, android.bluetooth.BluetoothDevice.METADATA_DEVICE_TYPE)
+
+            val remoteDeviceInformationBytes =
+                testableMetricsLogger.getRemoteDeviceInfoProto(device)
+            val info =
+                BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                    remoteDeviceInformationBytes
+                )
+            assertThat(info.deviceTypeMetadata.number).isEqualTo(expectedEnum)
+        }
+
+        doReturn(null)
+            .whenever(adapterService)
+            .getMetadata(device, android.bluetooth.BluetoothDevice.METADATA_DEVICE_TYPE)
+        val nullRemoteDeviceInformationBytes =
+            testableMetricsLogger.getRemoteDeviceInfoProto(device)
+        val nullInfo =
+            BluetoothMetricsProto.BluetoothRemoteDeviceInformation.parseFrom(
+                nullRemoteDeviceInformationBytes
+            )
+        assertThat(nullInfo.deviceTypeMetadata.number)
+            .isEqualTo(android.bluetooth.BluetoothProtoEnums.NOT_AVAILABLE)
+    }
+
+    @Test
+    fun testRealMetricsLoggerBaseFunctions() {
+        val logger = MetricsLogger()
+        val mockAlarmManager = Mockito.mock(android.app.AlarmManager::class.java)
+        doReturn(mockAlarmManager)
+            .whenever(adapterService)
+            .getSystemService(android.app.AlarmManager::class.java)
+
+        logger.init(adapterService, remoteDevices)
+
+        logger.cacheCount(1, 10)
+        logger.close()
+
+        verify(mockAlarmManager).cancel(any<android.app.AlarmManager.OnAlarmListener>())
+    }
+
+    @Test
+    fun getTakSessionFailState_returnsCorrectStatsLogState() {
+        val testCases =
+            mapOf(
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_NOT_CONNECTED to
+                    BluetoothStatsLog
+                        .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_NOT_CONNECTED,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_BONDED to
+                    BluetoothStatsLog
+                        .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_BONDED,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_PAIRING_IN_PROGRESS to
+                    BluetoothStatsLog
+                        .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_PAIRING_IN_PROGRESS,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_COMPLETE to
+                    BluetoothStatsLog
+                        .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_ALREADY_COMPLETE,
+                BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_STARTED to
+                    BluetoothStatsLog
+                        .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_ALREADY_STARTED,
+                BluetoothStatusCodes.ERROR_TAK_ENCRYPTION_FAILED to
+                    BluetoothStatsLog
+                        .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_ENCRYPTION_FAILED,
+                BluetoothStatusCodes.ERROR_UNKNOWN to
+                    BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE,
+                -1 to BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE,
+            )
+
+        for ((statusCode, expectedState) in testCases) {
+            assertThat(MetricsLogger.getTakSessionFailState(statusCode)).isEqualTo(expectedState)
+        }
     }
 }

@@ -22,6 +22,7 @@
 
 #include <vector>
 
+#include "le_audio_set_configuration_provider.h"
 #include "le_audio_utils.h"
 
 namespace bluetooth::le_audio {
@@ -912,4 +913,163 @@ TEST(UtilsTest, test_type_mapping) {
 }
 
 }  // namespace types
+
+TEST(StreamParametersTest, test_clear) {
+  stream_parameters params;
+  params.audio_channel_allocation = 0x03;
+  params.num_of_channels = 2;
+  params.num_of_devices = 1;
+
+  params.clear();
+
+  EXPECT_EQ(params.audio_channel_allocation, 0u);
+  EXPECT_EQ(params.num_of_channels, 0);
+  EXPECT_EQ(params.num_of_devices, 0);
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_empty) {
+  types::AudioSetConfiguration config;
+  config.name = "TestConfig";
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  EXPECT_TRUE(sdus.empty());
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_sink_only) {
+  types::AudioSetConfiguration config;
+  config.name = "TestConfig";
+
+  types::AseConfiguration sink_ase(types::CodecConfigSetting{});
+  sink_ase.qos.max_sdu_for_abr = {155, 120};
+  config.confs.sink.push_back(sink_ase);
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  EXPECT_EQ(sdus.size(), 2u);
+  EXPECT_EQ(sdus[0].sink, 155);
+  EXPECT_EQ(sdus[0].source, 0);
+  EXPECT_EQ(sdus[1].sink, 120);
+  EXPECT_EQ(sdus[1].source, 0);
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_symmetric) {
+  types::AudioSetConfiguration config;
+  config.name = "TestConfig";
+
+  types::AseConfiguration sink_ase(types::CodecConfigSetting{});
+  sink_ase.qos.max_sdu_for_abr = {155, 120};
+  config.confs.sink.push_back(sink_ase);
+
+  types::AseConfiguration source_ase(types::CodecConfigSetting{});
+  source_ase.qos.max_sdu_for_abr = {100, 80};
+  config.confs.source.push_back(source_ase);
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  EXPECT_EQ(sdus.size(), 2u);
+  EXPECT_EQ(sdus[0].sink, 155);
+  EXPECT_EQ(sdus[0].source, 100);
+  EXPECT_EQ(sdus[1].sink, 120);
+  EXPECT_EQ(sdus[1].source, 80);
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_asymmetric_mismatch) {
+  types::AudioSetConfiguration config;
+  config.name = "TestConfig";
+
+  types::AseConfiguration sink_ase(types::CodecConfigSetting{});
+  sink_ase.qos.max_sdu_for_abr = {155, 120};
+  config.confs.sink.push_back(sink_ase);
+
+  types::AseConfiguration source_ase(types::CodecConfigSetting{});
+  source_ase.qos.max_sdu_for_abr = {100};
+  config.confs.source.push_back(source_ase);
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  EXPECT_TRUE(sdus.empty());
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_source_only) {
+  // Verifies correct behavior when only source configurations are present
+  types::AudioSetConfiguration config;
+  config.name = "TestSourceOnlyConfig";
+
+  types::AseConfiguration source_ase(types::CodecConfigSetting{});
+  source_ase.qos.max_sdu_for_abr = {100, 80};
+  config.confs.source.push_back(source_ase);
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  EXPECT_EQ(sdus.size(), 2u);
+  EXPECT_EQ(sdus[0].sink, 0);
+  EXPECT_EQ(sdus[0].source, 100);
+  EXPECT_EQ(sdus[1].sink, 0);
+  EXPECT_EQ(sdus[1].source, 80);
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_skips_default_sdu) {
+  // Verifies that SDU sizes matching the default maxSdu are skipped
+  types::AudioSetConfiguration config;
+  config.name = "TestSkipDefaultConfig";
+
+  types::AseConfiguration sink_ase(types::CodecConfigSetting{});
+  sink_ase.qos.maxSdu = 155;
+  sink_ase.qos.max_sdu_for_abr = {155, 120, 155};
+  config.confs.sink.push_back(sink_ase);
+
+  types::AseConfiguration source_ase(types::CodecConfigSetting{});
+  source_ase.qos.maxSdu = 100;
+  source_ase.qos.max_sdu_for_abr = {100, 80, 100};
+  config.confs.source.push_back(source_ase);
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  // The first and third pairs match the default maxSdu, so they should be skipped.
+  EXPECT_EQ(sdus.size(), 1u);
+  EXPECT_EQ(sdus[0].sink, 120);
+  EXPECT_EQ(sdus[0].source, 80);
+}
+
+TEST(LeAudioTypesTest, get_abr_sdu_sizes_to_configure_skips_default_sdu_sink_only) {
+  // Verifies that SDU sizes matching the default maxSdu are skipped for sink-only configs
+  types::AudioSetConfiguration config;
+  config.name = "TestSkipDefaultSinkOnlyConfig";
+
+  types::AseConfiguration sink_ase(types::CodecConfigSetting{});
+  sink_ase.qos.maxSdu = 155;
+  sink_ase.qos.max_sdu_for_abr = {155, 120};
+  config.confs.sink.push_back(sink_ase);
+
+  auto sdus = config.GetAbrSduSizesToConfigure();
+  // The first pair matches the default maxSdu, so it should be skipped.
+  EXPECT_EQ(sdus.size(), 1u);
+  EXPECT_EQ(sdus[0].sink, 120);
+  EXPECT_EQ(sdus[0].source, 0);
+}
+
+TEST(LeAudioTypesTest, audio_set_configuration_provider_abr_parsing) {
+  // Initialize provider (loads audio_set_configurations.json)
+  AudioSetConfigurationProvider::Initialize(types::CodecLocation::HOST);
+  auto* provider = AudioSetConfigurationProvider::Get();
+  ASSERT_NE(provider, nullptr);
+
+  // Get configurations for MEDIA context
+  auto configs = provider->GetConfigurations(types::LeAudioContextType::MEDIA);
+  ASSERT_NE(configs, nullptr);
+
+  bool found_test_config = false;
+  for (const auto* config : *configs) {
+    if (config->name == "Two-OneChan-SnkAse-Lc3_48_4_High_Reliability") {
+      found_test_config = true;
+      // Verify ABR SDUs are parsed
+      ASSERT_FALSE(config->confs.sink.empty());
+      const auto& qos = config->confs.sink[0].qos;
+      ASSERT_EQ(qos.max_sdu_for_abr.size(), 3u);
+      EXPECT_EQ(qos.max_sdu_for_abr[0], 155);
+      EXPECT_EQ(qos.max_sdu_for_abr[1], 120);
+      EXPECT_EQ(qos.max_sdu_for_abr[2], 100);
+      break;
+    }
+  }
+  EXPECT_TRUE(found_test_config);
+
+  AudioSetConfigurationProvider::Cleanup();
+}
+
 }  // namespace bluetooth::le_audio

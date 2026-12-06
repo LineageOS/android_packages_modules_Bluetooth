@@ -37,7 +37,6 @@
 #include "btm_security.h"
 #include "hci/controller.h"
 #include "main/shim/entry.h"
-#include "main/shim/shim.h"
 #include "stack/btm/btm_int_types.h"
 #include "stack/btm/btm_sec.h"
 #include "stack/btm/internal/btm_api.h"
@@ -98,22 +97,22 @@ void BTM_db_reset(void) {
     auto packet_ptr = std::make_shared<std::vector<uint8_t>>(std::move(packet));
     auto packet_view =
             bluetooth::hci::PacketView<bluetooth::hci::kLittleEndian>(std::move(packet_ptr));
-    auto event_view = bluetooth::hci::EventView::Create(std::move(packet_view));
+    auto event_view = bluetooth::hci::EventView::Create(packet_view);
     auto view = bluetooth::hci::CommandCompleteView::Create(std::move(event_view));
     (*btm_cb.devcb.p_rln_cmpl_cb)(std::move(view));
-    btm_cb.devcb.p_rln_cmpl_cb = NULL;
+    btm_cb.devcb.p_rln_cmpl_cb = nullptr;
   }
 
   if (btm_cb.devcb.p_rssi_cmpl_cb) {
     tBTM_READ_RSSI_CB* p_cb = btm_cb.devcb.p_rssi_cmpl_cb;
     (*p_cb)(tBTM_STATUS::BTM_DEV_RESET, 0, RawAddress::kEmpty);
-    btm_cb.devcb.p_rssi_cmpl_cb = NULL;
+    btm_cb.devcb.p_rssi_cmpl_cb = nullptr;
   }
 
   if (btm_cb.devcb.p_automatic_flush_timeout_cmpl_cb) {
     tBTM_READ_AUTOMATIC_FLUSH_TIMEOUT_CB* p_cb = btm_cb.devcb.p_automatic_flush_timeout_cmpl_cb;
     (*p_cb)(RawAddress::kEmpty);
-    btm_cb.devcb.p_automatic_flush_timeout_cmpl_cb = NULL;
+    btm_cb.devcb.p_automatic_flush_timeout_cmpl_cb = nullptr;
   }
 }
 
@@ -129,11 +128,7 @@ void BTM_reset_complete() {
   l2cu_device_reset();
 
   /* Clear current security state */
-  if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-    list_foreach(BtmSecurity::Get().sec_dev_rec_, set_sec_state_idle, NULL);
-  } else {
-    BtmSecurity::Get().for_each_dev_rec(set_sec_state_idle, NULL);
-  }
+  BtmSecurity::Get().for_each_dev_rec(set_sec_state_idle, nullptr);
 
   /* After the reset controller should restore all parameters to defaults. */
   btm_cb.btm_inq_vars.inq_counter = 1;
@@ -175,13 +170,6 @@ void BTM_reset_complete() {
     l2c_link_process_ble_num_bufs(
             bluetooth::shim::GetController()->GetLeBufferSize().total_num_le_packets_);
   }
-
-  if (!com_android_bluetooth_flags_local_pin_key_type()) {
-    get_security_client_interface().BTM_SetPinType(BtmSecurity::Get().cfg_.pin_type,
-                                                   BtmSecurity::Get().cfg_.pin_code,
-                                                   BtmSecurity::Get().cfg_.pin_code_len);
-  }
-
   decode_controller_support();
 }
 

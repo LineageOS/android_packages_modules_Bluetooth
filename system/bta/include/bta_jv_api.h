@@ -85,7 +85,7 @@ typedef uint8_t tBTA_JV_L2CAP_REASON;
 #define BTA_JV_MAX_RFC_CONN MAX_RFC_PORTS
 
 #ifndef BTA_JV_DEF_RFC_MTU
-#define BTA_JV_DEF_RFC_MTU (3 * 330)
+#define BTA_JV_DEF_RFC_MTU 1007  // Optimized for 3DH5
 #endif
 
 #ifndef BTA_JV_MAX_RFC_SR_SESSION
@@ -259,12 +259,12 @@ typedef struct {
 
 /* data associated with BTA_JV_L2CAP_OPEN_EVT */
 typedef struct {
-  tBTA_JV_STATUS status; /* Whether the operation succeeded or failed. */
-  uint32_t handle;       /* The connection handle */
-  RawAddress rem_bda;    /* The peer address */
-  int32_t tx_mtu;        /* The transmit MTU */
-  uint16_t local_cid;    /* The local CID */
-  uint16_t remote_cid;   /* The remote CID */
+  tBTA_JV_STATUS status;      /* Whether the operation succeeded or failed. */
+  uint32_t handle;            /* The connection handle */
+  RawAddress rem_bda;         /* The peer address */
+  int32_t tx_mtu;             /* The transmit MTU */
+  uint16_t local_cid;         /* The local CID */
+  uint16_t remote_cid;        /* The remote CID */
   uint16_t local_coc_mps;     /* The local COC MPS */
   uint16_t remote_coc_mps;    /* The remote COC MPS */
   uint16_t local_coc_credit;  /* The local COC credit */

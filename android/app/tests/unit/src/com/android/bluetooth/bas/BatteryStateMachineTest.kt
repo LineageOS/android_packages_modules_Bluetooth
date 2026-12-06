@@ -22,13 +22,13 @@ import android.bluetooth.BluetoothProfile.STATE_CONNECTED
 import android.bluetooth.BluetoothProfile.STATE_CONNECTING
 import android.bluetooth.BluetoothProfile.STATE_DISCONNECTED
 import android.os.Looper
-import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.TestLooper
 import com.android.bluetooth.bas.BatteryStateMachine.MESSAGE_CONNECT
 import com.android.bluetooth.bas.BatteryStateMachine.MESSAGE_CONNECTION_STATE_CHANGED
 import com.android.bluetooth.bas.BatteryStateMachine.MESSAGE_DISCONNECT
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
 import org.junit.Before
@@ -46,7 +46,7 @@ import org.mockito.kotlin.whenever
 
 /** Test cases for [BatteryStateMachine]. */
 @SmallTest
-@RunWith(AndroidJUnit4::class)
+@RunWith(BluetoothTestRunner::class)
 class BatteryStateMachineTest {
     @get:Rule val mockitoRule = MockitoRule()
 
@@ -92,6 +92,21 @@ class BatteryStateMachineTest {
         verify(service, never()).handleConnectionStateChanged(any(), any<Int>(), any<Int>())
         assertThat(batteryStateMachine.currentState)
             .isInstanceOf(BatteryStateMachine.Disconnected::class.java)
+    }
+
+    @Test
+    fun connect_connectionTimesOut_isDisconnected() {
+        sendAndDispatchMessage(MESSAGE_CONNECT)
+        assertThat(batteryStateMachine.currentState)
+            .isInstanceOf(BatteryStateMachine.Connecting::class.java)
+        assertThat(batteryStateMachine.getConnectionState()).isEqualTo(STATE_CONNECTING)
+
+        looper.moveTimeForward(BatteryStateMachine.CONNECT_TIMEOUT.toMillis())
+        looper.dispatchAll()
+
+        assertThat(batteryStateMachine.currentState)
+            .isInstanceOf(BatteryStateMachine.Disconnected::class.java)
+        assertThat(batteryStateMachine.getConnectionState()).isEqualTo(STATE_DISCONNECTED)
     }
 
     @Test

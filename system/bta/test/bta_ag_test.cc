@@ -26,6 +26,7 @@
 #include <memory>
 #include <string>
 
+#include "bta/ag/bta_ag_at.h"
 #include "bta/ag/bta_ag_int.h"
 #include "bta/include/bta_ag_api.h"
 #include "bta/include/bta_ag_swb_aptx.h"
@@ -33,16 +34,16 @@
 #include "bta/mock/mock_bta_sys_main.h"
 #include "btif_status.h"
 #include "hci/controller_mock.h"
+#include "osi/fake/fake_osi.h"
+#include "osi/mock/mock_osi_alarm.h"
 #include "stack/include/btm_status.h"
 #include "stack/include/main_thread.h"
 #include "stack/include/sdp_api.h"
 #include "stack/mock/mock_stack_acl.h"
 #include "stack/mock/mock_stack_btm_interface.h"
 #include "test/common/mock_functions.h"
-#include "test/fake/fake_osi.h"
 #include "test/mock/mock_device_esco_parameters.h"
 #include "test/mock/mock_main_shim_entry.h"
-#include "test/mock/mock_osi_alarm.h"
 
 #define TEST_BT com::android::bluetooth::flags
 
@@ -64,6 +65,9 @@ const tBTA_SYS_REG bta_ag_reg = {bta_ag_hdl_event, BTA_AgDisable};
 }  // namespace
 
 const std::string kBtCodecAptxVoiceEnabled = "bluetooth.hfp.codec_aptx_voice.enabled";
+
+/* maximum AT command length */
+#define BTA_AG_CMD_MAX 512
 
 static bool enable_aptx_voice_property(bool enable) {
   const std::string value = enable ? "true" : "false";
@@ -206,6 +210,31 @@ TEST_F(BtaAgActTest, rfc_fail_releases_rfcomm_port) {
   ASSERT_EQ(2, get_func_call_count("RFCOMM_CreateConnectionWithSecurity"));
 
   ASSERT_EQ(p_scb->state, BTA_AG_INIT_ST);
+}
+
+TEST_F(BtaAgActTest, bta_ag_silence_ringer) {
+  tBTA_AG_SCB* p_scb = &bta_ag_cb.scb[0];
+  p_scb->peer_addr = addr;
+  p_scb->ring_timer = alarm_new("bta_ag.scb_ring_timer");
+
+  ASSERT_TRUE(p_scb->ring_timer != nullptr);
+
+  bta_ag_silence_ringer(p_scb, tBTA_AG_DATA::kEmpty);
+
+  ASSERT_EQ(1, get_func_call_count("alarm_cancel"));
+
+  alarm_free(p_scb->ring_timer);
+  p_scb->ring_timer = nullptr;
+}
+
+TEST_F(BtaAgActTest, bta_ag_silence_ringer_null_timer) {
+  tBTA_AG_SCB* p_scb = &bta_ag_cb.scb[0];
+  p_scb->peer_addr = addr;
+  p_scb->ring_timer = nullptr;
+
+  bta_ag_silence_ringer(p_scb, tBTA_AG_DATA::kEmpty);
+
+  ASSERT_EQ(0, get_func_call_count("alarm_cancel"));
 }
 
 class BtaAgCmdTest : public BtaAgTest {
@@ -403,9 +432,7 @@ TEST_F(BtaAgScoTest, codec_negotiate__aptx_disabled) {
   bta_ag_deregister(p_scb, tBTA_AG_DATA::kEmpty);
 }
 
-TEST_F_WITH_FLAGS(BtaAgScoTest, ag_sco_shutdown,
-                  REQUIRES_FLAGS_ENABLED(ACONFIG_FLAG(TEST_BT,
-                                                        sco_state_machine_cleanup))) {
+TEST_F(BtaAgScoTest, ag_sco_shutdown) {
   tBTA_AG_SCB* p_scb = &bta_ag_cb.scb[0];
   bta_ag_cb.sco.state = BTA_AG_SCO_OPENING_ST;
   bta_ag_cb.sco.p_curr_scb = p_scb;
@@ -413,6 +440,46 @@ TEST_F_WITH_FLAGS(BtaAgScoTest, ag_sco_shutdown,
   bta_ag_sco_shutdown(p_scb, tBTA_AG_DATA::kEmpty);
   ASSERT_EQ(bta_ag_cb.sco.state, BTA_AG_SCO_SHUTDOWN_ST);
   ASSERT_EQ(bta_ag_cb.sco.p_curr_scb, nullptr);
+}
+
+TEST_F_WITH_FLAGS(BtaAgScoTest, ag_sco_close_in_opening_st_inactive_device,
+                  REQUIRES_FLAGS_ENABLED(ACONFIG_FLAG(TEST_BT,
+                                                      hfp_cleanup_orphaned_sco_on_disconnect))) {
+  tBTA_AG_SCB* p_scb = &bta_ag_cb.scb[0];
+  p_scb->peer_addr = addr;
+  p_scb->sco_idx = 1;
+  bta_ag_cb.sco.state = BTA_AG_SCO_OPENING_ST;
+  bta_ag_cb.sco.p_curr_scb = p_scb;
+
+  bta_clear_active_device();
+
+  EXPECT_CALL(btm_client_interface_, BTM_RemoveSco(p_scb->sco_idx))
+          .WillOnce(Return(tBTM_STATUS::BTM_SUCCESS));
+
+  bta_ag_sco_close(p_scb, tBTA_AG_DATA::kEmpty);
+
+  ASSERT_EQ(bta_ag_cb.sco.state, BTA_AG_SCO_OPEN_CL_ST);
+}
+
+// Regression test for b/476894641
+TEST_F_WITH_FLAGS(BtaAgTest, bta_ag_at_parse_InvalidCommandPrefix,
+                  REQUIRES_FLAGS_ENABLED(ACONFIG_FLAG(TEST_BT, handle_abnormal_at_command))) {
+  tBTA_AG_SCB* p_scb = &bta_ag_cb.scb[0];
+  // Abnormal AT command
+  char p_buf[] = "01AT+IPHONEACCEV=1,1,9\n";
+  static bool invoked_p_err_cback = false;
+  p_scb->at_cb.p_user = p_scb;
+  p_scb->at_cb.cmd_max_len = BTA_AG_CMD_MAX;
+
+  p_scb->at_cb.p_err_cback = [](tBTA_AG_SCB* /*p_scb*/, bool unknown, const char* /*p_arg*/) {
+    // Verifies abnormal AT command
+    ASSERT_FALSE(unknown);
+    invoked_p_err_cback = true;
+  };
+
+  bta_ag_at_init(&p_scb->at_cb);
+  bta_ag_at_parse(&p_scb->at_cb, p_buf, strlen(p_buf));
+  ASSERT_TRUE(invoked_p_err_cback);
 }
 
 class BtaAgCmdAtHfpCbackTest : public BtaAgTest {
@@ -600,7 +667,7 @@ protected:
 
 TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__setup_and_open_no_collision,
                   REQUIRES_FLAGS_ENABLED(ACONFIG_FLAG(TEST_BT,
-                                                        hfp_ag_rfc_race_condition_random_timer))) {
+                                                      hfp_ag_rfc_race_condition_random_timer))) {
   auto sdp_api = const_cast<bluetooth::legacy::stack::sdp::tSdpApi*>(
           bluetooth::legacy::stack::sdp::get_legacy_stack_sdp_api());
   original_SDP_InitDiscoveryDb = sdp_api->SDP_InitDiscoveryDb;
@@ -608,8 +675,8 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__setup_and_open_no_collision,
 
   sdp_api->SDP_InitDiscoveryDb = [](tSDP_DISCOVERY_DB*, uint32_t, uint16_t, const bluetooth::Uuid*,
                                     uint16_t, const uint16_t*) -> bool { return true; };
-  sdp_api->SDP_ServiceSearchAttributeRequest =
-          [](const RawAddress&, tSDP_DISCOVERY_DB*, tSDP_DISC_CMPL_CB*) -> bool { return true; };
+  sdp_api->SDP_ServiceSearchAttributeRequest = [](const RawAddress&, tSDP_DISCOVERY_DB*,
+                                                  tSDP_DISC_CMPL_CB*) -> bool { return true; };
 
   tBTA_AG_SCB* p_scb = &bta_ag_cb.scb[0];
   p_scb->in_use = true;
@@ -626,10 +693,12 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__setup_and_open_no_collision,
   PORT_CheckConnection_Fn = [&](uint8_t handle, RawAddress* bd_addr, uint16_t* p_lcid) {
     if (handle == 100) {
       *bd_addr = addr;
-      if (p_lcid) *p_lcid = 1;
-      return 0; // PORT_SUCCESS
+      if (p_lcid) {
+        *p_lcid = 1;
+      }
+      return 0;  // PORT_SUCCESS
     }
-    return 1; // PORT_ERR
+    return 1;  // PORT_ERR
   };
 
   bta_ag_rfc_acp_open(p_scb, data);
@@ -644,7 +713,7 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__setup_and_open_no_collision,
 
 TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__collision_timer,
                   REQUIRES_FLAGS_ENABLED(ACONFIG_FLAG(TEST_BT,
-                                                        hfp_ag_rfc_race_condition_random_timer))) {
+                                                      hfp_ag_rfc_race_condition_random_timer))) {
   // Setup Outgoing SCB
   tBTA_AG_SCB* p_scb_outgoing = &bta_ag_cb.scb[0];
   p_scb_outgoing->in_use = true;
@@ -657,7 +726,7 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__collision_timer,
   p_scb_incoming->state = BTA_AG_OPENING_ST;
   p_scb_incoming->collision_timer = alarm_new("test_collision_timer");
   p_scb_incoming->ring_timer = alarm_new("test_ring_timer");
-  p_scb_incoming->serv_handle[1] = 30; // HFP
+  p_scb_incoming->serv_handle[1] = 30;  // HFP
   p_scb_incoming->reg_services = BTA_HFP_SERVICE_MASK;
 
   // Incoming data
@@ -667,8 +736,10 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__collision_timer,
   // Mock PORT_CheckConnection
   PORT_CheckConnection_Fn = [&](uint8_t handle, RawAddress* bd_addr, uint16_t* p_lcid) {
     if (handle == 30) {
-      *bd_addr = addr; // Collision
-      if (p_lcid) *p_lcid = 2;
+      *bd_addr = addr;  // Collision
+      if (p_lcid) {
+        *p_lcid = 2;
+      }
       return 0;
     }
     return 1;
@@ -678,11 +749,10 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__collision_timer,
   alarm_callback_t stored_cb = nullptr;
   void* stored_data = nullptr;
   test::mock::osi_alarm::alarm_set_on_mloop.body =
-      [&](alarm_t* /* alarm */, uint64_t /* interval */, alarm_callback_t cb,
-          void* data) {
-        stored_cb = cb;
-        stored_data = data;
-      };
+          [&](alarm_t* /* alarm */, uint64_t /* interval */, alarm_callback_t cb, void* data) {
+            stored_cb = cb;
+            stored_data = data;
+          };
 
   bta_ag_rfc_acp_open(p_scb_incoming, data);
 
@@ -693,16 +763,18 @@ TEST_F_WITH_FLAGS(BtaAgRfcTest, rfc_acp_open__collision_timer,
   // Mock RFCOMM_RemoveConnection
   bool remove_called = false;
   RFCOMM_RemoveConnection_Fn = [&](uint8_t handle) {
-    if (handle == 200) remove_called = true;
+    if (handle == 200) {
+      remove_called = true;
+    }
     return 0;
   };
 
   // Trigger Callback (Collision resolution)
   stored_cb(stored_data);
 
-  ASSERT_TRUE(remove_called); // Outgoing closed
-  ASSERT_EQ(p_scb_incoming->conn_handle, 30); // Incoming opened
-  ASSERT_EQ(p_scb_incoming->conn_service, 1); // BTA_AG_HFP
+  ASSERT_TRUE(remove_called);                  // Outgoing closed
+  ASSERT_EQ(p_scb_incoming->conn_handle, 30);  // Incoming opened
+  ASSERT_EQ(p_scb_incoming->conn_service, 1);  // BTA_AG_HFP
 
   alarm_free(p_scb_incoming->collision_timer);
   alarm_free(p_scb_incoming->ring_timer);
@@ -1018,6 +1090,54 @@ TEST_F(BtaAgCmdAtHfpCbackTest, bta_ag_bac_evt) {
   ASSERT_EQ(1, get_func_call_count("PORT_WriteData"));  // OK
 }
 
+TEST_F(BtaAgCmdAtHfpCbackTest, bta_ag_bcs_evt_match) {
+  char p_arg[] = "2";
+  p_scb->sco_codec = BTM_SCO_CODEC_MSBC;
+  p_scb->codec_updated = true;
+  p_scb->codec_negotiation_timer = alarm_new("bta_ag.test_codec_timer");
+
+  bta_ag_at_hfp_cback(p_scb, BTA_AG_AT_BCS_EVT, BTA_AG_AT_SET, p_arg, p_arg + strlen(p_arg), 2);
+
+  ASSERT_FALSE(p_scb->codec_updated);
+  ASSERT_EQ(1, get_func_call_count("PORT_WriteData"));  // OK
+  alarm_free(p_scb->codec_negotiation_timer);
+}
+
+TEST_F(BtaAgCmdAtHfpCbackTest, bta_ag_bcs_evt_mismatch) {
+  char p_arg[] = "1";
+  p_scb->sco_codec = BTM_SCO_CODEC_MSBC;
+  p_scb->codec_updated = true;
+  p_scb->codec_negotiation_timer = alarm_new("bta_ag.test_codec_timer");
+
+  bta_ag_at_hfp_cback(p_scb, BTA_AG_AT_BCS_EVT, BTA_AG_AT_SET, p_arg, p_arg + strlen(p_arg), 1);
+
+  ASSERT_EQ(1, get_func_call_count("PORT_WriteData"));  // OK sent, but mismatch handled
+  alarm_free(p_scb->codec_negotiation_timer);
+}
+
+TEST_F(BtaAgCmdAtHfpCbackTest, bta_ag_qcs_evt_match) {
+  p_scb->sco_codec = BTA_AG_SCO_APTX_SWB_SETTINGS_Q0;
+  p_scb->codec_updated = true;
+  p_scb->codec_negotiation_timer = alarm_new("bta_ag.test_codec_timer");
+  tBTA_AG_VAL val = {};
+
+  bta_ag_swb_handle_vs_at_events(p_scb, BTA_AG_AT_QCS_EVT, BTA_AG_SCO_APTX_SWB_SETTINGS_Q0, &val);
+
+  ASSERT_FALSE(p_scb->codec_updated);
+  alarm_free(p_scb->codec_negotiation_timer);
+}
+
+TEST_F(BtaAgCmdAtHfpCbackTest, bta_ag_qcs_evt_mismatch) {
+  p_scb->sco_codec = BTA_AG_SCO_APTX_SWB_SETTINGS_Q0;
+  p_scb->codec_updated = true;
+  p_scb->codec_negotiation_timer = alarm_new("bta_ag.test_codec_timer");
+  tBTA_AG_VAL val = {};
+
+  bta_ag_swb_handle_vs_at_events(p_scb, BTA_AG_AT_QCS_EVT, BTA_AG_SCO_APTX_SWB_SETTINGS_Q1, &val);
+
+  alarm_free(p_scb->codec_negotiation_timer);
+}
+
 class BtaAgCmdResultTest : public BtaAgTest {
 protected:
   void SetUp() override {
@@ -1101,6 +1221,47 @@ TEST_F(BtaAgCmdResultTest, bta_ag_end_call_res) {
   ASSERT_EQ(p_scb->call_ind, BTA_AG_CALL_INACTIVE);
   ASSERT_EQ(p_scb->callsetup_ind, BTA_AG_CALLSETUP_NONE);
   alarm_free(p_scb->ring_timer);
+}
+
+TEST_F(BtaAgCmdResultTest, bta_ag_end_call_res_when_sco_open_and_managed_by_audio) {
+  bta_ag_set_is_sco_managed_by_audio(true);
+  bta_ag_cb.sco.state = BTA_AG_SCO_OPEN_ST;
+  bta_ag_cb.sco.p_curr_scb = p_scb;
+  p_scb->call_ind = BTA_AG_CALL_ACTIVE;
+
+  const tBTA_AG_DATA data = {.api_result = {.result = BTA_AG_END_CALL_RES}};
+  p_scb->ring_timer = alarm_new("bta_ag.scb_ring_timer");
+
+  bta_ag_result(p_scb, data);
+
+  ASSERT_EQ(1, get_func_call_count("alarm_cancel"));
+  ASSERT_EQ(p_scb->post_sco, BTA_AG_POST_SCO_NONE);
+  ASSERT_EQ(p_scb->call_ind, BTA_AG_CALL_INACTIVE);
+  ASSERT_EQ(p_scb->callsetup_ind, BTA_AG_CALLSETUP_NONE);
+  alarm_free(p_scb->ring_timer);
+
+  bta_ag_cb.sco.state = BTA_AG_SCO_SHUTDOWN_ST;
+  bta_ag_cb.sco.p_curr_scb = nullptr;
+  bta_ag_set_is_sco_managed_by_audio(false);
+}
+
+TEST_F(BtaAgCmdResultTest, bta_ag_end_call_res_when_sco_open_and_not_managed_by_audio) {
+  bta_ag_set_is_sco_managed_by_audio(false);
+  bta_ag_cb.sco.state = BTA_AG_SCO_OPEN_ST;
+  bta_ag_cb.sco.p_curr_scb = p_scb;
+  p_scb->call_ind = BTA_AG_CALL_ACTIVE;
+
+  const tBTA_AG_DATA data = {.api_result = {.result = BTA_AG_END_CALL_RES}};
+  p_scb->ring_timer = alarm_new("bta_ag.scb_ring_timer");
+
+  bta_ag_result(p_scb, data);
+
+  ASSERT_EQ(1, get_func_call_count("alarm_cancel"));
+  ASSERT_EQ(p_scb->post_sco, BTA_AG_POST_SCO_CALL_END);
+  alarm_free(p_scb->ring_timer);
+
+  bta_ag_cb.sco.state = BTA_AG_SCO_SHUTDOWN_ST;
+  bta_ag_cb.sco.p_curr_scb = nullptr;
 }
 
 TEST_F(BtaAgCmdResultTest, bta_ag_inband_ring_res) {

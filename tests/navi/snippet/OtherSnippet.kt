@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -39,6 +39,9 @@ class OtherSnippet : Snippet {
     @Rpc(description = "Get hardware name") fun getHardware(): String = Build.HARDWARE
 
     @Rpc(description = "Get SDK version") fun getSdkVersion(): Int = Build.VERSION.SDK_INT
+
+    @Rpc(description = "Get full SDK version")
+    fun getFullSdkVersion(): Int = Build.VERSION.SDK_INT_FULL
 
     @AsyncRpc(description = "Register Voice Command Callback")
     fun registerVoiceCommandCallback(callbackId: String) {

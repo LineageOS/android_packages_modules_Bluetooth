@@ -19,12 +19,13 @@
 #include "btm_sec_utils.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <com_android_bluetooth_flags.h>
 
 #include "btif/include/btif_storage.h"
-#include "osi/include/properties.h"
 #include "stack/btm/btm_dev.h"
 #include "stack/btm/btm_device_record.h"
+#include "stack/btm/btm_service_access.h"
 #include "stack/include/bt_dev_class.h"
 
 using namespace bluetooth;
@@ -32,8 +33,8 @@ using namespace bluetooth;
 bool concurrentPeerAuthIsEnabled() {
   // Was previously named BTM_DISABLE_CONCURRENT_PEER_AUTH.
   // Renamed to ENABLED for homogeneity with system properties
-  static const bool sCONCURRENT_PEER_AUTH_IS_ENABLED =
-          osi_property_get_bool("bluetooth.btm.sec.concurrent_peer_auth.enabled", true);
+  static const bool sCONCURRENT_PEER_AUTH_IS_ENABLED = bluetooth::os::GetSystemPropertyBool(
+          "bluetooth.btm.sec.concurrent_peer_auth.enabled", true);
   return sCONCURRENT_PEER_AUTH_IS_ENABLED;
 }
 
@@ -44,7 +45,7 @@ bool concurrentPeerAuthIsEnabled() {
  * peer.
  */
 bool handleUnexpectedEncryptionChange() {
-  static const bool sHandleUnexpectedEncryptionChange = osi_property_get_bool(
+  static const bool sHandleUnexpectedEncryptionChange = bluetooth::os::GetSystemPropertyBool(
           "bluetooth.btm.sec.handle_unexpected_encryption_change.enabled", false);
   return sHandleUnexpectedEncryptionChange;
 }
@@ -80,7 +81,6 @@ void btm_sec_store_device_sc_support(uint16_t hci_handle, bool host_sc_supported
  ******************************************************************************/
 bool btm_sec_is_enc_algo_downgrade(uint16_t hci_handle, bool host_sc_supported,
                                    bool controller_sc_supported) {
-
   const BtmDevice* p_device = btm_find_dev_by_handle(hci_handle);
   if (p_device == nullptr) {
     return false;
@@ -205,10 +205,9 @@ bool btm_dev_16_digit_authenticated(const BtmDevice* p_device) {
  *                  false otherwise
  *
  ******************************************************************************/
-bool access_secure_service_from_temp_bond(const BtmDevice* p_device, bool locally_initiated,
+bool access_secure_service_from_temp_bond(const BtmDevice* p_device, bool outgoing,
                                           uint16_t security_req) {
-  return !locally_initiated && (security_req & BTM_SEC_IN_AUTHENTICATE) &&
-         p_device->sec_rec.is_bond_type_temporary();
+  return BtmServiceAccess::AccessSecureServiceFromTempBond(p_device, outgoing, security_req);
 }
 
 bool BTM_CanReadDiscoverableCharacteristics(const RawAddress& bd_addr) {
@@ -216,9 +215,7 @@ bool BTM_CanReadDiscoverableCharacteristics(const RawAddress& bd_addr) {
   if (p_device != nullptr) {
     return p_device->can_read_discoverable;
   } else {
-    log::error(
-            "BTM_CanReadDiscoverableCharacteristics invoked for an invalid "
-            "BD_ADDR");
+    log::error("BTM_CanReadDiscoverableCharacteristics invoked for an invalid BD_ADDR");
     return false;
   }
 }
@@ -279,23 +276,4 @@ const char* btm_pair_state_descr(tBTM_PAIRING_STATE state) {
   }
 
   return "???";
-}
-
-/*******************************************************************************
- *
- * Function         is_autonomous_repairing_supported
- *
- * Description      Return true if the autonomous repairing is supported.
- *
- ******************************************************************************/
-static bool autonomous_repairing_initiation = false;
-
-bool is_autonomous_repairing_supported() {
-  // TODO (b/440298497): Change this to flag and android check once the SDK check CL is in.
-  return autonomous_repairing_initiation;
-}
-
-void set_autonomous_repairing_supported(bool platform_support_autonomous_repairing_initiation) {
-  autonomous_repairing_initiation = com_android_bluetooth_flags_autonomous_repairing_initiation() &&
-                                    platform_support_autonomous_repairing_initiation;
 }

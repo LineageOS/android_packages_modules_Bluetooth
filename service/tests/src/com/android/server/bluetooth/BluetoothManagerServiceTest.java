@@ -17,7 +17,9 @@
 package com.android.server.bluetooth;
 
 import static android.bluetooth.IBluetoothManager.ACTION_BLE_STATE_CHANGED;
+import static android.bluetooth.IBluetoothManager.ACTION_LOCAL_NAME_CHANGED;
 import static android.bluetooth.IBluetoothManager.ACTION_STATE_CHANGED;
+import static android.bluetooth.IBluetoothManager.EXTRA_LOCAL_NAME;
 import static android.bluetooth.IBluetoothManager.EXTRA_PREVIOUS_STATE;
 import static android.bluetooth.IBluetoothManager.EXTRA_STATE;
 
@@ -40,7 +42,6 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -49,6 +50,7 @@ import static org.mockito.Mockito.ignoreStubs;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
@@ -71,18 +73,21 @@ import android.os.UserHandle;
 import android.os.UserManager;
 import android.os.test.TestLooper;
 import android.permission.PermissionManager;
-import android.platform.test.annotations.DisableFlags;
-import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.sysprop.BluetoothProperties;
 
 import androidx.test.platform.app.InstrumentationRegistry;
 
-import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.util.TimeProvider;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.server.bluetooth.airplane.AirplaneModeListener;
+import com.android.server.bluetooth.satellite.SatelliteModeListener;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.StaticMockitoRule;
+
+import kotlin.coroutines.Continuation;
+import kotlin.coroutines.CoroutineContext;
+import kotlin.coroutines.EmptyCoroutineContext;
 
 import org.hamcrest.Matcher;
 import org.hamcrest.core.AllOf;
@@ -102,7 +107,7 @@ import platform.test.runner.parameterized.Parameters;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.IntStream;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @RunWith(ParameterizedAndroidJunit4.class)
 public class BluetoothManagerServiceTest {
@@ -110,12 +115,15 @@ public class BluetoothManagerServiceTest {
 
     @Rule
     public final StaticMockitoRule mMockitoRule =
-            new StaticMockitoRule(BluetoothProperties.class, ActivityManager.class);
+            new StaticMockitoRule(
+                    BluetoothProperties.class,
+                    ActivityManager.class,
+                    AirplaneModeListener.class,
+                    SatelliteModeListener.class);
 
     @Parameters(name = "{0}")
     public static List<FlagsWrapper> getParams() {
-        return FlagsWrapper.progressionOf(
-                com.android.bluetooth.beta.flags.Flags.FLAG_SYSTEM_SERVER_DIRECT_SWITCH);
+        return FlagsWrapper.progressionOf();
     }
 
     private static final UserHandle DEFAULT_USER = UserHandle.of(42);
@@ -190,13 +198,6 @@ public class BluetoothManagerServiceTest {
         BluetoothAdapterState.disableCacheForTesting = true;
         IpcDataCache.setCacheTestMode(true);
         testCache.disableForCurrentProcess();
-        // Mock these functions so security errors won't throw
-        doReturn("name")
-                .when(mBluetoothServerProxy)
-                .settingsSecureGetString(any(), eq("bluetooth_name"));
-        doReturn("00:11:22:33:44:55")
-                .when(mBluetoothServerProxy)
-                .settingsSecureGetString(any(), eq("bluetooth_address"));
         doAnswer(
                         inv -> {
                             return mPersistedState;
@@ -221,15 +222,13 @@ public class BluetoothManagerServiceTest {
                 .when(mBinder)
                 .linkToDeath(any(), anyInt());
 
-        doReturn(List.of("Foo")).when(mRoleManager).getRoleHolders(any());
-
         doReturn(BluetoothManagerServiceTest.class.getSimpleName()).when(mContext).getPackageName();
         doReturn(mContext).when(mContext).createContextAsUser(any(), anyInt());
         doReturn(mTargetContext.getContentResolver()).when(mContext).getContentResolver();
         doReturn(mTargetContext.getPackageManager()).when(mContext).getPackageManager();
         doReturn(mTargetContext.getAttributionSource()).when(mContext).getAttributionSource();
-        doReturn(mRoleManager).when(mContext).getSystemService(RoleManager.class);
         doReturn(mUserManager).when(mContext).getSystemService(UserManager.class);
+        doReturn(List.of(DEFAULT_USER)).when(mUserManager).getUserProfiles();
         doReturn(mAppOpsManager).when(mContext).getSystemService(AppOpsManager.class);
         doReturn(mPermissionManager).when(mContext).getSystemService(PermissionManager.class);
         doReturn(null).when(mContext).registerReceiver(any(), any(), any(), any());
@@ -266,23 +265,27 @@ public class BluetoothManagerServiceTest {
 
     @After
     public void tearDown() {
+        Message msg;
+        while ((msg = mLooper.nextMessage()) != null) {
+            Log.e("BluetoothManagerServiceTest", "Message queued: " + msg);
+        }
         IpcDataCache.setCacheTestMode(false);
         BluetoothAdapterState.disableCacheForTesting = false;
     }
 
     private void endTest() {
-        mLooper.moveTimeForward(200_000);
+        mLooper.moveTimeForward(2_000_000);
         assertThat(mLooper.nextMessage()).isNull();
         verifyNoMoreInteractions(ignoreStubs(mContext));
     }
 
-    /**
-     * Dispatch all the message on the Looper and check that the what is expected
-     *
-     * @param what list of message that are expected to be run by the handler
-     */
+    // Dispatch the next message on the Looper and validate its what
     private void syncHandler(int what) {
-        Message msg = mLooper.nextMessage();
+        syncHandler(mLooper.nextMessage(), what);
+    }
+
+    // Dispatch the message on the Looper and validate its what
+    private void syncHandler(Message msg, int what) {
         assertWithMessage("Expecting [" + what + "] instead of null Msg").that(msg).isNotNull();
         if (msg.what != what) {
             List<Message> msgList = new ArrayList<>();
@@ -304,15 +307,22 @@ public class BluetoothManagerServiceTest {
         msg.getTarget().dispatchMessage(msg);
     }
 
-    private void discardMessage(int... what) {
-        IntStream.of(what)
-                .forEach(
-                        w -> {
-                            Message msg = mLooper.nextMessage();
-                            assertThat(msg).isNotNull();
-                            assertThat(msg.what).isEqualTo(w);
-                            // Drop the message
-                        });
+    // Being too early is as bad as being too late. Check strict enforcement of timing
+    private Message getMessageAfter(Duration delay) {
+        mLooper.moveTimeForward(delay.toMillis() - 1);
+        assertThat(mLooper.nextMessage()).isNull();
+        mLooper.moveTimeForward(1);
+
+        // Check the message is here... and drop it
+        Message msg = mLooper.nextMessage();
+        assertThat(msg).isNotNull();
+        return msg;
+    }
+
+    // Verify the recovery process is started, but don't run it to not bloat the test
+    private void discardRestartAfter(Duration delay) {
+        // Check the message is here... and drop it
+        assertThat(getMessageAfter(delay).what).isEqualTo(MESSAGE_RESTART_BLUETOOTH_SERVICE);
     }
 
     @Test
@@ -331,7 +341,70 @@ public class BluetoothManagerServiceTest {
     }
 
     @Test
-    public void enable_bindFailure_removesTimeoutAndStaysOff() throws Exception {
+    public void onUserRestrictionsChanged_whenRestrictionCleared_reEnablesBluetooth()
+            throws Exception {
+        mManagerService.enable(
+                0, "onUserRestrictionsChanged_whenRestrictionCleared_reEnablesBluetooth");
+        IBluetoothCallback btCallback = transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        // Disallow Bluetooth via user restriction -> transitions to OFF
+        doReturn(true).when(mUserManager).hasUserRestriction(eq(UserManager.DISALLOW_BLUETOOTH));
+        BluetoothRestriction.handleRestrictionChange(
+                mContext, mManagerService::onRestrictionChange);
+        transition_onToOff(btCallback);
+        assertThat(mManagerService.getState()).isEqualTo(State.OFF);
+
+        // Allow Bluetooth again -> automatically re-enables to ON
+        doReturn(false).when(mUserManager).hasUserRestriction(eq(UserManager.DISALLOW_BLUETOOTH));
+        BluetoothRestriction.handleRestrictionChange(
+                mContext, mManagerService::onRestrictionChange);
+        transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        endTest();
+    }
+
+    @Test
+    public void broadcastIntentStateChange_sendsToAllUserProfiles() throws Exception {
+        UserHandle profile1 = UserHandle.of(10);
+        UserHandle profile2 = UserHandle.of(11);
+        doReturn(List.of(profile1, profile2)).when(mUserManager).getUserProfiles();
+
+        mManagerService.enableBle("broadcastIntentStateChange_sendsToAllUserProfiles", mBleBinder);
+
+        // Verifies that the state change broadcast is sent to all user profiles
+        mInOrder.verify(mContext)
+                .sendBroadcastAsUser(
+                        MockitoHamcrest.argThat(
+                                AllOf.allOf(
+                                        hasAction(ACTION_BLE_STATE_CHANGED),
+                                        hasExtra(EXTRA_PREVIOUS_STATE, State.OFF),
+                                        hasExtra(EXTRA_STATE, State.BLE_TURNING_ON))),
+                        eq(profile1),
+                        any(),
+                        any());
+
+        mInOrder.verify(mContext)
+                .sendBroadcastAsUser(
+                        MockitoHamcrest.argThat(
+                                AllOf.allOf(
+                                        hasAction(ACTION_BLE_STATE_CHANGED),
+                                        hasExtra(EXTRA_PREVIOUS_STATE, State.OFF),
+                                        hasExtra(EXTRA_STATE, State.BLE_TURNING_ON))),
+                        eq(profile2),
+                        any(),
+                        any());
+
+        // Ignore enqueued timeout message as this test don't focus on this
+        var bind_delay = TIMEOUT_BIND.multipliedBy(20);
+        assertThat(getMessageAfter(bind_delay).what).isEqualTo(MESSAGE_TIMEOUT_BIND);
+
+        endTest();
+    }
+
+    @Test
+    public void enable_bindFailure_attemptRecovery() throws Exception {
         doReturn(false).when(mContext).bindServiceAsUser(any(), any(), anyInt(), any());
         mManagerService.enableBle("enable_bindFailure_removesTimeout", mBleBinder);
         verifyBleStateIntentSent(State.OFF, State.BLE_TURNING_ON);
@@ -339,6 +412,8 @@ public class BluetoothManagerServiceTest {
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.OFF);
 
         assertThat(mManagerService.getState()).isEqualTo(State.OFF);
+
+        discardRestartAfter(SERVICE_RESTART_DELAY);
 
         endTest();
     }
@@ -348,16 +423,14 @@ public class BluetoothManagerServiceTest {
         mManagerService.enableBle("enable_beforeBootCompleted_extendedBindTimeout", mBleBinder);
         verifyBleStateIntentSent(State.OFF, State.BLE_TURNING_ON);
 
-        mLooper.moveTimeForward(TIMEOUT_BIND.multipliedBy(20).toMillis() - 1);
-        assertThat(mLooper.nextMessage()).isNull();
-        mLooper.moveTimeForward(1);
-        syncHandler(MESSAGE_TIMEOUT_BIND);
+        var bind_delay = TIMEOUT_BIND.multipliedBy(20);
+        syncHandler(getMessageAfter(bind_delay), MESSAGE_TIMEOUT_BIND);
 
         mInOrder.verify(mContext).unbindService(any());
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.OFF);
 
-        mLooper.moveTimeForward(120_000);
-        discardMessage(MESSAGE_RESTART_BLUETOOTH_SERVICE); // verify recovery process is started
+        // Increased delay for message due to previous timeout issue
+        discardRestartAfter(SERVICE_RESTART_DELAY.multipliedBy(10));
 
         endTest();
     }
@@ -368,14 +441,13 @@ public class BluetoothManagerServiceTest {
         mManagerService.enableBle("enable_afterBootCompleted_bindTimeout", mBleBinder);
         verifyBleStateIntentSent(State.OFF, State.BLE_TURNING_ON);
 
-        mLooper.moveTimeForward(TIMEOUT_BIND.toMillis());
-        syncHandler(MESSAGE_TIMEOUT_BIND);
+        syncHandler(getMessageAfter(TIMEOUT_BIND), MESSAGE_TIMEOUT_BIND);
 
         mInOrder.verify(mContext).unbindService(any());
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.OFF);
 
-        mLooper.moveTimeForward(120_000);
-        discardMessage(MESSAGE_RESTART_BLUETOOTH_SERVICE); // verify recovery process is started
+        // Increased delay for message due to previous timeout issue
+        discardRestartAfter(SERVICE_RESTART_DELAY.multipliedBy(10));
 
         endTest();
     }
@@ -388,10 +460,7 @@ public class BluetoothManagerServiceTest {
         mLooper.moveTimeForward(TIMEOUT_BIND.multipliedBy(20).toMillis() - 1);
         assertThat(mLooper.nextMessage()).isNull();
         mManagerService.onBootCompleted();
-        mLooper.moveTimeForward(TIMEOUT_BIND.toMillis() - 1);
-        assertThat(mLooper.nextMessage()).isNull();
-        mLooper.moveTimeForward(1);
-        syncHandler(MESSAGE_TIMEOUT_BIND);
+        syncHandler(getMessageAfter(TIMEOUT_BIND), MESSAGE_TIMEOUT_BIND);
 
         mInOrder.verify(mContext).unbindService(any());
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.OFF);
@@ -399,12 +468,7 @@ public class BluetoothManagerServiceTest {
         // Calculate the expected delay for the first retry after a timeout.
         // It should be SERVICE_RESTART_DELAY * 1 (retry) * 10 (for timeout).
         Duration expectedDelay = SERVICE_RESTART_DELAY.multipliedBy(10);
-
-        // Check that the restart message is scheduled with the correct delay.
-        mLooper.moveTimeForward(expectedDelay.toMillis() - 1);
-        assertThat(mLooper.nextMessage()).isNull();
-        mLooper.moveTimeForward(1);
-        syncHandler(MESSAGE_RESTART_BLUETOOTH_SERVICE);
+        syncHandler(getMessageAfter(expectedDelay), MESSAGE_RESTART_BLUETOOTH_SERVICE);
 
         // Let the restart proceed to ensure no other issues.
         transition_offToBleOn();
@@ -433,7 +497,7 @@ public class BluetoothManagerServiceTest {
     private IBluetoothCallback captureBluetoothCallback() throws Exception {
         var captor = ArgumentCaptor.forClass(IBluetoothCallback.class);
         mInOrder.verify(mAdapterBinder).registerCallback(captor.capture());
-        mInOrder.verify(mAdapterBinder).offToBleOn(anyBoolean(), anyString());
+        mInOrder.verify(mAdapterBinder).offToBleOn();
         assertThat(mManagerService.getState()).isEqualTo(State.BLE_TURNING_ON);
         assertThat(captor.getAllValues()).hasSize(1);
         return captor.getValue();
@@ -457,7 +521,7 @@ public class BluetoothManagerServiceTest {
 
     private IBluetoothCallback transition_offToOn() throws Exception {
         IBluetoothCallback btCallback = transition_offToBleOn();
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
 
@@ -521,7 +585,7 @@ public class BluetoothManagerServiceTest {
         syncHandler(MESSAGE_BLUETOOTH_STATE_CHANGE);
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.BLE_ON);
 
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
 
@@ -543,7 +607,7 @@ public class BluetoothManagerServiceTest {
         syncHandler(MESSAGE_BLUETOOTH_STATE_CHANGE);
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.BLE_ON);
 
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
 
@@ -557,7 +621,7 @@ public class BluetoothManagerServiceTest {
         transition_offToBleOn();
 
         // Check that there was no transition to State.ON
-        mInOrder.verify(mAdapterBinder, never()).bleOnToOn();
+        mInOrder.verify(mAdapterBinder, never()).bleOnToOn(anyBoolean());
         assertThat(mManagerService.getState()).isEqualTo(State.BLE_ON);
 
         endTest();
@@ -592,18 +656,17 @@ public class BluetoothManagerServiceTest {
         btCallback.onBluetoothStateChange(State.BLE_TURNING_ON, State.BLE_ON);
         syncHandler(MESSAGE_BLUETOOTH_STATE_CHANGE);
 
-        // Bluetooth is still OFF and doesn't crash
+        // Despite late state change callback, Bluetooth is still OFF
         assertThat(mManagerService.getState()).isEqualTo(State.OFF);
 
-        mLooper.moveTimeForward(120_000);
-        discardMessage(MESSAGE_RESTART_BLUETOOTH_SERVICE);
+        discardRestartAfter(SERVICE_RESTART_DELAY);
 
         endTest();
     }
 
     @Test
-    public void crash_whenOn_goesToOffCorrectly_withBleOnWhenTurningOffFlagOn() throws Exception {
-        mManagerService.enable(0, "crash_whenOn_goesToOffCorrectly_withBleOnWhenTurningOffFlagOn");
+    public void crash_whenOn_goesToOffCorrectly() throws Exception {
+        mManagerService.enable(0, "crash_whenOn_goesToOffCorrectly");
 
         // Manually perform transition to ON to get the ServiceConnection
         var serviceConnection = acceptBluetoothBinding();
@@ -615,7 +678,7 @@ public class BluetoothManagerServiceTest {
         syncHandler(MESSAGE_BLUETOOTH_STATE_CHANGE);
         verifyBleStateIntentSent(State.BLE_TURNING_ON, State.BLE_ON);
 
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
         btCallback.onBluetoothStateChange(State.TURNING_ON, State.ON);
@@ -644,8 +707,7 @@ public class BluetoothManagerServiceTest {
         assertThat(mManagerService.getState()).isEqualTo(State.OFF);
 
         // Verify recovery is scheduled
-        mLooper.moveTimeForward(120_000);
-        discardMessage(MESSAGE_RESTART_BLUETOOTH_SERVICE);
+        discardRestartAfter(SERVICE_RESTART_DELAY);
 
         endTest();
     }
@@ -769,6 +831,25 @@ public class BluetoothManagerServiceTest {
     }
 
     @Test
+    public void factoryReset_restoreNameAndAddress() throws Exception {
+        String defaultName = mManagerService.getName();
+        String newName = "foo";
+
+        mManagerService.setName(newName);
+
+        verifyIntentSent(hasAction(ACTION_LOCAL_NAME_CHANGED), hasExtra(EXTRA_LOCAL_NAME, newName));
+        assertThat(mManagerService.getName()).isEqualTo(newName);
+
+        mManagerService.factoryReset(0);
+
+        verifyIntentSent(
+                hasAction(ACTION_LOCAL_NAME_CHANGED), hasExtra(EXTRA_LOCAL_NAME, defaultName));
+        assertThat(mManagerService.getName()).isEqualTo(defaultName);
+
+        endTest();
+    }
+
+    @Test
     public void factoryReset_whileBtOn_restartWithProperty() throws Exception {
         mManagerService.enable(0, "factoryReset_whileBtOn_restartWithProperty");
         IBluetoothCallback btCallback = transition_offToOn();
@@ -779,6 +860,9 @@ public class BluetoothManagerServiceTest {
         ExtendedMockito.verify(() -> BluetoothProperties.factory_reset(true));
 
         transition_onToOff(btCallback);
+
+        // Should restart immediately, without waiting for recovery
+
         transition_offToOn();
         assertThat(mManagerService.getState()).isEqualTo(State.ON);
 
@@ -885,6 +969,31 @@ public class BluetoothManagerServiceTest {
     }
 
     @Test
+    public void userSwitch_fastSwitch_doesNotCrashOnSharingRestrictionStop() throws Exception {
+        mManagerService.enable(0, "userSwitch_fastSwitch_doesNotCrashOnSharingRestrictionStop");
+        IBluetoothCallback btCallback = transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        // First switch: initiates shutdown and stops the SharingRestriction.
+        mManagerService.onUserSwitching(OTHER_USER);
+
+        // Second switch (fast switch) arrives before the first one is processed.
+        UserHandle anotherUser = mock(UserHandle.class);
+        mManagerService.onUserSwitching(anotherUser);
+
+        verify(mContext, times(1)).unregisterReceiver(any());
+
+        transition_onToOff(btCallback);
+
+        mCurrentUser = anotherUser;
+
+        transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        endTest();
+    }
+
+    @Test
     public void userSwitch_onSameUserWhenBtOff_canStillStart() throws Exception {
         // This scenario sometimes happen on Boot, when Bluetooth start for secondary user and
         // received a user switch to secondary user simultaneously
@@ -898,30 +1007,12 @@ public class BluetoothManagerServiceTest {
     }
 
     @Test
-    @DisableFlags(com.android.bluetooth.beta.flags.Flags.FLAG_SYSTEM_SERVER_DIRECT_SWITCH)
-    public void userSwitch_onSameUserWhenBtOn_doesNothing() throws Exception {
-        mManagerService.enable(0, "userSwitch_onSameUserWhenBtOn_doesNothing");
-        transition_offToOn();
-        assertThat(mManagerService.getState()).isEqualTo(State.ON);
-
-        mManagerService.onUserSwitching(DEFAULT_USER);
-
-        assertThat(mManagerService.getState()).isEqualTo(State.ON);
-
-        // Verify a subsequent enable call still works (is not blocked by a pending user switch).
-        assertThat(mManagerService.enable(0, "userSwitch_onSameUserWhenBtOn_doesNothing")).isTrue();
-
-        endTest();
-    }
-
-    @Test
-    @EnableFlags(com.android.bluetooth.beta.flags.Flags.FLAG_SYSTEM_SERVER_DIRECT_SWITCH)
     public void userSwitch_onSameUserWhenTurningOn_doesNothing() throws Exception {
         mManagerService.enable(0, "userSwitch_onSameUserWhenBtOn_doesNothing");
 
         // To TURNING_ON state
         IBluetoothCallback btCallback = transition_offToBleOn();
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
 
@@ -943,7 +1034,6 @@ public class BluetoothManagerServiceTest {
     }
 
     @Test
-    @EnableFlags(com.android.bluetooth.beta.flags.Flags.FLAG_SYSTEM_SERVER_DIRECT_SWITCH)
     public void userSwitch_onSameUserWhenBinding_startImmediatelyOnNewUser() throws Exception {
         mManagerService.enable(0, "userSwitch_onSameUserWhenBtOn_doesNothing");
         verifyBleStateIntentSent(State.OFF, State.BLE_TURNING_ON);
@@ -1020,7 +1110,7 @@ public class BluetoothManagerServiceTest {
 
         // Restart for OTHER_USER begins
         IBluetoothCallback newBtCallback = transition_offToBleOn();
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
         assertThat(mManagerService.getState()).isEqualTo(State.TURNING_ON);
@@ -1174,7 +1264,7 @@ public class BluetoothManagerServiceTest {
     public void disable_whenTurningOn_shouldAbortAndTurnOff() throws Exception {
         mManagerService.enable(0, "disable_whenTurningOn_shouldAbortAndTurnOff");
         IBluetoothCallback btCallback = transition_offToBleOn();
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
         assertThat(mManagerService.getState()).isEqualTo(State.TURNING_ON);
@@ -1201,7 +1291,7 @@ public class BluetoothManagerServiceTest {
     public void timeout_whenBrEdrTurningOn_verifyTurnOffAndRetry() throws Exception {
         mManagerService.enable(0, "timeout_whenBrEdrTurningOn_verifyTurnOffAndRetry");
         IBluetoothCallback btCallback = transition_offToBleOn();
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
         assertThat(mManagerService.getState()).isEqualTo(State.TURNING_ON);
@@ -1220,6 +1310,8 @@ public class BluetoothManagerServiceTest {
 
         btCallback.onBluetoothStateChange(State.BLE_TURNING_OFF, State.OFF);
         transition_bleTurningOffToOff();
+
+        syncHandler(getMessageAfter(SERVICE_RESTART_DELAY), MESSAGE_RESTART_BLUETOOTH_SERVICE);
 
         transition_offToOn(); // reaching OFF when mEnable is true
         assertThat(mManagerService.getState()).isEqualTo(State.ON);
@@ -1229,11 +1321,14 @@ public class BluetoothManagerServiceTest {
 
     @Test
     public void timeout_whenBrEdrTurningOnWithBleApp_verifyTurnOffAndRetry() throws Exception {
-        mManagerService.enable(0, "timeout_whenBrEdrTurningOnWithBleApp_verifyTurnOffAndRetry");
-        IBluetoothCallback btCallback = transition_offToBleOn();
         mManagerService.enableBle(
                 "timeout_whenBrEdrTurningOnWithBleApp_verifyTurnOffAndRetry", mBleBinder);
-        mInOrder.verify(mAdapterBinder).bleOnToOn();
+        IBluetoothCallback btCallback = transition_offToBleOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.BLE_ON);
+
+        mManagerService.enable(0, "timeout_whenBrEdrTurningOnWithBleApp_verifyTurnOffAndRetry");
+
+        mInOrder.verify(mAdapterBinder).bleOnToOn(anyBoolean());
         verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
         verifyStateIntentSent(State.OFF, State.TURNING_ON);
         assertThat(mManagerService.getState()).isEqualTo(State.TURNING_ON);
@@ -1245,13 +1340,13 @@ public class BluetoothManagerServiceTest {
         verifyBleStateIntentSent(State.TURNING_ON, State.TURNING_OFF);
         verifyStateIntentSent(State.TURNING_ON, State.TURNING_OFF);
 
-        // Because of graceful disable, it should immediately call onToBleOn
-        // and then go through the full off transition.
         btCallback.onBluetoothStateChange(State.TURNING_OFF, State.BLE_TURNING_OFF);
         transition_turningOffToBleTurningOff();
 
         btCallback.onBluetoothStateChange(State.BLE_TURNING_OFF, State.OFF);
         transition_bleTurningOffToOff();
+
+        syncHandler(getMessageAfter(SERVICE_RESTART_DELAY), MESSAGE_RESTART_BLUETOOTH_SERVICE);
 
         transition_offToOn(); // reaching OFF when mEnable is true
         assertThat(mManagerService.getState()).isEqualTo(State.ON);
@@ -1267,6 +1362,31 @@ public class BluetoothManagerServiceTest {
 
         mManagerService.onBleScanDisabled();
         transition_bleOnToOff(btCallback);
+
+        assertThat(mManagerService.getState()).isEqualTo(State.OFF);
+
+        endTest();
+    }
+
+    @Test
+    public void disableScan_whenBleTurningOff_isTurnedOff() throws Exception {
+        mManagerService.enable(0, "disableScan_whenBleTurningOff_isTurnedOff");
+        IBluetoothCallback btCallback = transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        // Start a ble app to make sure we would restart
+        mManagerService.enableBle("disableScan_whenBleTurningOff_isTurnedOff", mBleBinder);
+
+        mManagerService.disable("disableScan_whenBleTurningOff_isTurnedOff", true);
+        transition_onToTurningOff();
+
+        btCallback.onBluetoothStateChange(State.TURNING_OFF, State.BLE_TURNING_OFF);
+        transition_turningOffToBleTurningOff();
+
+        mManagerService.onBleScanDisabled();
+
+        btCallback.onBluetoothStateChange(State.BLE_TURNING_OFF, State.OFF);
+        transition_bleTurningOffToOff();
 
         assertThat(mManagerService.getState()).isEqualTo(State.OFF);
 
@@ -1300,10 +1420,7 @@ public class BluetoothManagerServiceTest {
                 break;
             }
 
-            mLooper.moveTimeForward(delay.toMillis() - 1);
-            assertThat(mLooper.nextMessage()).isNull();
-            mLooper.moveTimeForward(1);
-            syncHandler(MESSAGE_RESTART_BLUETOOTH_SERVICE);
+            syncHandler(getMessageAfter(delay), MESSAGE_RESTART_BLUETOOTH_SERVICE);
         }
 
         endTest();
@@ -1327,7 +1444,6 @@ public class BluetoothManagerServiceTest {
     }
 
     @Test // replaced by BluetoothSupervisorTest.onUserStopping_currentUser_stopsService
-    @EnableFlags(Flags.FLAG_SWITCH_WHEN_CURRENT_USER_STOP)
     public void supervisor__userStop_whenCurrent_emulateSwitch() throws Exception {
         mLooper = new TestLooper(() -> 0L);
         mManagerService =
@@ -1349,14 +1465,13 @@ public class BluetoothManagerServiceTest {
         mCurrentUser = OTHER_USER;
         supervisor.onUserStoppingFromJava(DEFAULT_USER);
 
-        mManagerService.enable(0, "supervisor__userStop_priorToUserSwitch_emulateSwitch");
+        mManagerService.enable(0, "supervisor__userStop_whenCurrent_emulateSwitch");
         transition_offToOn(); // Enforce mCurrentUser is used (see acceptBluetoothBinding)
 
         endTest();
     }
 
     @Test // replaced by BluetoothSupervisorTest.onUserStopping_otherUser_ignored
-    @EnableFlags(Flags.FLAG_SWITCH_WHEN_CURRENT_USER_STOP)
     public void supervisor__userStop_whenNotCurrent_nothingHappen() throws Exception {
         mLooper = new TestLooper(() -> 0L);
         mManagerService =
@@ -1375,14 +1490,13 @@ public class BluetoothManagerServiceTest {
         supervisor.onUserStartingFromJava(DEFAULT_USER);
         supervisor.onUserStoppingFromJava(OTHER_USER);
 
-        mManagerService.enable(0, "supervisor__userStop_priorToUserSwitch_emulateSwitch");
+        mManagerService.enable(0, "supervisor__userStop_whenNotCurrent_nothingHappen");
         transition_offToOn(); // Enforce mCurrentUser is used (see acceptBluetoothBinding)
 
         endTest();
     }
 
     @Test // replaced by BluetoothSupervisorTest.onUserStopping_onForegroundUser_isNotSupported
-    @EnableFlags(Flags.FLAG_SWITCH_WHEN_CURRENT_USER_STOP)
     public void supervisor__foregroundUserStop_whenCurrent_isUnsupported() throws Exception {
         mLooper = new TestLooper(() -> 0L);
         mManagerService =
@@ -1405,6 +1519,172 @@ public class BluetoothManagerServiceTest {
                 IllegalStateException.class, () -> supervisor.onUserStoppingFromJava(mCurrentUser));
 
         endTest();
+    }
+
+    @Test
+    public void supervisor__userStop_whenCurrent_waitsForOff_async() throws Exception {
+        mLooper = new TestLooper(() -> 0L);
+        mManagerService =
+                new BluetoothManagerService(
+                        mContext,
+                        mLooper.getLooper(),
+                        "default",
+                        mBluetoothComponent,
+                        mTimeProvider);
+        BluetoothRestriction.initialize(
+                mContext, mLooper.getLooper(), mManagerService::onRestrictionChange);
+        mManagerService.registerAdapter(mManagerCallback);
+
+        var supervisor =
+                new BluetoothSupervisorLegacy(
+                        mContext, mLooper.getLooper(), mBluetoothComponent, mManagerService);
+        supervisor.onUserStartingFromJava(DEFAULT_USER);
+
+        mManagerService.enable(0, "supervisor__userStop_whenCurrent_waitsForOff_async");
+        IBluetoothCallback btCallback = transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        // Emulate the user has switch, but don't request a user switch, instead, stop the previous
+        mCurrentUser = OTHER_USER;
+
+        AtomicBoolean completed = new AtomicBoolean(false);
+        Object result =
+                supervisor.onUserStopping(
+                        DEFAULT_USER,
+                        new Continuation<kotlin.Unit>() {
+                            @Override
+                            public CoroutineContext getContext() {
+                                return EmptyCoroutineContext.INSTANCE;
+                            }
+
+                            @Override
+                            public void resumeWith(Object o) {
+                                completed.set(true);
+                            }
+                        });
+
+        // It should have suspended because BT is ON
+        assertThat(result)
+                .isEqualTo(kotlin.coroutines.intrinsics.CoroutineSingletons.COROUTINE_SUSPENDED);
+        assertThat(completed.get()).isFalse();
+
+        // User stop is forward as a user switch that stop Bluetooth
+        transition_onToTurningOff();
+
+        btCallback.onBluetoothStateChange(State.TURNING_OFF, State.BLE_TURNING_OFF);
+        transition_turningOffToBleTurningOff();
+        assertThat(mManagerService.getState()).isEqualTo(State.BLE_TURNING_OFF);
+
+        // Still not completed
+        assertThat(completed.get()).isFalse();
+
+        // Final step to OFF
+        btCallback.onBluetoothStateChange(State.BLE_TURNING_OFF, State.OFF);
+        transition_bleTurningOffToOff();
+
+        // The coroutine should have completed now (resumed synchronously during dispatch)
+        assertThat(completed.get()).isTrue();
+
+        // But executeUserSwitch should NOT have run yet because it was posted.
+        verify(mContext, never()).createContextAsUser(eq(OTHER_USER), anyInt());
+
+        // Now dispatch the posted executeUserSwitch and complete transition to ON for the new user
+        syncHandler(0);
+        verify(mContext).createContextAsUser(eq(OTHER_USER), anyInt());
+        transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        endTest();
+    }
+
+    @Test
+    public void enable_whenAirplaneModeIsOn_success() throws Exception {
+        // Verifies that enabling Bluetooth succeeds when Airplane Mode is on
+        ExtendedMockito.doReturn(true).when(() -> AirplaneModeListener.isOn());
+
+        assertThat(mManagerService.enable(0, "enable_whenAirplaneModeIsOn")).isTrue();
+
+        transition_offToOn();
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        endTest();
+    }
+
+    @Test
+    public void disable_whenAirplaneModeIsOn_success() throws Exception {
+        // Verifies that disabling Bluetooth succeeds when Airplane Mode is on
+        mManagerService.enable(0, "disable_whenAirplaneModeIsOn");
+        IBluetoothCallback btCallback = transition_offToOn();
+
+        ExtendedMockito.doReturn(true).when(() -> AirplaneModeListener.isOn());
+
+        assertThat(mManagerService.disable("disable_whenAirplaneModeIsOn", true)).isTrue();
+
+        transition_onToOff(btCallback);
+        assertThat(mManagerService.getState()).isEqualTo(State.OFF);
+
+        endTest();
+    }
+
+    @Test
+    public void enableNoAutoConnect_startsBluetoothQuietly() throws Exception {
+        assertThat(
+                        mManagerService.enableNoAutoConnect(
+                                "enableNoAutoConnect_startsBluetoothQuietly"))
+                .isTrue();
+
+        acceptBluetoothBinding();
+        IBluetoothCallback btCallback = captureBluetoothCallback();
+        btCallback.setAdapterServiceBinder(mBinder);
+        syncHandler(0); // To post setAdapterServiceBinder
+        mInOrder.verify(mManagerCallback).onBluetoothServiceUp(mBinder);
+
+        btCallback.onBluetoothStateChange(State.BLE_TURNING_ON, State.BLE_ON);
+        syncHandler(MESSAGE_BLUETOOTH_STATE_CHANGE);
+        verifyBleStateIntentSent(State.BLE_TURNING_ON, State.BLE_ON);
+
+        // Verify bleOnToOn is called with quietEnable = true
+        mInOrder.verify(mAdapterBinder).bleOnToOn(true);
+        verifyBleStateIntentSent(State.BLE_ON, State.TURNING_ON);
+        verifyStateIntentSent(State.OFF, State.TURNING_ON);
+
+        btCallback.onBluetoothStateChange(State.TURNING_ON, State.ON);
+        syncHandler(MESSAGE_BLUETOOTH_STATE_CHANGE);
+        verifyBleStateIntentSent(State.TURNING_ON, State.ON);
+        verifyStateIntentSent(State.TURNING_ON, State.ON);
+
+        assertThat(mManagerService.getState()).isEqualTo(State.ON);
+
+        endTest();
+    }
+
+    @Test
+    public void isAutoOnSupported_whenNotConfigured_returnsFalse() {
+        assertThat(mManagerService.isAutoOnSupported()).isFalse();
+    }
+
+    @Test
+    public void enableBle_whenAirplaneModeIsOn_returnsFalse() {
+        ExtendedMockito.doReturn(true).when(() -> AirplaneModeListener.isOn());
+        assertThat(mManagerService.enableBle("test", mBleBinder)).isFalse();
+    }
+
+    @Test
+    public void enable_whenSatelliteModeIsOn_returnsFalse() {
+        ExtendedMockito.doReturn(true).when(() -> SatelliteModeListener.isOn());
+        assertThat(mManagerService.enable(0, "test")).isFalse();
+    }
+
+    @Test
+    public void enableBle_whenSatelliteModeIsOn_returnsFalse() {
+        ExtendedMockito.doReturn(true).when(() -> SatelliteModeListener.isOn());
+        assertThat(mManagerService.enableBle("test", mBleBinder)).isFalse();
+    }
+
+    @Test
+    public void enableNoAutoConnect_whenSatelliteModeIsOn_returnsFalse() {
+        ExtendedMockito.doReturn(true).when(() -> SatelliteModeListener.isOn());
+        assertThat(mManagerService.enableNoAutoConnect("test")).isFalse();
     }
 
     @SafeVarargs

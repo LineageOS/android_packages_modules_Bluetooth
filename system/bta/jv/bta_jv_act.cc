@@ -26,6 +26,7 @@
 
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
@@ -38,15 +39,12 @@
 #include "bta/include/bta_rfcomm_scn.h"
 #include "bta/jv/bta_jv_int.h"
 #include "bta/sys/bta_sys.h"
-#include "internal_include/bt_target.h"
 #include "osi/include/allocator.h"
-#include "osi/include/properties.h"
-#include "stack/btm/btm_sec.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_psm_types.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/bt_uuid16.h"
-#include "stack/include/btm_client_interface.h"
+#include "stack/include/btm_sec_api.h"
 #include "stack/include/gap_api.h"
 #include "stack/include/l2cap_interface.h"
 #include "stack/include/l2cdefs.h"
@@ -59,6 +57,12 @@ using namespace bluetooth;
 
 BtaJvCb bta_jv_cb;
 std::unordered_set<uint16_t> used_l2cap_classic_dynamic_psm;
+
+static uint16_t get_jv_idle_timeout_ms() {
+  static uint16_t jv_idle_timeout_ms = uint16_t(bluetooth::os::GetSystemPropertyUint32(
+          "bluetooth.bta_jv_pm_idle_timeout_ms.config", (uint32_t)BTA_JV_PM_IDLE_TIMEOUT_MS));
+  return jv_idle_timeout_ms;
+}
 
 static BtaJvPcb* bta_jv_add_rfc_port(BtaJvRfcommCb* p_cb, BtaJvPcb* p_pcb_open);
 static tBTA_JV_STATUS bta_jv_free_set_pm_profile_cb(uint32_t jv_handle);
@@ -188,31 +192,31 @@ static void bta_jv_free_sec_id(uint8_t* p_sec_id) {
  ******************************************************************************/
 static tBTA_JV_L2CAP_REASON bta_jv_from_gap_l2cap_err(const tL2CAP_CONN& l2cap_result) {
   switch (l2cap_result) {
-    case tL2CAP_CONN::L2CAP_CONN_ACL_CONNECTION_FAILED:
+    case tL2CAP_CONN::ACL_CONNECTION_FAILED:
       return BTA_JV_L2CAP_REASON_ACL_FAILURE;
-    case tL2CAP_CONN::L2CAP_CONN_CLIENT_SECURITY_CLEARANCE_FAILED:
+    case tL2CAP_CONN::CLIENT_SECURITY_CLEARANCE_FAILED:
       return BTA_JV_L2CAP_REASON_CL_SEC_FAILURE;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_AUTHENTICATION:
+    case tL2CAP_CONN::INSUFFICIENT_AUTHENTICATION:
       return BTA_JV_L2CAP_REASON_INSUFFICIENT_AUTHENTICATION;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_AUTHORIZATION:
+    case tL2CAP_CONN::INSUFFICIENT_AUTHORIZATION:
       return BTA_JV_L2CAP_REASON_INSUFFICIENT_AUTHORIZATION;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_ENCRYP_KEY_SIZE:
+    case tL2CAP_CONN::INSUFFICIENT_ENCRYP_KEY_SIZE:
       return BTA_JV_L2CAP_REASON_INSUFFICIENT_ENCRYP_KEY_SIZE;
-    case tL2CAP_CONN::L2CAP_CONN_INSUFFICIENT_ENCRYP:
+    case tL2CAP_CONN::INSUFFICIENT_ENCRYP:
       return BTA_JV_L2CAP_REASON_INSUFFICIENT_ENCRYP;
-    case tL2CAP_CONN::L2CAP_CONN_INVALID_SOURCE_CID:
+    case tL2CAP_CONN::INVALID_SOURCE_CID:
       return BTA_JV_L2CAP_REASON_INVALID_SOURCE_CID;
-    case tL2CAP_CONN::L2CAP_CONN_SOURCE_CID_ALREADY_ALLOCATED:
+    case tL2CAP_CONN::SOURCE_CID_ALREADY_ALLOCATED:
       return BTA_JV_L2CAP_REASON_SOURCE_CID_ALREADY_ALLOCATED;
-    case tL2CAP_CONN::L2CAP_CONN_UNACCEPTABLE_PARAMETERS:
+    case tL2CAP_CONN::UNACCEPTABLE_PARAMETERS:
       return BTA_JV_L2CAP_REASON_UNACCEPTABLE_PARAMETERS;
-    case tL2CAP_CONN::L2CAP_CONN_INVALID_PARAMETERS:
+    case tL2CAP_CONN::INVALID_PARAMETERS:
       return BTA_JV_L2CAP_REASON_INVALID_PARAMETERS;
-    case tL2CAP_CONN::L2CAP_CONN_NO_RESOURCES:
+    case tL2CAP_CONN::NO_RESOURCES:
       return BTA_JV_L2CAP_REASON_NO_RESOURCES;
-    case tL2CAP_CONN::L2CAP_CONN_NO_PSM:
+    case tL2CAP_CONN::NO_PSM:
       return BTA_JV_L2CAP_REASON_NO_PSM;
-    case tL2CAP_CONN::L2CAP_CONN_TIMEOUT:
+    case tL2CAP_CONN::TIMEOUT:
       return BTA_JV_L2CAP_REASON_TIMEOUT;
     default:
       return BTA_JV_L2CAP_REASON_UNKNOWN;
@@ -452,8 +456,10 @@ static void bta_jv_clear_pm_cb(BtaJvPmCb* p_pm_cb, bool close_conn) {
   p_pm_cb->app_id = BTA_JV_PM_ALL;
   p_pm_cb->handle = BTA_JV_PM_HANDLE_CLEAR;
   p_pm_cb->peer_bd_addr = RawAddress::kEmpty;
-  alarm_free(p_pm_cb->idle_timer);
-  p_pm_cb->idle_timer = nullptr;
+  if (get_jv_idle_timeout_ms() != 0 && p_pm_cb->idle_timer != nullptr) {
+    alarm_free(p_pm_cb->idle_timer);
+    p_pm_cb->idle_timer = nullptr;
+  }
 }
 
 /*******************************************************************************
@@ -586,7 +592,9 @@ static BtaJvPmCb* bta_jv_alloc_set_pm_profile_cb(uint32_t jv_handle, tBTA_JV_PM_
     bta_jv_cb.pm_cb[i].app_id = app_id;
     bta_jv_cb.pm_cb[i].peer_bd_addr = peer_bd_addr;
     bta_jv_cb.pm_cb[i].state = BTA_JV_PM_IDLE_ST;
-    bta_jv_cb.pm_cb[i].idle_timer = alarm_new("bta.jv_idle_timer");
+    if (get_jv_idle_timeout_ms() != 0) {
+      bta_jv_cb.pm_cb[i].idle_timer = alarm_new("bta.jv_idle_timer");
+    }
     return &bta_jv_cb.pm_cb[i];
   }
   log::warn("jv_handle=0x{:x}, app_id={}, return nullptr", jv_handle, app_id);
@@ -670,7 +678,11 @@ void bta_jv_enable(tBTA_JV_DM_CBACK* p_cback) {
   }
   memset(bta_jv_cb.free_psm_list, 0, sizeof(bta_jv_cb.free_psm_list));
   memset(bta_jv_cb.scn_in_use, 0, sizeof(bta_jv_cb.scn_in_use));
-  bta_jv_cb.scn_search_index = 1;
+  if (com_android_bluetooth_flags_rfcomm_allow_scn_1_allocation()) {
+    bta_jv_cb.scn_search_index = 0;
+  } else {
+    bta_jv_cb.scn_search_index = 1;
+  }
 }
 
 /** Disables the BT device manager free the resources used by java */
@@ -1175,8 +1187,8 @@ void bta_jv_l2cap_connect(tBTA_JV_CONN_TYPE type, tBTA_SEC sec_mask, uint16_t re
       }(type);
 
       uint16_t max_mps = 0xffff;  // Let GAP_ConnOpen set the max_mps.
-      handle = GAP_ConnOpen("", sec_id, 0, &peer_bd_addr, remote_psm, max_mps, &cfg,
-                            ertm_info.get(), sec_mask, bta_jv_l2cap_client_cback, transport);
+      handle = GAP_ConnOpen("", 0, &peer_bd_addr, remote_psm, max_mps, cfg, ertm_info.get(),
+                            sec_mask, bta_jv_l2cap_client_cback, transport);
       if (handle != GAP_INVALID_HANDLE) {
         evt_data.status = tBTA_JV_STATUS::SUCCESS;
       }
@@ -1366,8 +1378,8 @@ void bta_jv_l2cap_start_server(tBTA_JV_CONN_TYPE type, tBTA_SEC sec_mask, uint16
   }(type);
 
   if (0 == sec_id || ((type == tBTA_JV_CONN_TYPE::L2CAP) && (!bta_jv_check_psm(local_psm))) ||
-      (handle = GAP_ConnOpen("JV L2CAP", sec_id, 1, nullptr, local_psm, max_mps, &cfg,
-                             ertm_info.get(), sec_mask, bta_jv_l2cap_server_cback, transport)) ==
+      (handle = GAP_ConnOpen("JV L2CAP", 1, nullptr, local_psm, max_mps, cfg, ertm_info.get(),
+                             sec_mask, bta_jv_l2cap_server_cback, transport)) ==
               GAP_INVALID_HANDLE) {
     bta_jv_free_sec_id(&sec_id);
     evt_data.status = tBTA_JV_STATUS::FAILURE;
@@ -1493,7 +1505,8 @@ static int bta_jv_port_data_co_cback(uint8_t port_handle, uint8_t* buf, uint16_t
     switch (type) {
       case DATA_CO_CALLBACK_TYPE_INCOMING:
         // Reset sniff timer when receiving data by sysproxy
-        if (osi_property_get_bool("bluetooth.rfcomm.sysproxy.rx.exit_sniff", false)) {
+        if (bluetooth::os::GetSystemPropertyBool("bluetooth.rfcomm.sysproxy.rx.exit_sniff",
+                                                 false)) {
           bta_jv_reset_sniff_timer(p_pcb->p_pm_cb);
         }
         return bta_co_rfc_data_incoming(p_pcb->rfcomm_slot_id, (BT_HDR*)buf);
@@ -1765,7 +1778,7 @@ static void bta_jv_port_mgmt_sr_cback(const tPORT_RESULT code, uint8_t port_hand
                p_cb->handle, p_pcb->rfcomm_slot_id);
 
   int status = PORT_CheckConnection(port_handle, &rem_bda, &lcid);
-  int failed = true;
+  bool failed = true;
   if (code == PORT_SUCCESS) {
     if (status != PORT_SUCCESS) {
       log::error("PORT_CheckConnection returned {}, although port is supposed to be connected",
@@ -1790,6 +1803,7 @@ static void bta_jv_port_mgmt_sr_cback(const tPORT_RESULT code, uint8_t port_hand
               p_cb->p_cback(BTA_JV_RFCOMM_SRV_OPEN_EVT, &evt_data, rfcomm_slot_id);
       if (p_pcb_new_listen->rfcomm_slot_id == 0) {
         log::error("p_pcb_new_listen->rfcomm_slot_id={}", p_pcb_new_listen->rfcomm_slot_id);
+        bta_jv_free_rfc_cb(p_cb, p_pcb_new_listen);
       } else {
         log::verbose("curr_sess={}, max_sess={}", p_cb->curr_sess, p_cb->max_sess);
         failed = false;
@@ -1903,8 +1917,8 @@ static BtaJvPcb* bta_jv_add_rfc_port(BtaJvRfcommCb* p_cb, BtaJvPcb* p_pcb_open) 
       }
     }
 
-    log::verbose("max_sess={}, used={}, curr_sess={}, listen={}, si={}", p_cb->max_sess, used,
-                 p_cb->curr_sess, listen, si);
+    log::verbose("max_sess={}, used={}, curr_sess={}, listen={}, si={}, init_credit_present={}",
+                 p_cb->max_sess, used, p_cb->curr_sess, listen, si, p_cb->cfg.init_credit_present);
     if (used < p_cb->max_sess && listen == 1 && si) {
       si--;
       if (PORT_GetSecurityMask(p_pcb_open->port_handle, &sec_mask) != PORT_SUCCESS) {
@@ -1913,7 +1927,7 @@ static BtaJvPcb* bta_jv_add_rfc_port(BtaJvRfcommCb* p_cb, BtaJvPcb* p_pcb_open) 
 
       port_status = RFCOMM_CreateConnectionWithSecurity(
               p_cb->sec_id, p_cb->scn, true, BTA_JV_DEF_RFC_MTU, RawAddress::kAny,
-              &(p_cb->port_hdls[si]), bta_jv_port_mgmt_sr_cback, sec_mask, RfcommCfgInfo{});
+              &(p_cb->port_hdls[si]), bta_jv_port_mgmt_sr_cback, sec_mask, p_cb->cfg);
       if (port_status == PORT_SUCCESS) {
         p_cb->curr_sess++;
         p_pcb = &bta_jv_cb.port_cb[p_cb->port_hdls[si] - 1];
@@ -2004,6 +2018,7 @@ void bta_jv_rfcomm_start_server(tBTA_SEC sec_mask, uint8_t local_scn, uint8_t ma
     p_cb->max_sess = max_session;
     p_cb->p_cback = p_cback;
     p_cb->scn = local_scn;
+    p_cb->cfg = cfg;
     p_pcb->state = BTA_JV_ST_SR_LISTEN;
     log::verbose("setting p_pcb->rfcomm_slot_id={}", rfcomm_slot_id);
     p_pcb->rfcomm_slot_id = rfcomm_slot_id;
@@ -2160,14 +2175,20 @@ static void bta_jv_pm_conn_busy(BtaJvPmCb* p_cb) {
   if (p_cb == nullptr) {
     return;
   }
-  if (BTA_JV_PM_BUSY_ST == p_cb->state) {
-    return;
+  if (get_jv_idle_timeout_ms() != 0) {
+    if (BTA_JV_PM_BUSY_ST == p_cb->state) {
+      return;
+    }
+    if (BTA_JV_PM_BUSY_TO_IDLE_ST == p_cb->state) {
+      p_cb->state = BTA_JV_PM_BUSY_ST;
+      return;
+    }
+    bta_jv_pm_state_change(p_cb, BTA_JV_CONN_BUSY);
+  } else {
+    if (BTA_JV_PM_IDLE_ST == p_cb->state) {
+      bta_jv_pm_state_change(p_cb, BTA_JV_CONN_BUSY);
+    }
   }
-  if (BTA_JV_PM_BUSY_TO_IDLE_ST == p_cb->state) {
-    p_cb->state = BTA_JV_PM_BUSY_ST;
-    return;
-  }
-  bta_jv_pm_state_change(p_cb, BTA_JV_CONN_BUSY);
 }
 
 /*******************************************************************************
@@ -2186,14 +2207,21 @@ static void bta_jv_pm_conn_idle(BtaJvPmCb* p_cb) {
     return;
   }
 
-    if (p_cb->state != BTA_JV_PM_IDLE_ST && p_cb->state != BTA_JV_PM_BUSY_TO_IDLE_ST) {
-      p_cb->state = BTA_JV_PM_BUSY_TO_IDLE_ST;
-      // When busy -> idle -> busy -> idle, the alarm can be already scheduled.
-      if (!alarm_is_scheduled(p_cb->idle_timer)) {
-        alarm_set_on_mloop(p_cb->idle_timer, BTA_JV_PM_IDLE_TIMEOUT_MS, bta_jv_idle_timeout_handler,
-                           p_cb);
-      }
+  if (get_jv_idle_timeout_ms() == 0) {
+    if (p_cb->state != BTA_JV_PM_IDLE_ST) {
+      bta_jv_pm_state_change(p_cb, BTA_JV_CONN_IDLE);
     }
+    return;
+  }
+
+  if (p_cb->state != BTA_JV_PM_IDLE_ST && p_cb->state != BTA_JV_PM_BUSY_TO_IDLE_ST) {
+    p_cb->state = BTA_JV_PM_BUSY_TO_IDLE_ST;
+    // When busy -> idle -> busy -> idle, the alarm can be already scheduled.
+    if (!alarm_is_scheduled(p_cb->idle_timer)) {
+      alarm_set_on_mloop(p_cb->idle_timer, get_jv_idle_timeout_ms(), bta_jv_idle_timeout_handler,
+                         p_cb);
+    }
+  }
 }
 
 /*******************************************************************************

@@ -17,9 +17,9 @@
 #include "stack/rnr/remote_name_request.h"
 
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
 #include <com_android_bluetooth_flags.h>
 
-#include "btif/include/btif_config.h"
 #include "main/shim/acl_api.h"
 #include "stack/btm/btm_dev.h"
 #include "stack/btm/btm_device_record.h"
@@ -55,21 +55,15 @@ static void btm_inq_rmt_name_failed_cancelled(void) {
   log::error("remname_active={}", btm_cb.rnr.remname_active);
 
   if (btm_cb.rnr.remname_active) {
-    btm_process_remote_name(&btm_cb.rnr.remname_bda, NULL, 0, HCI_ERR_UNSPECIFIED);
+    btm_process_remote_name(&btm_cb.rnr.remname_bda, nullptr, 0, HCI_ERR_UNSPECIFIED);
   }
 
-  btm_sec_rmt_name_request_complete(NULL, NULL, HCI_ERR_UNSPECIFIED);
+  btm_sec_rmt_name_request_complete(nullptr, nullptr, HCI_ERR_UNSPECIFIED);
 }
 
 void btm_inq_remote_name_timer_timeout(void* /* data */) { btm_inq_rmt_name_failed_cancelled(); }
 
 static uint16_t get_cached_clock_offset(const RawAddress& remote_bda) {
-  if (!com_android_bluetooth_flags_use_cached_clock_offset()) {
-    int clock_offset_in_cfg = 0;
-    return btif_get_device_clockoffset(remote_bda, &clock_offset_in_cfg)
-                   ? static_cast<uint16_t>(clock_offset_in_cfg)
-                   : 0;
-  }
   return BTM_GetCachedClockOffset(remote_bda);
 }
 
@@ -119,10 +113,8 @@ static tBTM_STATUS btm_initiate_rem_name(const RawAddress& remote_bda, uint64_t 
     page_scan_rep_mode = p_cur->results.page_scan_rep_mode;
     if (com_android_bluetooth_flags_rnr_validate_page_scan_repetition_mode() &&
         page_scan_rep_mode >= HCI_PAGE_SCAN_REP_MODE_RESERVED_START) {
-      log::info(
-              "Invalid page scan repetition mode {} from remote_bda:{}, "
-              "fallback to R1",
-              page_scan_rep_mode, remote_bda);
+      log::info("Invalid page scan repetition mode {} from remote_bda:{}, fallback to R1",
+                page_scan_rep_mode, remote_bda);
       page_scan_rep_mode = HCI_PAGE_SCAN_REP_MODE_R1;
     }
     page_scan_mode = p_cur->results.page_scan_mode;
@@ -140,7 +132,7 @@ static tBTM_STATUS btm_initiate_rem_name(const RawAddress& remote_bda, uint64_t 
   btm_cb.rnr.remname_active = true;
 
   alarm_set_on_mloop(btm_cb.rnr.remote_name_timer, timeout_ms, btm_inq_remote_name_timer_timeout,
-                     NULL);
+                     nullptr);
 
   return tBTM_STATUS::BTM_CMD_STARTED;
 }

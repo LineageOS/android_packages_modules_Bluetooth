@@ -16,24 +16,12 @@
 
 #pragma once
 
-#include <android/hardware/bluetooth/audio/2.1/IBluetoothAudioProvidersFactory.h>
-#include <android/hardware/bluetooth/audio/2.1/types.h>
-
-#include <memory>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <tuple>
 
 namespace bluetooth {
 namespace audio {
-
-using ::android::hardware::hidl_vec;
-
-using IBluetoothAudioProvidersFactory_2_0 =
-        ::android::hardware::bluetooth::audio::V2_0::IBluetoothAudioProvidersFactory;
-using IBluetoothAudioProvidersFactory_2_1 =
-        ::android::hardware::bluetooth::audio::V2_1::IBluetoothAudioProvidersFactory;
 
 constexpr char kFullyQualifiedInterfaceName_2_0[] =
         "android.hardware.bluetooth.audio@2.0::IBluetoothAudioProvidersFactory";
@@ -117,22 +105,16 @@ private:
 
 class HalVersionManager {
 public:
+  static HalVersionManager& GetInstance();
+
   static BluetoothAudioHalVersion GetHalVersion();
 
   static BluetoothAudioHalTransport GetHalTransport();
 
-  static android::sp<IBluetoothAudioProvidersFactory_2_1> GetProvidersFactory_2_1();
-
-  static android::sp<IBluetoothAudioProvidersFactory_2_0> GetProvidersFactory_2_0();
-
+private:
   HalVersionManager();
 
-private:
-  static std::unique_ptr<HalVersionManager> instance_ptr;
-  std::mutex mutex_;
-
   BluetoothAudioHalVersion hal_version_;
-  BluetoothAudioHalTransport hal_transport_;
 };
 
 // Return the supported AIDL version.

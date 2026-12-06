@@ -18,12 +18,15 @@
 
 #include <base/functional/bind.h>
 #include <base/functional/callback.h>
+#include <com_android_bluetooth_flags.h>
 
 #include <future>
 
 #include "gtest/gtest.h"
 #include "os/fake_timer/fake_timerfd.h"
 #include "os/handler.h"
+
+using namespace std::chrono_literals;
 
 namespace bluetooth {
 namespace os {
@@ -42,7 +45,7 @@ protected:
 
   void TearDown() override {
     delete alarm_;
-    handler_->Clear();
+    handler_->ClearAndWaitUntilStopped();
     delete handler_;
     delete thread_;
     fake_timerfd_reset();
@@ -99,7 +102,7 @@ TEST_F(RepeatingAlarmTest, schedule) {
 }
 
 TEST_F(RepeatingAlarmTest, cancel_alarm) {
-  alarm_->Schedule(should_not_happen_, std::chrono::milliseconds(10));
+  alarm_->Schedule(should_not_happen_, 10ms);
   alarm_->Cancel();
   fake_timer_advance(10);
 }
@@ -113,24 +116,24 @@ TEST_F(RepeatingAlarmTest, cancel_alarm_from_callback) {
                              promise->set_value();
                            },
                            base::Unretained(this->alarm_), base::Unretained(&promise)),
-                   std::chrono::milliseconds(1));
+                   1ms);
   fake_timer_advance(1);
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(1)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(1s));
 }
 
 TEST_F(RepeatingAlarmTest, schedule_while_alarm_armed) {
-  alarm_->Schedule(should_not_happen_, std::chrono::milliseconds(1));
+  alarm_->Schedule(should_not_happen_, 1ms);
   std::promise<void> promise;
   auto future = promise.get_future();
   alarm_->Schedule(base::BindRepeating(&std::promise<void>::set_value, base::Unretained(&promise)),
-                   std::chrono::milliseconds(10));
+                   10ms);
   fake_timer_advance(10);
-  ASSERT_EQ(std::future_status::ready, future.wait_for(std::chrono::seconds(1)));
+  ASSERT_EQ(std::future_status::ready, future.wait_for(1s));
   alarm_->Cancel();
 }
 
 TEST_F(RepeatingAlarmTest, delete_while_alarm_armed) {
-  alarm_->Schedule(should_not_happen_, std::chrono::milliseconds(1));
+  alarm_->Schedule(should_not_happen_, 1ms);
   delete alarm_;
   alarm_ = nullptr;
   fake_timer_advance(10);

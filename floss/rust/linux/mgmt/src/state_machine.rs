@@ -2,7 +2,7 @@ use crate::bluetooth_manager::BluetoothManager;
 use crate::config_util;
 use crate::time::Alarm;
 use bt_utils::socket::{
-    BtSocket, HciChannels, MgmtCommand, MgmtCommandResponse, MgmtEvent, HCI_DEV_NONE,
+    BtSocket, HCI_DEV_NONE, HciChannels, MgmtCommand, MgmtCommandResponse, MgmtEvent,
 };
 
 use libc;
@@ -296,10 +296,10 @@ fn get_hci_index_from_pid_path(path: &str) -> Option<VirtualHciIndex> {
 }
 
 fn event_name_to_string(name: Option<&std::ffi::OsStr>) -> Option<String> {
-    if let Some(val) = &name {
-        if let Some(strval) = val.to_str() {
-            return Some(strval.to_string());
-        }
+    if let Some(val) = &name
+        && let Some(strval) = val.to_str()
+    {
+        return Some(strval.to_string());
     }
 
     None

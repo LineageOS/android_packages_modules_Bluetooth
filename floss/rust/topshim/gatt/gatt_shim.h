@@ -38,12 +38,12 @@ public:
   ~GattClientIntf() = default;
 
   tBT_STATUS_LEGACY register_client(Uuid uuid, ::rust::Vec<uint8_t> name, bool eatt_support) const;
-  tBT_STATUS_LEGACY unregister_client(int client_if) const;
-  tBT_STATUS_LEGACY connect(int client_if, RawAddress bd_addr, uint8_t addr_type, bool is_direct,
-                            int transport, bool opportunistic, int preferred_mtu,
-                            bool prefer_relax_mode, bool auto_mtu_enabled) const;
-  tBT_STATUS_LEGACY disconnect(int client_if, RawAddress bd_addr, int conn_id) const;
-  tBT_STATUS_LEGACY refresh(int client_if, RawAddress bd_addr) const;
+  tBT_STATUS_LEGACY unregister_client(int app_id) const;
+  tBT_STATUS_LEGACY connect(int app_id, RawAddress bd_addr, uint8_t addr_type, bool is_direct,
+                            int transport, bool opportunistic, bool prefer_relax_mode,
+                            bool auto_mtu_enabled) const;
+  tBT_STATUS_LEGACY disconnect(int app_id, RawAddress bd_addr, int conn_id) const;
+  tBT_STATUS_LEGACY refresh(int app_id, RawAddress bd_addr) const;
   tBT_STATUS_LEGACY search_service(int conn_id, Uuid filter_uuid) const;
   tBT_STATUS_LEGACY search_service_all(int conn_id) const;
   void btif_gattc_discover_service_by_uuid(int conn_id, Uuid uuid) const;
@@ -56,23 +56,11 @@ public:
   tBT_STATUS_LEGACY write_descriptor(int conn_id, uint16_t handle, int auth_req,
                                      ::rust::Vec<uint8_t> value, size_t length) const;
   tBT_STATUS_LEGACY execute_write(int conn_id, int execute) const;
-  tBT_STATUS_LEGACY register_for_notification(int client_if, RawAddress bd_addr,
+  tBT_STATUS_LEGACY register_for_notification(int app_id, RawAddress bd_addr,
                                               uint16_t handle) const;
-  tBT_STATUS_LEGACY deregister_for_notification(int client_if, RawAddress bd_addr,
+  tBT_STATUS_LEGACY deregister_for_notification(int app_id, RawAddress bd_addr,
                                                 uint16_t handle) const;
-  tBT_STATUS_LEGACY read_remote_rssi(int client_if, RawAddress bd_addr) const;
-  int get_device_type(RawAddress bd_addr) const;
   tBT_STATUS_LEGACY configure_mtu(int conn_id, int mtu) const;
-  tBT_STATUS_LEGACY conn_parameter_update(RawAddress bd_addr, int min_interval, int max_interval,
-                                          int latency, int timeout, uint16_t min_ce_len,
-                                          uint16_t max_ce_len) const;
-  tBT_STATUS_LEGACY set_preferred_phy(RawAddress bd_addr, uint8_t tx_phy, uint8_t rx_phy,
-                                      uint16_t phy_options) const;
-  tBT_STATUS_LEGACY read_phy(int client_if, RawAddress bt_addr) const;
-  tBT_STATUS_LEGACY subrate_request(RawAddress bd_addr, int subrate_min, int subrate_max,
-                                    int max_latency, int cont_num, int timeout) const;
-  tBT_STATUS_LEGACY subrate_mode_request(int client_if, RawAddress bd_addr,
-                                         uint8_t subrate_mode) const;
   tBT_STATUS_LEGACY offload_characteristics(int conn_id, btgatt_db_element_t service,
                                             size_t elements_count, uint64_t endpoint_id,
                                             uint64_t hub_id, btgatt_offload_result_t result) const;
@@ -82,28 +70,24 @@ private:
   const btgatt_client_interface_t* client_intf_;
 };
 
-std::unique_ptr<GattClientIntf> GetGattClientProfile(const BtIntf& intf);
-
 class GattServerIntf {
 public:
   GattServerIntf(const btgatt_server_interface_t* server_intf) : server_intf_(server_intf) {}
   ~GattServerIntf() = default;
 
   tBT_STATUS_LEGACY register_server(Uuid uuid, bool eatt_support) const;
-  tBT_STATUS_LEGACY unregister_server(int server_if) const;
-  tBT_STATUS_LEGACY connect(int server_if, RawAddress bd_addr, uint8_t addr_type, bool is_direct,
+  tBT_STATUS_LEGACY unregister_server(int app_id) const;
+  tBT_STATUS_LEGACY connect(int app_id, RawAddress bd_addr, uint8_t addr_type, bool is_direct,
                             int transport) const;
-  tBT_STATUS_LEGACY disconnect(int server_if, RawAddress bd_addr, int conn_id) const;
-  tBT_STATUS_LEGACY add_service(int server_if, ::rust::Slice<const btgatt_db_element_t> service,
+  tBT_STATUS_LEGACY disconnect(int app_id, RawAddress bd_addr, int conn_id) const;
+  tBT_STATUS_LEGACY add_service(int app_id, ::rust::Slice<const btgatt_db_element_t> service,
                                 size_t service_count) const;
-  tBT_STATUS_LEGACY delete_service(int server_if, int service_handle) const;
-  tBT_STATUS_LEGACY send_indication(int server_if, int attribute_handle, int conn_id, int confirm,
+  tBT_STATUS_LEGACY delete_service(int app_id, int service_handle) const;
+  tBT_STATUS_LEGACY send_indication(int app_id, int attribute_handle, int conn_id, int confirm,
                                     ::rust::Vec<uint8_t> value, size_t length) const;
   tBT_STATUS_LEGACY send_response(int conn_id, int trans_id, int status,
                                   btgatt_response_t response) const;
-  tBT_STATUS_LEGACY set_preferred_phy(RawAddress bd_addr, uint8_t tx_phy, uint8_t rx_phy,
-                                      uint16_t phy_options) const;
-  tBT_STATUS_LEGACY read_phy(int server_if, RawAddress bt_addr) const;
+
   tBT_STATUS_LEGACY offload_characteristics(int conn_id, btgatt_db_element_t service,
                                             size_t element_count, uint64_t endpoint_id,
                                             uint64_t hub_id, btgatt_offload_result_t result) const;
@@ -113,7 +97,27 @@ private:
   const btgatt_server_interface_t* server_intf_;
 };
 
-std::unique_ptr<GattServerIntf> GetGattServerProfile(const BtIntf& intf);
+class LeConnectionIntf {
+public:
+  LeConnectionIntf(const bt_le_connection_interface_t* le_conn_intf)
+      : le_conn_intf_(le_conn_intf) {}
+  ~LeConnectionIntf() = default;
+
+  tBT_STATUS_LEGACY read_remote_rssi(int app_id, RawAddress bd_addr) const;
+  tBT_STATUS_LEGACY conn_parameter_update(RawAddress bd_addr, int min_interval, int max_interval,
+                                          int latency, int timeout, uint16_t min_ce_len,
+                                          uint16_t max_ce_len) const;
+  tBT_STATUS_LEGACY set_preferred_phy(RawAddress bd_addr, uint8_t tx_phy, uint8_t rx_phy,
+                                      uint16_t phy_options) const;
+  tBT_STATUS_LEGACY read_phy(int app_id, RawAddress bt_addr) const;
+  tBT_STATUS_LEGACY subrate_request(RawAddress bd_addr, int subrate_min, int subrate_max,
+                                    int max_latency, int cont_num, int timeout) const;
+  tBT_STATUS_LEGACY subrate_mode_request(int app_id, RawAddress bd_addr,
+                                         uint8_t subrate_mode) const;
+
+private:
+  const bt_le_connection_interface_t* le_conn_intf_;
+};
 
 class GattIntf {
 public:
@@ -123,6 +127,9 @@ public:
   tBT_STATUS_LEGACY init() const;
   void cleanup() const;
 
+  std::unique_ptr<GattClientIntf> GetGattClientIntf() const;
+  std::unique_ptr<GattServerIntf> GetGattServerIntf() const;
+  std::unique_ptr<LeConnectionIntf> GetLeConnectionIntf() const;
   std::unique_ptr<BleAdvertiserIntf> GetBleAdvertiserIntf() const;
   std::unique_ptr<BleScannerIntf> GetBleScannerIntf() const;
 

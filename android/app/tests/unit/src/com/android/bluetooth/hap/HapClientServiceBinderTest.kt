@@ -26,6 +26,7 @@ import android.platform.test.flag.junit.SetFlagsRule
 import androidx.test.filters.SmallTest
 import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.getTestDevice
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.FlagsWrapper
 import com.android.tests.bluetooth.MockitoRule
 import java.util.function.Consumer
@@ -40,16 +41,16 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doCallRealMethod
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4
 import platform.test.runner.parameterized.Parameters
 
 /** Test cases for [HapClientServiceBinder]. */
 @SmallTest
-@RunWith(ParameterizedAndroidJunit4::class)
+@RunWith(BluetoothTestRunner::class)
 class HapClientServiceBinderTest(flags: FlagsWrapper) {
     @get:Rule val mockitoRule = MockitoRule()
     @get:Rule val setFlagsRule = SetFlagsRule(flags.flags)
@@ -73,6 +74,7 @@ class HapClientServiceBinderTest(flags: FlagsWrapper) {
         doAnswer { inv -> inv.getArgument<Function<HapClientService, Any>>(0).apply(service) }
             .whenever(service)
             .syncPost(any<Function<HapClientService, Any>>(), anyOrNull())
+        doReturn(HapClientServiceBinderTest::class.java.packageName).whenever(source).packageName
         binder = HapClientServiceBinder(service)
     }
 

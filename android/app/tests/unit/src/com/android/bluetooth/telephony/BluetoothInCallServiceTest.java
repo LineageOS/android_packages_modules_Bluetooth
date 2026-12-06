@@ -19,6 +19,7 @@ package com.android.bluetooth.telephony;
 import static android.platform.test.flag.junit.DeviceFlagsValueProvider.createCheckFlagsRule;
 
 import static com.android.bluetooth.TestUtils.mockGetSystemService;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 import static com.android.bluetooth.telephony.BluetoothInCallService.Result;
 import static com.android.bluetooth.telephony.BluetoothInCallService.TerminationReason;
 
@@ -50,8 +51,9 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
-import android.platform.test.annotations.RequiresFlagsEnabled;
+import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.CheckFlagsRule;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.telecom.BluetoothCallQualityReport;
 import android.telecom.Call;
 import android.telecom.Connection;
@@ -63,7 +65,6 @@ import android.telephony.PhoneNumberUtils;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -72,6 +73,7 @@ import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.hfp.HeadsetService;
 import com.android.bluetooth.tbs.TbsService;
 import com.android.dx.mockito.inline.extended.ExtendedMockito;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
 import org.junit.Before;
@@ -89,12 +91,13 @@ import java.util.UUID;
 
 /** Tests for {@link BluetoothInCallService} */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothInCallServiceTest {
     private static final String TAG = BluetoothInCallServiceTest.class.getSimpleName();
 
     @Rule public final CheckFlagsRule mCheckFlagsRule = createCheckFlagsRule();
     @Rule public final StaticMockitoRule mMockitoRule = new StaticMockitoRule(AdapterService.class);
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Mock private AdapterService mAdapterService;
     @Mock private TbsService mTbsService;
@@ -131,8 +134,7 @@ public class BluetoothInCallServiceTest {
     public void setUp() {
         ExtendedMockito.doReturn(mAdapterService)
                 .when(() -> AdapterService.deprecatedGetAdapterService());
-        doReturn(Optional.of(mTbsService)).when(mAdapterService).getTbsService();
-        doReturn(Optional.of(mHeadsetService)).when(mAdapterService).getHeadsetService();
+        mockProfiles(mAdapterService, mHeadsetService, mTbsService);
         doReturn(true).when(mCallInfo).isNullCall(null);
         doReturn(false).when(mCallInfo).isNullCall(notNull());
 
@@ -960,7 +962,6 @@ public class BluetoothInCallServiceTest {
     }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_NON_CONFERENCE_CALL_HANGUP)
     public void endActiveCallWhenConferenceCallInHoldState() {
         doReturn("").when(mTelephonyManager).getNetworkCountryIso();
 
@@ -1029,7 +1030,6 @@ public class BluetoothInCallServiceTest {
     }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_MERGE_CALL_WITH_HELD_CONFERENCE)
     public void mergeActiveCallWithConferenceCall() {
         List<BluetoothCall> calls = new ArrayList<>();
         // Call 1 active call is added
@@ -1332,7 +1332,6 @@ public class BluetoothInCallServiceTest {
     }
 
     @Test
-    @RequiresFlagsEnabled(Flags.FLAG_HOLD_CONFERENCE_CALL_FROM_REMOTE)
     public void processChldHoldActiveConfCall() {
         BluetoothCall parentCall = createActiveCall(UUID.randomUUID());
         BluetoothCall childCall = createActiveCall(UUID.randomUUID());
@@ -2189,5 +2188,12 @@ public class BluetoothInCallServiceTest {
         doReturn(STATE).when(call).getState();
         doReturn(Uri.parse(TeleString)).when(call).getHandle();
         doReturn(new GatewayInfo(null, null, Uri.parse(TeleString))).when(call).getGatewayInfo();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_SILENCE_RINGER_DURING_INCOMING_CALL)
+    public void testOnSilenceRinger() {
+        mBluetoothInCallService.onSilenceRinger();
+        verify(mHeadsetService).silenceRinger();
     }
 }

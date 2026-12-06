@@ -16,6 +16,11 @@ constants {
 }
 
 constants {
+  name: "FIELD_PREVIOUS_STATE"
+  string_value: "previous_state"
+}
+
+constants {
   name: "FIELD_STATUS"
   string_value: "status"
 }
@@ -96,6 +101,16 @@ constants {
 }
 
 constants {
+  name: "FIELD_ARTWORK_URI"
+  string_value: "artwork_uri"
+}
+
+constants {
+  name: "FIELD_BUFFER_SIZE"
+  string_value: "bufferSize"
+}
+
+constants {
   name: "FIELD_ADDRESS_TYPE"
   string_value: "address_type"
 }
@@ -126,6 +141,16 @@ constants {
 }
 
 constants {
+  name: "FIELD_IS_SOURCE"
+  string_value: "is_source"
+}
+
+constants {
+  name: "FIELD_IS_SINK"
+  string_value: "is_sink"
+}
+
+constants {
   name: "FIELD_REPORT"
   string_value: "report"
 }
@@ -133,6 +158,11 @@ constants {
 constants {
   name: "FIELD_IDLE_TIME"
   string_value: "idle_time"
+}
+
+constants {
+  name: "FIELD_PROTOCOL_MODE"
+  string_value: "protocol_mode"
 }
 
 constants {
@@ -215,6 +245,16 @@ constants {
 }
 
 constants {
+  name: "HID_DEVICE_APP_STATUS_CHANGED"
+  string_value: "HID_DEVICE_APP_STATUS_CHANGED"
+}
+
+constants {
+  name: "HID_DEVICE_ON_GET_REPORT"
+  string_value: "onGetReportRequest"
+}
+
+constants {
   name: "ACTIVE_DEVICE_CHANGED"
   string_value: "ACTIVE_DEVICE_CHANGED"
 }
@@ -222,6 +262,11 @@ constants {
 # =========================== #
 # BluetoothAdapterSnippet     #
 # =========================== #
+
+constants {
+  name: "TAK_STATE_CHANGED"
+  string_value: "TakStateChanged"
+}
 
 constants: {
   name: "ADAPTER_STATE_CHANGED"
@@ -271,6 +316,11 @@ constants {
 constants {
   name: "BATTERY_LEVEL_CHANGED"
   string_value: "BATTERY_LEVEL_CHANGED"
+}
+
+constants {
+  name: "NAME_CHANGED"
+  string_value: "NAME_CHANGED"
 }
 
 constants {
@@ -613,6 +663,21 @@ constants {
 }
 
 constants {
+  name: "GATT_FIELD_INTERVAL"
+  string_value: "interval"
+}
+
+constants {
+  name: "GATT_FIELD_LATENCY"
+  string_value: "latency"
+}
+
+constants {
+  name: "GATT_FIELD_SUPERVISION_TIMEOUT"
+  string_value: "supervision_timeout"
+}
+
+constants {
   name: "GATT_FIELD_CHARACTERISTICS"
   string_value: "characteristics"
 }
@@ -697,6 +762,11 @@ constants {
   string_value: "GATT_SUBRATE_CHANGED"
 }
 
+constants {
+  name: "GATT_CONNECTION_UPDATED"
+  string_value: "GATT_CONNECTION_UPDATED"
+}
+
 # =========================== #
 # BluetoothGattServerSnippet  #
 # =========================== #
@@ -719,6 +789,11 @@ constants {
 constants {
   name: "GATT_FIELD_RESPONSE_NEEDED"
   string_value: "response_needed"
+}
+
+constants {
+  name: "GATT_FIELD_EXECUTE"
+  string_value: "execute"
 }
 
 constants {
@@ -749,6 +824,21 @@ constants {
 constants {
   name: "GATT_SERVER_DESCRIPTOR_WRITE_REQUEST"
   string_value: "GATT_SERVER_DESCRIPTOR_WRITE_REQUEST"
+}
+
+constants {
+  name: "GATT_SERVER_EXECUTE_WRITE"
+  string_value: "GATT_SERVER_EXECUTE_WRITE"
+}
+
+constants {
+  name: "GATT_SERVER_MTU_CHANGED"
+  string_value: "GATT_SERVER_MTU_CHANGED"
+}
+
+constants {
+  name: "GATT_SERVER_CONNECTION_UPDATED"
+  string_value: "GATT_SERVER_CONNECTION_UPDATED"
 }
 
 # ===================================== #
@@ -920,6 +1010,11 @@ constants {
 }
 
 constants {
+  name: "HEAD_TRACKER_AVAILABLE_CHANGED"
+  string_value: "HEAD_TRACKER_AVAILABLE_CHANGED"
+}
+
+constants {
   name: "MODE"
   string_value: "mode"
 }
@@ -984,6 +1079,16 @@ constants: {
 # ===================== #
 
 constants {
+  name: "CALL_ENDPOINT_CHANGED"
+  string_value: "CALL_ENDPOINT_CHANGED"
+}
+
+constants {
+  name: "FIELD_ENDPOINT"
+  string_value: "endpoint"
+}
+
+constants {
   name: "CONTACT_NAME"
   string_value: "name"
 }
@@ -1036,6 +1141,11 @@ constants {
 constants {
   name: "CALL_STATE_CHANGED"
   string_value: "CALL_STATE_CHANGED"
+}
+
+constants {
+  name: "CALL_REMOVED"
+  string_value: "CALL_REMOVED"
 }
 
 # ===================== #
@@ -1195,6 +1305,20 @@ constants {
   string_value: "SET_PRESET_NAME_FAILED"
 }
 
+# =========================================== #
+# BluetoothCsipSetCoordinatorSnippet          #
+# =========================================== #
+
+constants {
+  name: "CSIS_SET_MEMBER_AVAILABLE"
+  string_value: "CSIS_SET_MEMBER_AVAILABLE"
+}
+
+constants {
+  name: "FIELD_GROUP_ID"
+  string_value: "group_id"
+}
+
 # ============================ #
 # BluetoothHidDeviceSnippet    #
 # ============================ #
@@ -1331,6 +1455,11 @@ constants {
   string_value: "HID_HOST_IDLE_TIME_CHANGED"
 }
 
+constants {
+  name: "HID_HOST_PROTOCOL_MODE_CHANGED"
+  string_value: "HID_HOST_PROTOCOL_MODE_CHANGED"
+}
+
 # ============================ #
 # OtherSnippet                 #
 # ============================ #
@@ -1388,3 +1517,67 @@ constants {
   name: "FIELD_CHILDREN"
   string_value: "children"
 }
+
+# ============================ #
+# BondStatus   #
+# ============================ #
+
+constants {
+  name: "PAIRING_ALGORITHM"
+  string_value: "pairing_algorithm"
+}
+
+constants {
+  name: "PAIRING_VARIANT"
+  string_value: "pairing_variant"
+}
+
+# ============================ #
+# BluetoothSocketSettings      #
+# ============================ #
+
+constants {
+  name: "SOCKET_SETTINGS_ENCRYPTION_REQUIRED"
+  string_value: "encryption_required"
+}
+
+constants {
+  name: "SOCKET_SETTINGS_AUTHENTICATION_REQUIRED"
+  string_value: "authentication_required"
+}
+
+constants {
+  name: "SOCKET_SETTINGS_L2CAP_PSM"
+  string_value: "l2cap_psm"
+}
+
+constants {
+  name: "SOCKET_SETTINGS_SOCKET_TYPE"
+  string_value: "socket_type"
+}
+
+constants {
+  name: "SOCKET_SETTINGS_RFCOMM_UUID"
+  string_value: "rfcomm_uuid"
+}
+
+constants {
+  name: "SOCKET_SETTINGS_RFCOMM_SERVICE_NAME"
+  string_value: "rfcomm_service_name"
+}
+
+constants {
+  name: "GATT_RELIABLE_WRITE_COMPLETED"
+  string_value: "GATT_RELIABLE_WRITE_COMPLETED"
+}
+
+constants {
+  name: "DISCOVERY_STARTED"
+  string_value: "DISCOVERY_STARTED"
+}
+
+constants {
+  name: "DISCOVERY_FINISHED"
+  string_value: "DISCOVERY_FINISHED"
+}
+

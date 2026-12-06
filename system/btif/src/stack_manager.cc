@@ -18,12 +18,16 @@
 
 #define LOG_TAG "bt_stack_manager"
 
+#include "btif/include/stack_manager.h"
+
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
 #include <com_android_bluetooth_flags.h>
 #include <hardware/bluetooth.h>
 
 #include <cstdlib>
 #include <cstring>
+#include <future>
 
 #include "bta/dm/bta_dm_int.h"
 #include "bta/include/bta_gatt_api.h"
@@ -33,16 +37,14 @@
 #include "btcore/include/osi_module.h"
 #include "btif/include/btif_api.h"
 #include "btif/include/btif_common.h"
-#include "btif/include/btif_config.h"
 #include "btif/include/btif_debug_conn.h"
 #include "btif/include/btif_profile_queue.h"
 #include "btif/include/core_callbacks.h"
-#include "btif/include/stack_manager_t.h"
 #include "device/include/device_iot_config.h"
 #include "device/include/interop.h"
 #include "internal_include/bt_target.h"
 #include "internal_include/stack_config.h"
-#include "main/shim/shim.h"
+#include "main/shim/stack.h"
 #include "stack/include/acl_api.h"
 #include "stack/include/ais_api.h"
 #include "stack/include/btm_client_interface.h"
@@ -60,30 +62,28 @@
 // this check and error statement may be removed.
 static_assert(BTA_PAN_INCLUDED,
               "#define BTA_PAN_INCLUDED preprocessor compilation flag is unsupported"
-              "  Pan profile is always included in the bluetooth stack"
+              " Pan profile is always included in the bluetooth stack"
               "*** Conditional Compilation Directive error");
 
 // Once PAN_SUPPORTS_ROLE_NAP is no longer exposed via bt_target.h
 // this check and error statement may be removed.
 static_assert(PAN_SUPPORTS_ROLE_NAP,
               "#define PAN_SUPPORTS_ROLE_NAP preprocessor compilation flag is unsupported"
-              "  Pan profile always supports network access point in the bluetooth stack"
+              " Pan profile always supports network access point in the bluetooth stack"
               "*** Conditional Compilation Directive error");
 
 // Once PAN_SUPPORTS_ROLE_PANU is no longer exposed via bt_target.h
 // this check and error statement may be removed.
 static_assert(PAN_SUPPORTS_ROLE_PANU,
               "#define PAN_SUPPORTS_ROLE_PANU preprocessor compilation flag is "
-              "unsupported"
-              "  Pan profile always supports user as a client in the bluetooth stack"
+              "unsupported Pan profile always supports user as a client in the bluetooth stack"
               "*** Conditional Compilation Directive error");
 
 // Once BTA_HH_INCLUDED is no longer exposed via bt_target.h
 // this check and error statement may be removed.
 static_assert(BTA_HH_INCLUDED,
               "#define BTA_HH_INCLUDED preprocessor compilation flag is "
-              "unsupported"
-              "  Host interface device profile is always enabled in the bluetooth stack"
+              "unsupported Host interface device profile is always enabled in the bluetooth stack"
               "*** Conditional Compilation Directive error");
 
 using namespace bluetooth;
@@ -94,25 +94,15 @@ static bool stack_is_initialized;
 // If running, the stack is fully up and able to bluetooth.
 static bool is_running;
 
-static void event_signal_stack_up(void* context);
-
 static bluetooth::core::CoreInterface* interfaceToProfiles;
 
 bluetooth::core::CoreInterface* GetInterfaceToProfiles() { return interfaceToProfiles; }
 
-// Unvetted includes/imports, etc which should be removed or vetted in the
-// future
-static future_t* hack_future;
-// End unvetted section
-
 bool stack_is_running() { return is_running; }
 
 // Internal functions
-extern const module_t btif_config_module;
-extern const module_t gd_shim_module;
 extern const module_t interop_module;
 extern const module_t osi_module;
-extern const module_t stack_config_module;
 extern const module_t device_iot_config_module;
 
 struct module_lookup {
@@ -121,13 +111,10 @@ struct module_lookup {
 };
 
 const struct module_lookup module_table[] = {
-        {BTIF_CONFIG_MODULE, &btif_config_module},
-        {GD_SHIM_MODULE, &gd_shim_module},
         {INTEROP_MODULE, &interop_module},
         {OSI_MODULE, &osi_module},
-        {STACK_CONFIG_MODULE, &stack_config_module},
         {DEVICE_IOT_CONFIG_MODULE, &device_iot_config_module},
-        {NULL, NULL},
+        {nullptr, nullptr},
 };
 
 static const module_t* get_local_module(const char* name) {
@@ -154,15 +141,14 @@ void stack_init(bluetooth::core::CoreInterface* interface) {
   module_management_start();
 
   main_thread_start_up();
-
+  btif_config_init(get_main_thread()->GetHandler());
   module_init(get_local_module(DEVICE_IOT_CONFIG_MODULE));
   module_init(get_local_module(OSI_MODULE));
-  module_start_up(get_local_module(GD_SHIM_MODULE));
-  module_init(get_local_module(BTIF_CONFIG_MODULE));
+  shim::Stack::init();
   btif_init_bluetooth();
 
   module_init(get_local_module(INTEROP_MODULE));
-  module_init(get_local_module(STACK_CONFIG_MODULE));
+  stack_config_init();
 
   // stack init is synchronous, so no waiting necessary here
   stack_is_initialized = true;
@@ -170,68 +156,76 @@ void stack_init(bluetooth::core::CoreInterface* interface) {
 }
 
 // Synchronous function to start up the stack
-void stack_enable(ProfileStartCallback startProfiles, const std::string local_name) {
+void stack_enable(ProfileStartCallback startProfiles, std::string local_name) {
   log::info("Bringing up the stack");
   log::assert_that(!is_running, "assert failed: !is_running");
   log::assert_that(stack_is_initialized, "assert failed: stack_is_initialized");
 
-  get_btm_client_interface().lifecycle.btm_init();
-  module_start_up(get_local_module(BTIF_CONFIG_MODULE));
+  std::promise<void> enable_promise;
+  std::future<void> enable_future = enable_promise.get_future();
 
-  l2c_init();
-  sdp_init();
-  gatt_init();
-  SMP_Init(get_security_client_interface().BTM_GetSecurityMode());
-  get_btm_client_interface().lifecycle.btm_ble_init();
+  do_in_main_thread(base::BindOnce(
+          [](ProfileStartCallback startProfiles, std::string local_name,
+             std::promise<void> enable_promise) {
+            get_btm_client_interface().lifecycle.btm_init();
 
-  RFCOMM_Init();
-  GAP_Init();
-  AIS_Init();
+            l2c_init();
+            sdp_init();
+            gatt_init();
+            SMP_Init(get_security_client_interface().BTM_GetSecurityMode());
+            get_btm_client_interface().lifecycle.btm_ble_init();
 
-  startProfiles();
+            RFCOMM_Init();
+            GAP_Init();
+            AIS_Init();
 
-  bta_sys_init();
-  BTA_GATT_Init_gatt_pm_callbacks();
-  gatt_set_debug_conn_state_cb(btif_debug_conn_state);
+            startProfiles();
 
-  btif_init_ok();
-  BTA_dm_init();
-  bta_dm_enable(btif_dm_sec_evt, btif_dm_acl_evt);
+            bta_sys_init();
+            BTA_GATT_Init_gatt_pm_callbacks();
+            gatt_set_debug_conn_state_cb(btif_debug_conn_state);
 
-  btm_acl_device_down();
-  get_btm_client_interface().lifecycle.BTM_reset_complete();
+            btif_init_ok();
+            BTA_dm_init();
+            bta_dm_enable(btif_dm_sec_evt, btif_dm_acl_evt);
 
-  BTA_dm_on_hw_on(local_name);
+            btm_acl_device_down();
+            get_btm_client_interface().lifecycle.BTM_reset_complete();
 
-  bluetooth::ras::GetRasServer()->Initialize();
-  bluetooth::ras::GetRasClient()->Initialize();
+            BTA_dm_on_hw_on(std::move(local_name), std::move(enable_promise));
 
+            bluetooth::ras::GetRasServer()->Initialize();
+            bluetooth::ras::GetRasClient()->Initialize();
+          },
+          startProfiles, std::move(local_name), std::move(enable_promise)));
+
+  log::info("waiting for bringup on main_thread to finish...");
+  enable_future.wait();
   is_running = true;
   log::info("finished");
-  do_in_jni_thread(base::BindOnce(event_signal_stack_up, nullptr));
+  do_in_jni_thread(base::BindOnce(btif_queue_connect_next));
 }
 
 void stack_disable(ProfileStopCallback stopProfiles) {
   log::info("Bringing down the stack");
   log::assert_that(is_running, "assert failed: is_running");
 
-  future_t* local_hack_future = future_new();
-  hack_future = local_hack_future;
+  std::promise<void> disable_promise;
+  std::future<void> disable_future = disable_promise.get_future();
   is_running = false;
 
   btif_dm_on_disable();
   stopProfiles();
 
-  do_in_main_thread(base::BindOnce(bta_dm_disable));
+  do_in_main_thread(base::BindOnce(bta_dm_disable, std::move(disable_promise)));
 
   btif_dm_cleanup();
 
-  future_await(local_hack_future);
+  disable_future.wait();
 
   bta_sys_disable();
   BTA_dm_on_hw_off();
 
-  module_shut_down(get_local_module(BTIF_CONFIG_MODULE));
   module_shut_down(get_local_module(DEVICE_IOT_CONFIG_MODULE));
 
   gatt_free();
@@ -241,10 +235,6 @@ void stack_disable(ProfileStopCallback stopProfiles) {
 
   // btm_free() is called in main thread, and is a blocking call.
   get_btm_client_interface().lifecycle.btm_free();
-
-  log::info("Native disable done. Notifying the java now");
-
-  GetInterfaceToProfiles()->events->invoke_adapter_state_changed_cb(BT_STATE_OFF);
 
   log::info("Finished");
 }
@@ -258,39 +248,24 @@ void stack_cleanup() {
 
   btif_cleanup_bluetooth();
 
-  if (com_android_bluetooth_flags_replace_message_loop_thread_with_gd_handler()) {
-    main_thread_suspend();
-  } else {
-    main_thread_shut_down();
-  }
+  main_thread_suspend();
 
-  module_clean_up(get_local_module(STACK_CONFIG_MODULE));
+  stack_config_clean_up();
   module_clean_up(get_local_module(INTEROP_MODULE));
 
-  module_clean_up(get_local_module(BTIF_CONFIG_MODULE));
   module_clean_up(get_local_module(DEVICE_IOT_CONFIG_MODULE));
 
   log::info("Gd shim module disabled");
-  module_shut_down(get_local_module(GD_SHIM_MODULE));
+  shim::Stack::cleanup();
+  btif_config_clean_up();
 
   module_clean_up(get_local_module(OSI_MODULE));
 
-  if (com_android_bluetooth_flags_replace_message_loop_thread_with_gd_handler()) {
-    main_thread_shut_down();
-  }
+  main_thread_shut_down();
 
   module_management_stop();
   log::info("finished");
 }
-
-static void event_signal_stack_up(void* /* context */) {
-  // Notify BTIF connect queue that we've brought up the stack. It's
-  // now time to dispatch all the pending profile connect requests.
-  btif_queue_connect_next();
-  GetInterfaceToProfiles()->events->invoke_adapter_state_changed_cb(BT_STATE_ON);
-}
-
-future_t* stack_manager_get_hack_future() { return hack_future; }
 
 namespace bluetooth {
 namespace legacy {

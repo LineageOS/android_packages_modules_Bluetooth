@@ -18,6 +18,7 @@
 
 #include <base/functional/bind.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/storage_module.h>
 #include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -36,7 +37,6 @@
 #include "os/fake_timer/fake_timerfd.h"
 #include "os/thread.h"
 #include "packet/raw_builder.h"
-#include "storage/storage_module.h"
 
 using bluetooth::common::BidiQueue;
 using bluetooth::common::BidiQueueEnd;
@@ -47,10 +47,12 @@ using bluetooth::packet::RawBuilder;
 using testing::_;
 using testing::ElementsAreArray;
 
+using namespace std::chrono_literals;
+
 namespace {
 
-constexpr auto kTimeout = std::chrono::seconds(2);
-constexpr auto kShortTimeout = std::chrono::milliseconds(100);
+constexpr auto kTimeout = 2s;
+constexpr auto kShortTimeout = 100ms;
 constexpr uint16_t kHciHandle = 123;
 const bluetooth::hci::AddressWithType empty_address_with_type = bluetooth::hci::AddressWithType();
 
@@ -115,7 +117,7 @@ protected:
     EXPECT_CALL(*test_controller_, GetLeResolvingListSize());
     EXPECT_CALL(*test_controller_, SupportsBlePrivacy());
 
-    test_storage_ = std::make_unique<storage::StorageModule>(client_handler_);
+    test_storage_ = storage::StorageModule::Create(client_handler_);
 
     test_rnr_ = std::make_unique<RemoteNameRequestModuleMock>();
 
@@ -165,27 +167,25 @@ protected:
     // through fake_registry_.
     test_storage_.reset();
     connections_.clear();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
     test_rnr_.reset();
     test_acl_scheduler_.reset();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
     acl_manager_.reset();
     acl_manager_classic_.reset();
     test_round_robin_scheduler_.reset();
     test_controller_.reset();
     test_hci_layer_.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
-
+    client_handler_->ClearAndWaitUntilStopped();
     delete client_handler_;
     delete thread_;
   }
 
   void sync_client_handler() {
-    log::assert_that(thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2)),
+    log::assert_that(thread_->GetReactor()->WaitForIdle(2s),
                      "assert failed: thread_->GetReactor()->WaitForIdle(std::chrono::seconds(2))");
   }
 
@@ -282,7 +282,7 @@ protected:
     // is cleared after the AclConnectionInterface is deleted
     // through fake_registry_.
     connection_.reset();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
     AclManagerClassicTest::TearDown();
   }
 
@@ -761,7 +761,7 @@ protected:
 
     test_hci_layer_ = std::make_unique<HciLayerFake>(client_handler_);
     test_controller_ = std::make_unique<TestController>();
-    test_storage_ = std::make_unique<storage::StorageModule>(client_handler_);
+    test_storage_ = storage::StorageModule::Create(client_handler_);
 
     test_rnr_ = std::make_unique<RemoteNameRequestModuleMock>();
     test_acl_scheduler_ = std::make_unique<AclScheduler>(client_handler_);

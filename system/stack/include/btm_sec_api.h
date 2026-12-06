@@ -45,9 +45,6 @@ public:
   /** Free resources used by the security manager. */
   virtual void BTM_Sec_Free() const = 0;
 
-  /** Set PIN type for the device. */
-  virtual void BTM_SetPinType(uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len) const = 0;
-
   /**
    * This function is called to obtain link key type for the device.
    * It returns tBTM_STATUS::BTM_SUCCESS if link key is available, or tBTM_STATUS::BTM_UNKNOWN_ADDR
@@ -138,6 +135,12 @@ public:
    * Returns true if encrypted, false otherwise.
    */
   virtual bool BTM_IsEncrypted(const RawAddress& bd_addr, tBT_TRANSPORT transport) const = 0;
+
+  /**
+   * Check if the TAK state is encrypted.
+   * Returns true if TAK state is encrypted, false otherwise.
+   */
+  virtual bool BTM_IsTakEncrypted(const RawAddress& bd_addr) const = 0;
 
   /**
    * Check if LE security is pending.
@@ -337,7 +340,7 @@ public:
                                       const Octet16& stk) const = 0;
   virtual tBTM_STATUS BTM_BleStartEncrypt(const RawAddress& bda, bool use_stk,
                                           Octet16* p_stk) const = 0;
-  virtual tBTM_STATUS BTM_BleStartSecCheck(const RawAddress& bd_addr, uint16_t psm, bool outgoing,
+  virtual tBTM_STATUS BTM_LeL2capAccessReq(const RawAddress& bd_addr, uint16_t psm, bool outgoing,
                                            tBTM_SEC_CALLBACK* p_callback,
                                            void* p_ref_data) const = 0;
   virtual bool BTM_GetLocalDiv(const RawAddress& bd_addr, uint16_t* p_div) const = 0;
@@ -346,6 +349,7 @@ public:
                                 const tBTM_LE_KEY_VALUE& key, bool pass_to_application) const = 0;
   virtual void BTM_BleUpdateSecKeySize(const RawAddress& bd_addr, uint8_t enc_key_size) const = 0;
   virtual void BTM_BleResetId(void) const = 0;
+  virtual void BTM_BleStartTak(const RawAddress& bd_addr, const Tak& key) const = 0;
 };
 
 const SecurityClientInterface& get_security_client_interface();

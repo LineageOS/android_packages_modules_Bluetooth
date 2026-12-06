@@ -16,7 +16,6 @@
 
 #include "hci/remote_name_request_impl.h"
 
-#include <com_android_bluetooth_flags.h>
 #include <flag_macros.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -31,6 +30,8 @@
 #include "hci/hci_layer_fake.h"
 #include "os/thread.h"
 
+using namespace std::chrono_literals;
+
 namespace bluetooth {
 namespace hci {
 namespace {
@@ -43,7 +44,7 @@ const auto address3 = Address::FromString("C1:C2:C3:C4:C5:C6").value();
 
 const auto remote_name1 = std::array<uint8_t, 248>{1, 2, 3};
 
-const auto timeout = std::chrono::milliseconds(100);
+const auto timeout = 100ms;
 
 MATCHER(IsSet, "Future is not set") {
   if (arg.wait_for(timeout) != std::future_status::ready) {
@@ -68,9 +69,6 @@ protected:
     client_handler_ = new os::Handler(thread_);
     ASSERT_NE(client_handler_, nullptr);
 
-    com_android_bluetooth_flags_reset_flags();
-    set_com_android_bluetooth_flags_rnr_multiple_name_request(true);
-
     test_hci_layer_ = std::make_unique<HciLayerFake>(client_handler_);
     test_acl_scheduler_ = std::make_unique<hci::acl_manager::AclScheduler>(client_handler_);
     remote_name_request_module_ = std::make_unique<RemoteNameRequestModuleImpl>(
@@ -80,14 +78,13 @@ protected:
   }
 
   void TearDown() override {
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
+    client_handler_->Synchronize(20ms);
     remote_name_request_module_.reset();
-    client_handler_->Synchronize(std::chrono::milliseconds(20));
+    client_handler_->Synchronize(20ms);
     test_acl_scheduler_.reset();
 
-    client_handler_->Clear();
-    client_handler_->WaitUntilStopped(bluetooth::kHandlerStopTimeout);
+    client_handler_->ClearAndWaitUntilStopped();
 
     test_hci_layer_.reset();
 
@@ -126,6 +123,23 @@ protected:
                                      std::move(promise));
   }
 
+  template <typename... T>
+  common::ContextualCallback<void(T...)> impossibleRepeatingCallback() {
+    return client_handler_->Bind([](T... /* args */) { ADD_FAILURE(); });
+  }
+
+  template <typename... T>
+  common::ContextualCallback<void(T...)> emptyRepeatingCallback() {
+    return client_handler_->Bind([](T... /* args */) {});
+  }
+
+  template <typename T>
+  common::ContextualCallback<void(T)> capturingRepeatingCallback(std::vector<T>* container) {
+    return client_handler_->Bind(
+            [](std::vector<T>* container, T arg) { container->push_back(arg); },
+            common::Unretained(container));
+  }
+
   os::Thread* thread_ = nullptr;
   os::Handler* client_handler_ = nullptr;
   std::unique_ptr<HciLayerFake> test_hci_layer_ = nullptr;
@@ -139,7 +153,7 @@ TEST_F(RemoteNameRequestModuleTest, CorrectCommandSent) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          impossibleCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          impossibleCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // verify that the correct HCI command was sent
@@ -163,7 +177,8 @@ TEST_F(RemoteNameRequestModuleTest, FailToSendCommand) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          capturingPromiseCallback<ErrorCode>(std::move(promise)), impossibleCallback<uint64_t>(),
+          capturingPromiseCallback<ErrorCode>(std::move(promise)),
+          impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
   // on the command, return a failure HCI status
   test_hci_layer_->GetCommand();
@@ -183,7 +198,8 @@ TEST_F(RemoteNameRequestModuleTest, SendCommandSuccessfully) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          capturingPromiseCallback<ErrorCode>(std::move(promise)), impossibleCallback<uint64_t>(),
+          capturingPromiseCallback<ErrorCode>(std::move(promise)),
+          impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
   // the command receives a successful reply, so it successfully starts
   test_hci_layer_->GetCommand();
@@ -202,7 +218,7 @@ TEST_F(RemoteNameRequestModuleTest, SendCommandThenCancelIt) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // we successfully start
@@ -231,7 +247,7 @@ TEST_F(RemoteNameRequestModuleTest, SendCommandThenCancelItCallback) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise)));
 
   // we successfully start
@@ -271,7 +287,7 @@ TEST_F(RemoteNameRequestModuleTest, DISABLED_SendCommandThenCancelItCallbackInte
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise)));
 
   // we successfully start
@@ -304,7 +320,7 @@ TEST_F(RemoteNameRequestModuleTest, SendCommandThenCancelItCallbackInteropWorkar
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise)));
 
   // we successfully start
@@ -334,7 +350,7 @@ TEST_F(RemoteNameRequestModuleTest, SendCommandThenCancelItCancelFails) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise)));
 
   // we successfully start
@@ -353,29 +369,55 @@ TEST_F(RemoteNameRequestModuleTest, SendCommandThenCancelItCancelFails) {
 }
 
 TEST_F(RemoteNameRequestModuleTest, HostSupportedEvents) {
-  auto promise = std::promise<uint64_t>{};
-  auto future = promise.get_future();
+  std::vector<uint64_t> received_features;
 
   // start a remote name request
   remote_name_request_module_->StartRemoteNameRequest(
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), capturingPromiseCallback<uint64_t>(std::move(promise)),
+          emptyCallback<ErrorCode>(), capturingRepeatingCallback<uint64_t>(&received_features),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
   test_hci_layer_->GetCommand();
   test_hci_layer_->IncomingEvent(RemoteNameRequestStatusBuilder::Create(ErrorCode::SUCCESS, 1));
 
-  // verify that the completion has NOT yet been invoked (we need to wait for the RNR itself to
-  // complete)
-  EXPECT_THAT(future.wait_for(timeout), std::future_status::timeout);
+  // verify that no features have been received yet
+  client_handler_->Synchronize(20ms);
+  EXPECT_THAT(received_features, ::testing::IsEmpty());
 
   // report host supported events
   test_hci_layer_->IncomingEvent(
           RemoteHostSupportedFeaturesNotificationBuilder::Create(address1, 1234));
+  client_handler_->Synchronize(20ms);
 
   // verify that we got the features
-  EXPECT_THAT(future, IsSetWithValue(Eq((uint64_t)1234)));
+  EXPECT_THAT(received_features, ::testing::ElementsAre(1234));
+}
+
+TEST_F(RemoteNameRequestModuleTest, MultipleHostSupportedEventsReceived) {
+  std::vector<uint64_t> received_features;
+
+  // start a remote name request
+  remote_name_request_module_->StartRemoteNameRequest(
+          address1,
+          RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
+                                           ClockOffsetValid::INVALID),
+          emptyCallback<ErrorCode>(), capturingRepeatingCallback<uint64_t>(&received_features),
+          impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
+  test_hci_layer_->GetCommand();
+  test_hci_layer_->IncomingEvent(RemoteNameRequestStatusBuilder::Create(ErrorCode::SUCCESS, 1));
+
+  // first notification
+  test_hci_layer_->IncomingEvent(
+          RemoteHostSupportedFeaturesNotificationBuilder::Create(address1, 1234));
+
+  // second notification
+  test_hci_layer_->IncomingEvent(
+          RemoteHostSupportedFeaturesNotificationBuilder::Create(address1, 5678));
+  client_handler_->Synchronize(20ms);
+
+  // verify that both notifications were received in exact sequence
+  EXPECT_THAT(received_features, ::testing::ElementsAre(1234, 5678));
 }
 
 TEST_F(RemoteNameRequestModuleTest, CompletedRemoteNameRequest) {
@@ -387,7 +429,7 @@ TEST_F(RemoteNameRequestModuleTest, CompletedRemoteNameRequest) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise)));
   test_hci_layer_->GetCommand();
   test_hci_layer_->IncomingEvent(RemoteNameRequestStatusBuilder::Create(ErrorCode::SUCCESS, 1));
@@ -415,7 +457,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsSecondOneStarts) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           promiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise1)));
 
   // enqueue a second one
@@ -423,7 +465,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsSecondOneStarts) {
           address2,
           RemoteNameRequestBuilder::Create(address2, PageScanRepetitionMode::R1, 4,
                                            ClockOffsetValid::VALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise2)));
 
   // acknowledge that the first one has started
@@ -459,7 +501,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsSecondOneCancelledW
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           emptyCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // enqueue a second one
@@ -467,7 +509,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsSecondOneCancelledW
           address2,
           RemoteNameRequestBuilder::Create(address2, PageScanRepetitionMode::R1, 4,
                                            ClockOffsetValid::VALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise)));
 
   // acknowledge that the first one has started
@@ -494,7 +536,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsCancelFirst) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           promiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise1)));
 
   // enqueue a second one
@@ -502,7 +544,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsCancelFirst) {
           address2,
           RemoteNameRequestBuilder::Create(address2, PageScanRepetitionMode::R1, 4,
                                            ClockOffsetValid::VALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise2)));
 
   // acknowledge that the first one has started
@@ -539,7 +581,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsCancelFirstWithBugg
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           promiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise1)));
 
   // enqueue a second one
@@ -547,7 +589,7 @@ TEST_F(RemoteNameRequestModuleTest, QueuingRemoteNameRequestsCancelFirstWithBugg
           address2,
           RemoteNameRequestBuilder::Create(address2, PageScanRepetitionMode::R1, 4,
                                            ClockOffsetValid::VALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           capturingPromiseCallback<ErrorCode, std::array<uint8_t, 248>>(std::move(promise2)));
 
   // acknowledge that the first one has started
@@ -582,7 +624,8 @@ TEST_F(RemoteNameRequestModuleTest, FailToSendCommandThenSendNext) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          capturingPromiseCallback<ErrorCode>(std::move(promise)), impossibleCallback<uint64_t>(),
+          capturingPromiseCallback<ErrorCode>(std::move(promise)),
+          impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
   // on the command, return a failure HCI status
   test_hci_layer_->GetCommand();
@@ -594,7 +637,7 @@ TEST_F(RemoteNameRequestModuleTest, FailToSendCommandThenSendNext) {
           address2,
           RemoteNameRequestBuilder::Create(address2, PageScanRepetitionMode::R1, 4,
                                            ClockOffsetValid::VALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // verify that it started
@@ -615,7 +658,7 @@ TEST_F(RemoteNameRequestModuleTest, FailToSendCommandThenDequeueNext) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // enqueue a second one
@@ -623,7 +666,7 @@ TEST_F(RemoteNameRequestModuleTest, FailToSendCommandThenDequeueNext) {
           address2,
           RemoteNameRequestBuilder::Create(address2, PageScanRepetitionMode::R1, 4,
                                            ClockOffsetValid::VALID),
-          impossibleCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          impossibleCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // for the first, return a failure HCI status
@@ -646,7 +689,7 @@ TEST_F(RemoteNameRequestModuleTest, CancelJustWhenRNREventReturns) {
           address1,
           RemoteNameRequestBuilder::Create(address1, PageScanRepetitionMode::R0, 3,
                                            ClockOffsetValid::INVALID),
-          emptyCallback<ErrorCode>(), impossibleCallback<uint64_t>(),
+          emptyCallback<ErrorCode>(), impossibleRepeatingCallback<uint64_t>(),
           impossibleCallback<ErrorCode, std::array<uint8_t, 248>>());
 
   // we successfully start

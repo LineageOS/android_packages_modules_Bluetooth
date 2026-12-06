@@ -16,6 +16,8 @@
 
 #include "common/bidi_queue.h"
 
+#include <com_android_bluetooth_flags.h>
+
 #include <future>
 
 #include "common/bind.h"
@@ -62,7 +64,7 @@ public:
   explicit TestBidiQueueEnd(BidiQueueEnd<TA, TB>* end, Handler* handler)
       : handler_(handler), end_(end) {}
 
-  ~TestBidiQueueEnd() { handler_->Clear(); }
+  ~TestBidiQueueEnd() { handler_->ClearAndWaitUntilStopped(); }
 
   std::promise<void>* Send(TA* value) {
     std::promise<void>* promise = new std::promise<void>();

@@ -22,19 +22,31 @@ package {
 
 rust_defaults {
     name: "libbluetooth_rs_defaults",
+    crate_name: "bluetooth_rs",
     min_sdk_version: "36",
+    edition: "2024",
     proc_macros: [
         "libbluetooth_macros",
+        "libnum_derive",
     ],
     rustlibs: [
+        "libbitflags",
         "libbytes",
+        "libcrossbeam_queue",
         "libcxx",
         "libfutures",
+        "libjni",
         "liblog_rust",
+        "libnum_traits",
+        "libonce_cell",
         "libpdl_runtime",
         "libthiserror",
         "libtokio",
         "libtokio_stream",
+        "libzerocopy",
+    ],
+    rlibs: [
+        "libbluetooth_stack_sys",
     ],
     whole_static_libs: [
         "libbluetooth_le_audio_rs_bridge",
@@ -47,28 +59,103 @@ rust_defaults {
 
 rust_ffi_static {
     name: "libbluetooth_rs",
-    crate_name: "bluetooth_rs",
     defaults: ["libbluetooth_rs_defaults"],
     srcs: [
         "src/lib.rs",
-
+        // Generated sources must come second, this comment prevents bpfmt from breaking us.
         ":bluetooth_hci_rust_packets",
+        ":bluetooth_le_audio_rust_packets",
     ],
     host_supported: true,
+}
+
+rust_bindgen {
+    name: "libbluetooth_stack_sys",
+    crate_name: "bluetooth_stack_sys",
+    wrapper_src: "src/sys/stack.h",
+    source_stem: "bindings",
+    bindgen_flags: [
+        "--allowlist-function=bluetooth_rs_do_on_main_thread",
+        "--default-enum-style=newtype",
+        "--flexarray-dst",
+        "--ignore-methods",
+        "--with-derive-default",
+
+        // Keep these options contiguous.
+        "--raw-line",
+        "use zerocopy::{Immutable, IntoBytes, FromBytes, KnownLayout};",
+    ],
+    bindgen_flag_files: [
+        "src/sys/bta_gattc.bindgen",
+        "src/sys/stack_gap.bindgen",
+    ],
+    cflags: [
+        "-DBINDGEN",
+    ],
+    cpp_std: "",
+    header_libs: [
+        "internal_include_headers",
+        "libbluetooth_headers",
+        "libbluetooth_system_headers",
+        "libbt-bta-headers",
+        "libbt-stack-headers",
+        "libc++",
+    ],
+    static_libs: [
+        "libbluetooth_log",
+        "libbluetooth_rs_sys_bridge",
+        "libbluetooth_types",
+        "libosi",
+    ],
+    rustlibs: [
+        "libzerocopy",
+    ],
+    host_supported: true,
+    apex_available: ["com.android.bt"],
+    min_sdk_version: "36",
+}
+
+cc_library_static {
+    name: "libbluetooth_rs_sys_bridge",
+    defaults: ["bluetooth_cflags"],
+    srcs: [
+        "src/sys/bta_gattc.cc",
+        "src/sys/stack_closure.cc",
+        "src/sys/stack_gap.cc",
+    ],
+    include_dirs: [
+        "packages/modules/Bluetooth/system",
+        "packages/modules/Bluetooth/system/bta/include",
+        "packages/modules/Bluetooth/system/gd",
+        "packages/modules/Bluetooth/system/include",
+        "packages/modules/Bluetooth/system/internal_include",
+        "packages/modules/Bluetooth/system/stack/include",
+    ],
+    static_libs: [
+        "libbluetooth_hci_pdl",
+        "libbluetooth_log",
+        "libbluetooth_types",
+        "libchrome",
+        "libosi",
+    ],
+    host_supported: true,
+    apex_available: ["com.android.bt"],
+    min_sdk_version: "36",
 }
 
 rust_test {
     name: "libbluetooth_rs_test",
     defaults: ["libbluetooth_rs_defaults"],
-    srcs: [
-        "src/lib.rs",
-
-        ":bluetooth_hci_rust_packets",
-    ],
-    host_supported: true,
     test_suites: [
         "general-tests",
     ],
+    srcs: [
+        "src/lib.rs",
+        // Generated sources must come second, this comment prevents bpfmt from breaking us.
+        ":bluetooth_hci_rust_packets",
+        ":bluetooth_le_audio_rust_packets",
+    ],
+    host_supported: true,
     target: {
         android: {
             test_suites: [
@@ -82,13 +169,22 @@ rust_test {
     ],
     static_libs: [
         "libbase",
-        "libbluetooth_le_audio_rs_test_mocks",
+        "libbluetooth_crypto_toolbox",
+        "libbluetooth_gd",
+        "libbluetooth_hci_pdl",
         "libbluetooth_log",
+        "libbluetooth_metrics_mock",
+        "libbluetooth_sysprop_mock",
         "libbluetooth_types",
+        "libbt-bta-mock",
+        "libbt-common",
         "libbt-stack-mock",
+        "libbte-mock",
         "libchrome",
+        "libevent",
         "libgmock",
         "libgtest",
         "liblog",
+        "libosi",
     ],
 }

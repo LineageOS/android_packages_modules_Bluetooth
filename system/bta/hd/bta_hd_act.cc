@@ -131,14 +131,14 @@ void bta_hd_api_disable(void) {
   log::verbose("");
 
   /* service is not enabled */
-  if (bta_hd_cb.p_cback == NULL) {
+  if (bta_hd_cb.p_cback == nullptr) {
     return;
   }
 
   /* Remove service record */
   if (bta_hd_cb.sdp_handle != 0) {
     if (!get_legacy_stack_sdp_api()->SDP_DeleteRecord(bta_hd_cb.sdp_handle)) {
-      log::warn("Unable to delete SDP record handle:{}", bta_hd_cb.sdp_handle);
+      log::error("Unable to delete SDP record handle:{}", bta_hd_cb.sdp_handle);
     };
     bta_sys_remove_uuid(UUID_SERVCLASS_HUMAN_INTERFACE);
   }
@@ -193,7 +193,7 @@ void bta_hd_register_act(tBTA_HD_DATA* p_data) {
   /* Remove old record if for some reason it's already registered */
   if (bta_hd_cb.sdp_handle != 0) {
     if (!get_legacy_stack_sdp_api()->SDP_DeleteRecord(bta_hd_cb.sdp_handle)) {
-      log::warn("Unable to delete SDP record handle:{}", bta_hd_cb.sdp_handle);
+      log::error("Unable to delete SDP record handle:{}", bta_hd_cb.sdp_handle);
     }
   }
 
@@ -241,7 +241,7 @@ void bta_hd_unregister_act() {
 
   if (bta_hd_cb.sdp_handle != 0) {
     if (!get_legacy_stack_sdp_api()->SDP_DeleteRecord(bta_hd_cb.sdp_handle)) {
-      log::warn("Unable to delete SDP record handle:{}", bta_hd_cb.sdp_handle);
+      log::error("Unable to delete SDP record handle:{}", bta_hd_cb.sdp_handle);
     }
   }
 
@@ -292,11 +292,7 @@ void bta_hd_connect_act(tBTA_HD_DATA* p_data) {
 
   log::verbose("");
 
-  ret = HID_DevPlugDevice(p_ctrl->addr);
-  if (ret != HID_SUCCESS) {
-    log::warn("HID_DevPlugDevice returned {}", ret);
-    return;
-  }
+  HID_DevPlugDevice(p_ctrl->addr);
 
   ret = HID_DevConnect();
   if (ret != HID_SUCCESS) {
@@ -601,7 +597,7 @@ void bta_hd_set_report_act(tBTA_HD_DATA* p_data) {
   BT_HDR* p_msg = p_cback->p_data;
   uint16_t len = p_msg->len;
   uint8_t* p_buf = (uint8_t*)(p_msg + 1) + p_msg->offset;
-  tBTA_HD_SET_REPORT ret = {0, 0, 0, NULL};
+  tBTA_HD_SET_REPORT ret = {0, 0, 0, nullptr};
 
   log::verbose("");
 
@@ -723,7 +719,7 @@ void bta_hd_exit_suspend_act(tBTA_HD_DATA* p_data) {
  *
  ******************************************************************************/
 static void bta_hd_cback(const RawAddress& bd_addr, uint8_t event, uint32_t data, BT_HDR* pdata) {
-  tBTA_HD_CBACK_DATA* p_buf = NULL;
+  tBTA_HD_CBACK_DATA* p_buf = nullptr;
   uint16_t sm_event = BTA_HD_INVALID_EVT;
 
   log::verbose("event={}", event);
@@ -768,7 +764,7 @@ static void bta_hd_cback(const RawAddress& bd_addr, uint8_t event, uint32_t data
 
   if (sm_event != BTA_HD_INVALID_EVT &&
       (p_buf = (tBTA_HD_CBACK_DATA*)osi_malloc(sizeof(tBTA_HD_CBACK_DATA) + sizeof(BT_HDR))) !=
-              NULL) {
+              nullptr) {
     p_buf->hdr.event = sm_event;
     p_buf->addr = bd_addr;
     p_buf->data = data;

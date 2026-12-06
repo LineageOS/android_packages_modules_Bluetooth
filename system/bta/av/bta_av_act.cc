@@ -26,6 +26,7 @@
 #define LOG_TAG "bluetooth-a2dp"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
 
@@ -40,8 +41,6 @@
 #include "bta_sys.h"
 #include "btif/avrcp/avrcp_service.h"
 #include "btif/include/btif_av.h"
-#include "common/bind.h"
-#include "device/include/device_iot_conf_defs.h"
 #include "device/include/device_iot_config.h"
 #include "device/include/interop.h"
 #include "internal_include/bt_target.h"
@@ -49,7 +48,6 @@
 #include "osi/include/allocator.h"
 #include "osi/include/list.h"
 #include "osi/include/osi.h"  // UINT_TO_PTR PTR_TO_UINT
-#include "osi/include/properties.h"
 #include "stack/include/avct_api.h"
 #include "stack/include/avdt_api.h"
 #include "stack/include/avrc_api.h"
@@ -58,7 +56,6 @@
 #include "stack/include/bt_hdr.h"
 #include "stack/include/bt_types.h"
 #include "stack/include/bt_uuid16.h"
-#include "stack/include/btm_client_interface.h"
 #include "stack/include/l2cap_interface.h"
 #include "stack/include/l2cap_types.h"
 #include "stack/include/sdp_api.h"
@@ -69,6 +66,13 @@
 using namespace bluetooth::legacy::stack::sdp;
 using namespace bluetooth;
 
+namespace {
+// Offset to the Parameter Length field in the AVRCP metadata header
+constexpr size_t kAvrcpMetaParamLenOffset = 2;
+// AVRCP Metadata Header: PDU ID (1), Packet Type (1), Param Len (2)
+constexpr size_t kAvrcpMetaHeaderLen = 4;
+}  // namespace
+
 /*****************************************************************************
  *  Constants
  ****************************************************************************/
@@ -77,91 +81,132 @@ using namespace bluetooth;
 #define BTA_AV_SIGNALLING_TIMEOUT_MS (8 * 1000) /* 8 seconds */
 #endif
 
-/* Time to wait for signalling from SNK when it is initiated from SNK. */
-/* If not, we will start signalling from SRC. */
+/* Initial time to wait for AVDTP signalling from the remote device when an incoming
+ * connection is established. If it expires, we will start signalling from Local. */
+#ifndef BTA_AV_INITIAL_ACCEPT_SIGNALLING_TIMEOUT_MS
+#define BTA_AV_INITIAL_ACCEPT_SIGNALLING_TIMEOUT_MS (5 * 1000) /* 5 seconds */
+#endif
+
+/* Standard/fallback time to wait for signalling. Used when the initial timer expires
+ * but SDP discovery is still active, or as the default timeout. */
 #ifndef BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS
 #define BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS (2 * 1000) /* 2 seconds */
 #endif
 
-static void bta_av_accept_signalling_timer_cback(void* data);
+/**
+ * Handles the timeout callback when the local device (SRC) is accepting an incoming
+ * connection and the remote device (SNK) has not yet initiated AVDTP signalling.
+ *
+ * If SDP discovery is still active while the stream is opening, restarts the accept
+ * signalling timer; otherwise, initiates discovery from the local device. If in
+ * the incoming state with a pending API open request, dispatches the open event.
+ *
+ * @param data Opaque pointer carrying the stream control block index (`scb_index`)
+ *             encoded via `UINT_TO_PTR`.
+ */
+static void bta_av_accept_signalling_timer_cback(void* data) {
+  uint32_t scb_index = PTR_TO_UINT(data);
+  tBTA_AV_CB* p_cb = &bta_av_cb;
+  tBTA_AV_SCB* p_scb = (scb_index < BTA_AV_NUM_STRS) ? p_cb->p_scb[scb_index] : nullptr;
+  if (!p_scb) {
+    log::warn("Unable to find stream control block");
+    return;
+  }
+
+  log::debug("coll_mask=0x{:02x}", p_scb->coll_mask);
+
+  if (!(p_scb->coll_mask & BTA_AV_COLL_INC_TMR)) {
+    return;
+  }
+  p_scb->coll_mask &= ~BTA_AV_COLL_INC_TMR;
+
+  if (bta_av_is_scb_opening(p_scb)) {
+    log::debug("stream state opening: SDP started = {}", p_scb->sdp_discovery_started);
+    if (p_scb->sdp_discovery_started) {
+      // We are still doing SDP. Run the timer again.
+      p_scb->coll_mask |= BTA_AV_COLL_INC_TMR;
+
+      alarm_set_on_mloop(p_scb->accept_signalling_timer, BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS,
+                         bta_av_accept_signalling_timer_cback, UINT_TO_PTR(scb_index));
+    } else {
+      // SNK did not start signalling, resume signalling process.
+      bta_av_discover_req(p_scb, nullptr);
+    }
+  } else if (bta_av_is_scb_incoming(p_scb)) {
+    // Stay in incoming state if SNK does not start signalling
+
+    log::debug("stream state incoming");
+    // API open was called right after SNK opened L2C connection.
+    if (p_scb->coll_mask & BTA_AV_COLL_API_CALLED) {
+      p_scb->coll_mask &= ~BTA_AV_COLL_API_CALLED;
+
+      // BTA_AV_API_OPEN_EVT
+      tBTA_AV_API_OPEN* p_buf = (tBTA_AV_API_OPEN*)osi_malloc(sizeof(tBTA_AV_API_OPEN));
+      *p_buf = p_scb->open_api;
+      bta_sys_sendmsg(p_buf);
+    }
+  }
+}
 
 #ifndef AVRC_MIN_META_CMD_LEN
 #define AVRC_MIN_META_CMD_LEN 20
 #endif
 
-/*******************************************************************************
+/**
+ * Finds the AVRC Control Block (RCB) associated with the given stream handle.
  *
- * Function         bta_av_get_rcb_by_shdl
- *
- * Description      find the RCB associated with the given SCB handle.
- *
- * Returns          tBTA_AV_RCB
- *
- ******************************************************************************/
+ * @param shdl The stream handle (1-indexed stream handle, `hdi + 1`).
+ * @return Pointer to matching `tBTA_AV_RCB` if found, or `nullptr`.
+ */
 tBTA_AV_RCB* bta_av_get_rcb_by_shdl(uint8_t shdl) {
-  tBTA_AV_RCB* p_rcb = NULL;
-  int i;
-
-  for (i = 0; i < BTA_AV_NUM_RCB; i++) {
-    if (bta_av_cb.rcb[i].shdl == shdl && bta_av_cb.rcb[i].handle != BTA_AV_RC_HANDLE_NONE) {
-      p_rcb = &bta_av_cb.rcb[i];
-      break;
+  for (auto& rcb : bta_av_cb.rcb) {
+    if (rcb.shdl == shdl && rcb.handle != BTA_AV_RC_HANDLE_NONE) {
+      return &rcb;
     }
   }
-  return p_rcb;
+  return nullptr;
 }
-#define BTA_AV_STS_NO_RSP 0xFF /* a number not used by tAVRC_STS */
 
-/*******************************************************************************
+/**
+ * Deletes/cleans up the given AVRC Control Block (RCB).
  *
- * Function         bta_av_del_rc
- *
- * Description      delete the given AVRC handle.
- *
- * Returns          void
- *
- ******************************************************************************/
+ * @param p_rcb Pointer to the AVRC Control Block to delete.
+ */
 void bta_av_del_rc(tBTA_AV_RCB* p_rcb) {
-  tBTA_AV_SCB* p_scb;
-  uint8_t rc_handle; /* connected AVRCP handle */
-
-  p_scb = NULL;
-  if (p_rcb->handle != BTA_AV_RC_HANDLE_NONE) {
-    if (p_rcb->shdl) {
-      /* Validate array index*/
-      if ((p_rcb->shdl - 1) < BTA_AV_NUM_STRS) {
-        p_scb = bta_av_cb.p_scb[p_rcb->shdl - 1];
-      }
-      if (p_scb) {
-        log::debug("shdl:{}, srch:{} rc_handle:{}", p_rcb->shdl, p_scb->rc_handle, p_rcb->handle);
-        if (p_scb->rc_handle == p_rcb->handle) {
-          p_scb->rc_handle = BTA_AV_RC_HANDLE_NONE;
-        }
-        /* just in case the RC timer is active
-        if (bta_av_cb.features & BTA_AV_FEAT_RCCT && p_scb->chnl ==
-        BTA_AV_CHNL_AUDIO) */
-        alarm_cancel(p_scb->avrc_ct_timer);
-      }
-    }
-
-    log::debug("handle: {} status=0x{:x}, rc_acp_handle:{}, idx:{}", p_rcb->handle, p_rcb->status,
-               bta_av_cb.rc_acp_handle, bta_av_cb.rc_acp_idx);
-    rc_handle = p_rcb->handle;
-    if (!(p_rcb->status & BTA_AV_RC_CONN_MASK) ||
-        ((p_rcb->status & BTA_AV_RC_ROLE_MASK) == BTA_AV_RC_ROLE_INT)) {
-      p_rcb->status = 0;
-      p_rcb->handle = BTA_AV_RC_HANDLE_NONE;
-      p_rcb->shdl = 0;
-      p_rcb->lidx = 0;
-    }
-    /* else ACP && connected. do not clear the handle yet */
-    AVRC_Close(rc_handle);
-    if (rc_handle == bta_av_cb.rc_acp_handle) {
-      bta_av_cb.rc_acp_handle = BTA_AV_RC_HANDLE_NONE;
-    }
-    log::debug("end del_rc handle: {} status=0x{:x}, rc_acp_handle:{}, lidx:{}", p_rcb->handle,
-               p_rcb->status, bta_av_cb.rc_acp_handle, p_rcb->lidx);
+  if (p_rcb->handle == BTA_AV_RC_HANDLE_NONE) {
+    return;
   }
+
+  if (p_rcb->shdl != 0 && (p_rcb->shdl - 1) < BTA_AV_NUM_STRS) {
+    // Validate array index
+    tBTA_AV_SCB* p_scb = bta_av_cb.p_scb[p_rcb->shdl - 1];
+    if (p_scb) {
+      log::debug("shdl:{}, srch:{} rc_handle:{}", p_rcb->shdl, p_scb->rc_handle, p_rcb->handle);
+      if (p_scb->rc_handle == p_rcb->handle) {
+        p_scb->rc_handle = BTA_AV_RC_HANDLE_NONE;
+      }
+      // just in case the RC timer is active
+      alarm_cancel(p_scb->avrc_ct_timer);
+    }
+  }
+
+  log::debug("handle: {} status=0x{:x}, rc_acp_handle:{}, idx:{}", p_rcb->handle, p_rcb->status,
+             bta_av_cb.rc_acp_handle, bta_av_cb.rc_acp_idx);
+  uint8_t rc_handle = p_rcb->handle;
+  if (!(p_rcb->status & BTA_AV_RC_CONN_MASK) ||
+      ((p_rcb->status & BTA_AV_RC_ROLE_MASK) == BTA_AV_RC_ROLE_INT)) {
+    p_rcb->status = 0;
+    p_rcb->handle = BTA_AV_RC_HANDLE_NONE;
+    p_rcb->shdl = 0;
+    p_rcb->lidx = 0;
+  }
+  // else ACP && connected. do not clear the handle yet
+  AVRC_Close(rc_handle);
+  if (rc_handle == bta_av_cb.rc_acp_handle) {
+    bta_av_cb.rc_acp_handle = BTA_AV_RC_HANDLE_NONE;
+  }
+  log::debug("end del_rc handle: {} status=0x{:x}, rc_acp_handle:{}, lidx:{}", p_rcb->handle,
+             p_rcb->status, bta_av_cb.rc_acp_handle, p_rcb->lidx);
 }
 
 /*******************************************************************************
@@ -227,11 +272,11 @@ static void bta_av_avrc_sdp_cback(tSDP_STATUS /* status */) {
  * Returns          void
  *
  ******************************************************************************/
-static void bta_av_rc_ctrl_cback(uint8_t handle, uint8_t event, uint16_t /* result */,
+static void bta_av_rc_ctrl_cback(uint8_t handle, tAVRC_EVENT event, AvctResult /* result */,
                                  const RawAddress* peer_addr) {
   uint16_t msg_event = 0;
 
-  if (btif_av_both_enable() && peer_addr != NULL && btif_av_peer_is_connected_sink(*peer_addr)) {
+  if (btif_av_both_enable() && peer_addr != nullptr && btif_av_peer_is_connected_sink(*peer_addr)) {
     log::warn("not cback legacy cback, and close the handle");
 
     if (event == AVRC_CLOSE_IND_EVT || event == AVRC_OPEN_IND_EVT) {
@@ -245,7 +290,7 @@ static void bta_av_rc_ctrl_cback(uint8_t handle, uint8_t event, uint16_t /* resu
     return;
   }
 
-  log::debug("handle: {} event=0x{:x}", handle, event);
+  log::debug("handle: {} event={}", handle, event);
   if (event == AVRC_OPEN_IND_EVT) {
     /* save handle of opened connection
     bta_av_cb.rc_handle = handle;*/
@@ -268,62 +313,79 @@ static void bta_av_rc_ctrl_cback(uint8_t handle, uint8_t event, uint16_t /* resu
   }
 }
 
-/*******************************************************************************
+/**
+ * AVRCP control message callback.
  *
- * Function         bta_av_rc_msg_cback
- *
- * Description      AVRCP message callback.
- *
- * Returns          void
- *
- ******************************************************************************/
-static void bta_av_rc_msg_cback(uint8_t handle, uint8_t label, uint8_t opcode, tAVRC_MSG* p_msg) {
-  uint8_t* p_data_src = NULL;
-  uint16_t data_len = 0;
+ * @param handle AVRCP handle.
+ * @param label AVRCP label.
+ * @param opcode AVRCP opcode.
+ * @param p_msg Pointer to the received AVRCP message from the stack.
+ */
+static void bta_av_rc_msg_control_cback(uint8_t handle, uint8_t label, tAVRC_OP opcode,
+                                        tAVRC_MSG* p_msg) {
+  log::debug("Control message callback handle:{} opcode={}", handle, opcode);
 
-  log::debug("handle: {} opcode=0x{:x}", handle, opcode);
+  // Get size of payload data for vendor and passthrough messages only
+  const uint8_t* p_data_src{nullptr};
+  uint16_t data_len{0};
 
-  /* Copy avrc packet into BTA message buffer (for sending to BTA state machine)
-   */
-
-  /* Get size of payload data  (for vendor and passthrough messages only; for
-   * browsing
-   * messages, use zero-copy) */
-  if (opcode == AVRC_OP_VENDOR && p_msg->vendor.p_vendor_data != NULL) {
+  if (opcode == tAVRC_OP::VENDOR && p_msg->vendor.p_vendor_data != nullptr) {
     p_data_src = p_msg->vendor.p_vendor_data;
-    data_len = (uint16_t)p_msg->vendor.vendor_len;
-  } else if (opcode == AVRC_OP_PASS_THRU && p_msg->pass.p_pass_data != NULL) {
-    p_data_src = p_msg->pass.p_pass_data;
-    data_len = (uint16_t)p_msg->pass.pass_len;
+    data_len = p_msg->vendor.vendor_len;
+  } else if (opcode == tAVRC_OP::PASS_THRU && p_msg->pass_thru.p_data != nullptr) {
+    p_data_src = p_msg->pass_thru.p_data;
+    data_len = p_msg->pass_thru.len;
   }
 
-  /* Create a copy of the message */
-  tBTA_AV_RC_MSG* p_buf = (tBTA_AV_RC_MSG*)osi_malloc(sizeof(tBTA_AV_RC_MSG) + data_len);
+  tBTA_AV_RC_MSG* p_buf =
+          static_cast<tBTA_AV_RC_MSG*>(osi_malloc(sizeof(tBTA_AV_RC_MSG) + data_len));
 
   p_buf->hdr.event = BTA_AV_AVRC_MSG_EVT;
   p_buf->handle = handle;
   p_buf->label = label;
   p_buf->opcode = opcode;
-  memcpy(&p_buf->msg, p_msg, sizeof(tAVRC_MSG));
-  /* Copy the data payload, and set the pointer to it */
-  if (p_data_src != NULL) {
-    uint8_t* p_data_dst = (uint8_t*)(p_buf + 1);
+  p_buf->msg = *p_msg;
+
+  // Copy the data payload, and set the pointer to it
+  if (p_data_src != nullptr) {
+    uint8_t* p_data_dst = reinterpret_cast<uint8_t*>(p_buf + 1);
     memcpy(p_data_dst, p_data_src, data_len);
 
-    /* Update bta message buffer to point to payload data */
-    /* (Note AVRC_OP_BROWSING uses zero-copy: p_buf->msg.browse.p_browse_data
-     * already points to original avrc buffer) */
-    if (opcode == AVRC_OP_VENDOR) {
+    // Update bta message buffer to point to payload data
+    if (opcode == tAVRC_OP::VENDOR) {
       p_buf->msg.vendor.p_vendor_data = p_data_dst;
-    } else if (opcode == AVRC_OP_PASS_THRU) {
-      p_buf->msg.pass.p_pass_data = p_data_dst;
+    } else if (opcode == tAVRC_OP::PASS_THRU) {
+      p_buf->msg.pass_thru.p_data = p_data_dst;
     }
   }
 
-  if (opcode == AVRC_OP_BROWSE) {
-    /* set p_pkt to NULL, so avrc would not free the buffer */
-    p_msg->browse.p_browse_pkt = NULL;
-  }
+  bta_sys_sendmsg(p_buf);
+}
+
+/*******************************************************************************
+ *
+ * Function         bta_av_rc_msg_browse_cback
+ *
+ * Description      AVRCP browse message callback.
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+static void bta_av_rc_msg_browse_cback(uint8_t handle, uint8_t label, tAVRC_OP opcode,
+                                       tAVRC_MSG* p_msg) {
+  log::debug("Browse message callback handle:{} opcode={}", handle, opcode);
+  log::assert_that(opcode == tAVRC_OP::BROWSE, "Assertion failed: opcode == tAVRC_OP::BROWSE");
+
+  tBTA_AV_RC_MSG* p_buf = (tBTA_AV_RC_MSG*)osi_malloc(sizeof(tBTA_AV_RC_MSG));
+
+  p_buf->hdr.event = BTA_AV_AVRC_MSG_EVT;
+  p_buf->handle = handle;
+  p_buf->label = label;
+  p_buf->opcode = opcode;
+  p_buf->msg = *p_msg;
+
+  // set p_pkt to nullptr so avrc would not free the buffer
+  p_msg->browse.p_browse_pkt = nullptr;
 
   bta_sys_sendmsg(p_buf);
 }
@@ -341,8 +403,12 @@ uint8_t bta_av_rc_create(tBTA_AV_CB* p_cb, tAVCT_ROLE role, uint8_t shdl, uint8_
   if ((!btif_av_src_sink_coexist_enabled() ||
        (btif_av_src_sink_coexist_enabled() && !btif_av_is_sink_enabled() &&
         btif_av_is_source_enabled())) &&
-      is_new_avrcp_enabled()) {
-    log::info("Skipping RC creation for the old AVRCP profile");
+      is_avrcp_target_enabled()) {
+    log::info(
+            "Skipping avrc creation role:{} coexist:{} sink_enabled:{} source_enabled:{} "
+            "avrcp_tg_enabled:{}",
+            avct_role_text(role), btif_av_src_sink_coexist_enabled(), btif_av_is_sink_enabled(),
+            btif_av_is_source_enabled(), is_avrcp_target_enabled());
     return BTA_AV_RC_HANDLE_NONE;
   }
 
@@ -365,7 +431,7 @@ uint8_t bta_av_rc_create(tBTA_AV_CB* p_cb, tAVCT_ROLE role, uint8_t shdl, uint8_
 
   } else {
     p_rcb = bta_av_get_rcb_by_shdl(shdl);
-    if (p_rcb != NULL) {
+    if (p_rcb != nullptr) {
       log::error("ACP handle exist for shdl:{}", shdl);
       p_rcb->lidx = lidx;
       return p_rcb->handle;
@@ -373,17 +439,18 @@ uint8_t bta_av_rc_create(tBTA_AV_CB* p_cb, tAVCT_ROLE role, uint8_t shdl, uint8_
   }
 
   tAVRC_CONN_CB ccb = {
-          .ctrl_cback = base::Bind(bta_av_rc_ctrl_cback),
-          .msg_cback = base::Bind(bta_av_rc_msg_cback),
           .company_id = p_bta_av_cfg->company_id,
           .conn = role,
-          // note: BTA_AV_FEAT_RCTG = AVRC_CT_TARGET, BTA_AV_FEAT_RCCT = AVRC_CT_CONTROL
-          .control =
-                  static_cast<uint8_t>(p_cb->features & (BTA_AV_FEAT_RCTG | BTA_AV_FEAT_RCCT |
-                                                         BTA_AV_FEAT_METADATA | AVRC_CT_PASSIVE)),
+          .is_controller = (p_cb->features & BTA_AV_FEAT_RCCT) != 0,
+          .is_target = (p_cb->features & BTA_AV_FEAT_RCTG) != 0,
+          .is_passive = false,
   };
 
-  if (AVRC_Open(&rc_handle, &ccb, bda) != AVRC_SUCCESS) {
+  ccb.ctrl_cback = base::Bind(bta_av_rc_ctrl_cback);
+  ccb.msg_control_cback = base::Bind(bta_av_rc_msg_control_cback);
+  ccb.msg_browse_cback = base::Bind(bta_av_rc_msg_browse_cback);
+
+  if (AVRC_Open(&rc_handle, &ccb, bda) != AvctResult::kSuccess) {
     DEVICE_IOT_CONFIG_ADDR_INT_ADD_ONE(bda, IOT_CONF_KEY_AVRCP_CONN_FAIL_COUNT);
     return BTA_AV_RC_HANDLE_NONE;
   }
@@ -410,10 +477,10 @@ uint8_t bta_av_rc_create(tBTA_AV_CB* p_cb, tAVCT_ROLE role, uint8_t shdl, uint8_
   p_rcb->status = status;
   p_rcb->shdl = shdl;
   p_rcb->lidx = lidx;
-  p_rcb->peer_features = 0;
-  p_rcb->peer_ct_features = 0;
-  p_rcb->peer_tg_features = 0;
   p_rcb->cover_art_psm = 0;
+  p_rcb->peer_features = BTA_AV_FEAT_NONE;
+  p_rcb->peer_ct_features = BTA_AV_FEAT_NONE;
+  p_rcb->peer_tg_features = BTA_AV_FEAT_NONE;
   if (lidx == (BTA_AV_NUM_LINKS + 1)) {
     /* this LIDX is reserved for the AVRCP ACP connection */
     p_cb->rc_acp_handle = p_rcb->handle;
@@ -506,7 +573,7 @@ tBTA_AV_LCB* bta_av_find_lcb(const RawAddress& addr, uint8_t op) {
   tBTA_AV_CB* p_cb = &bta_av_cb;
   int xx;
   uint8_t mask;
-  tBTA_AV_LCB* p_lcb = NULL;
+  tBTA_AV_LCB* p_lcb = nullptr;
 
   log::debug("address: {} op:{}", addr, op);
   for (xx = 0; xx < BTA_AV_NUM_LINKS; xx++) {
@@ -534,7 +601,7 @@ tBTA_AV_LCB* bta_av_find_lcb(const RawAddress& addr, uint8_t op) {
  ******************************************************************************/
 void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
   tBTA_AV_RC_OPEN rc_open;
-  tBTA_AV_SCB* p_scb = NULL;
+  tBTA_AV_SCB* p_scb = nullptr;
   uint8_t shdl = 0;
   tBTA_AV_LCB* p_lcb;
   tBTA_AV_RCB* p_rcb;
@@ -633,12 +700,12 @@ void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
     }
     rc_open.status = BTA_AV_SUCCESS;
     log::debug(
-            "local features:0x{:x} peer_features:0x{:x}, peer_ct_feature:0x{:x}, "
-            "peer_tg_feature:0x{:x}",
+            "local features:{} peer_features:{}, peer_ct_feature:{}, "
+            "peer_tg_feature:{}",
             p_cb->features, rc_open.peer_features, rc_open.peer_ct_features,
             rc_open.peer_tg_features);
-    if (rc_open.peer_features == 0 && rc_open.peer_ct_features == 0 &&
-        rc_open.peer_tg_features == 0) {
+    if (rc_open.peer_features == BTA_AV_FEAT_NONE && rc_open.peer_ct_features == BTA_AV_FEAT_NONE &&
+        rc_open.peer_tg_features == BTA_AV_FEAT_NONE) {
       /* we have not done SDP on peer RC capabilities.
        * peer must have initiated the RC connection
        * We Don't have SDP records of Peer, so we by
@@ -650,15 +717,14 @@ void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
       }
       bta_av_rc_disc(disc);
     }
-    (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, (tBTA_AV*)&rc_open);
+    (*p_cb->p_cback)(tBTA_AV_EVT::RC_OPEN, (tBTA_AV*)&rc_open);
 
     /* if local initiated AVRCP connection and both peer and locals device
      * support
      * browsing channel, open the browsing channel now
      * Some TG would not broadcast browse feature hence check inter-op. */
-    if (browse_supported &&
-        ((rc_open.peer_ct_features & BTA_AV_FEAT_BROWSE) ||
-         (rc_open.peer_tg_features & BTA_AV_FEAT_BROWSE))) {
+    if (browse_supported && ((rc_open.peer_ct_features & BTA_AV_FEAT_BROWSE) ||
+                             (rc_open.peer_tg_features & BTA_AV_FEAT_BROWSE))) {
       if ((p_cb->rcb[rc_handle].status & BTA_AV_RC_ROLE_MASK) == BTA_AV_RC_ROLE_INT) {
         log::debug("opening AVRC Browse channel");
         AVRC_OpenBrowse(rc_handle, AVCT_ROLE_INITIATOR);
@@ -667,9 +733,9 @@ void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
     return;
   }
   rc_open.status = BTA_AV_SUCCESS;
-  log::debug("local features:x{:x} peer_features:x{:x}", p_cb->features, rc_open.peer_features);
-  log::debug("cover art psm:x{:x}", rc_open.cover_art_psm);
-  if (rc_open.peer_features == 0) {
+  log::debug("local features:{} peer_features:{}", p_cb->features, rc_open.peer_features);
+  log::debug("cover art psm:{:#x}", rc_open.cover_art_psm);
+  if (rc_open.peer_features == BTA_AV_FEAT_NONE) {
     /* we have not done SDP on peer RC capabilities.
      * peer must have initiated the RC connection */
     if (p_cb->features & BTA_AV_FEAT_RCCT) {
@@ -681,9 +747,11 @@ void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
 
     bta_av_rc_disc(disc);
   }
-  tBTA_AV bta_av_data;
-  bta_av_data.rc_open = rc_open;
-  (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, &bta_av_data);
+
+  tBTA_AV bta_av_data = {
+          .rc_open = rc_open,
+  };
+  (*p_cb->p_cback)(tBTA_AV_EVT::RC_OPEN, &bta_av_data);
 
   /* if local initiated AVRCP connection and both peer and locals device support
    * browsing channel, open the browsing channel now
@@ -698,20 +766,21 @@ void bta_av_rc_opened(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
 
 /*******************************************************************************
  *
- * Function         bta_av_rc_remote_cmd
+ * Function         bta_av_rc_pass_thru_cmd
  *
- * Description      Send an AVRCP remote control command.
+ * Description      Send an AVRCP pass-through command.
  *
  * Returns          void
  *
  ******************************************************************************/
-void bta_av_rc_remote_cmd(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
+void bta_av_rc_pass_thru_cmd(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
   tBTA_AV_RCB* p_rcb;
   if (p_cb->features & BTA_AV_FEAT_RCCT) {
     if (p_data->hdr.layer_specific < BTA_AV_NUM_RCB) {
       p_rcb = &p_cb->rcb[p_data->hdr.layer_specific];
       if (p_rcb->status & BTA_AV_RC_CONN_MASK) {
-        AVRC_PassCmd(p_rcb->handle, p_data->api_remote_cmd.label, &p_data->api_remote_cmd.msg);
+        AVRC_PassThruCmd(p_rcb->handle, p_data->api_pass_thru_cmd.label,
+                         &p_data->api_pass_thru_cmd.msg);
       }
     }
   }
@@ -776,7 +845,7 @@ void bta_av_rc_meta_rsp(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
       p_rcb = &p_cb->rcb[p_data->hdr.layer_specific];
       if (p_rcb->handle != BTA_AV_RC_HANDLE_NONE) {
         AVRC_MsgReq(p_rcb->handle, p_data->api_meta_rsp.label, p_data->api_meta_rsp.rsp_code,
-                    p_data->api_meta_rsp.p_pkt, false);
+                    p_data->api_meta_rsp.p_pkt, /* vendor_header_present= */ false);
         do_free = false;
       }
     }
@@ -810,79 +879,91 @@ void bta_av_rc_free_rsp(tBTA_AV_CB* /* p_cb */, tBTA_AV_DATA* p_data) {
  *
  ******************************************************************************/
 void bta_av_rc_free_browse_msg(tBTA_AV_CB* /* p_cb */, tBTA_AV_DATA* p_data) {
-  if (p_data->rc_msg.opcode == AVRC_OP_BROWSE) {
+  if (p_data->rc_msg.opcode == tAVRC_OP::BROWSE) {
     osi_free_and_reset((void**)&p_data->rc_msg.msg.browse.p_browse_pkt);
   }
 }
 
-/*******************************************************************************
+/**
+ * Check if the Event ID in the incoming AVRCP Register Notification command
+ * is supported by the current configuration.
  *
- * Function         bta_av_chk_notif_evt_id
- *
- * Description      make sure the requested player id is valid.
- *
- * Returns          BTA_AV_STS_NO_RSP, if no error
- *
- ******************************************************************************/
-static tAVRC_STS bta_av_chk_notif_evt_id(tAVRC_MSG_VENDOR* p_vendor) {
-  tAVRC_STS status = BTA_AV_STS_NO_RSP;
-  uint8_t xx;
-  uint16_t u16;
-  uint8_t* p = p_vendor->p_vendor_data + 2;
+ * @param vendor The incoming AVRCP vendor-specific message.
+ * @return AVRC_STS_NO_RSP if the event ID is supported and valid.
+ *         AVRC_STS_INTERNAL_ERR if the packet length or format is invalid.
+ *         AVRC_STS_BAD_PARAM if the event ID is not supported.
+ */
+static tAVRC_STS bta_av_chk_notif_evt_id(const tAVRC_MSG_VENDOR& vendor) {
+  // Register Notification Param: Event ID (1) + Interval (4)
+  constexpr size_t kRegisterNotificationParamLen = sizeof(uint8_t) + sizeof(uint32_t);
+  constexpr size_t kRegisterNotificationTotalLen =
+          kAvrcpMetaHeaderLen + kRegisterNotificationParamLen;
 
-  BE_STREAM_TO_UINT16(u16, p);
-  /* double check the fixed length */
-  if ((u16 != 5) || (p_vendor->vendor_len != 9)) {
-    status = AVRC_STS_INTERNAL_ERR;
-  } else {
-    if (btif_av_both_enable()) {
-      for (xx = 0; xx < bta_av_cfg.num_evt_ids; xx++) {
-        if (*p == bta_av_cfg.p_meta_evt_ids[xx]) {
-          return status;
-        }
+  // Packet has incomplete header
+  if (vendor.vendor_len < kAvrcpMetaHeaderLen) {
+    return AVRC_STS_INTERNAL_ERR;
+  }
+
+  const uint8_t* p = vendor.p_vendor_data + kAvrcpMetaParamLenOffset;
+
+  uint16_t param_len;
+  BE_STREAM_TO_UINT16(param_len, p);
+  // Double check the packet fixed length
+  if ((param_len != kRegisterNotificationParamLen) ||
+      (vendor.vendor_len != kRegisterNotificationTotalLen)) {
+    return AVRC_STS_INTERNAL_ERR;
+  }
+
+  // Validate the event ID against the active configurations.
+  if (btif_av_both_enable()) {
+    // In coexistence mode, check both Source and Sink configurations.
+    for (uint8_t i = 0; i < get_bta_av_cfg()->num_evt_ids; i++) {
+      if (*p == get_bta_av_cfg()->p_meta_evt_ids[i]) {
+        return AVRC_STS_NO_RSP;
       }
-      for (xx = 0; xx < get_bta_avk_cfg()->num_evt_ids; xx++) {
-        if (*p == get_bta_avk_cfg()->p_meta_evt_ids[xx]) {
-          return status;
-        }
-      }
-      return AVRC_STS_BAD_PARAM;
     }
-    /* make sure the player_id is valid */
-    for (xx = 0; xx < p_bta_av_cfg->num_evt_ids; xx++) {
-      if (*p == p_bta_av_cfg->p_meta_evt_ids[xx]) {
-        break;
+    for (uint8_t i = 0; i < get_bta_avk_cfg()->num_evt_ids; i++) {
+      if (*p == get_bta_avk_cfg()->p_meta_evt_ids[i]) {
+        return AVRC_STS_NO_RSP;
       }
     }
-    if (xx == p_bta_av_cfg->num_evt_ids) {
-      status = AVRC_STS_BAD_PARAM;
+    return AVRC_STS_BAD_PARAM;
+  }
+
+  // Otherwise, check only the active profile's configuration.
+  for (uint8_t i = 0; i < p_bta_av_cfg->num_evt_ids; i++) {
+    if (*p == p_bta_av_cfg->p_meta_evt_ids[i]) {
+      return AVRC_STS_NO_RSP;
     }
   }
 
-  return status;
+  return AVRC_STS_BAD_PARAM;
 }
 
-static void bta_av_proc_rsp(tAVRC_RESPONSE* p_rc_rsp) {
-  uint16_t rc_ver = 0x105;
-  const tBTA_AV_CFG* p_src_cfg = NULL;
-  if (rc_ver != 0x103) {
-    p_src_cfg = &bta_av_cfg;
-  } else {
-    p_src_cfg = &bta_av_cfg_compatibility;
-  }
-  p_rc_rsp->get_caps.count = p_src_cfg->num_evt_ids;
-  memcpy(p_rc_rsp->get_caps.param.event_id, p_src_cfg->p_meta_evt_ids, p_src_cfg->num_evt_ids);
-  log::debug("ver: 0x{:x}", rc_ver);
-  /* if it's not 1.3, then there should be a absolute volume */
-  if (rc_ver != 0x103) {
-    uint8_t evt_cnt = p_rc_rsp->get_caps.count;
-    p_rc_rsp->get_caps.count += get_bta_avk_cfg()->num_evt_ids;
-    if (evt_cnt < AVRC_CAP_MAX_NUM_EVT_ID) {
-      uint32_t i = 0;
-      for (i = 0; i < get_bta_avk_cfg()->num_evt_ids && i + evt_cnt < AVRC_CAP_MAX_NUM_EVT_ID;
-           i++) {
-        p_rc_rsp->get_caps.param.event_id[evt_cnt + i] = get_bta_avk_cfg()->p_meta_evt_ids[i];
-      }
+/**
+ * Process and populate the GetCapabilities response in coexistence mode.
+ *
+ * Merges the supported metadata event IDs from both A2DP Source and A2DP Sink
+ * configurations into a single response. This is used when both roles are
+ * active simultaneously, presenting a unified capabilities list to the peer.
+ *
+ * @param rc_rsp Output reference for the AVRCP response to be populated
+ */
+static void bta_av_proc_rsp(tAVRC_RESPONSE& rc_rsp) {
+  // Coexistence mode assumes AVRCP 1.5+ support.
+  const tBTA_AV_CFG* p_src_cfg = get_bta_av_cfg();
+
+  rc_rsp.get_caps.count = p_src_cfg->num_evt_ids;
+  memcpy(rc_rsp.get_caps.param.event_id, p_src_cfg->p_meta_evt_ids, p_src_cfg->num_evt_ids);
+  log::debug("ver: 0x{:x}", AVRC_REV_1_5);
+
+  // Add absolute volume support (required for AVRCP 1.4+)
+  uint8_t evt_cnt = rc_rsp.get_caps.count;
+  rc_rsp.get_caps.count += get_bta_avk_cfg()->num_evt_ids;
+  if (evt_cnt < AVRC_CAP_MAX_NUM_EVT_ID) {
+    for (uint32_t i = 0;
+         i < get_bta_avk_cfg()->num_evt_ids && i + evt_cnt < AVRC_CAP_MAX_NUM_EVT_ID; i++) {
+      rc_rsp.get_caps.param.event_id[evt_cnt + i] = get_bta_avk_cfg()->p_meta_evt_ids[i];
     }
   }
 }
@@ -890,99 +971,102 @@ static void bta_av_proc_rsp(tAVRC_RESPONSE* p_rc_rsp) {
 /**
  * Process an AVRCP metadata command from the peer.
  *
- * @param p_rc_rsp Output parameter for the AVRCP response
- * @param p_msg    Input parameter for received AVRCP message
- * @param p_ctype  Output parameter for the response type
- * @return         The event to be processed by the state machine
- *                 BTA_AV_META_MSG_EVT to report to the application,
- *                 or BTA_AV_INVALID_EVT otherwise indicating
- *                 to reject this packet.
+ * @param vendor   Input parameter for received AVRCP vendor message
+ * @param rc_rsp   Output reference for the AVRCP response
+ * @param ctype    Output reference for the response type
+ * @return         true if the command was parsed successfully and should be
+ *                 reported to the application as a META_MSG event,
+ *                 false otherwise (e.g. if handled internally or invalid).
  */
-static tBTA_AV_EVT bta_av_proc_meta_cmd(tAVRC_RESPONSE* p_rc_rsp, tBTA_AV_RC_MSG* p_msg,
-                                        uint8_t* p_ctype) {
-  tBTA_AV_EVT evt = BTA_AV_META_MSG_EVT;
-  uint8_t u8, pdu, *p;
-  uint16_t u16;
-  tAVRC_MSG_VENDOR* p_vendor = &p_msg->msg.vendor;
+static bool bta_av_proc_meta_cmd(const tAVRC_MSG_VENDOR& vendor, tAVRC_RESPONSE& rc_rsp,
+                                 uint8_t& ctype) {
+  if (vendor.vendor_len == 0) {
+    rc_rsp.rsp.status = AVRC_STS_BAD_PARAM;
+    log::debug("vendor.vendor_len == 0");
+    return false;
+  }
+  log::assert_that(vendor.p_vendor_data != nullptr, "vendor.p_vendor_data must not be null");
 
-  if (p_vendor->vendor_len == 0) {
-    p_rc_rsp->rsp.status = AVRC_STS_BAD_PARAM;
-    log::debug("p_vendor->vendor_len == 0");
-    return BTA_AV_INVALID_EVT;
+  uint8_t pdu = *(vendor.p_vendor_data);
+  rc_rsp.pdu = pdu;
+  ctype = AVRC_RSP_REJ;
+
+  // Ensure the metadata packet size does not exceed the buffer limit.
+  if ((AVRC_MIN_META_CMD_LEN + vendor.vendor_len) > AVRC_META_CMD_BUF_SIZE) {
+    rc_rsp.rsp.status = AVRC_STS_BAD_PARAM;
+    log::error("Invalid meta-command length: {}", vendor.vendor_len);
+    return false;
   }
 
-  pdu = *(p_vendor->p_vendor_data);
-  p_rc_rsp->pdu = pdu;
-  *p_ctype = AVRC_RSP_REJ;
-
-  /* Check to ensure a valid minimum meta data length */
-  if ((AVRC_MIN_META_CMD_LEN + p_vendor->vendor_len) > AVRC_META_CMD_BUF_SIZE) {
-    p_rc_rsp->rsp.status = AVRC_STS_BAD_PARAM;
-    log::error("Invalid meta-command length: {}", p_vendor->vendor_len);
-    return BTA_AV_INVALID_EVT;
-  }
-
-  /* Metadata messages only use PANEL sub-unit type */
-  if (p_vendor->hdr.subunit_type != AVRC_SUB_PANEL) {
+  // AVRCP Metadata commands must target the PANEL subunit.
+  if (vendor.hdr.subunit_type != AVRC_SUB_PANEL) {
     log::debug("SUBUNIT must be PANEL");
-    evt = BTA_AV_INVALID_EVT;
-    p_vendor->hdr.ctype = AVRC_RSP_NOT_IMPL;
-    p_vendor->vendor_len = 0;
-    p_rc_rsp->rsp.status = AVRC_STS_BAD_PARAM;
-  } else if (!AVRC_IsValidAvcType(pdu, p_vendor->hdr.ctype)) {
-    log::debug("Invalid pdu/ctype: 0x{:x}, {}", pdu, p_vendor->hdr.ctype);
-    evt = BTA_AV_INVALID_EVT;
-    p_rc_rsp->rsp.status = AVRC_STS_BAD_CMD;
-  } else {
-    switch (pdu) {
-      case AVRC_PDU_GET_CAPABILITIES:
-        /* process GetCapabilities command without reporting the event to app */
-        evt = BTA_AV_INVALID_EVT;
-        if (p_vendor->vendor_len != 5) {
-          p_rc_rsp->get_caps.status = AVRC_STS_INTERNAL_ERR;
-          break;
-        }
-        u8 = *(p_vendor->p_vendor_data + 4);
-        p = p_vendor->p_vendor_data + 2;
-        p_rc_rsp->get_caps.capability_id = u8;
-        BE_STREAM_TO_UINT16(u16, p);
-        if (u16 != 1) {
-          p_rc_rsp->get_caps.status = AVRC_STS_INTERNAL_ERR;
-        } else {
-          p_rc_rsp->get_caps.status = AVRC_STS_NO_ERROR;
-          if (u8 == AVRC_CAP_COMPANY_ID) {
-            *p_ctype = AVRC_RSP_IMPL_STBL;
-            p_rc_rsp->get_caps.count = p_bta_av_cfg->num_co_ids;
-            memcpy(p_rc_rsp->get_caps.param.company_id, p_bta_av_cfg->p_meta_co_ids,
-                   (p_bta_av_cfg->num_co_ids << 2));
-          } else if (u8 == AVRC_CAP_EVENTS_SUPPORTED) {
-            *p_ctype = AVRC_RSP_IMPL_STBL;
-            if (btif_av_src_sink_coexist_enabled() && btif_av_both_enable()) {
-              bta_av_proc_rsp(p_rc_rsp);
-              break;
-            }
-            p_rc_rsp->get_caps.count = p_bta_av_cfg->num_evt_ids;
-            memcpy(p_rc_rsp->get_caps.param.event_id, p_bta_av_cfg->p_meta_evt_ids,
-                   p_bta_av_cfg->num_evt_ids);
-          } else {
-            log::debug("Invalid capability ID: 0x{:x}", u8);
-            /* reject - unknown capability ID */
-            p_rc_rsp->get_caps.status = AVRC_STS_BAD_PARAM;
-          }
-        }
-        break;
-
-      case AVRC_PDU_REGISTER_NOTIFICATION:
-        /* make sure the event_id is implemented */
-        p_rc_rsp->rsp.status = bta_av_chk_notif_evt_id(p_vendor);
-        if (p_rc_rsp->rsp.status != BTA_AV_STS_NO_RSP) {
-          evt = BTA_AV_INVALID_EVT;
-        }
-        break;
-    }
+    rc_rsp.rsp.status = AVRC_STS_BAD_PARAM;
+    return false;
   }
 
-  return evt;
+  if (!AVRC_IsValidAvcType(pdu, vendor.hdr.ctype)) {
+    log::debug("Invalid pdu/ctype: 0x{:x}, {}", pdu, vendor.hdr.ctype);
+    rc_rsp.rsp.status = AVRC_STS_BAD_CMD;
+    return false;
+  }
+
+  switch (pdu) {
+    case AVRC_PDU_GET_CAPABILITIES: {
+      constexpr size_t kGetCapsParamLen = 1;
+      constexpr size_t kGetCapsTotalLen = kAvrcpMetaHeaderLen + kGetCapsParamLen;
+
+      // Process GetCapabilities command internally without notifying the application.
+      if (vendor.vendor_len != kGetCapsTotalLen) {
+        rc_rsp.get_caps.status = AVRC_STS_INTERNAL_ERR;
+        return false;
+      }
+      const uint8_t* p = vendor.p_vendor_data + kAvrcpMetaParamLenOffset;
+      uint16_t param_len;
+      BE_STREAM_TO_UINT16(param_len, p);
+      if (param_len != kGetCapsParamLen) {
+        rc_rsp.get_caps.status = AVRC_STS_INTERNAL_ERR;
+        return false;
+      }
+      uint8_t capability_id = *p;
+      rc_rsp.get_caps.capability_id = capability_id;
+
+      // Populate the GetCapabilities response with supported Company IDs or
+      // Event IDs (handling coexistence if active).
+      if (capability_id == AVRC_CAP_COMPANY_ID) {
+        rc_rsp.get_caps.status = AVRC_STS_NO_ERROR;
+        rc_rsp.get_caps.count = p_bta_av_cfg->num_co_ids;
+        ctype = AVRC_RSP_IMPL_STBL;
+        memcpy(rc_rsp.get_caps.param.company_id, p_bta_av_cfg->p_meta_co_ids,
+               (p_bta_av_cfg->num_co_ids << 2));
+      } else if (capability_id == AVRC_CAP_EVENTS_SUPPORTED) {
+        rc_rsp.get_caps.status = AVRC_STS_NO_ERROR;
+        ctype = AVRC_RSP_IMPL_STBL;
+        if (btif_av_src_sink_coexist_enabled() && btif_av_both_enable()) {
+          bta_av_proc_rsp(rc_rsp);
+          return false;
+        }
+        rc_rsp.get_caps.count = p_bta_av_cfg->num_evt_ids;
+        memcpy(rc_rsp.get_caps.param.event_id, p_bta_av_cfg->p_meta_evt_ids,
+               p_bta_av_cfg->num_evt_ids);
+      } else {
+        log::debug("Invalid capability ID: 0x{:x}", capability_id);
+        // Reject command due to unsupported capability ID.
+        rc_rsp.get_caps.status = AVRC_STS_BAD_PARAM;
+      }
+      return false;
+    }
+
+    case AVRC_PDU_REGISTER_NOTIFICATION:
+      // Verify if the event notification ID is supported by the active configuration.
+      rc_rsp.rsp.status = bta_av_chk_notif_evt_id(vendor);
+      return (rc_rsp.rsp.status == AVRC_STS_NO_RSP);
+
+    default:
+      break;
+  }
+
+  return true;
 }
 
 /*******************************************************************************
@@ -995,117 +1079,147 @@ static tBTA_AV_EVT bta_av_proc_meta_cmd(tAVRC_RESPONSE* p_rc_rsp, tBTA_AV_RC_MSG
  *
  ******************************************************************************/
 void bta_av_rc_msg(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
-  tBTA_AV_EVT evt = BTA_AV_INVALID_EVT;
-  tBTA_AV av;
-  BT_HDR* p_pkt = NULL;
+  tBTA_AV_EVT evt = tBTA_AV_EVT::INVALID;
+  tBTA_AV av{};
+  BT_HDR* p_pkt = nullptr;
   tAVRC_MSG_VENDOR* p_vendor = &p_data->rc_msg.msg.vendor;
   bool is_inquiry = ((p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_SPEC_INQ) ||
                      p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_GEN_INQ);
   uint8_t ctype = 0;
-  tAVRC_RESPONSE rc_rsp;
+  tAVRC_RESPONSE rc_rsp = {
+          .rsp =
+                  {
+                          .status = AVRC_STS_NO_RSP,
+                  },
+  };
 
-  rc_rsp.rsp.status = BTA_AV_STS_NO_RSP;
-
-  if (NULL == p_data) {
+  if (nullptr == p_data) {
     log::error("Message from peer with no data");
     return;
   }
 
-  log::debug("opcode={:x}, ctype={:x}", p_data->rc_msg.opcode, p_data->rc_msg.msg.hdr.ctype);
+  log::debug("opcode={}, ctype={:x}", p_data->rc_msg.opcode, p_data->rc_msg.msg.hdr.ctype);
 
-  if (p_data->rc_msg.opcode == AVRC_OP_PASS_THRU) {
+  if (p_data->rc_msg.opcode == tAVRC_OP::PASS_THRU) {
     /* if this is a pass thru command */
     if ((p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_CTRL) ||
         (p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_SPEC_INQ) ||
         (p_data->rc_msg.msg.hdr.ctype == AVRC_CMD_GEN_INQ)) {
       /* check if operation is supported */
-      char avrcp_ct_support[PROPERTY_VALUE_MAX];
-      osi_property_get("bluetooth.pts.avrcp_ct.support", avrcp_ct_support, "false");
-      if (p_data->rc_msg.msg.pass.op_id == AVRC_ID_VENDOR) {
+      if (p_data->rc_msg.msg.pass_thru.op_id == AVRC_ID_VENDOR) {
         p_data->rc_msg.msg.hdr.ctype = AVRC_RSP_NOT_IMPL;
         if (p_cb->features & BTA_AV_FEAT_METADATA) {
           p_data->rc_msg.msg.hdr.ctype =
-                  bta_av_group_navi_supported(p_data->rc_msg.msg.pass.pass_len,
-                                              p_data->rc_msg.msg.pass.p_pass_data, is_inquiry);
+                  bta_av_group_navi_supported(p_data->rc_msg.msg.pass_thru.len,
+                                              p_data->rc_msg.msg.pass_thru.p_data, is_inquiry);
         }
-      } else if (((p_data->rc_msg.msg.pass.op_id == AVRC_ID_VOL_UP) ||
-                  (p_data->rc_msg.msg.pass.op_id == AVRC_ID_VOL_DOWN)) &&
-                 !strcmp(avrcp_ct_support, "true")) {
+      } else if (((p_data->rc_msg.msg.pass_thru.op_id == AVRC_ID_VOL_UP) ||
+                  (p_data->rc_msg.msg.pass_thru.op_id == AVRC_ID_VOL_DOWN)) &&
+                 bluetooth::os::GetSystemPropertyBool("bluetooth.pts.avrcp_ct.support", false)) {
         p_data->rc_msg.msg.hdr.ctype = AVRC_RSP_ACCEPT;
       } else {
         p_data->rc_msg.msg.hdr.ctype =
-                bta_av_op_supported(p_data->rc_msg.msg.pass.op_id, is_inquiry);
+                bta_av_op_supported(p_data->rc_msg.msg.pass_thru.op_id, is_inquiry);
       }
 
       log::debug("ctype {}", p_data->rc_msg.msg.hdr.ctype);
 
       /* send response */
       if (p_data->rc_msg.msg.hdr.ctype != AVRC_RSP_INTERIM) {
-        AVRC_PassRsp(p_data->rc_msg.handle, p_data->rc_msg.label, &p_data->rc_msg.msg.pass);
+        AVRC_PassThruRsp(p_data->rc_msg.handle, p_data->rc_msg.label,
+                         &p_data->rc_msg.msg.pass_thru);
       }
 
       /* set up for callback if supported */
       if (p_data->rc_msg.msg.hdr.ctype == AVRC_RSP_ACCEPT ||
           p_data->rc_msg.msg.hdr.ctype == AVRC_RSP_INTERIM) {
-        evt = BTA_AV_REMOTE_CMD_EVT;
-        av.remote_cmd.rc_id = p_data->rc_msg.msg.pass.op_id;
-        av.remote_cmd.key_state = p_data->rc_msg.msg.pass.state;
-        av.remote_cmd.p_data = p_data->rc_msg.msg.pass.p_pass_data;
-        av.remote_cmd.len = p_data->rc_msg.msg.pass.pass_len;
-        memcpy(&av.remote_cmd.hdr, &p_data->rc_msg.msg.hdr, sizeof(tAVRC_HDR));
-        av.remote_cmd.label = p_data->rc_msg.label;
+        evt = tBTA_AV_EVT::PASS_THRU_CMD;
+        av.pass_thru_cmd = {
+                .rc_handle = p_data->rc_msg.handle,
+                .rc_id = p_data->rc_msg.msg.pass_thru.op_id,
+                .key_state = p_data->rc_msg.msg.pass_thru.state,
+                .len = p_data->rc_msg.msg.pass_thru.len,
+                .p_data = p_data->rc_msg.msg.pass_thru.p_data,
+                .hdr = p_data->rc_msg.msg.hdr,
+                .label = p_data->rc_msg.label,
+        };
       }
     } else if (p_data->rc_msg.msg.hdr.ctype >= AVRC_RSP_NOT_IMPL) {
       /* else if this is a pass thru response */
       /* id response type is not impl, we have to release label */
       /* set up for callback */
-      evt = BTA_AV_REMOTE_RSP_EVT;
-      av.remote_rsp.rc_id = p_data->rc_msg.msg.pass.op_id;
-      av.remote_rsp.key_state = p_data->rc_msg.msg.pass.state;
-      av.remote_rsp.rsp_code = p_data->rc_msg.msg.hdr.ctype;
-      av.remote_rsp.label = p_data->rc_msg.label;
-      av.remote_rsp.len = p_data->rc_msg.msg.pass.pass_len;
-      av.remote_rsp.p_data = NULL;
-
+      evt = tBTA_AV_EVT::PASS_THRU_RSP;
+      av.pass_thru_rsp = {
+              .rc_handle = p_data->rc_msg.handle,
+              .rc_id = p_data->rc_msg.msg.pass_thru.op_id,
+              .key_state = p_data->rc_msg.msg.pass_thru.state,
+              .len = p_data->rc_msg.msg.pass_thru.len,
+              .p_data = nullptr,
+              .rsp_code = p_data->rc_msg.msg.hdr.ctype,
+              .label = p_data->rc_msg.label,
+      };
       /* If this response is for vendor unique command  */
-      if ((p_data->rc_msg.msg.pass.op_id == AVRC_ID_VENDOR) &&
-          (p_data->rc_msg.msg.pass.pass_len > 0)) {
-        av.remote_rsp.p_data = (uint8_t*)osi_malloc(p_data->rc_msg.msg.pass.pass_len);
-        log::debug("Vendor Unique data len = {}", p_data->rc_msg.msg.pass.pass_len);
-        memcpy(av.remote_rsp.p_data, p_data->rc_msg.msg.pass.p_pass_data,
-               p_data->rc_msg.msg.pass.pass_len);
+      if ((p_data->rc_msg.msg.pass_thru.op_id == AVRC_ID_VENDOR) &&
+          (p_data->rc_msg.msg.pass_thru.len > 0)) {
+        av.pass_thru_rsp.p_data = (uint8_t*)osi_malloc(p_data->rc_msg.msg.pass_thru.len);
+        log::debug("Vendor Unique data len = {}", p_data->rc_msg.msg.pass_thru.len);
+        memcpy(av.pass_thru_rsp.p_data, p_data->rc_msg.msg.pass_thru.p_data,
+               p_data->rc_msg.msg.pass_thru.len);
       }
     } else {
       /* must be a bad ctype -> reject*/
       p_data->rc_msg.msg.hdr.ctype = AVRC_RSP_REJ;
-      AVRC_PassRsp(p_data->rc_msg.handle, p_data->rc_msg.label, &p_data->rc_msg.msg.pass);
+      AVRC_PassThruRsp(p_data->rc_msg.handle, p_data->rc_msg.label, &p_data->rc_msg.msg.pass_thru);
     }
-  } else if (p_data->rc_msg.opcode == AVRC_OP_VENDOR) {
+  } else if (p_data->rc_msg.opcode == tAVRC_OP::VENDOR) {
     /* else if this is a vendor specific command or response */
     /* set up for callback */
-    av.vendor_cmd.code = p_data->rc_msg.msg.hdr.ctype;
-    av.vendor_cmd.company_id = p_vendor->company_id;
-    av.vendor_cmd.label = p_data->rc_msg.label;
-    av.vendor_cmd.p_data = p_vendor->p_vendor_data;
-    av.vendor_cmd.len = p_vendor->vendor_len;
+    tBTA_AV_VENDOR vendor = {
+            .rc_handle = p_data->rc_msg.handle,
+            .len = p_vendor->vendor_len,
+            .label = p_data->rc_msg.label,
+            .code = p_data->rc_msg.msg.hdr.ctype,
+            .company_id = p_vendor->company_id,
+            .p_data = p_vendor->p_vendor_data,
+    };
 
     /* if configured to support vendor specific and it's a command */
     if ((p_cb->features & BTA_AV_FEAT_VENDOR) && p_data->rc_msg.msg.hdr.ctype <= AVRC_CMD_GEN_INQ) {
       if ((p_cb->features & BTA_AV_FEAT_METADATA) && (p_vendor->company_id == AVRC_CO_METADATA)) {
-        av.meta_msg.p_msg = &p_data->rc_msg.msg;
-        rc_rsp.rsp.status = BTA_AV_STS_NO_RSP;
-        evt = bta_av_proc_meta_cmd(&rc_rsp, &p_data->rc_msg, &ctype);
+        rc_rsp.rsp.status = AVRC_STS_NO_RSP;
+        if (bta_av_proc_meta_cmd(*p_vendor, rc_rsp, ctype)) {
+          evt = tBTA_AV_EVT::META_MSG;
+          av.meta_msg = {
+                  .rc_handle = p_data->rc_msg.handle,
+                  .len = p_vendor->vendor_len,
+                  .label = p_data->rc_msg.label,
+                  .code = p_data->rc_msg.msg.hdr.ctype,
+                  .company_id = p_vendor->company_id,
+                  .p_data = p_vendor->p_vendor_data,
+                  .p_msg = &p_data->rc_msg.msg,
+          };
+        }
       } else {
-        evt = BTA_AV_VENDOR_CMD_EVT;
+        av.vendor_cmd = vendor;
+        evt = tBTA_AV_EVT::VENDOR_CMD;
       }
     } else if ((p_cb->features & BTA_AV_FEAT_VENDOR) &&
                p_data->rc_msg.msg.hdr.ctype >= AVRC_RSP_NOT_IMPL) {
       /* else if configured to support vendor specific and it's a response */
       if ((p_cb->features & BTA_AV_FEAT_METADATA) && (p_vendor->company_id == AVRC_CO_METADATA)) {
-        av.meta_msg.p_msg = &p_data->rc_msg.msg;
-        evt = BTA_AV_META_MSG_EVT;
+        av.meta_msg = {
+                .rc_handle = p_data->rc_msg.handle,
+                .len = p_vendor->vendor_len,
+                .label = p_data->rc_msg.label,
+                .code = p_data->rc_msg.msg.hdr.ctype,
+                .company_id = p_vendor->company_id,
+                .p_data = p_vendor->p_vendor_data,
+                .p_msg = &p_data->rc_msg.msg,
+        };
+        evt = tBTA_AV_EVT::META_MSG;
       } else {
-        evt = BTA_AV_VENDOR_RSP_EVT;
+        av.vendor_rsp = vendor;
+        evt = tBTA_AV_EVT::VENDOR_RSP;
       }
     } else if (!(p_cb->features & BTA_AV_FEAT_VENDOR) &&
                p_data->rc_msg.msg.hdr.ctype <= AVRC_CMD_GEN_INQ) {
@@ -1121,36 +1235,45 @@ void bta_av_rc_msg(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
       }
       AVRC_VendorRsp(p_data->rc_msg.handle, p_data->rc_msg.label, &p_data->rc_msg.msg.vendor);
     }
-  } else if (p_data->rc_msg.opcode == AVRC_OP_BROWSE) {
+  } else if (p_data->rc_msg.opcode == tAVRC_OP::BROWSE) {
     /* set up for callback */
-    av.meta_msg.rc_handle = p_data->rc_msg.handle;
-    av.meta_msg.company_id = p_vendor->company_id;
-    av.meta_msg.code = p_data->rc_msg.msg.hdr.ctype;
-    av.meta_msg.label = p_data->rc_msg.label;
-    av.meta_msg.p_msg = &p_data->rc_msg.msg;
-    av.meta_msg.p_data = p_data->rc_msg.msg.browse.p_browse_data;
-    av.meta_msg.len = p_data->rc_msg.msg.browse.browse_len;
-    evt = BTA_AV_META_MSG_EVT;
+    av.meta_msg = {
+            .rc_handle = p_data->rc_msg.handle,
+            .len = p_data->rc_msg.msg.browse.browse_len,
+            .label = p_data->rc_msg.label,
+            .code = p_data->rc_msg.msg.hdr.ctype,
+            .company_id = p_vendor->company_id,
+            .p_data = p_data->rc_msg.msg.browse.p_browse_data,
+            .p_msg = &p_data->rc_msg.msg,
+    };
+    evt = tBTA_AV_EVT::META_MSG;
   }
 
-  if (evt == BTA_AV_INVALID_EVT && rc_rsp.rsp.status != BTA_AV_STS_NO_RSP) {
+  if (evt == tBTA_AV_EVT::INVALID) {
+    if (rc_rsp.rsp.status == AVRC_STS_NO_RSP) {
+      log::verbose("Invalid event and no response packet expected");
+      return;
+    }
     if (!p_pkt) {
+      log::verbose("Invalid event requires building a response packet");
       rc_rsp.rsp.opcode = p_data->rc_msg.opcode;
       AVRC_BldResponse(0, &rc_rsp, &p_pkt);
     }
     if (p_pkt) {
-      AVRC_MsgReq(p_data->rc_msg.handle, p_data->rc_msg.label, ctype, p_pkt, false);
+      log::verbose("Invalid event sending a response packet");
+      AVRC_MsgReq(p_data->rc_msg.handle, p_data->rc_msg.label, ctype, p_pkt,
+                  /* vendor_header_present= */ false);
     }
+    return;
   }
 
-  /* call callback */
-  if (evt != BTA_AV_INVALID_EVT) {
-    av.remote_cmd.rc_handle = p_data->rc_msg.handle;
-    (*p_cb->p_cback)(evt, &av);
-    /* If browsing message, then free the browse message buffer */
-    if (p_data->rc_msg.opcode == AVRC_OP_BROWSE && p_data->rc_msg.msg.browse.p_browse_pkt != NULL) {
-      bta_av_rc_free_browse_msg(p_cb, p_data);
-    }
+  log::verbose("Send the callback with the event state");
+  (*p_cb->p_cback)(evt, &av);
+
+  if (p_data->rc_msg.opcode == tAVRC_OP::BROWSE &&
+      p_data->rc_msg.msg.browse.p_browse_pkt != nullptr) {
+    log::verbose("Browse message event received so free the message buffer");
+    bta_av_rc_free_browse_msg(p_cb, p_data);
   }
 }
 
@@ -1176,9 +1299,7 @@ void bta_av_rc_close(tBTA_AV_CB* p_cb, tBTA_AV_DATA* p_data) {
       if (p_rcb->shdl) {
         p_scb = bta_av_cb.p_scb[p_rcb->shdl - 1];
         if (p_scb) {
-          /* just in case the RC timer is active
-          if (bta_av_cb.features & BTA_AV_FEAT_RCCT &&
-             p_scb->chnl == BTA_AV_CHNL_AUDIO) */
+          /* just in case the RC timer is active */
           alarm_cancel(p_scb->avrc_ct_timer);
         }
       }
@@ -1249,7 +1370,7 @@ void bta_av_stream_chg(tBTA_AV_SCB* p_scb, bool started) {
  ******************************************************************************/
 void bta_av_conn_chg(tBTA_AV_DATA* p_data) {
   tBTA_AV_CB* p_cb = &bta_av_cb;
-  tBTA_AV_SCB* p_scb = NULL;
+  tBTA_AV_SCB* p_scb = nullptr;
   tBTA_AV_SCB* p_scbi;
   uint8_t mask;
   uint8_t conn_msk;
@@ -1343,9 +1464,10 @@ void bta_av_conn_chg(tBTA_AV_DATA* p_data) {
           p_lcb->conn_msk &= ~conn_msk;
         }
         /* audio channel is down. make sure the INT channel is down */
-        /* just in case the RC timer is active
-        if (p_cb->features & BTA_AV_FEAT_RCCT) */
-        { alarm_cancel(p_scb->avrc_ct_timer); }
+        /* just in case the RC timer is active */
+        {
+          alarm_cancel(p_scb->avrc_ct_timer);
+        }
         /* one audio channel goes down. check if we need to restore high
          * priority */
         chk_restore = true;
@@ -1425,14 +1547,14 @@ void bta_av_disable(tBTA_AV_CB* p_cb, tBTA_AV_DATA* /* p_data */) {
   /* disable audio/video - de-register all channels,
    * expect BTA_AV_DEREG_COMP_EVT when deregister is complete */
   for (xx = 0; xx < BTA_AV_NUM_STRS; xx++) {
-    if (p_cb->p_scb[xx] != NULL) {
+    if (p_cb->p_scb[xx] != nullptr) {
       // Free signalling timers
       alarm_free(p_cb->p_scb[xx]->link_signalling_timer);
-      p_cb->p_scb[xx]->link_signalling_timer = NULL;
+      p_cb->p_scb[xx]->link_signalling_timer = nullptr;
       alarm_free(p_cb->p_scb[xx]->accept_signalling_timer);
-      p_cb->p_scb[xx]->accept_signalling_timer = NULL;
+      p_cb->p_scb[xx]->accept_signalling_timer = nullptr;
       alarm_free(p_cb->p_scb[xx]->accept_open_timer);
-      p_cb->p_scb[xx]->accept_open_timer = NULL;
+      p_cb->p_scb[xx]->accept_open_timer = nullptr;
       hdr.layer_specific = xx + 1;
       bta_av_api_deregister((tBTA_AV_DATA*)&hdr);
       disabling_in_progress = true;
@@ -1562,7 +1684,7 @@ void bta_av_sig_chg(tBTA_AV_DATA* p_data) {
   tBTA_AV_CB* p_cb = &bta_av_cb;
   uint32_t xx;
   uint8_t mask;
-  tBTA_AV_LCB* p_lcb = NULL;
+  tBTA_AV_LCB* p_lcb = nullptr;
 
   log::debug("event: {}", event);
   if (event == AVDT_CONNECT_IND_EVT) {
@@ -1578,7 +1700,7 @@ void bta_av_sig_chg(tBTA_AV_DATA* p_data) {
         /* We do not have scb for this avdt connection.     */
         /* Silently close the connection.                   */
         log::error("av scb not available for avdt connection for {}", p_data->str_msg.bd_addr);
-        AVDT_DisconnectReq(p_data->str_msg.bd_addr, NULL);
+        AVDT_DisconnectReq(p_data->str_msg.bd_addr, nullptr);
         return;
       }
       log::info("AVDT_CONNECT_IND_EVT: peer {} selected lcb_index {}", p_data->str_msg.bd_addr, xx);
@@ -1624,8 +1746,14 @@ void bta_av_sig_chg(tBTA_AV_DATA* p_data) {
         if (!p_scb->accept_signalling_timer) {
           p_scb->accept_signalling_timer = alarm_new("accept_signalling_timer");
         }
-        alarm_set_on_mloop(p_scb->accept_signalling_timer, BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS,
-                           bta_av_accept_signalling_timer_cback, UINT_TO_PTR(xx));
+        if (com_android_bluetooth_flags_a2dp_increase_accept_signalling_timeout()) {
+          alarm_set_on_mloop(p_scb->accept_signalling_timer,
+                             BTA_AV_INITIAL_ACCEPT_SIGNALLING_TIMEOUT_MS,
+                             bta_av_accept_signalling_timer_cback, UINT_TO_PTR(xx));
+        } else {
+          alarm_set_on_mloop(p_scb->accept_signalling_timer, BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS,
+                             bta_av_accept_signalling_timer_cback, UINT_TO_PTR(xx));
+        }
       }
     }
   } else if (event == BTA_AR_AVDT_CONN_EVT) {
@@ -1653,7 +1781,7 @@ void bta_av_sig_chg(tBTA_AV_DATA* p_data) {
         mask = 1 << (xx + 1);
         if (p_cb->p_scb[xx] && p_cb->p_scb[xx]->PeerAddress() == p_data->str_msg.bd_addr) {
           log::warn("Sending AVDT_DISCONNECT_EVT peer_addr={}", p_cb->p_scb[xx]->PeerAddress());
-          bta_av_ssm_execute(p_cb->p_scb[xx], BTA_AV_AVDT_DISCONNECT_EVT, NULL);
+          bta_av_ssm_execute(p_cb->p_scb[xx], BTA_AV_AVDT_DISCONNECT_EVT, nullptr);
         }
       }
     }
@@ -1680,7 +1808,7 @@ void bta_av_signalling_timer(tBTA_AV_DATA* p_data) {
   tBTA_AV_CB* p_cb = &bta_av_cb;
   int xx;
   uint8_t mask;
-  tBTA_AV_LCB* p_lcb = NULL;
+  tBTA_AV_LCB* p_lcb = nullptr;
 
   log::debug("conn_lcb=0x{:x}", p_cb->conn_lcb);
   for (xx = 0; xx < BTA_AV_NUM_LINKS; xx++) {
@@ -1700,62 +1828,9 @@ void bta_av_signalling_timer(tBTA_AV_DATA* p_data) {
                                 .bd_addr = p_lcb->addr,
                         },
         };
-        log::debug("BTA_AV_PENDING_EVT for {} index={} conn_mask=0x{:x} lidx={}", p_lcb->addr, xx,
+        log::debug("tBTA_AV_EVT::PENDING for {} index={} conn_mask=0x{:x} lidx={}", p_lcb->addr, xx,
                    p_lcb->conn_msk, p_lcb->lidx);
-        (*p_cb->p_cback)(BTA_AV_PENDING_EVT, &bta_av_data);
-      }
-    }
-  }
-}
-
-/*******************************************************************************
- *
- * Function         bta_av_accept_signalling_timer_cback
- *
- * Description      Process the timeout when SRC is accepting connection
- *                  and SNK did not start signalling.
- *
- * Returns          void
- *
- ******************************************************************************/
-static void bta_av_accept_signalling_timer_cback(void* data) {
-  uint32_t inx = PTR_TO_UINT(data);
-  tBTA_AV_CB* p_cb = &bta_av_cb;
-  tBTA_AV_SCB* p_scb = NULL;
-  if (inx < BTA_AV_NUM_STRS) {
-    p_scb = p_cb->p_scb[inx];
-  }
-  if (p_scb) {
-    log::debug("coll_mask=0x{:02x}", p_scb->coll_mask);
-
-    if (p_scb->coll_mask & BTA_AV_COLL_INC_TMR) {
-      p_scb->coll_mask &= ~BTA_AV_COLL_INC_TMR;
-
-      if (bta_av_is_scb_opening(p_scb)) {
-        log::debug("stream state opening: SDP started = {}", p_scb->sdp_discovery_started);
-        if (p_scb->sdp_discovery_started) {
-          /* We are still doing SDP. Run the timer again. */
-          p_scb->coll_mask |= BTA_AV_COLL_INC_TMR;
-
-          alarm_set_on_mloop(p_scb->accept_signalling_timer, BTA_AV_ACCEPT_SIGNALLING_TIMEOUT_MS,
-                             bta_av_accept_signalling_timer_cback, UINT_TO_PTR(inx));
-        } else {
-          /* SNK did not start signalling, resume signalling process. */
-          bta_av_discover_req(p_scb, NULL);
-        }
-      } else if (bta_av_is_scb_incoming(p_scb)) {
-        /* Stay in incoming state if SNK does not start signalling */
-
-        log::debug("stream state incoming");
-        /* API open was called right after SNK opened L2C connection. */
-        if (p_scb->coll_mask & BTA_AV_COLL_API_CALLED) {
-          p_scb->coll_mask &= ~BTA_AV_COLL_API_CALLED;
-
-          /* BTA_AV_API_OPEN_EVT */
-          tBTA_AV_API_OPEN* p_buf = (tBTA_AV_API_OPEN*)osi_malloc(sizeof(tBTA_AV_API_OPEN));
-          memcpy(p_buf, &(p_scb->open_api), sizeof(tBTA_AV_API_OPEN));
-          bta_sys_sendmsg(p_buf);
-        }
+        (*p_cb->p_cback)(tBTA_AV_EVT::PENDING, &bta_av_data);
       }
     }
   }
@@ -1763,13 +1838,13 @@ static void bta_av_accept_signalling_timer_cback(void* data) {
 
 static void bta_av_store_peer_rc_version() {
   tBTA_AV_CB* p_cb = &bta_av_cb;
-  tSDP_DISC_REC* p_rec = NULL;
+  tSDP_DISC_REC* p_rec = nullptr;
   uint16_t peer_rc_version = 0; /*Assuming Default peer version as 1.3*/
 
   if ((p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
-               p_cb->p_disc_db, UUID_SERVCLASS_AV_REMOTE_CONTROL, NULL)) != NULL) {
+               p_cb->p_disc_db, UUID_SERVCLASS_AV_REMOTE_CONTROL, nullptr)) != nullptr) {
     if ((get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(p_rec, ATTR_ID_BT_PROFILE_DESC_LIST)) !=
-        NULL) {
+        nullptr) {
       /* get profile version (if failure, version parameter is not updated) */
       if (!get_legacy_stack_sdp_api()->SDP_FindProfileVersionInRec(
                   p_rec, UUID_SERVCLASS_AV_REMOTE_CONTROL, &peer_rc_version)) {
@@ -1785,9 +1860,9 @@ static void bta_av_store_peer_rc_version() {
 
   peer_rc_version = 0;
   if ((p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
-               p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, NULL)) != NULL) {
+               p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, nullptr)) != nullptr) {
     if ((get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(p_rec, ATTR_ID_BT_PROFILE_DESC_LIST)) !=
-        NULL) {
+        nullptr) {
       /* get profile version (if failure, version parameter is not updated) */
       if (!get_legacy_stack_sdp_api()->SDP_FindProfileVersionInRec(
                   p_rec, UUID_SERVCLASS_AV_REMOTE_CONTROL, &peer_rc_version)) {
@@ -1813,9 +1888,9 @@ static void bta_av_store_peer_rc_version() {
  *
  ******************************************************************************/
 static tBTA_AV_FEAT bta_av_check_peer_features(uint16_t service_uuid) {
-  tBTA_AV_FEAT peer_features = 0;
+  tBTA_AV_FEAT peer_features = BTA_AV_FEAT_NONE;
   tBTA_AV_CB* p_cb = &bta_av_cb;
-  tSDP_DISC_REC* p_rec = NULL;
+  tSDP_DISC_REC* p_rec = nullptr;
   tSDP_DISC_ATTR* p_attr;
   uint16_t peer_rc_version = 0;
   uint16_t categories = 0;
@@ -1825,25 +1900,25 @@ static tBTA_AV_FEAT bta_av_check_peer_features(uint16_t service_uuid) {
   while (true) {
     /* get next record; if none found, we're done */
     p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(p_cb->p_disc_db, service_uuid, p_rec);
-    if (p_rec == NULL) {
+    if (p_rec == nullptr) {
       break;
     }
 
     if ((get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
-                p_rec, ATTR_ID_SERVICE_CLASS_ID_LIST)) != NULL) {
+                p_rec, ATTR_ID_SERVICE_CLASS_ID_LIST)) != nullptr) {
       /* find peer features */
-      if (get_legacy_stack_sdp_api()->SDP_FindServiceInDb(p_cb->p_disc_db,
-                                                          UUID_SERVCLASS_AV_REMOTE_CONTROL, NULL)) {
+      if (get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
+                  p_cb->p_disc_db, UUID_SERVCLASS_AV_REMOTE_CONTROL, nullptr)) {
         peer_features |= BTA_AV_FEAT_RCCT;
       }
       if (get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
-                  p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, NULL)) {
+                  p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, nullptr)) {
         peer_features |= BTA_AV_FEAT_RCTG;
       }
     }
 
     if ((get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(p_rec, ATTR_ID_BT_PROFILE_DESC_LIST)) !=
-        NULL) {
+        nullptr) {
       /* get profile version (if failure, version parameter is not updated) */
       if (!get_legacy_stack_sdp_api()->SDP_FindProfileVersionInRec(
                   p_rec, UUID_SERVCLASS_AV_REMOTE_CONTROL, &peer_rc_version)) {
@@ -1859,7 +1934,7 @@ static tBTA_AV_FEAT bta_av_check_peer_features(uint16_t service_uuid) {
         /* get supported categories */
         p_attr = get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(p_rec,
                                                                     ATTR_ID_SUPPORTED_FEATURES);
-        if (p_attr != NULL && SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == UINT_DESC_TYPE &&
+        if (p_attr != nullptr && SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == UINT_DESC_TYPE &&
             SDP_DISC_ATTR_LEN(p_attr->attr_len_type) >= 2) {
           categories = p_attr->attr_value.v.u16;
           if (categories & AVRC_SUPF_CT_CAT2) {
@@ -1872,7 +1947,7 @@ static tBTA_AV_FEAT bta_av_check_peer_features(uint16_t service_uuid) {
       }
     }
   }
-  log::debug("peer_features:x{:x}", peer_features);
+  log::debug("peer_features:{}", peer_features);
   return peer_features;
 }
 
@@ -1887,32 +1962,32 @@ static tBTA_AV_FEAT bta_av_check_peer_features(uint16_t service_uuid) {
  *
  ******************************************************************************/
 static tBTA_AV_FEAT bta_avk_check_peer_features(uint16_t service_uuid) {
-  tBTA_AV_FEAT peer_features = 0;
+  tBTA_AV_FEAT peer_features = BTA_AV_FEAT_NONE;
   tBTA_AV_CB* p_cb = &bta_av_cb;
 
   log::debug("service_uuid:x{:x}", service_uuid);
 
   /* loop through all records we found */
   tSDP_DISC_REC* p_rec =
-          get_legacy_stack_sdp_api()->SDP_FindServiceInDb(p_cb->p_disc_db, service_uuid, NULL);
+          get_legacy_stack_sdp_api()->SDP_FindServiceInDb(p_cb->p_disc_db, service_uuid, nullptr);
   while (p_rec) {
     log::debug("found Service record for x{:x}", service_uuid);
 
     if ((get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
-                p_rec, ATTR_ID_SERVICE_CLASS_ID_LIST)) != NULL) {
+                p_rec, ATTR_ID_SERVICE_CLASS_ID_LIST)) != nullptr) {
       /* find peer features */
-      if (get_legacy_stack_sdp_api()->SDP_FindServiceInDb(p_cb->p_disc_db,
-                                                          UUID_SERVCLASS_AV_REMOTE_CONTROL, NULL)) {
+      if (get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
+                  p_cb->p_disc_db, UUID_SERVCLASS_AV_REMOTE_CONTROL, nullptr)) {
         peer_features |= BTA_AV_FEAT_RCCT;
       }
       if (get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
-                  p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, NULL)) {
+                  p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, nullptr)) {
         peer_features |= BTA_AV_FEAT_RCTG;
       }
     }
 
     if ((get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(p_rec, ATTR_ID_BT_PROFILE_DESC_LIST)) !=
-        NULL) {
+        nullptr) {
       /* get profile version (if failure, version parameter is not updated) */
       uint16_t peer_rc_version = 0;
       bool val = get_legacy_stack_sdp_api()->SDP_FindProfileVersionInRec(
@@ -1926,7 +2001,7 @@ static tBTA_AV_FEAT bta_avk_check_peer_features(uint16_t service_uuid) {
       /* Get supported features */
       tSDP_DISC_ATTR* p_attr =
               get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(p_rec, ATTR_ID_SUPPORTED_FEATURES);
-      if (p_attr != NULL && SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == UINT_DESC_TYPE &&
+      if (p_attr != nullptr && SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == UINT_DESC_TYPE &&
           SDP_DISC_ATTR_LEN(p_attr->attr_len_type) >= 2) {
         uint16_t categories = p_attr->attr_value.v.u16;
         /*
@@ -1959,7 +2034,7 @@ static tBTA_AV_FEAT bta_avk_check_peer_features(uint16_t service_uuid) {
     /* get next record; if none found, we're done */
     p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(p_cb->p_disc_db, service_uuid, p_rec);
   }
-  log::debug("peer_features:x{:x}", peer_features);
+  log::debug("peer_features:{}", peer_features);
   return peer_features;
 }
 
@@ -1979,7 +2054,7 @@ static uint16_t bta_avk_get_cover_art_psm() {
   /* Cover Art L2CAP PSM is only available on a target device */
   tBTA_AV_CB* p_cb = &bta_av_cb;
   tSDP_DISC_REC* p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
-          p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, NULL);
+          p_cb->p_disc_db, UUID_SERVCLASS_AV_REM_CTRL_TARGET, nullptr);
   while (p_rec) {
     tSDP_DISC_ATTR* p_attr = (get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
             p_rec, ATTR_ID_ADDITION_PROTO_DESC_LISTS));
@@ -1994,11 +2069,11 @@ static uint16_t bta_avk_get_cover_art_psm() {
      * list parameter, if the parameter is L2CAP then find the PSM associated
      * with it, then make sure we see OBEX in that same protocol"
      */
-    if (p_attr != NULL && SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == DATA_ELE_SEQ_DESC_TYPE) {
+    if (p_attr != nullptr && SDP_DISC_ATTR_TYPE(p_attr->attr_len_type) == DATA_ELE_SEQ_DESC_TYPE) {
       // Point to first in List of protocols (i.e [(L2CAP -> AVCTP),
       // (L2CAP -> OBEX)])
       tSDP_DISC_ATTR* p_protocol_list = p_attr->attr_value.v.p_sub_attr;
-      while (p_protocol_list != NULL) {
+      while (p_protocol_list != nullptr) {
         if (SDP_DISC_ATTR_TYPE(p_protocol_list->attr_len_type) == DATA_ELE_SEQ_DESC_TYPE) {
           // Point to fist in list of protocol elements (i.e. [L2CAP, AVCTP])
           tSDP_DISC_ATTR* p_protocol = p_protocol_list->attr_value.v.p_sub_attr;
@@ -2025,7 +2100,7 @@ static uint16_t bta_avk_get_cover_art_psm() {
                 } else if (param_type == UINT_DESC_TYPE) {
                   protocol_param = (param_len == 2) ? p_protocol_param->attr_value.v.u16
                                                     : p_protocol_param->attr_value.v.u8;
-                } /* else dont care */
+                } /* else don't care */
                 p_protocol_param = p_protocol_param->p_next_attr;  // next
               }
               // If we've found L2CAP then the parameter is a PSM
@@ -2058,14 +2133,14 @@ static uint16_t bta_avk_get_cover_art_psm() {
 
 static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
   tBTA_AV_CB* p_cb = &bta_av_cb;
-  tBTA_AV_SCB* p_scb = NULL;
+  tBTA_AV_SCB* p_scb = nullptr;
   tBTA_AV_LCB* p_lcb;
   uint8_t rc_handle = BTA_AV_RC_HANDLE_NONE;
-  tBTA_AV_FEAT peer_tg_features = 0;
-  tBTA_AV_FEAT peer_ct_features = 0;
+  tBTA_AV_FEAT peer_tg_features = BTA_AV_FEAT_NONE;
+  tBTA_AV_FEAT peer_ct_features = BTA_AV_FEAT_NONE;
   uint16_t cover_art_psm = 0x0000;
 
-  log::debug("bta_av_rc_disc_done disc:x{:x}", p_cb->disc);
+  log::debug("disc:{:#x}", p_cb->disc);
   if (!p_cb->disc) {
     return;
   }
@@ -2077,7 +2152,7 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
   } else {
     /* Validate array index*/
     if (((p_cb->disc & BTA_AV_HNDL_MSK) - 1) < BTA_AV_NUM_STRS) {
-      log::debug("wrong data bta_av_rc_disc_done disc:x{:x}", p_cb->disc);
+      log::debug("wrong data bta_av_rc_disc_done disc:{:#x}", p_cb->disc);
       p_scb = p_cb->p_scb[(p_cb->disc & BTA_AV_HNDL_MSK) - 1];
     }
     if (p_scb) {
@@ -2106,7 +2181,7 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
       cover_art_psm = bta_avk_get_cover_art_psm();
     }
 
-    log::debug("populating rem ctrl target bip psm 0x{:x}", cover_art_psm);
+    log::debug("populating rem ctrl target bip psm {:#x}", cover_art_psm);
   } else if (p_cb->sdp_a2dp_handle) {
     /* check peer version and whether support CT and TG role */
     peer_ct_features = bta_av_check_peer_features(UUID_SERVCLASS_AV_REMOTE_CONTROL);
@@ -2122,8 +2197,8 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
     tSDP_DISC_REC* p_rec = nullptr;
     p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
             p_cb->p_disc_db, UUID_SERVCLASS_AV_REMOTE_CONTROL, p_rec);
-    if (p_rec != NULL && get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
-                                 p_rec, ATTR_ID_BT_PROFILE_DESC_LIST) != NULL) {
+    if (p_rec != nullptr && get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
+                                    p_rec, ATTR_ID_BT_PROFILE_DESC_LIST) != nullptr) {
       /* get profile version (if failure, version parameter is not updated) */
       uint16_t peer_rc_version = 0xFFFF;  // Don't change the AVRCP version
       if (!get_legacy_stack_sdp_api()->SDP_FindProfileVersionInRec(
@@ -2132,7 +2207,7 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
       }
       if (peer_rc_version <= AVRC_REV_1_3) {
         log::debug("Using AVRCP 1.3 Capabilities with remote device");
-        p_bta_av_cfg = &bta_av_cfg_compatibility;
+        p_bta_av_cfg = get_bta_av_cfg_compatibility();
       }
     }
   }
@@ -2146,7 +2221,7 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
     p_cb->rc_feature.peer_addr = p_scb->PeerAddress();
   }
 
-  log::debug("peer_tg_features 0x{:x}, peer_ct_features 0x{:x}, features 0x{:x}", peer_tg_features,
+  log::debug("peer_tg_features:{} peer_ct_features:{} features:{}", peer_tg_features,
              peer_ct_features, p_cb->features);
 
   /* if we have no rc connection */
@@ -2162,7 +2237,7 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
           if (rc_handle != BTA_AV_RC_HANDLE_NONE) {
             p_cb->rcb[rc_handle].peer_ct_features = peer_ct_features;
             p_cb->rcb[rc_handle].peer_tg_features = peer_tg_features;
-            p_cb->rcb[rc_handle].peer_features = 0;
+            p_cb->rcb[rc_handle].peer_features = BTA_AV_FEAT_NONE;
             p_cb->rcb[rc_handle].cover_art_psm = cover_art_psm;
           } else {
             /* cannot create valid rc_handle for current device. report failure
@@ -2172,11 +2247,12 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
             tBTA_AV bta_av_data = {
                     .rc_open =
                             {
+                                    .rc_handle = BTA_AV_RC_HANDLE_NONE,
                                     .peer_addr = p_scb->PeerAddress(),
                                     .status = BTA_AV_FAIL_RESOURCES,
                             },
             };
-            (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, &bta_av_data);
+            (*p_cb->p_cback)(tBTA_AV_EVT::RC_OPEN, &bta_av_data);
           }
         } else {
           log::error("can not find LCB!!");
@@ -2187,56 +2263,51 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
         tBTA_AV bta_av_data = {
                 .rc_open =
                         {
+                                .rc_handle = BTA_AV_RC_HANDLE_NONE,
+                                .peer_addr = p_scb->PeerAddress(),
+                                .cover_art_psm = 0,
+                                .peer_features = BTA_AV_FEAT_NONE,
                                 .peer_ct_features = peer_ct_features,
                                 .peer_tg_features = peer_tg_features,
-                                .peer_addr = p_scb->PeerAddress(),
                                 .status = BTA_AV_FAIL_SDP,
                         },
         };
-        (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, &bta_av_data);
+        (*p_cb->p_cback)(tBTA_AV_EVT::RC_OPEN, &bta_av_data);
       }
     }
   } else {
     p_cb->rcb[rc_handle].peer_ct_features = peer_ct_features;
     p_cb->rcb[rc_handle].peer_tg_features = peer_tg_features;
-    p_cb->rcb[rc_handle].peer_features = 0;
+    p_cb->rcb[rc_handle].peer_features = BTA_AV_FEAT_NONE;
+    p_cb->rcb[rc_handle].cover_art_psm = cover_art_psm;
 
-    RawAddress peer_addr = RawAddress::kEmpty;
-    if (p_scb == NULL) {
-      /*
-       * In case scb is not created by the time we are done with SDP
-       * we still need to send RC feature event. So we need to get BD
-       * from Message.  Note that lidx is 1 based not 0 based
-       */
-      if (p_cb->rcb[rc_handle].lidx > 0) {
-        peer_addr = p_cb->lcb[p_cb->rcb[rc_handle].lidx - 1].addr;
-      } else {
-        peer_addr = p_cb->lcb[p_cb->rcb[rc_handle].lidx].addr;
-      }
-    } else {
-      peer_addr = p_scb->PeerAddress();
+    uint8_t lidx = p_cb->rcb[rc_handle].lidx;
+    if (lidx == 0) {
+      log::warn("Found a lidx of zero");
+      lidx++;
     }
+    RawAddress peer_addr = (p_scb == nullptr) ? p_cb->lcb[lidx - 1].addr : p_scb->PeerAddress();
 
     tBTA_AV bta_av_feat = {.rc_feat = {
                                    .rc_handle = rc_handle,
+                                   .peer_addr = peer_addr,
                                    .peer_ct_features = peer_ct_features,
                                    .peer_tg_features = peer_tg_features,
-                                   .peer_addr = peer_addr,
                            }};
-    (*p_cb->p_cback)(BTA_AV_RC_FEAT_EVT, &bta_av_feat);
+    (*p_cb->p_cback)(tBTA_AV_EVT::RC_FEAT, &bta_av_feat);
 
-    // Send PSM data
-    log::debug("Send PSM data. rc_psm = {:#x}", cover_art_psm);
-    p_cb->rcb[rc_handle].cover_art_psm = cover_art_psm;
     tBTA_AV bta_av_psm = {
             .rc_cover_art_psm =
                     {
                             .rc_handle = rc_handle,
-                            .cover_art_psm = cover_art_psm,
                             .peer_addr = peer_addr,
+                            .cover_art_psm = cover_art_psm,
                     },
     };
-    (*p_cb->p_cback)(BTA_AV_RC_PSM_EVT, &bta_av_psm);
+    (*p_cb->p_cback)(tBTA_AV_EVT::RC_PSM, &bta_av_psm);
+
+    log::debug("Send rc data peer_addr:{} ct_features:{} tg_features:{} rc_psm:{:#x}", peer_addr,
+               peer_ct_features, peer_tg_features, cover_art_psm);
   }
 }
 
@@ -2252,10 +2323,9 @@ static void bta_av_rc_disc_done_all(tBTA_AV_DATA* /* p_data */) {
  ******************************************************************************/
 void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
   tBTA_AV_CB* p_cb = &bta_av_cb;
-  tBTA_AV_SCB* p_scb = NULL;
+  tBTA_AV_SCB* p_scb = nullptr;
   tBTA_AV_LCB* p_lcb;
   uint8_t rc_handle;
-  tBTA_AV_FEAT peer_features = 0; /* peer features mask */
   uint16_t cover_art_psm = 0x0000;
 
   if (btif_av_both_enable()) {
@@ -2263,7 +2333,7 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
     return;
   }
 
-  log::debug("bta_av_rc_disc_done disc:x{:x}", p_cb->disc);
+  log::debug("disc:{:#x}", p_cb->disc);
   if (!p_cb->disc) {
     return;
   }
@@ -2285,6 +2355,7 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
   }
 
   log::debug("rc_handle {}", rc_handle);
+  tBTA_AV_FEAT peer_features = BTA_AV_FEAT_NONE; /* peer features mask */
   if (p_cb->sdp_a2dp_snk_handle) {
     /* This is Sink + CT + TG(Abs Vol) */
     peer_features = bta_avk_check_peer_features(UUID_SERVCLASS_AV_REM_CTRL_TARGET);
@@ -2297,7 +2368,7 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
       cover_art_psm = bta_avk_get_cover_art_psm();
     }
 
-    log::debug("populating rem ctrl target bip psm 0x{:x}", cover_art_psm);
+    log::debug("populating rem ctrl target bip psm {:#x}", cover_art_psm);
   } else if (p_cb->sdp_a2dp_handle) {
     /* check peer version and whether support CT and TG role */
     peer_features = bta_av_check_peer_features(UUID_SERVCLASS_AV_REMOTE_CONTROL);
@@ -2312,8 +2383,8 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
     tSDP_DISC_REC* p_rec = nullptr;
     p_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
             p_cb->p_disc_db, UUID_SERVCLASS_AV_REMOTE_CONTROL, p_rec);
-    if (p_rec != NULL && get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
-                                 p_rec, ATTR_ID_BT_PROFILE_DESC_LIST) != NULL) {
+    if (p_rec != nullptr && get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(
+                                    p_rec, ATTR_ID_BT_PROFILE_DESC_LIST) != nullptr) {
       /* get profile version (if failure, version parameter is not updated) */
       uint16_t peer_rc_version = 0xFFFF;  // Don't change the AVRCP version
       if (!get_legacy_stack_sdp_api()->SDP_FindProfileVersionInRec(
@@ -2322,7 +2393,7 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
       }
       if (peer_rc_version <= AVRC_REV_1_3) {
         log::debug("Using AVRCP 1.3 Capabilities with remote device");
-        p_bta_av_cfg = &bta_av_cfg_compatibility;
+        p_bta_av_cfg = get_bta_av_cfg_compatibility();
       }
     }
   }
@@ -2332,7 +2403,7 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
   p_cb->disc = 0;
   osi_free_and_reset((void**)&p_cb->p_disc_db);
 
-  log::debug("peer_features 0x{:x}, features 0x{:x}", peer_features, p_cb->features);
+  log::debug("peer_features:{} p_cb->features:{}", peer_features, p_cb->features);
 
   /* if we have no rc connection */
   if (rc_handle == BTA_AV_RC_HANDLE_NONE) {
@@ -2355,13 +2426,16 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
             tBTA_AV bta_av_data = {
                     .rc_open =
                             {
-                                    .cover_art_psm = 0,
-                                    .peer_features = 0,
+                                    .rc_handle = BTA_AV_RC_HANDLE_NONE,
                                     .peer_addr = p_scb->PeerAddress(),
+                                    .cover_art_psm = 0,
+                                    .peer_features = BTA_AV_FEAT_NONE,
+                                    .peer_ct_features = BTA_AV_FEAT_NONE,
+                                    .peer_tg_features = BTA_AV_FEAT_NONE,
                                     .status = BTA_AV_FAIL_RESOURCES,
                             },
             };
-            (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, &bta_av_data);
+            (*p_cb->p_cback)(tBTA_AV_EVT::RC_OPEN, &bta_av_data);
           }
         } else {
           log::error("can not find LCB!!");
@@ -2373,67 +2447,62 @@ void bta_av_rc_disc_done(tBTA_AV_DATA* p_data) {
                 .rc_open =
                         {
                                 .rc_handle = BTA_AV_RC_HANDLE_NONE,
-                                .cover_art_psm = 0,
-                                .peer_features = 0,
                                 .peer_addr = p_scb->PeerAddress(),
+                                .cover_art_psm = 0,
+                                .peer_features = BTA_AV_FEAT_NONE,
                                 .status = BTA_AV_FAIL_SDP,
                         },
         };
-        (*p_cb->p_cback)(BTA_AV_RC_OPEN_EVT, &bta_av_data);
+        (*p_cb->p_cback)(tBTA_AV_EVT::RC_OPEN, &bta_av_data);
       }
-      if (peer_features != 0) {
+      if (peer_features != BTA_AV_FEAT_NONE) {
         DEVICE_IOT_CONFIG_ADDR_SET_HEX(p_scb->PeerAddress(), IOT_CONF_KEY_AVRCP_FEATURES,
                                        peer_features, IOT_CONF_BYTE_NUM_2);
       }
     }
+  } else if (rc_handle >= BTA_AV_NUM_RCB) {
+    log::error("Invalid rc_handle: {} >= BTA_AV_NUM_RCB ({})", rc_handle, BTA_AV_NUM_RCB);
+    AVRC_Close(rc_handle);
+
   } else {
-    if (rc_handle >= BTA_AV_NUM_RCB) {
-      log::error("Invalid rc_handle: {} >= BTA_AV_NUM_RCB ({})", rc_handle, BTA_AV_NUM_RCB);
-      AVRC_Close(rc_handle);
-      return;
-    }
-
-    tBTA_AV_RC_FEAT rc_feat;
     p_cb->rcb[rc_handle].peer_features = peer_features;
-    rc_feat.rc_handle = rc_handle;
-    rc_feat.peer_features = peer_features;
-    if (p_scb == NULL) {
-      /*
-       * In case scb is not created by the time we are done with SDP
-       * we still need to send RC feature event. So we need to get BD
-       * from Message.  Note that lidx is 1 based not 0 based
-       */
-      rc_feat.peer_addr = p_cb->lcb[p_cb->rcb[rc_handle].lidx - 1].addr;
-    } else {
-      rc_feat.peer_addr = p_scb->PeerAddress();
+    p_cb->rcb[rc_handle].cover_art_psm = cover_art_psm;
+
+    /*
+     * In case scb is not created by the time we are done with SDP
+     * we still need to send RC feature event. So we need to get BD
+     * from Message.  Note that lidx is 1 based not 0 based
+     */
+    uint8_t lidx = p_cb->rcb[rc_handle].lidx;
+    if (lidx == 0) {
+      log::warn("Found a lidx of zero");
+      lidx++;
     }
-
-    tBTA_AV bta_av_feat;
-    bta_av_feat.rc_feat = rc_feat;
-    (*p_cb->p_cback)(BTA_AV_RC_FEAT_EVT, &bta_av_feat);
-
-    if (peer_features != 0) {
-      DEVICE_IOT_CONFIG_ADDR_SET_HEX(rc_feat.peer_addr, IOT_CONF_KEY_AVRCP_FEATURES, peer_features,
+    RawAddress peer_addr = (p_scb == nullptr) ? p_cb->lcb[lidx - 1].addr : p_scb->PeerAddress();
+    if (peer_features != BTA_AV_FEAT_NONE) {
+      DEVICE_IOT_CONFIG_ADDR_SET_HEX(peer_addr, IOT_CONF_KEY_AVRCP_FEATURES, peer_features,
                                      IOT_CONF_BYTE_NUM_2);
     }
 
-    // Send PSM data
-    log::debug("Send PSM data");
-    tBTA_AV_RC_PSM rc_psm;
-    p_cb->rcb[rc_handle].cover_art_psm = cover_art_psm;
-    rc_psm.rc_handle = rc_handle;
-    rc_psm.cover_art_psm = cover_art_psm;
-    if (p_scb == NULL) {
-      rc_psm.peer_addr = p_cb->lcb[p_cb->rcb[rc_handle].lidx - 1].addr;
-    } else {
-      rc_psm.peer_addr = p_scb->PeerAddress();
-    }
+    tBTA_AV bta_av_feat = {
+            .rc_feat = {.rc_handle = rc_handle,
+                        .peer_addr = peer_addr,
+                        .peer_features = peer_features},
+    };
+    (*p_cb->p_cback)(tBTA_AV_EVT::RC_FEAT, &bta_av_feat);
 
-    log::debug("rc_psm = 0x{:x}", rc_psm.cover_art_psm);
+    tBTA_AV bta_av_psm = {
+            .rc_cover_art_psm =
+                    {
+                            .rc_handle = rc_handle,
+                            .peer_addr = peer_addr,
+                            .cover_art_psm = cover_art_psm,
+                    },
+    };
+    (*p_cb->p_cback)(tBTA_AV_EVT::RC_PSM, &bta_av_psm);
 
-    tBTA_AV bta_av_psm;
-    bta_av_psm.rc_cover_art_psm = rc_psm;
-    (*p_cb->p_cback)(BTA_AV_RC_PSM_EVT, &bta_av_psm);
+    log::debug("Send rc data peer_addr:{} handle:{} features:{} rc_psm:{:#x}", peer_addr, rc_handle,
+               peer_features, cover_art_psm);
   }
 }
 
@@ -2458,7 +2527,7 @@ void bta_av_rc_closed(tBTA_AV_DATA* p_data) {
 
   rc_close.rc_handle = BTA_AV_RC_HANDLE_NONE;
   rc_close.peer_addr = RawAddress::kEmpty;
-  p_scb = NULL;
+  p_scb = nullptr;
   log::debug("rc_handle:{}, address:{}", p_msg->handle, p_msg->peer_addr);
   for (i = 0; i < BTA_AV_NUM_RCB; i++) {
     p_rcb = &p_cb->rcb[i];
@@ -2476,10 +2545,10 @@ void bta_av_rc_closed(tBTA_AV_DATA* p_data) {
       }
       rc_close.rc_handle = i;
       p_rcb->status &= ~BTA_AV_RC_CONN_MASK;
-      p_rcb->peer_features = 0;
       p_rcb->cover_art_psm = 0;
-      p_rcb->peer_ct_features = 0;
-      p_rcb->peer_tg_features = 0;
+      p_rcb->peer_features = BTA_AV_FEAT_NONE;
+      p_rcb->peer_ct_features = BTA_AV_FEAT_NONE;
+      p_rcb->peer_tg_features = BTA_AV_FEAT_NONE;
       p_cb->rc_feature = {};
       log::debug("shdl:{}, lidx:{}", p_rcb->shdl, p_rcb->lidx);
       if (p_rcb->shdl) {
@@ -2520,7 +2589,7 @@ void bta_av_rc_closed(tBTA_AV_DATA* p_data) {
 
   if (!conn) {
     /* no AVRC channels are connected, go back to INIT state */
-    bta_av_sm_execute(p_cb, BTA_AV_AVRC_NONE_EVT, NULL);
+    bta_av_sm_execute(p_cb, BTA_AV_AVRC_NONE_EVT, nullptr);
   }
 
   if (rc_close.rc_handle == BTA_AV_RC_HANDLE_NONE) {
@@ -2529,7 +2598,7 @@ void bta_av_rc_closed(tBTA_AV_DATA* p_data) {
   }
   tBTA_AV bta_av_data;
   bta_av_data.rc_close = rc_close;
-  (*p_cb->p_cback)(BTA_AV_RC_CLOSE_EVT, &bta_av_data);
+  (*p_cb->p_cback)(tBTA_AV_EVT::RC_CLOSE, &bta_av_data);
   if (bta_av_cb.rc_acp_handle == BTA_AV_RC_HANDLE_NONE && bta_av_cb.features & BTA_AV_FEAT_RCTG) {
     bta_av_rc_create(&bta_av_cb, AVCT_ROLE_ACCEPTOR, 0, BTA_AV_NUM_LINKS + 1);
   }
@@ -2559,7 +2628,7 @@ void bta_av_rc_browse_opened(tBTA_AV_DATA* p_data) {
                   },
   };
 
-  (*p_cb->p_cback)(BTA_AV_RC_BROWSE_OPEN_EVT, &bta_av_data);
+  (*p_cb->p_cback)(tBTA_AV_EVT::RC_BROWSE_OPEN, &bta_av_data);
 }
 
 /*******************************************************************************
@@ -2585,7 +2654,7 @@ void bta_av_rc_browse_closed(tBTA_AV_DATA* p_data) {
                   },
   };
 
-  (*p_cb->p_cback)(BTA_AV_RC_BROWSE_CLOSE_EVT, &bta_av_data);
+  (*p_cb->p_cback)(tBTA_AV_EVT::RC_BROWSE_CLOSE, &bta_av_data);
 }
 
 /*******************************************************************************
@@ -2630,7 +2699,7 @@ void bta_av_rc_disc(uint8_t disc) {
 
   if (!peer_addr.IsEmpty()) {
     /* allocate discovery database */
-    if (p_cb->p_disc_db == NULL) {
+    if (p_cb->p_disc_db == nullptr) {
       p_cb->p_disc_db = (tSDP_DISCOVERY_DB*)osi_malloc(BTA_AV_DISC_BUF_SIZE);
     }
 
@@ -2642,7 +2711,7 @@ void bta_av_rc_disc(uint8_t disc) {
 
     /* searching for UUID_SERVCLASS_AV_REMOTE_CONTROL gets both TG and CT */
     if (AVRC_FindService(UUID_SERVCLASS_AV_REMOTE_CONTROL, peer_addr, &db_params,
-                         base::Bind(bta_av_avrc_sdp_cback)) == AVRC_SUCCESS) {
+                         base::Bind(bta_av_avrc_sdp_cback)) == tSDP_STATUS::SDP_SUCCESS) {
       p_cb->disc = disc;
       log::debug("disc 0x{:x}", p_cb->disc);
     }
@@ -2695,11 +2764,11 @@ void bta_av_dereg_comp(tBTA_AV_DATA* p_data) {
     /* remove the A2DP SDP record, if no more audio stream is left */
     if (!p_cb->reg_audio) {
       /* Only remove the SDP record if we're the ones that created it */
-      if (is_new_avrcp_enabled()) {
+      if (is_avrcp_target_enabled()) {
         log::debug(
-                "newavrcp is the owner of the AVRCP Target SDP record. Don't dereg the SDP record");
+                "bluetooth::avrcp::TG owns the AVRCP Target SDP record so will not remove record");
       } else {
-        log::debug("newavrcp is not enabled. Remove SDP record");
+        log::debug("bluetooth::avrcp::TG is not enabled so will remove AVRCP Target SDP record");
         bta_ar_dereg_avrc(UUID_SERVCLASS_AV_REMOTE_CONTROL);
       }
 
@@ -2732,9 +2801,9 @@ void bta_av_dereg_comp(tBTA_AV_DATA* p_data) {
     if (p_cb->disabling) {
       p_cb->disabling = false;
       // reset enabling parameters
-      p_cb->features = 0;
+      p_cb->features = BTA_AV_FEAT_NONE;
       p_cb->sec_mask = 0;
-      bta_av_cb.sink_features = 0;
+      bta_av_cb.sink_features = BTA_AV_FEAT_NONE;
       bta_av_cb.reg_role = 0;
     }
 

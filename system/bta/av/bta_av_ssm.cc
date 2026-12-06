@@ -77,7 +77,7 @@ static void bta_av_ssm_metric_event(const RawAddress& bd_addr, uint16_t event) {
  *
  ******************************************************************************/
 void bta_av_ssm_execute(tBTA_AV_SCB* p_scb, uint16_t event, tBTA_AV_DATA* p_data) {
-  if (p_scb == NULL) {
+  if (p_scb == nullptr) {
     /* this stream is not registered */
     log::error("AV channel not registered");
     return;
@@ -427,22 +427,12 @@ void bta_av_ssm_execute(tBTA_AV_SCB* p_scb, uint16_t event, tBTA_AV_DATA* p_data
           event_handler1 = &bta_av_disconnect_req;
           break;
         case BTA_AV_SDP_DISC_OK_EVT:
-          if (com_android_bluetooth_flags_cleanup_avdt_on_sdp_result_when_closing()) {
-            event_handler1 = &bta_av_sdp_failed;
-            event_handler2 = &bta_av_disconnect_req;
-          } else {
-            p_scb->state = BTA_AV_INIT_SST;
-            event_handler1 = &bta_av_sdp_failed;
-          }
+          event_handler1 = &bta_av_sdp_failed;
+          event_handler2 = &bta_av_disconnect_req;
           break;
         case BTA_AV_SDP_DISC_FAIL_EVT:
-          if (com_android_bluetooth_flags_cleanup_avdt_on_sdp_result_when_closing()) {
-            event_handler1 = &bta_av_sdp_failed;
-            event_handler2 = &bta_av_disconnect_req;
-          } else {
-            p_scb->state = BTA_AV_INIT_SST;
-            event_handler1 = &bta_av_sdp_failed;
-          }
+          event_handler1 = &bta_av_sdp_failed;
+          event_handler2 = &bta_av_disconnect_req;
           break;
         case BTA_AV_STR_OPEN_OK_EVT:
           event_handler1 = &bta_av_do_close;
@@ -478,7 +468,11 @@ void bta_av_ssm_execute(tBTA_AV_SCB* p_scb, uint16_t event, tBTA_AV_DATA* p_data
               p_scb->PeerAddress(), p_scb->hndl, std::format_ptr(p_scb), event,
               bta_av_evt_code(event), previous_state, bta_av_sst_code(previous_state), p_scb->state,
               bta_av_sst_code(p_scb->state));
-
+  } else if (event_handler1 == nullptr && event_handler2 == nullptr &&
+             (event == BTA_AV_AP_START_EVT || event == BTA_AV_AP_STOP_EVT)) {
+    log::warn("peer {} p_scb={:#x}({}) unhandled AV event=0x{:x}({}) state={}({})",
+              p_scb->PeerAddress(), p_scb->hndl, std::format_ptr(p_scb), event,
+              bta_av_evt_code(event), p_scb->state, bta_av_sst_code(p_scb->state));
   } else if (event != BTA_AV_SRC_DATA_READY_EVT && event != BTA_AV_STR_WRITE_CFM_EVT) {
     log::debug("peer {} p_scb={:#x}({}) AV event=0x{:x}({}) state={}({})", p_scb->PeerAddress(),
                p_scb->hndl, std::format_ptr(p_scb), event, bta_av_evt_code(event), p_scb->state,

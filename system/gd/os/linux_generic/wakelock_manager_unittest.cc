@@ -17,6 +17,7 @@
  ******************************************************************************/
 #include "os/wakelock_manager.h"
 
+#include <com_android_bluetooth_flags.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -26,6 +27,8 @@
 #include "common/bind.h"
 #include "os/handler.h"
 #include "os/thread.h"
+
+using namespace std::chrono_literals;
 
 namespace testing {
 
@@ -70,7 +73,7 @@ protected:
     handler_ = new Handler(thread_);
   }
   void TearDown() override {
-    handler_->Clear();
+    handler_->ClearAndWaitUntilStopped();
     delete handler_;
     delete thread_;
   }
@@ -80,7 +83,7 @@ protected:
     auto future = promise.get_future();
     handler_->Post(bluetooth::common::BindOnce(&std::promise<void>::set_value,
                                                bluetooth::common::Unretained(&promise)));
-    auto future_status = future.wait_for(std::chrono::seconds(1));
+    auto future_status = future.wait_for(1s);
     ASSERT_EQ(future_status, std::future_status::ready);
   }
 

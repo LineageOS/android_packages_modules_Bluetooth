@@ -21,47 +21,44 @@ import static java.util.Objects.requireNonNull;
 import android.bluetooth.BluetoothDevice;
 import android.util.Log;
 
-import com.android.bluetooth.Util;
 import com.android.bluetooth.audio_util.ListItem;
-import com.android.bluetooth.audio_util.Metadata;
-import com.android.bluetooth.audio_util.PlayStatus;
-import com.android.bluetooth.audio_util.PlayerInfo;
 import com.android.bluetooth.audio_util.PlayerSettingsManager.PlayerSettingsValues;
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.bluetooth.profile.NativeInterface;
 
 import java.util.List;
 
 /**
  * Native Interface to communicate with the JNI layer. This class should never be passed null data.
  */
-public class AvrcpNativeInterface {
+public class AvrcpNativeInterface extends NativeInterface<AvrcpNativeCallback> {
     private static final String TAG = AvrcpNativeInterface.class.getSimpleName();
 
     private final AdapterService mAdapterService;
-    private final AvrcpTargetService mAvrcpService;
 
-    AvrcpNativeInterface(AdapterService adapterService, AvrcpTargetService service) {
+    AvrcpNativeInterface(AdapterService adapterService, AvrcpNativeCallback nativeCallback) {
+        super(requireNonNull(nativeCallback));
         mAdapterService = requireNonNull(adapterService);
-        mAvrcpService = requireNonNull(service);
     }
 
     void init() {
-        d("Init AvrcpNativeInterface");
+        v("Init AvrcpNativeInterface");
         initNative();
     }
 
-    void cleanup() {
-        d("Cleanup AvrcpNativeInterface");
+    @Override
+    public void cleanup() {
+        v("Cleanup AvrcpNativeInterface");
         cleanupNative();
     }
 
     void registerBipServer(int l2capPsm) {
-        d("Register our BIP server at psm=" + l2capPsm);
+        v("Register our BIP server at psm=" + l2capPsm);
         registerBipServerNative(l2capPsm);
     }
 
     void unregisterBipServer() {
-        d("Unregister any BIP server");
+        v("Unregister any BIP server");
         unregisterBipServerNative();
     }
 
@@ -70,50 +67,8 @@ public class AvrcpNativeInterface {
         setBipClientStatusNative(identityAddress, connected);
     }
 
-    Metadata getSongInfo(String mediaId) {
-        d("getSongInfo: mediaId=" + mediaId);
-        return mAvrcpService.getSongInfo(mediaId);
-    }
-
-    PlayStatus getPlayStatus() {
-        d("getPlayStatus");
-        return mAvrcpService.getPlayState();
-    }
-
-    void sendMediaKeyEvent(String bdaddr, int keyEvent, boolean pushed) {
-        d("sendMediaKeyEvent: keyEvent=" + keyEvent + " pushed=" + pushed);
-        BluetoothDevice device =
-                mAdapterService.getDeviceFromByte(Util.getBytesFromAddress(bdaddr));
-        mAvrcpService.sendMediaKeyEvent(device, keyEvent, pushed);
-    }
-
-    String getCurrentMediaId() {
-        d("getCurrentMediaId");
-        return mAvrcpService.getCurrentMediaId();
-    }
-
-    List<Metadata> getNowPlayingList() {
-        d("getNowPlayingList");
-        return mAvrcpService.getNowPlayingList();
-    }
-
-    int getCurrentPlayerId() {
-        d("getCurrentPlayerId");
-        return mAvrcpService.getCurrentPlayerId();
-    }
-
-    List<PlayerInfo> getMediaPlayerList() {
-        d("getMediaPlayerList");
-        return mAvrcpService.getMediaPlayerList();
-    }
-
-    void setBrowsedPlayer(int playerId, String currentPath) {
-        d("setBrowsedPlayer: playerId=" + playerId + ", currentPath= " + currentPath);
-        mAvrcpService.setBrowsedPlayer(playerId, currentPath, this::setBrowsedPlayerResponse);
-    }
-
     void setBrowsedPlayerResponse(int playerId, boolean success, String currentPath, int numItems) {
-        d(
+        v(
                 "setBrowsedPlayerResponse: playerId="
                         + playerId
                         + " success="
@@ -125,23 +80,13 @@ public class AvrcpNativeInterface {
         setBrowsedPlayerResponseNative(playerId, success, currentPath, numItems);
     }
 
-    int setAddressedPlayer(int playerId) {
-        d("setAddressedPlayer: playerId=" + playerId);
-        return mAvrcpService.setAddressedPlayer(playerId);
-    }
-
-    void getFolderItemsRequest(int playerId, String mediaId) {
-        d("getFolderItemsRequest: playerId=" + playerId + " mediaId=" + mediaId);
-        mAvrcpService.getFolderItems(playerId, mediaId, this::getFolderItemsResponse);
-    }
-
     void getFolderItemsResponse(String parentId, List<ListItem> items) {
-        d("getFolderItemsResponse: parentId=" + parentId + " items.size=" + items.size());
+        v("getFolderItemsResponse: parentId=" + parentId + " items.size=" + items.size());
         getFolderItemsResponseNative(parentId, items);
     }
 
     void sendMediaUpdate(boolean metadata, boolean playStatus, boolean queue) {
-        d(
+        v(
                 "sendMediaUpdate: metadata="
                         + metadata
                         + " playStatus="
@@ -152,7 +97,7 @@ public class AvrcpNativeInterface {
     }
 
     void sendFolderUpdate(boolean availablePlayers, boolean addressedPlayers, boolean uids) {
-        d(
+        v(
                 "sendFolderUpdate: availablePlayers="
                         + availablePlayers
                         + " addressedPlayers="
@@ -162,116 +107,35 @@ public class AvrcpNativeInterface {
         sendFolderUpdateNative(availablePlayers, addressedPlayers, uids);
     }
 
-    void playItem(int playerId, boolean nowPlaying, String mediaId) {
-        d("playItem: playerId=" + playerId + " nowPlaying=" + nowPlaying + " mediaId=" + mediaId);
-        mAvrcpService.playItem(playerId, nowPlaying, mediaId);
-    }
-
     boolean disconnectDevice(BluetoothDevice device) {
         String identityAddress = mAdapterService.getBrEdrAddress(device);
-        d("disconnectDevice: identityAddress=" + identityAddress);
+        v("disconnectDevice: identityAddress=" + identityAddress);
         return disconnectDeviceNative(identityAddress);
     }
 
-    void setActiveDevice(String bdaddr) {
-        BluetoothDevice device =
-                mAdapterService.getDeviceFromByte(Util.getBytesFromAddress(bdaddr));
-        d("setActiveDevice: device=" + device);
-        mAvrcpService.setActiveDevice(device);
-    }
-
-    void deviceConnected(String bdaddr, boolean absoluteVolume) {
-        BluetoothDevice device =
-                mAdapterService.getDeviceFromByte(Util.getBytesFromAddress(bdaddr));
-        d("deviceConnected: device=" + device + " absoluteVolume=" + absoluteVolume);
-        mAvrcpService.deviceConnected(device, absoluteVolume);
-    }
-
-    void deviceDisconnected(String bdaddr) {
-        BluetoothDevice device =
-                mAdapterService.getDeviceFromByte(Util.getBytesFromAddress(bdaddr));
-        d("deviceDisconnected: device=" + device);
-        mAvrcpService.deviceDisconnected(device);
-    }
-
     void sendVolumeChanged(BluetoothDevice device, int volume) {
-        d("sendVolumeChanged: volume=" + volume);
+        v("sendVolumeChanged: volume=" + volume);
         String identityAddress = mAdapterService.getBrEdrAddress(device);
         sendVolumeChangedNative(identityAddress, volume);
     }
 
-    void setVolume(int volume) {
-        d("setVolume: volume=" + volume);
-        mAvrcpService.setVolume(volume);
+    void listPlayerSettingsResponse(byte[] attributes) {
+        v("listPlayerSettingsResponse");
+        listPlayerSettingsResponseNative(attributes);
     }
 
-    /** Request from remote to list supported player settings. */
-    void listPlayerSettingsRequest() {
-        byte[] settingsArray = new byte[2];
-        settingsArray[0] = (byte) PlayerSettingsValues.SETTING_REPEAT;
-        settingsArray[1] = (byte) PlayerSettingsValues.SETTING_SHUFFLE;
-        listPlayerSettingsResponseNative(settingsArray);
+    void listPlayerSettingValuesResponse(byte attribute, byte[] values) {
+        v("listPlayerSettingValuesResponse");
+        listPlayerSettingValuesResponseNative(attribute, values);
     }
 
-    /** Request from remote to list supported values for player setting. */
-    void listPlayerSettingValuesRequest(byte settingRequest) {
-        byte[] valuesArray;
-        switch (settingRequest) {
-            case (byte) PlayerSettingsValues.SETTING_REPEAT -> {
-                valuesArray = new byte[4];
-                valuesArray[0] = PlayerSettingsValues.STATE_REPEAT_OFF;
-                valuesArray[1] = PlayerSettingsValues.STATE_REPEAT_SINGLE_TRACK;
-                valuesArray[2] = PlayerSettingsValues.STATE_REPEAT_ALL_TRACK;
-                valuesArray[3] = PlayerSettingsValues.STATE_REPEAT_GROUP;
-            }
-            case (byte) PlayerSettingsValues.SETTING_SHUFFLE -> {
-                valuesArray = new byte[3];
-                valuesArray[0] = PlayerSettingsValues.STATE_SHUFFLE_OFF;
-                valuesArray[1] = PlayerSettingsValues.STATE_SHUFFLE_ALL_TRACK;
-                valuesArray[2] = PlayerSettingsValues.STATE_SHUFFLE_GROUP;
-            }
-            default -> {
-                // For settings we don't support yet, return only state off.
-                valuesArray = new byte[1];
-                valuesArray[0] = PlayerSettingsValues.STATE_DEFAULT_OFF;
-            }
-        }
-        listPlayerSettingValuesResponseNative(settingRequest, valuesArray);
+    void getPlayerSettingsResponse(byte[] attributes, byte[] values) {
+        v("getPlayerSettingsResponse");
+        getPlayerSettingsResponseNative(attributes, values);
     }
 
-    /** Request from remote current values for player settings. */
-    void getCurrentPlayerSettingValuesRequest(byte[] settingsRequest) {
-        byte[] valuesArray = new byte[settingsRequest.length];
-        for (int i = 0; i < settingsRequest.length; i++) {
-            valuesArray[i] =
-                    switch (settingsRequest[i]) {
-                        case (byte) PlayerSettingsValues.SETTING_REPEAT ->
-                                (byte) mAvrcpService.getRepeatMode();
-                        case (byte) PlayerSettingsValues.SETTING_SHUFFLE ->
-                                (byte) mAvrcpService.getShuffleMode();
-                        default -> (byte) PlayerSettingsValues.STATE_DEFAULT_OFF;
-                    };
-        }
-        getPlayerSettingsResponseNative(settingsRequest, valuesArray);
-    }
-
-    /** Request from remote to set current values for player settings. */
-    void setPlayerSettingsRequest(byte[] settingsRequest, byte[] valuesRequest) {
-        boolean success = true;
-        if (settingsRequest.length != valuesRequest.length) {
-            success = false;
-        } else {
-            for (int i = 0; i < settingsRequest.length; i++) {
-                if (settingsRequest[i] == (byte) PlayerSettingsValues.SETTING_REPEAT
-                        && !mAvrcpService.setRepeatMode(valuesRequest[i])) {
-                    success = false;
-                } else if (settingsRequest[i] == (byte) PlayerSettingsValues.SETTING_SHUFFLE
-                        && !mAvrcpService.setShuffleMode(valuesRequest[i])) {
-                    success = false;
-                }
-            }
-        }
-
+    void setPlayerSettingsResponse(boolean success) {
+        v("setPlayerSettingsResponse");
         setPlayerSettingsResponseNative(success);
     }
 
@@ -322,7 +186,7 @@ public class AvrcpNativeInterface {
 
     private native void sendPlayerSettingsNative(byte[] attributes, byte[] values);
 
-    private static void d(String msg) {
-        Log.d(TAG, msg);
+    private static void v(String msg) {
+        Log.v(TAG, msg);
     }
 }

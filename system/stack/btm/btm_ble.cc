@@ -26,6 +26,7 @@
 #define LOG_TAG "ble"
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <com_android_bluetooth_flags.h>
 
 #include <cstdint>
@@ -33,6 +34,8 @@
 #include "base/functional/bind.h"
 #include "btif/include/btif_storage.h"
 #include "hci/controller.h"
+#include "hci/event_checkers.h"
+#include "hci/hci_interface.h"
 #include "hci/hci_packets.h"
 #include "main/shim/entry.h"
 #include "stack/btm/btm_dev.h"
@@ -43,6 +46,7 @@
 #include "stack/include/btm_ble_api.h"
 #include "stack/include/btm_client_interface.h"
 #include "stack/include/hcimsgs.h"
+#include "stack/include/main_thread.h"
 #include "stack/l2cap/l2c_int.h"
 
 using namespace bluetooth;
@@ -104,7 +108,7 @@ void BTM_BleTestEnd(tBTM_CMPL_CB* p_cmd_cmpl_cback) {
 void btm_ble_test_command_complete(bluetooth::hci::CommandCompleteView view) {
   auto p_cb = btm_cb.devcb.p_le_test_cmd_cmpl_cb;
 
-  btm_cb.devcb.p_le_test_cmd_cmpl_cb = NULL;
+  btm_cb.devcb.p_le_test_cmd_cmpl_cb = nullptr;
 
   if (p_cb) {
     (*p_cb)(std::move(view));
@@ -190,13 +194,11 @@ bool BTM_GetRemoteDeviceName(const RawAddress& bd_addr, BD_NAME bd_name) {
 
 /********************************************************
  *
- * Function         BTM_BleSetPrefConnParams
+ * Function         BTM_BleSetPpcp
  *
  * Description      Set a peripheral's preferred connection parameters
  *
  * Parameters:      bd_addr          - BD address of the peripheral
- *                  scan_interval: scan interval
- *                  scan_window: scan window
  *                  min_conn_int     - minimum preferred connection interval
  *                  max_conn_int     - maximum preferred connection interval
  *                  peripheral_latency    - preferred peripheral latency
@@ -205,9 +207,8 @@ bool BTM_GetRemoteDeviceName(const RawAddress& bd_addr, BD_NAME bd_name) {
  * Returns          void
  *
  ******************************************************************************/
-void BTM_BleSetPrefConnParams(const RawAddress& bd_addr, uint16_t min_conn_int,
-                              uint16_t max_conn_int, uint16_t peripheral_latency,
-                              uint16_t supervision_tout) {
+void BTM_BleSetPpcp(const RawAddress& bd_addr, uint16_t min_conn_int, uint16_t max_conn_int,
+                    uint16_t peripheral_latency, uint16_t supervision_tout) {
   BtmDevice* p_device = btm_get_dev(bd_addr);
 
   log::verbose("min:{},max:{},latency:{},tout:{}", min_conn_int, max_conn_int, peripheral_latency,
@@ -225,27 +226,98 @@ void BTM_BleSetPrefConnParams(const RawAddress& bd_addr, uint16_t min_conn_int,
        */
       if (min_conn_int != BTM_BLE_CONN_PARAM_UNDEF || max_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
         if (min_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
-          p_device->conn_params.min_conn_int = min_conn_int;
+          p_device->ppcp.min_conn_int = min_conn_int;
         } else {
-          p_device->conn_params.min_conn_int = max_conn_int;
+          p_device->ppcp.min_conn_int = max_conn_int;
         }
 
         if (max_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
-          p_device->conn_params.max_conn_int = max_conn_int;
+          p_device->ppcp.max_conn_int = max_conn_int;
         } else {
-          p_device->conn_params.max_conn_int = min_conn_int;
+          p_device->ppcp.max_conn_int = min_conn_int;
         }
 
         if (peripheral_latency != BTM_BLE_CONN_PARAM_UNDEF) {
-          p_device->conn_params.peripheral_latency = peripheral_latency;
+          p_device->ppcp.peripheral_latency = peripheral_latency;
         } else {
-          p_device->conn_params.peripheral_latency = BTM_BLE_CONN_PERIPHERAL_LATENCY_DEF;
+          p_device->ppcp.peripheral_latency = BTM_BLE_CONN_PERIPHERAL_LATENCY_DEF;
         }
 
         if (supervision_tout != BTM_BLE_CONN_PARAM_UNDEF) {
-          p_device->conn_params.supervision_tout = supervision_tout;
+          p_device->ppcp.supervision_tout = supervision_tout;
         } else {
-          p_device->conn_params.supervision_tout = BTM_BLE_CONN_TIMEOUT_DEF;
+          p_device->ppcp.supervision_tout = BTM_BLE_CONN_TIMEOUT_DEF;
+        }
+      }
+
+      if (com_android_bluetooth_flags_fix_ppcp_behavior() && p_device->sec_rec.is_bonded()) {
+        btif_storage_set_ble_ppcp(p_device->bd_addr, p_device->ppcp.min_conn_int,
+                                  p_device->ppcp.max_conn_int, p_device->ppcp.peripheral_latency,
+                                  p_device->ppcp.supervision_tout);
+      }
+    } else {
+      log::error("Unknown Device, setting rejected");
+    }
+  } else {
+    log::error("Illegal Connection Parameters");
+  }
+}
+
+/********************************************************
+ *
+ * Function         BTM_BleSetAppPrefConnParams
+ *
+ * Description      Set app-requested connection parameters
+ *
+ * Parameters:      bd_addr          - BD address of the peripheral
+ *                  min_conn_int     - minimum preferred connection interval
+ *                  max_conn_int     - maximum preferred connection interval
+ *                  peripheral_latency    - preferred peripheral latency
+ *                  supervision_tout - preferred supervision timeout
+ *
+ * Returns          void
+ *
+ ******************************************************************************/
+void BTM_BleSetAppPrefConnParams(const RawAddress& bd_addr, uint16_t min_conn_int,
+                                 uint16_t max_conn_int, uint16_t peripheral_latency,
+                                 uint16_t supervision_tout) {
+  BtmDevice* p_device = btm_get_dev(bd_addr);
+
+  log::verbose("min:{},max:{},latency:{},tout:{}", min_conn_int, max_conn_int, peripheral_latency,
+               supervision_tout);
+
+  if (BTM_BLE_ISVALID_PARAM(min_conn_int, BTM_BLE_CONN_INT_MIN, BTM_BLE_CONN_INT_MAX) &&
+      BTM_BLE_ISVALID_PARAM(max_conn_int, BTM_BLE_CONN_INT_MIN, BTM_BLE_CONN_INT_MAX) &&
+      BTM_BLE_ISVALID_PARAM(supervision_tout, BTM_BLE_CONN_SUP_TOUT_MIN,
+                            BTM_BLE_CONN_SUP_TOUT_MAX) &&
+      (peripheral_latency <= BTM_BLE_CONN_LATENCY_MAX ||
+       peripheral_latency == BTM_BLE_CONN_PARAM_UNDEF)) {
+    if (p_device) {
+      p_device->has_app_pref_conn_params = true;
+
+      if (min_conn_int != BTM_BLE_CONN_PARAM_UNDEF || max_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
+        if (min_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
+          p_device->app_pref_conn_params.min_conn_int = min_conn_int;
+        } else {
+          p_device->app_pref_conn_params.min_conn_int = max_conn_int;
+        }
+
+        if (max_conn_int != BTM_BLE_CONN_PARAM_UNDEF) {
+          p_device->app_pref_conn_params.max_conn_int = max_conn_int;
+        } else {
+          p_device->app_pref_conn_params.max_conn_int = min_conn_int;
+        }
+
+        if (peripheral_latency != BTM_BLE_CONN_PARAM_UNDEF) {
+          p_device->app_pref_conn_params.peripheral_latency = peripheral_latency;
+        } else {
+          p_device->app_pref_conn_params.peripheral_latency = BTM_BLE_CONN_PERIPHERAL_LATENCY_DEF;
+        }
+
+        if (supervision_tout != BTM_BLE_CONN_PARAM_UNDEF) {
+          p_device->app_pref_conn_params.supervision_tout = supervision_tout;
+        } else {
+          p_device->app_pref_conn_params.supervision_tout = BTM_BLE_CONN_TIMEOUT_DEF;
         }
       }
 
@@ -381,10 +453,19 @@ tBTM_STATUS BTM_SetBleDataLength(const RawAddress& bd_addr, uint16_t tx_pdu_leng
     return tBTM_STATUS::BTM_UNKNOWN_ADDR;
   }
 
-  if (tx_pdu_length > BTM_BLE_DATA_SIZE_MAX) {
-    tx_pdu_length = BTM_BLE_DATA_SIZE_MAX;
-  } else if (tx_pdu_length < BTM_BLE_DATA_SIZE_MIN) {
-    tx_pdu_length = BTM_BLE_DATA_SIZE_MIN;
+  if (bluetooth::shim::GetController()->IsLeHdtSupported() &&
+      acl_peer_supports_ble_hdt_phy(p_lcb->Handle())) {
+    if (tx_pdu_length > BTM_HDT_DATA_SIZE_MAX) {
+      tx_pdu_length = BTM_HDT_DATA_SIZE_MAX;
+    } else if (tx_pdu_length < BTM_HDT_DATA_SIZE_MIN) {
+      tx_pdu_length = BTM_HDT_DATA_SIZE_MIN;
+    }
+  } else {
+    if (tx_pdu_length > BTM_BLE_DATA_SIZE_MAX) {
+      tx_pdu_length = BTM_BLE_DATA_SIZE_MAX;
+    } else if (tx_pdu_length < BTM_BLE_DATA_SIZE_MIN) {
+      tx_pdu_length = BTM_BLE_DATA_SIZE_MIN;
+    }
   }
 
   if (p_lcb->is_datalen_set_by_privileged_client() && !is_privileged_client) {
@@ -424,17 +505,64 @@ tBTM_STATUS BTM_SetBleDataLength(const RawAddress& bd_addr, uint16_t tx_pdu_leng
     return tBTM_STATUS::BTM_ILLEGAL_VALUE;
   }
 
-  tx_pdu_length = std::min<uint16_t>(
-          tx_pdu_length,
-          bluetooth::shim::GetController()->GetLeMaximumDataLength().supported_max_tx_octets_);
-  tx_time = std::min<uint16_t>(
-          tx_time,
-          bluetooth::shim::GetController()->GetLeMaximumDataLength().supported_max_tx_time_);
+  if (com_android_bluetooth_flags_leaudio_hdt_control_path_improvements() &&
+      bluetooth::shim::GetController()->IsSupported(
+              bluetooth::hci::OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2)) {
+    if (bluetooth::shim::GetController()->IsLeHdtSupported() &&
+        acl_peer_supports_ble_hdt_phy(hci_handle)) {
+      tx_pdu_length = std::min<uint16_t>(
+              tx_pdu_length, bluetooth::shim::GetController()
+                                     ->GetLeMaximumDataLengthV2(bluetooth::hci::Controller::kHdtPhy)
+                                     .supported_max_tx_octets_);
+      tx_time = std::min<uint16_t>(
+              tx_time, bluetooth::shim::GetController()
+                               ->GetLeMaximumDataLengthV2(bluetooth::hci::Controller::kHdtPhy)
+                               .supported_max_tx_time_);
+    } else {
+      tx_pdu_length = std::min<uint16_t>(
+              tx_pdu_length, bluetooth::shim::GetController()
+                                     ->GetLeMaximumDataLengthV2(bluetooth::hci::Controller::k1MPhy)
+                                     .supported_max_tx_octets_);
+      tx_time = std::min<uint16_t>(
+              tx_time, bluetooth::shim::GetController()
+                               ->GetLeMaximumDataLengthV2(bluetooth::hci::Controller::k1MPhy)
+                               .supported_max_tx_time_);
+    }
+  } else {
+    tx_pdu_length = std::min<uint16_t>(
+            tx_pdu_length,
+            bluetooth::shim::GetController()->GetLeMaximumDataLength().supported_max_tx_octets_);
+    tx_time = std::min<uint16_t>(
+            tx_time,
+            bluetooth::shim::GetController()->GetLeMaximumDataLength().supported_max_tx_time_);
+  }
 
   log::info("Requesting actual tx_pdu_length:{} and tx_time:{} for bd_addr:{}", tx_pdu_length,
             tx_time, bd_addr);
 
-  btsnd_hcic_ble_set_data_length(hci_handle, tx_pdu_length, tx_time);
+  if (com_android_bluetooth_flags_leaudio_hdt_control_path_improvements() &&
+      bluetooth::shim::GetController()->IsSupported(
+              bluetooth::hci::OpCode::LE_READ_MAXIMUM_DATA_LENGTH_V2)) {
+    if (bluetooth::shim::GetController()->IsLeHdtSupported() &&
+        acl_peer_supports_ble_hdt_phy(hci_handle)) {
+      log::info("Requesting HDT tx_pdu_length:{} and tx_time:{} for bd_addr:{}", tx_pdu_length,
+                tx_time, bd_addr);
+      bluetooth::shim::GetHciLayer()->EnqueueCommand(
+              bluetooth::hci::LeSetDataLengthV2Builder::Create(hci_handle, tx_pdu_length, tx_time,
+                                                               BTM_BLE_HDT_PHY),
+              get_main_thread()->BindOnce(bluetooth::hci::check_complete<
+                                          bluetooth::hci::LeSetDataLengthV2CompleteView>));
+    } else {
+      bluetooth::shim::GetHciLayer()->EnqueueCommand(
+              bluetooth::hci::LeSetDataLengthV2Builder::Create(hci_handle, tx_pdu_length, tx_time,
+                                                               BTM_BLE_ALL_GFSK_PHYS),
+              get_main_thread()->BindOnce(bluetooth::hci::check_complete<
+                                          bluetooth::hci::LeSetDataLengthV2CompleteView>));
+    }
+  } else {
+    btsnd_hcic_ble_set_data_length(hci_handle, tx_pdu_length, tx_time);
+  }
+
   p_device->set_suggested_tx_octect(tx_pdu_length);
   if (is_privileged_client) {
     p_lcb->set_is_datalen_set_by_privileged_client(true);

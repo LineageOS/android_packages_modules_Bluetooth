@@ -30,6 +30,7 @@
 #include <base/functional/bind.h>
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
 
@@ -47,7 +48,6 @@
 #include "internal_include/bt_target.h"
 #include "main/shim/entry.h"
 #include "main/shim/helpers.h"
-#include "osi/include/properties.h"
 #include "stack/btm/btm_int_types.h"
 #include "stack/btm/btm_sco_hfp_hal.h"
 #include "stack/btm/internal/btm_api.h"
@@ -58,6 +58,7 @@
 #include "stack/include/btm_status.h"
 #include "stack/include/hci_error_code.h"
 #include "stack/include/hcimsgs.h"
+#include "stack/include/hfp_ag_callbacks.h"
 #include "stack/include/main_thread.h"
 #include "stack/include/sco_hci_link_interface.h"
 
@@ -93,7 +94,7 @@ static tBTM_STATUS BTM_ChangeEScoLinkParms(uint16_t sco_inx, tBTM_CHG_ESCO_PARAM
 
 static void btm_sco_on_disconnected(uint16_t hci_handle, tHCI_REASON reason);
 static uint16_t btm_sco_voice_settings_to_legacy(enh_esco_params_t* p_parms);
-static void btm_route_sco_data(bluetooth::hci::ScoView valid_packet);
+static void btm_route_sco_data(const bluetooth::hci::ScoView& valid_packet);
 static bool btm_sco_removed(uint16_t hci_handle, tHCI_REASON reason);
 
 namespace cpp {
@@ -124,7 +125,7 @@ static void register_for_sco() {
 
   // Register SCO for connection requests
   bluetooth::shim::GetHciLayer()->RegisterForScoConnectionRequests(get_main_thread()->Bind(
-          [](bluetooth::hci::Address peer, bluetooth::hci::ClassOfDevice cod,
+          [](bluetooth::hci::Address peer, const bluetooth::hci::ClassOfDevice& cod,
              bluetooth::hci::ConnectionRequestLinkType link_type) {
             auto peer_raw_address = bluetooth::ToRawAddress(peer);
             DEV_CLASS dev_class{cod.cod[0], cod.cod[1], cod.cod[2]};
@@ -285,7 +286,7 @@ static size_t write_btm_pcm_buf(uint8_t* source, size_t amount) {
  ******************************************************************************/
 static void btm_esco_conn_rsp(uint16_t sco_inx, uint8_t hci_status, const RawAddress& bda,
                               enh_esco_params_t* p_parms) {
-  tSCO_CONN* p_sco = NULL;
+  tSCO_CONN* p_sco = nullptr;
 
   if (BTM_MAX_SCO_LINKS == 0) {
     return;
@@ -296,7 +297,7 @@ static void btm_esco_conn_rsp(uint16_t sco_inx, uint8_t hci_status, const RawAdd
   }
 
   /* Reject the connect request if refused by caller or wrong state */
-  if (hci_status != HCI_SUCCESS || p_sco == NULL) {
+  if (hci_status != HCI_SUCCESS || p_sco == nullptr) {
     if (p_sco) {
       p_sco->state = (p_sco->state == SCO_ST_W4_CONN_RSP) ? SCO_ST_LISTENING : SCO_ST_UNUSED;
     }
@@ -319,13 +320,11 @@ static void btm_esco_conn_rsp(uint16_t sco_inx, uint8_t hci_status, const RawAdd
     /* Use Enhanced Synchronous commands if supported */
     if (bluetooth::shim::GetController()->IsSupported(
                 bluetooth::hci::OpCode::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION) &&
-        !osi_property_get_bool(kPropertyDisableEnhancedConnection,
-                               kDefaultDisableEnhancedConnection)) {
-      log::verbose(
-              "txbw 0x{:x}, rxbw 0x{:x}, lat 0x{:x}, retrans 0x{:02x}, pkt "
-              "0x{:04x}, path {}",
-              p_setup->transmit_bandwidth, p_setup->receive_bandwidth, p_setup->max_latency_ms,
-              p_setup->retransmission_effort, p_setup->packet_types, p_setup->input_data_path);
+        !bluetooth::os::GetSystemPropertyBool(kPropertyDisableEnhancedConnection,
+                                              kDefaultDisableEnhancedConnection)) {
+      log::verbose("txbw 0x{:x}, rxbw 0x{:x}, lat 0x{:x}, retrans 0x{:02x}, pkt 0x{:04x}, path {}",
+                   p_setup->transmit_bandwidth, p_setup->receive_bandwidth, p_setup->max_latency_ms,
+                   p_setup->retransmission_effort, p_setup->packet_types, p_setup->input_data_path);
 
       btsnd_hcic_enhanced_accept_synchronous_connection(bda, p_setup);
 
@@ -364,7 +363,7 @@ static tSCO_CONN* btm_get_active_sco() {
  * Returns          void
  *
  ******************************************************************************/
-static void btm_route_sco_data(bluetooth::hci::ScoView valid_packet) {
+static void btm_route_sco_data(const bluetooth::hci::ScoView& valid_packet) {
   uint16_t handle = valid_packet.GetHandle();
   if (handle > HCI_HANDLE_MAX) {
     log::error("Dropping SCO data with invalid handle: 0x{:X} > 0x{:X},", handle, HCI_HANDLE_MAX);
@@ -490,7 +489,7 @@ static void btm_route_sco_data(bluetooth::hci::ScoView valid_packet) {
         }
 
         auto data = std::vector<uint8_t>(encoded, encoded + rc);
-        btm_send_sco_packet(std::move(data));
+        btm_send_sco_packet(data);
       }
     }
   } else {
@@ -509,12 +508,12 @@ static void btm_route_sco_data(bluetooth::hci::ScoView valid_packet) {
        * We don't maintain buffer read/write offset for NB as we send all data
        * that we read from the audio server. */
       auto data = std::vector<uint8_t>(btm_pcm_buf, btm_pcm_buf + read);
-      btm_send_sco_packet(std::move(data));
+      btm_send_sco_packet(data);
     }
   }
 }
 
-void btm_send_sco_packet(std::vector<uint8_t> data) {
+void btm_send_sco_packet(const std::vector<uint8_t>& data) {
   auto* active_sco = btm_get_active_sco();
   if (active_sco == nullptr || data.empty()) {
     return;
@@ -527,7 +526,7 @@ void btm_send_sco_packet(std::vector<uint8_t> data) {
                    HCI_HANDLE_MAX, handle);
 
   auto sco_packet = bluetooth::hci::ScoBuilder::Create(
-          handle, bluetooth::hci::PacketStatusFlag::CORRECTLY_RECEIVED, std::move(data));
+          handle, bluetooth::hci::PacketStatusFlag::CORRECTLY_RECEIVED, data);
 
   cpp::pending_sco_data->Enqueue(std::move(sco_packet), bluetooth::shim::GetGdShimHandler());
 }
@@ -588,20 +587,14 @@ static tBTM_STATUS btm_send_connect_request(uint16_t acl_handle, enh_esco_params
       const bool remote_supports_sc =
               get_security_client_interface().BTM_PeerSupportsSecureConnections(bd_addr);
 
-      if (local_supports_sc && remote_supports_sc) {
-        if (com_android_bluetooth_flags_fix_sco_type_mask_check()) {
-          temp_packet_types &= ~(BTM_ESCO_PKT_SCO_TYPE_MASK);
-        } else {
-          temp_packet_types &= ~(BTM_SCO_PKT_TYPE_MASK);
-        }
+      // TODO: b/515618870: Allow AMSCO codec fallback.
+      if (local_supports_sc && remote_supports_sc &&
+          !android::sysprop::bluetooth::Core::IsPtsModeEnabled()) {
+        temp_packet_types &= ~(BTM_ESCO_PKT_SCO_TYPE_MASK);
 
-        if ((com_android_bluetooth_flags_fix_sco_type_mask_check() &&
-             temp_packet_types == BTM_SCO_EXCEPTION_PKTS_MASK) ||
-            (!com_android_bluetooth_flags_fix_sco_type_mask_check() && temp_packet_types == 0)) {
-          log::error(
-                  "SCO connection cannot support any packet types for "
-                  "acl_handle:0x{:04x}",
-                  acl_handle);
+        if (temp_packet_types == BTM_SCO_EXCEPTION_PKTS_MASK) {
+          log::error("SCO connection cannot support any packet types for acl_handle:0x{:04x}",
+                     acl_handle);
           return tBTM_STATUS::BTM_WRONG_MODE;
         }
         log::debug(
@@ -615,15 +608,11 @@ static tBTM_STATUS btm_send_connect_request(uint16_t acl_handle, enh_esco_params
                 "connections for handle:0x{:04x}",
                 acl_handle);
       } else if (remote_supports_sc) {
-        log::debug(
-                "Only remote controller supports secure connections for "
-                "handle:0x{:04x}",
-                acl_handle);
+        log::debug("Only remote controller supports secure connections for handle:0x{:04x}",
+                   acl_handle);
       } else {
-        log::debug(
-                "Only local controller supports secure connections for "
-                "handle:0x{:04x}",
-                acl_handle);
+        log::debug("Only local controller supports secure connections for handle:0x{:04x}",
+                   acl_handle);
       }
     } else {
       log::error("Received SCO connect from unknown peer:{}", bd_addr);
@@ -634,8 +623,8 @@ static tBTM_STATUS btm_send_connect_request(uint16_t acl_handle, enh_esco_params
     /* Use Enhanced Synchronous commands if supported */
     if (bluetooth::shim::GetController()->IsSupported(
                 bluetooth::hci::OpCode::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION) &&
-        !osi_property_get_bool(kPropertyDisableEnhancedConnection,
-                               kDefaultDisableEnhancedConnection)) {
+        !bluetooth::os::GetSystemPropertyBool(kPropertyDisableEnhancedConnection,
+                                              kDefaultDisableEnhancedConnection)) {
       log::info("Sending enhanced SCO connect request over handle:0x{:04x}", acl_handle);
       log::info(
               "enhanced parameter list txbw=0x{:x}, rxbw=0x{}, latency_ms=0x{}, "
@@ -715,7 +704,7 @@ tBTM_STATUS BTM_CreateSco(const RawAddress* remote_bda, bool is_orig, uint16_t p
     /* If any SCO is being established to the remote BD address, refuse this */
     for (auto& link : btm_cb.sco_cb.sco_db) {
       if ((link.state == SCO_ST_CONNECTING || link.state == SCO_ST_LISTENING ||
-           link.state == SCO_ST_PEND_UNSNIFF) &&
+           link.state == SCO_ST_PEND_UNSNIFF || link.state == SCO_ST_PEND_DISCONNECT) &&
           link.esco.data.bd_addr == *remote_bda) {
         log::error("a sco connection is already going on for {}, at state {}", *remote_bda,
                    unsigned(link.state));
@@ -735,84 +724,81 @@ tBTM_STATUS BTM_CreateSco(const RawAddress* remote_bda, bool is_orig, uint16_t p
   /* Try to find an unused control block, and kick off the SCO establishment */
   for (uint16_t sco_index = 0; sco_index < BTM_MAX_SCO_LINKS; sco_index++) {
     auto& link = btm_cb.sco_cb.sco_db[sco_index];
-    if (link.state == SCO_ST_UNUSED) {
-      if (remote_bda) {
-        if (is_orig) {
-          // can not create SCO link if in sniff mode
-          tBTM_PM_STATE state;
-          if (BTM_ReadPowerMode(*remote_bda, &state)) {
-            if (state == BTM_PM_ST_SNIFF || state == BTM_PM_ST_PENDING) {
-              log::info("{} in sniff or pending mode {}", *remote_bda, unsigned(state));
-              if (!BTM_SetLinkPolicyActiveMode(*remote_bda)) {
-                log::warn("Unable to set link policy active");
-              }
-              link.state = SCO_ST_PEND_UNSNIFF;
-            }
-          } else {
-            log::error("failed to read power mode for {}", *remote_bda);
-          }
-        }
-        link.esco.data.bd_addr = *remote_bda;
-        link.rem_bd_known = true;
-      } else {
-        link.rem_bd_known = false;
-      }
-
-      link.esco.setup = btm_cb.sco_cb.def_esco_parms;
-      enh_esco_params_t* p_setup = &link.esco.setup;
-
-      /* Determine the packet types */
-      p_setup->packet_types =
-              pkt_types & BTM_SCO_SUPPORTED_PKTS_MASK & btm_cb.btm_sco_pkt_types_supported;
-      /* OR in any exception packet types */
-      if (bluetooth::shim::GetController()->GetLocalVersionInformation().hci_version_ >=
-          bluetooth::hci::HciVersion::V_2_0) {
-        p_setup->packet_types |= (pkt_types & BTM_SCO_EXCEPTION_PKTS_MASK) |
-                                 (btm_cb.btm_sco_pkt_types_supported & BTM_SCO_EXCEPTION_PKTS_MASK);
-      }
-
-      link.p_conn_cb = p_conn_cb;
-      link.p_disc_cb = p_disc_cb;
-      link.hci_handle = HCI_INVALID_HANDLE;
-      link.is_orig = is_orig;
-
-      if (link.state != SCO_ST_PEND_UNSNIFF) {
-        if (is_orig) {
-          /* If role change is in progress, do not proceed with SCO setup
-           * Wait till role change is complete */
-          if (!acl_is_switch_role_idle(*remote_bda, BT_TRANSPORT_BR_EDR)) {
-            log::verbose("Role Change is in progress for ACL handle 0x{:04x}", acl_handle);
-            link.state = SCO_ST_PEND_ROLECHANGE;
-          }
-        }
-      }
-
-      if (link.state != SCO_ST_PEND_UNSNIFF && link.state != SCO_ST_PEND_ROLECHANGE) {
-        if (is_orig) {
-          log::debug("Initiating (e)SCO link for ACL handle:0x{:04x}", acl_handle);
-
-          if ((btm_send_connect_request(acl_handle, p_setup)) != tBTM_STATUS::BTM_CMD_STARTED) {
-            log::error("failed to send connect request for {}", *remote_bda);
-            return tBTM_STATUS::BTM_NO_RESOURCES;
-          }
-          link.state = SCO_ST_CONNECTING;
-        } else {
-          log::debug("Listening for (e)SCO on ACL handle:0x{:04x}", acl_handle);
-          link.state = SCO_ST_LISTENING;
-        }
-      }
-
-      *p_sco_inx = sco_index;
-      log::debug("SCO connection successfully requested");
-      if (link.state == SCO_ST_CONNECTING) {
-        BTM_LogHistory(kBtmLogTag, *remote_bda, "Connecting",
-                       std::format("local initiated acl:0x{:04x}", acl_handle));
-      }
-      return tBTM_STATUS::BTM_CMD_STARTED;
+    if (link.state != SCO_ST_UNUSED) {
+      continue;
     }
+    if (!remote_bda) {
+      link.rem_bd_known = false;
+    } else {
+      if (is_orig) {
+        // can not create SCO link if in sniff mode
+        tBTM_PM_STATE state;
+        if (!BTM_ReadPowerMode(*remote_bda, &state)) {
+          log::error("failed to read power mode for {}", *remote_bda);
+        } else {
+          if (state == BTM_PM_ST_SNIFF || state == BTM_PM_ST_PENDING) {
+            log::info("{} in sniff or pending mode {}", *remote_bda, unsigned(state));
+            if (!BTM_SetLinkPolicyActiveMode(*remote_bda)) {
+              log::warn("Unable to set link policy active");
+            }
+            link.state = SCO_ST_PEND_UNSNIFF;
+          }
+        }
+      }
+      link.esco.data.bd_addr = *remote_bda;
+      link.rem_bd_known = true;
+    }
+
+    link.esco.setup = btm_cb.sco_cb.def_esco_parms;
+    enh_esco_params_t* p_setup = &link.esco.setup;
+
+    // Determine the packet types
+    p_setup->packet_types =
+            pkt_types & BTM_SCO_SUPPORTED_PKTS_MASK & btm_cb.btm_sco_pkt_types_supported;
+    // OR in any exception packet types
+    if (bluetooth::shim::GetController()->GetLocalVersionInformation().hci_version_ >=
+        bluetooth::hci::HciVersion::V_2_0) {
+      p_setup->packet_types |= (pkt_types & BTM_SCO_EXCEPTION_PKTS_MASK) |
+                               (btm_cb.btm_sco_pkt_types_supported & BTM_SCO_EXCEPTION_PKTS_MASK);
+    }
+
+    link.p_conn_cb = p_conn_cb;
+    link.p_disc_cb = p_disc_cb;
+    link.hci_handle = HCI_INVALID_HANDLE;
+    link.is_orig = is_orig;
+
+    if (link.state != SCO_ST_PEND_UNSNIFF && is_orig) {
+      // If role change is in progress, do not proceed with SCO setup Wait till role change complete
+      if (!acl_is_switch_role_idle(*remote_bda, BT_TRANSPORT_BR_EDR)) {
+        log::verbose("Role Change is in progress for ACL handle 0x{:04x}", acl_handle);
+        link.state = SCO_ST_PEND_ROLECHANGE;
+      }
+    }
+
+    if (link.state != SCO_ST_PEND_UNSNIFF && link.state != SCO_ST_PEND_ROLECHANGE) {
+      if (is_orig) {
+        log::debug("Initiating (e)SCO link for ACL handle:0x{:04x}", acl_handle);
+
+        if ((btm_send_connect_request(acl_handle, p_setup)) != tBTM_STATUS::BTM_CMD_STARTED) {
+          log::error("failed to send connect request for {}", *remote_bda);
+          return tBTM_STATUS::BTM_NO_RESOURCES;
+        }
+        link.state = SCO_ST_CONNECTING;
+      } else {
+        log::debug("Listening for (e)SCO on ACL handle:0x{:04x}", acl_handle);
+        link.state = SCO_ST_LISTENING;
+      }
+    }
+
+    *p_sco_inx = sco_index;
+    log::debug("SCO connection successfully requested");
+    if (link.state == SCO_ST_CONNECTING) {
+      BTM_LogHistory(kBtmLogTag, *remote_bda, "Connecting",
+                     std::format("local initiated acl:0x{:04x}", acl_handle));
+    }
+    return tBTM_STATUS::BTM_CMD_STARTED;
   }
 
-  /* If here, all SCO blocks in use */
   log::error("all SCO control blocks are in use");
   return tBTM_STATUS::BTM_NO_RESOURCES;
 }
@@ -833,10 +819,8 @@ void btm_sco_chk_pend_unsniff(tHCI_STATUS hci_status, uint16_t hci_handle) {
     uint16_t acl_handle = get_btm_client_interface().peer.BTM_GetHCIConnHandle(
             link.esco.data.bd_addr, BT_TRANSPORT_BR_EDR);
     if (link.state == SCO_ST_PEND_UNSNIFF && acl_handle == hci_handle) {
-      log::info(
-              "{} unsniffed, sending connection request, acl_handle={}, "
-              "hci_status={}",
-              link.esco.data.bd_addr, unsigned(acl_handle), unsigned(hci_status));
+      log::info("{} unsniffed, sending connection request, acl_handle={}, hci_status={}",
+                link.esco.data.bd_addr, unsigned(acl_handle), unsigned(hci_status));
       if (btm_send_connect_request(acl_handle, &link.esco.setup) == tBTM_STATUS::BTM_CMD_STARTED) {
         link.state = SCO_ST_CONNECTING;
       } else {
@@ -888,10 +872,8 @@ void btm_sco_chk_pend_rolechange(uint16_t hci_handle) {
  *
  ******************************************************************************/
 void btm_sco_disc_chk_pend_for_modechange(uint16_t hci_handle) {
-  log::debug(
-          "Checking for SCO pending mode change events hci_handle:0x{:04x} "
-          "p->state:{}",
-          hci_handle, sco_state_text(btm_cb.sco_cb.sco_db[0].state));
+  log::debug("Checking for SCO pending mode change events hci_handle:0x{:04x} p->state:{}",
+             hci_handle, sco_state_text(btm_cb.sco_cb.sco_db[0].state));
 
   for (uint16_t sco_index = 0; sco_index < BTM_MAX_SCO_LINKS; sco_index++) {
     auto& link = btm_cb.sco_cb.sco_db[sco_index];
@@ -991,13 +973,23 @@ void btm_sco_connected(const RawAddress& bda, uint16_t hci_handle, tBTM_ESCO_DAT
   for (uint16_t sco_index = 0; sco_index < BTM_MAX_SCO_LINKS; sco_index++) {
     auto& link = btm_cb.sco_cb.sco_db[sco_index];
     if ((link.state == SCO_ST_CONNECTING || link.state == SCO_ST_LISTENING ||
-         link.state == SCO_ST_W4_CONN_RSP) &&
+         link.state == SCO_ST_W4_CONN_RSP || link.state == SCO_ST_PEND_DISCONNECT) &&
         link.rem_bd_known && link.esco.data.bd_addr == bda) {
       BTM_LogHistory(kBtmLogTag, bda, "Connection created",
                      std::format("sco_idx:{} handle:0x{:04x}", sco_index, hci_handle));
 
       if (link.state == SCO_ST_LISTENING) {
         spt = true;
+      }
+
+      if (com_android_bluetooth_flags_hfp_cleanup_orphaned_sco_on_disconnect() &&
+          link.state == SCO_ST_PEND_DISCONNECT) {
+        log::warn("SCO completed after profile shutdown; immediately disconnecting handle 0x{:04x}",
+                  hci_handle);
+        GetInterface().Disconnect(hci_handle, HCI_ERR_PEER_USER);
+        link.state = SCO_ST_DISCONNECTING;
+        link.hci_handle = hci_handle;
+        return;
       }
 
       link.state = SCO_ST_CONNECTED;
@@ -1062,7 +1054,7 @@ void btm_sco_connected(const RawAddress& bda, uint16_t hci_handle, tBTM_ESCO_DAT
 void btm_sco_create_command_status_failed(tHCI_STATUS hci_status) {
   for (uint16_t idx = 0; idx < BTM_MAX_SCO_LINKS; idx++) {
     tSCO_CONN* p = &btm_cb.sco_cb.sco_db[idx];
-    if (p->state == SCO_ST_CONNECTING && p->is_orig) {
+    if ((p->state == SCO_ST_CONNECTING || p->state == SCO_ST_PEND_DISCONNECT) && p->is_orig) {
       log::info("SCO Connection failed to {}, reason: {}", p->esco.data.bd_addr, hci_status);
       p->state = SCO_ST_UNUSED;
       (*p->p_disc_cb)(idx, INTERNAL_ERROR);
@@ -1096,12 +1088,25 @@ void btm_sco_connection_failed(tHCI_STATUS hci_status, const RawAddress& bda, ui
   for (uint16_t sco_index = 0; sco_index < BTM_MAX_SCO_LINKS; sco_index++) {
     auto& link = btm_cb.sco_cb.sco_db[sco_index];
     if ((link.state == SCO_ST_CONNECTING || link.state == SCO_ST_LISTENING ||
-         link.state == SCO_ST_W4_CONN_RSP) &&
+         link.state == SCO_ST_W4_CONN_RSP || link.state == SCO_ST_PEND_DISCONNECT) &&
         link.rem_bd_known && (link.esco.data.bd_addr == bda || bda == RawAddress::kEmpty)) {
       /* Report the error if originator, otherwise remain in Listen mode */
       if (link.is_orig) {
         log::debug("SCO initiating connection failed handle:0x{:04x} reason:{}", hci_handle,
                    hci_error_code_text(hci_status));
+        if (com_android_bluetooth_flags_hfp_cleanup_orphaned_sco_on_disconnect() &&
+            link.state == SCO_ST_PEND_DISCONNECT) {
+          log::info("SCO connection failed in PEND_DISCONNECT; terminating without retry.");
+          link.state = SCO_ST_UNUSED;
+          link.hci_handle = HCI_INVALID_HANDLE;
+          link.rem_bd_known = false;
+          link.esco.p_esco_cback = nullptr;
+          (*link.p_disc_cb)(sco_index, INTERNAL_ERROR);
+          BTM_LogHistory(kBtmLogTag, bda, "Connection failed",
+                         std::format("locally_initiated reason:{}",
+                                     hci_reason_code_text(static_cast<tHCI_REASON>(hci_status))));
+          return;
+        }
         switch (hci_status) {
           case HCI_ERR_ROLE_SWITCH_PENDING:
             /* If role switch is pending, we need try again after role switch
@@ -1164,11 +1169,20 @@ tBTM_STATUS BTM_RemoveSco(uint16_t sco_inx) {
     return tBTM_STATUS::BTM_UNKNOWN_ADDR;
   }
 
+  if (com_android_bluetooth_flags_hfp_cleanup_orphaned_sco_on_disconnect() &&
+      (p->state == SCO_ST_CONNECTING || p->state == SCO_ST_W4_CONN_RSP ||
+       p->state == SCO_ST_PEND_DISCONNECT)) {
+    log::info("BTM_RemoveSco in state {}; transitioning to SCO_ST_PEND_DISCONNECT",
+              sco_state_text(p->state));
+    p->state = SCO_ST_PEND_DISCONNECT;
+    return tBTM_STATUS::BTM_SUCCESS;
+  }
+
   /* If no HCI handle, simply drop the connection and return */
   if (p->hci_handle == HCI_INVALID_HANDLE || p->state == SCO_ST_PEND_UNSNIFF) {
     p->hci_handle = HCI_INVALID_HANDLE;
     p->state = SCO_ST_UNUSED;
-    p->esco.p_esco_cback = NULL; /* Deregister the eSCO event callback */
+    p->esco.p_esco_cback = nullptr; /* Deregister the eSCO event callback */
     return tBTM_STATUS::BTM_SUCCESS;
   }
 
@@ -1220,7 +1234,7 @@ static bool btm_sco_removed(uint16_t hci_handle, tHCI_REASON reason) {
       link.state = SCO_ST_UNUSED;
       link.hci_handle = HCI_INVALID_HANDLE;
       link.rem_bd_known = false;
-      link.esco.p_esco_cback = NULL; /* Deregister eSCO callback */
+      link.esco.p_esco_cback = nullptr; /* Deregister eSCO callback */
       (*link.p_disc_cb)(sco_index, NO_FAILURE);
 
       hfp_hal_interface::notify_sco_connection_change(
@@ -1260,7 +1274,7 @@ static void btm_sco_on_disconnected(uint16_t hci_handle, tHCI_REASON reason) {
   p_sco->state = SCO_ST_UNUSED;
   p_sco->hci_handle = HCI_INVALID_HANDLE;
   p_sco->rem_bd_known = false;
-  p_sco->esco.p_esco_cback = NULL; /* Deregister eSCO callback */
+  p_sco->esco.p_esco_cback = nullptr; /* Deregister eSCO callback */
   SCO_CONNECTION_FAILURES failureReason =
           (reason == tHCI_REASON::HCI_ERR_PEER_USER ||
            reason == tHCI_REASON::HCI_ERR_REMOTE_POWER_OFF)
@@ -1291,10 +1305,8 @@ static void btm_sco_on_disconnected(uint16_t hci_handle, tHCI_REASON reason) {
         const std::string codec = sco_codec_type_text(codec_type);
         bluetooth::metrics::LogMetricHfpPacketLossStats(bd_addr, num_decoded_frames,
                                                         packet_loss_ratio, codec_id);
-        log::debug(
-                "Stopped SCO codec:{}, num_decoded_frames:{}, "
-                "packet_loss_ratio:{:f}",
-                codec, num_decoded_frames, packet_loss_ratio);
+        log::debug("Stopped SCO codec:{}, num_decoded_frames:{}, packet_loss_ratio:{:f}", codec,
+                   num_decoded_frames, packet_loss_ratio);
       } else {
         log::warn("Failed to get the packet loss stats");
       }
@@ -1328,7 +1340,7 @@ void btm_sco_acl_removed(const RawAddress* bda) {
     if (link.state != SCO_ST_UNUSED) {
       if (!bda || (link.esco.data.bd_addr == *bda && link.rem_bd_known)) {
         link.state = SCO_ST_UNUSED;
-        link.esco.p_esco_cback = NULL; /* Deregister eSCO callback */
+        link.esco.p_esco_cback = nullptr; /* Deregister eSCO callback */
         (*link.p_disc_cb)(sco_index, NO_FAILURE);
       }
     }
@@ -1352,7 +1364,7 @@ const RawAddress* BTM_ReadScoBdAddr(uint16_t sco_inx) {
   if (sco_inx < BTM_MAX_SCO_LINKS && p->rem_bd_known) {
     return &(p->esco.data.bd_addr);
   } else {
-    return NULL;
+    return nullptr;
   }
 }
 
@@ -1418,7 +1430,7 @@ tBTM_STATUS BTM_RegForEScoEvts(uint16_t sco_inx, tBTM_ESCO_CBACK* p_esco_cback) 
   }
 
   if (!btm_cb.sco_cb.esco_supported) {
-    btm_cb.sco_cb.sco_db[sco_inx].esco.p_esco_cback = NULL;
+    btm_cb.sco_cb.sco_db[sco_inx].esco.p_esco_cback = nullptr;
     return tBTM_STATUS::BTM_MODE_UNSUPPORTED;
   }
 
@@ -1492,8 +1504,8 @@ static tBTM_STATUS BTM_ChangeEScoLinkParms(uint16_t sco_inx, tBTM_CHG_ESCO_PARAM
     /* Use Enhanced Synchronous commands if supported */
     if (bluetooth::shim::GetController()->IsSupported(
                 bluetooth::hci::OpCode::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION) &&
-        !osi_property_get_bool(kPropertyDisableEnhancedConnection,
-                               kDefaultDisableEnhancedConnection)) {
+        !bluetooth::os::GetSystemPropertyBool(kPropertyDisableEnhancedConnection,
+                                              kDefaultDisableEnhancedConnection)) {
       btsnd_hcic_enhanced_set_up_synchronous_connection(p_sco->hci_handle, p_setup);
       p_setup->packet_types = saved_packet_types;
     } else { /* Use older command */
@@ -1776,4 +1788,15 @@ bool btm_peer_supports_esco_ev3(RawAddress remote_bda) {
     return false;
   }
   return HCI_ESCO_EV3_SUPPORTED(features);
+}
+
+void BTM_RegisterAgCallbacks(const tHFP_AG_CALLBACKS* callbacks) {
+  btm_cb.ag_callbacks = *callbacks;
+}
+
+bool BTM_IsAgSwbSupported() {
+  if (btm_cb.ag_callbacks.is_swb_supported) {
+    return btm_cb.ag_callbacks.is_swb_supported();
+  }
+  return false;
 }

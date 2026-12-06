@@ -90,22 +90,18 @@ std::string GetElementAttributesRequest::ToString() const {
 }
 
 std::unique_ptr<GetElementAttributesResponseBuilder>
-GetElementAttributesResponseBuilder::MakeBuilder(size_t mtu) {
+GetElementAttributesResponseBuilder::MakeBuilder(size_t mtu, PacketType type) {
   std::unique_ptr<GetElementAttributesResponseBuilder> builder(
-          new GetElementAttributesResponseBuilder(mtu));
+          new GetElementAttributesResponseBuilder(mtu, type));
 
   return builder;
 }
 
-size_t GetElementAttributesResponseBuilder::AddAttributeEntry(AttributeEntry entry) {
+size_t GetElementAttributesResponseBuilder::AddAttributeEntry(const AttributeEntry& entry) {
   log::assert_that(entries_.size() < size_t(0xFF), "attribute entry overflow");
 
   size_t remaining_space = mtu_ - size();
   if (entry.size() > remaining_space) {
-    entry.resize(remaining_space);
-  }
-
-  if (entry.empty()) {
     return 0;
   }
 
@@ -113,7 +109,7 @@ size_t GetElementAttributesResponseBuilder::AddAttributeEntry(AttributeEntry ent
   return entry.size();
 }
 
-size_t GetElementAttributesResponseBuilder::AddAttributeEntry(Attribute attribute,
+size_t GetElementAttributesResponseBuilder::AddAttributeEntry(const Attribute& attribute,
                                                               const std::string& value) {
   return AddAttributeEntry(AttributeEntry(attribute, value));
 }
@@ -136,7 +132,12 @@ bool GetElementAttributesResponseBuilder::Serialize(
 
   VendorPacketBuilder::PushHeader(pkt, size() - VendorPacket::kMinSize());
 
-  AddPayloadOctets1(pkt, entries_.size());
+  if (type_ == PacketType::SINGLE || type_ == PacketType::START) {
+    AddPayloadOctets1(pkt, entries_.size());
+  } else {
+    // Continuation and end packets should declare 0 attributes.
+    AddPayloadOctets1(pkt, 0);
+  }
   for (const auto& attribute_entry : entries_) {
     PushAttributeValue(pkt, attribute_entry);
   }

@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -119,6 +119,25 @@ class BluetoothGattClientSnippet : Snippet {
             }
         }
 
+        override fun onDescriptorRead(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+            value: ByteArray,
+        ) {
+            Log.i(
+                TAG,
+                "onDescriptorRead address=${gatt.device.address}, descriptor=${descriptor.uuid}, status=$status",
+            )
+            postSnippetEvent(callbackId, SnippetConstants.GATT_DESCRIPTOR_READ) {
+                putString(SnippetConstants.FIELD_DEVICE, gatt.device.address)
+                putInt(SnippetConstants.FIELD_HANDLE, descriptor.characteristic.instanceId)
+                putString(SnippetConstants.FIELD_UUID, descriptor.uuid.toString())
+                putInt(SnippetConstants.FIELD_STATUS, status)
+                putByteArray(SnippetConstants.FIELD_VALUE, value)
+            }
+        }
+
         override fun onDescriptorWrite(
             gatt: BluetoothGatt,
             descriptor: BluetoothGattDescriptor,
@@ -153,6 +172,30 @@ class BluetoothGattClientSnippet : Snippet {
             postSnippetEvent(callbackId, SnippetConstants.GATT_SUBRATE_CHANGED) {
                 putString(SnippetConstants.FIELD_DEVICE, gatt.device.address)
                 putInt(SnippetConstants.GATT_FIELD_SUBRATE_MODE, subrateMode)
+                putInt(SnippetConstants.FIELD_STATUS, status)
+            }
+        }
+
+        override fun onReliableWriteCompleted(gatt: BluetoothGatt, status: Int) {
+            Log.i(TAG, "onReliableWriteCompleted address=${gatt.device.address}, status=$status")
+            postSnippetEvent(callbackId, SnippetConstants.GATT_RELIABLE_WRITE_COMPLETED) {
+                putString(SnippetConstants.FIELD_DEVICE, gatt.device.address)
+                putInt(SnippetConstants.FIELD_STATUS, status)
+            }
+        }
+
+        override fun onConnectionUpdated(
+            gatt: BluetoothGatt,
+            interval: Int,
+            latency: Int,
+            supervisionTimeout: Int,
+            status: Int,
+        ) {
+            postSnippetEvent(callbackId, SnippetConstants.GATT_CONNECTION_UPDATED) {
+                putString(SnippetConstants.FIELD_DEVICE, gatt.device.address)
+                putInt(SnippetConstants.GATT_FIELD_INTERVAL, interval)
+                putInt(SnippetConstants.GATT_FIELD_LATENCY, latency)
+                putInt(SnippetConstants.GATT_FIELD_SUPERVISION_TIMEOUT, supervisionTimeout)
                 putInt(SnippetConstants.FIELD_STATUS, status)
             }
         }
@@ -202,7 +245,7 @@ class BluetoothGattClientSnippet : Snippet {
      * Reconnects a GATT client instance of [cookie], and returns true if the connection attempt was
      * initiated successfully.
      */
-    @Rpc(description = "Disconnect a GATT connection")
+    @Rpc(description = "Reconnects a GATT connection")
     fun gattReconnect(cookie: String): Boolean {
         return gattClients[cookie]?.connect()
             ?: throw IllegalArgumentException("GATT client $cookie not found")
@@ -238,7 +281,7 @@ class BluetoothGattClientSnippet : Snippet {
      * Reads from characteristic [characteristicHandle] on GATT client of [cookie], and returns true
      * if success, false if fail.
      */
-    @Rpc(description = "Writes a characteristic value")
+    @Rpc(description = "Reads a characteristic value")
     fun gattReadCharacteristic(cookie: String, characteristicHandle: Int): Boolean {
         val client =
             gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
@@ -280,7 +323,7 @@ class BluetoothGattClientSnippet : Snippet {
      * Continuously writes [value] in segmentations to characteristic [characteristicHandle] on GATT
      * client of [cookie] until all bytes are sent.
      */
-    @Rpc(description = "Writes a characteristic value")
+    @Rpc(description = "Writes a characteristic with long value")
     fun gattWriteCharacteristicLong(
         cookie: String,
         characteristicHandle: Int,
@@ -334,10 +377,33 @@ class BluetoothGattClientSnippet : Snippet {
     }
 
     /**
+     * Reads [descriptorUuid] descriptor of characteristic [characteristicHandle] on GATT client of
+     * [cookie], and returns true if the read operation was started successfully.
+     */
+    @Rpc(description = "Reads a characteristic descriptor")
+    fun gattReadDescriptor(
+        cookie: String,
+        characteristicHandle: Int,
+        descriptorUuid: String,
+    ): Boolean {
+        val client =
+            gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
+        val characteristic =
+            client.findCharacteristicByHandle(characteristicHandle)
+                ?: throw IllegalArgumentException(
+                    "Invalid characteristic handle $characteristicHandle"
+                )
+        val descriptor =
+            characteristic.getDescriptor(UUID.fromString(descriptorUuid))
+                ?: throw IllegalArgumentException("Invalid descriptor UUID $descriptorUuid")
+        return client.readDescriptor(descriptor)
+    }
+
+    /**
      * Writes [value] to [descriptorUuid] descriptor of characteristic in [characteristicHandle] on
      * GATT client of [cookie], and returns the status code.
      */
-    @Rpc(description = "Reads a characteristic descriptor")
+    @Rpc(description = "Writes a characteristic descriptor")
     fun gattWriteDescriptor(
         cookie: String,
         characteristicHandle: Int,
@@ -369,7 +435,7 @@ class BluetoothGattClientSnippet : Snippet {
      * Request MTU of GATT connection [cookie] to [mtu], and returns true if success, false
      * otherwise.
      */
-    @Rpc(description = "Set Preferred phy of client")
+    @Rpc(description = "Requests MTU of client")
     fun gattRequestMtu(cookie: String, mtu: Int): Boolean {
         val client =
             gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
@@ -393,6 +459,30 @@ class BluetoothGattClientSnippet : Snippet {
         val client =
             gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
         return client.requestSubrateMode(mode)
+    }
+
+    /** Begins a reliable write transaction for [cookie]. */
+    @Rpc(description = "Begins a reliable write transaction")
+    fun gattBeginReliableWrite(cookie: String): Boolean {
+        val client =
+            gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
+        return client.beginReliableWrite()
+    }
+
+    /** Executes the reliable write transaction for [cookie]. */
+    @Rpc(description = "Executes the reliable write transaction")
+    fun gattExecuteReliableWrite(cookie: String): Boolean {
+        val client =
+            gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
+        return client.executeReliableWrite()
+    }
+
+    /** Aborts the reliable write transaction for [cookie]. */
+    @Rpc(description = "Aborts the reliable write transaction")
+    fun gattAbortReliableWrite(cookie: String) {
+        val client =
+            gattClients[cookie] ?: throw IllegalArgumentException("Client $cookie doesn't exist!")
+        client.abortReliableWrite()
     }
 
     companion object {

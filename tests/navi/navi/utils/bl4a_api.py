@@ -1,4 +1,4 @@
-#  Copyright 2025 Google LLC
+#  Copyright 2026 Google LLC
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -95,6 +95,8 @@ class Module(enum.Enum):
     A2DP_SINK = enum.auto()
     HAP_CLIENT = enum.auto()
     VOLUME_CONTROL = enum.auto()
+    HEADTRACKER = enum.auto()
+    CSIP_SET_COORDINATOR = enum.auto()
 
 
 @dataclasses.dataclass
@@ -189,6 +191,12 @@ class CallbackHandler:
             case Module.VOLUME_CONTROL:
                 handler = snippet.registerVolumeControlCallback()
                 on_close = snippet.unregisterVolumeControlCallback
+            case Module.HEADTRACKER:
+                handler = snippet.audioRegisterHeadTrackerCallback()
+                on_close = snippet.audioUnregisterHeadTrackerCallback
+            case Module.CSIP_SET_COORDINATOR:
+                handler = snippet.registerCsipSetCoordinatorCallback()
+                on_close = snippet.unregisterCsipSetCoordinatorCallback
             case _:
                 raise ValueError(f'Unsupported module: {module}')
         return cls(snippet=snippet, handler=handler, on_close=on_close)
@@ -232,10 +240,10 @@ class CallbackHandler:
                 # inspect.getsource may raise OSError if source unavailable.
                 with contextlib.suppress(OSError):
                     match_msg = f'matching `{inspect.getsource(predicate).strip()}`'
-            event_class = event
+            event_class = cast(type[JsonDeserializableEvent], event)
         else:
             match_msg = f'== {event}'
-            event_class = event.__class__
+            event_class = cast(type[JsonDeserializableEvent], event.__class__)
 
         try:
             if not isinstance(event, type):
@@ -245,14 +253,20 @@ class CallbackHandler:
                     timeout=timeout,
                 ))
             elif predicate:
+
+                def match_and_log(e: callback_event.CallbackEvent) -> bool:
+                    _logger.debug('Raw event data: %s', e.data)
+                    return predicate(cast(Any, event_class.from_mapping(e.data)))
+
                 got = await asyncio.to_thread(lambda: self.handler.waitForEvent(
-                    event.EVENT_NAME,
-                    lambda e: predicate(event.from_mapping(e.data)),
+                    event_class.EVENT_NAME,
+                    match_and_log,
                     timeout=timeout,
                 ))
             else:
                 got = await asyncio.to_thread(
-                    lambda: self.handler.waitAndGet(event.EVENT_NAME, timeout))
+                    lambda: self.handler.waitAndGet(event_class.EVENT_NAME, timeout))
+            got.data['creation_time'] = datetime.datetime.fromtimestamp(got.creation_time / 1000)
         except mobly.snippet.errors.CallbackHandlerTimeoutError:
             raise errors.AsyncTimeoutError(
                 timeout_msg or (f'No event {event_class.__name__}({event.EVENT_NAME}) {match_msg}' +
@@ -301,14 +315,27 @@ class JsonDeserializable:
             json_field = field.metadata.get(_FIELD, field.name)
             value = mapping.get(json_field)
             mapper = field.metadata.get(_MAPPER, lambda x: x)
-            kwargs[field.name] = mapper(value) if value is not None else None
+            if value is not None:
+                kwargs[field.name] = mapper(value)
+            elif field.default is not dataclasses.MISSING:
+                kwargs[field.name] = field.default
+            else:
+                kwargs[field.name] = None
         return cls(**kwargs)
 
 
+@dataclasses.dataclass
 class JsonDeserializableEvent(JsonDeserializable):
     """Base class for JSON deserializable events."""
 
     EVENT_NAME: ClassVar[str]
+    creation_time: datetime.datetime = dataclasses.field(
+        default_factory=datetime.datetime.now,
+        kw_only=True,
+        repr=False,
+        hash=False,
+        compare=False,
+    )
 
 
 @dataclasses.dataclass
@@ -356,7 +383,7 @@ class GattCharacteristic:
     uuid: str
     properties: android_constants.GattCharacteristicProperty
     permissions: android_constants.GattCharacteristicPermission
-    handle: int | None = None
+    handle: int = 0
     descriptors: Sequence[GattDescriptor] = ()
 
     @classmethod
@@ -458,7 +485,7 @@ class AclConnected(JsonDeserializableEvent):
     """android.bluetooth.device.action.ACL_CONNECTED.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
     transport: transport of the connected connection.
   """
 
@@ -476,7 +503,7 @@ class AclDisconnected(JsonDeserializableEvent):
     """android.bluetooth.device.action.ACL_DISCONNECTED.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
     transport: transport of the disconnected connection.
   """
 
@@ -494,7 +521,7 @@ class BondStateChanged(JsonDeserializableEvent):
     """android.bluetooth.device.action.BOND_STATE_CHANGED.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
     state: new bond state of remote device.
   """
 
@@ -512,10 +539,15 @@ class EncryptionChanged(JsonDeserializableEvent):
     """android.bluetooth.device.action.ENCRYPTION_CHANGED.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
+    transport: transport of the encryption changed connection.
   """
 
     address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    transport: android_constants.Transport = dataclasses.field(metadata={
+        _FIELD: snippet_constants.FIELD_TRANSPORT,
+        _MAPPER: android_constants.Transport,
+    })
 
     EVENT_NAME = snippet_constants.ENCRYPTION_CHANGE
 
@@ -525,7 +557,7 @@ class KeyMissing(JsonDeserializableEvent):
     """android.bluetooth.device.action.KEY_MISSING.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
   """
 
     address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
@@ -557,19 +589,25 @@ class A2dpPlayingStateChanged(JsonDeserializableEvent):
 
 
 @dataclasses.dataclass
+class HeadTrackerAvailableChanged(JsonDeserializableEvent):
+    """OnHeadTrackerAvailableListener.onHeadTrackerAvailableChanged."""
+
+    EVENT_NAME = snippet_constants.HEAD_TRACKER_AVAILABLE_CHANGED
+
+    available: bool = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_STATE})
+
+
+@dataclasses.dataclass
+class BluetoothCodecType(JsonDeserializable):
+    """android.bluetooth.BluetoothCodecType."""
+
+    id: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_ID})
+    name: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_NAME})
+
+
+@dataclasses.dataclass
 class A2dpCodecConfiguration(JsonDeserializable):
     """android.bluetooth.BluetoothCodecConfig."""
-
-    @dataclasses.dataclass
-    class ExtendedCodecType(JsonDeserializable):
-        """Extended Codec Type."""
-
-        id: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_ID})
-        name: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_NAME})
-        codec_type: int | None = dataclasses.field(
-            default=None,
-            metadata={_FIELD: snippet_constants.CODEC_TYPE},
-        )
 
     codec_type: android_constants.A2dpCodecType | None = dataclasses.field(
         default=None,
@@ -587,11 +625,11 @@ class A2dpCodecConfiguration(JsonDeserializable):
     )
     priority: int | None = dataclasses.field(default=None,
                                              metadata={_FIELD: snippet_constants.PRIORITY})
-    extended_codec_type: ExtendedCodecType | None = dataclasses.field(
+    extended_codec_type: BluetoothCodecType | None = dataclasses.field(
         default=None,
         metadata={
             _FIELD: snippet_constants.EXTENDED_CODEC_TYPE,
-            _MAPPER: ExtendedCodecType.from_mapping,
+            _MAPPER: BluetoothCodecType.from_mapping,
         },
     )
     sample_rate: android_constants.A2dpSampleRate | None = dataclasses.field(
@@ -634,7 +672,7 @@ class A2dpCodecConfigChanged(JsonDeserializableEvent):
 
     address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
     codec_config: A2dpCodecConfiguration = dataclasses.field(metadata={
-        _FIELD: snippet_constants.CODEC_TYPE,
+        _FIELD: snippet_constants.CODEC_CONFIG,
         _MAPPER: A2dpCodecConfiguration.from_mapping,
     })
 
@@ -653,6 +691,20 @@ class AdapterStateChanged(JsonDeserializableEvent):
     })
 
     EVENT_NAME = snippet_constants.ADAPTER_STATE_CHANGED
+
+
+@dataclasses.dataclass
+class DiscoveryStarted(JsonDeserializableEvent):
+    """android.bluetooth.adapter.action.DISCOVERY_STARTED."""
+
+    EVENT_NAME = snippet_constants.DISCOVERY_STARTED
+
+
+@dataclasses.dataclass
+class DiscoveryFinished(JsonDeserializableEvent):
+    """android.bluetooth.adapter.action.DISCOVERY_FINISHED."""
+
+    EVENT_NAME = snippet_constants.DISCOVERY_FINISHED
 
 
 @dataclasses.dataclass
@@ -680,13 +732,13 @@ class DeviceFound(JsonDeserializableEvent):
     """android.bluetooth.device.action.FOUND.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
     name: name of remote device.
     rssi: RSSI of remote device.
   """
 
     address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
-    name: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_NAME})
+    name: str | None = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_NAME})
 
     rssi: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_RSSI, _MAPPER: int})
 
@@ -694,12 +746,29 @@ class DeviceFound(JsonDeserializableEvent):
 
 
 @dataclasses.dataclass
+class DeviceNameChanged(JsonDeserializableEvent):
+    """android.bluetooth.device.action.NAME_CHANGED.
+
+  Attributes:
+    address: MAC address of remote device in string format.
+    name: name of remote device.
+  """
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    name: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_NAME})
+
+    EVENT_NAME = snippet_constants.NAME_CHANGED
+
+
+@dataclasses.dataclass
 class AudioDeviceAdded(JsonDeserializableEvent):
     """android.media.AudioDeviceCallback.onAudioDevicesAdded.
 
   Attributes:
-    address: mac address of remote device in string format.
+    address: MAC address of remote device in string format.
     device_type: type of audio device.
+    is_source: whether the audio device is a source (input) device.
+    is_sink: whether the audio device is a sink (output) device.
   """
 
     address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
@@ -707,8 +776,44 @@ class AudioDeviceAdded(JsonDeserializableEvent):
         _FIELD: snippet_constants.FIELD_TYPE,
         _MAPPER: android_constants.AudioDeviceType,
     })
+    is_source: bool = dataclasses.field(
+        default=False,
+        metadata={_FIELD: snippet_constants.FIELD_IS_SOURCE},
+    )
+    is_sink: bool = dataclasses.field(
+        default=False,
+        metadata={_FIELD: snippet_constants.FIELD_IS_SINK},
+    )
 
     EVENT_NAME = snippet_constants.AUDIO_DEVICE_ADDED
+
+
+@dataclasses.dataclass
+class AudioDeviceRemoved(JsonDeserializableEvent):
+    """android.media.AudioDeviceCallback.onAudioDevicesRemoved.
+
+  Attributes:
+    address: MAC address of remote device in string format.
+    device_type: type of audio device.
+    is_source: whether the audio device is a source (input) device.
+    is_sink: whether the audio device is a sink (output) device.
+  """
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    device_type: android_constants.AudioDeviceType = dataclasses.field(metadata={
+        _FIELD: snippet_constants.FIELD_TYPE,
+        _MAPPER: android_constants.AudioDeviceType,
+    })
+    is_source: bool = dataclasses.field(
+        default=False,
+        metadata={_FIELD: snippet_constants.FIELD_IS_SOURCE},
+    )
+    is_sink: bool = dataclasses.field(
+        default=False,
+        metadata={_FIELD: snippet_constants.FIELD_IS_SINK},
+    )
+
+    EVENT_NAME = snippet_constants.AUDIO_DEVICE_REMOVED
 
 
 @dataclasses.dataclass
@@ -717,12 +822,16 @@ class AudioDeviceInfo:
 
     address: str
     device_type: android_constants.AudioDeviceType
+    is_source: bool = False
+    is_sink: bool = False
 
     @classmethod
     def from_mapping(cls, mapping: Mapping[str, Any]) -> AudioDeviceInfo:
         return cls(
             address=mapping[snippet_constants.FIELD_DEVICE],
             device_type=android_constants.AudioDeviceType(mapping[snippet_constants.FIELD_TYPE]),
+            is_source=mapping.get(snippet_constants.FIELD_IS_SOURCE, False),
+            is_sink=mapping.get(snippet_constants.FIELD_IS_SINK, False),
         )
 
 
@@ -765,7 +874,7 @@ class GattCharacteristicReadRequest(JsonDeserializableEvent):
     """android.bluetooth.BluetoothGattServerCallback.onCharacteristicReadRequest.
 
   Attributes:
-    address: mac address of target device in string format.
+    address: MAC address of target device in string format.
     characteristic_uuid: Characteristic UUID in string format.
     request_id: request ID required by send_response method.
     offset: offset of value in the request.
@@ -784,7 +893,7 @@ class GattCharacteristicWriteRequest(JsonDeserializableEvent):
     """android.bluetooth.BluetoothGattServerCallback.onCharacteristicWriteRequest.
 
   Attributes:
-    address: mac address of target device in string format.
+    address: MAC address of target device in string format.
     characteristic_uuid: Characteristic UUID in string format.
     request_id: request ID required by send_response method.
     offset: offset of value in the request.
@@ -814,7 +923,7 @@ class GattDescriptorWriteRequest(JsonDeserializableEvent):
     """android.bluetooth.BluetoothGattServerCallback.onDescriptorWriteRequest.
 
   Attributes:
-    address: mac address of target device in string format.
+    address: MAC address of target device in string format.
     characteristic_handle: handle of characteristic.
     descriptor_uuid: Descriptor UUID in string format.
     request_id: request ID required by send_response method.
@@ -843,6 +952,41 @@ class GattDescriptorWriteRequest(JsonDeserializableEvent):
 
 
 @dataclasses.dataclass
+class GattDescriptorReadRequest(JsonDeserializableEvent):
+    """android.bluetooth.BluetoothGattServerCallback.onDescriptorReadRequest."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    descriptor_uuid: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_UUID})
+    characteristic_handle: int = dataclasses.field(
+        metadata={_FIELD: snippet_constants.FIELD_HANDLE})
+    request_id: int = dataclasses.field(metadata={_FIELD: snippet_constants.GATT_FIELD_REQUEST_ID})
+    offset: int = dataclasses.field(metadata={_FIELD: snippet_constants.GATT_FIELD_OFFSET})
+
+    EVENT_NAME = snippet_constants.GATT_SERVER_DESCRIPTOR_READ_REQUEST
+
+
+@dataclasses.dataclass
+class GattExecuteWrite(JsonDeserializableEvent):
+    """android.bluetooth.BluetoothGattServerCallback.onExecuteWrite."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    request_id: int = dataclasses.field(metadata={_FIELD: snippet_constants.GATT_FIELD_REQUEST_ID})
+    execute: bool = dataclasses.field(metadata={_FIELD: snippet_constants.GATT_FIELD_EXECUTE})
+
+    EVENT_NAME = snippet_constants.GATT_SERVER_EXECUTE_WRITE
+
+
+@dataclasses.dataclass
+class GattServerMtuChanged(JsonDeserializableEvent):
+    """android.bluetooth.BluetoothGattServerCallback.onMtuChanged."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    mtu: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_MTU})
+
+    EVENT_NAME = snippet_constants.GATT_SERVER_MTU_CHANGED
+
+
+@dataclasses.dataclass
 class GattCharacteristicChanged(JsonDeserializableEvent):
     """android.bluetooth.BluetoothGattCallback.onCharacteristicChanged."""
 
@@ -854,6 +998,44 @@ class GattCharacteristicChanged(JsonDeserializableEvent):
     })
 
     EVENT_NAME = snippet_constants.GATT_CHARACTERISTIC_CHANGED
+
+
+@dataclasses.dataclass
+class GattDescriptorRead(JsonDeserializableEvent):
+    """android.bluetooth.BluetoothGattCallback.onDescriptorRead."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    handle: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_HANDLE})
+    uuid: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_UUID})
+    status: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_STATUS})
+    value: bytes = dataclasses.field(metadata={
+        _FIELD: snippet_constants.FIELD_VALUE,
+        _MAPPER: bytes
+    })
+
+    EVENT_NAME = snippet_constants.GATT_DESCRIPTOR_READ
+
+
+@dataclasses.dataclass
+class GattDescriptorWrite(JsonDeserializableEvent):
+    """android.bluetooth.BluetoothGattCallback.onDescriptorWrite."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    handle: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_HANDLE})
+    uuid: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_UUID})
+    status: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_STATUS})
+
+    EVENT_NAME = snippet_constants.GATT_DESCRIPTOR_WRITE
+
+
+@dataclasses.dataclass
+class GattReliableWriteCompleted(JsonDeserializableEvent):
+    """android.bluetooth.BluetoothGattCallback.onReliableWriteCompleted."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    status: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_STATUS})
+
+    EVENT_NAME = snippet_constants.GATT_RELIABLE_WRITE_COMPLETED
 
 
 @dataclasses.dataclass
@@ -931,6 +1113,21 @@ class CallStateChanged(JsonDeserializableEvent):
 
 
 @dataclasses.dataclass
+class CallRemoved(JsonDeserializableEvent):
+    """InCallService.onCallRemoved.
+
+  Attributes:
+    handle: uri handle of the call.
+    name: displayed name of caller.
+  """
+
+    handle: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_HANDLE})
+    name: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_NAME})
+
+    EVENT_NAME = snippet_constants.CALL_REMOVED
+
+
+@dataclasses.dataclass
 class ProfileConnectionStateChanged(JsonDeserializableEvent):
     """android.bluetooth.*.profile.action.CONNECTION_STATE_CHANGED."""
 
@@ -941,6 +1138,42 @@ class ProfileConnectionStateChanged(JsonDeserializableEvent):
     })
 
     EVENT_NAME = snippet_constants.PROFILE_CONNECTION_STATE_CHANGE
+
+
+@dataclasses.dataclass
+class HidDeviceAppStatusChanged(JsonDeserializableEvent):
+    """BluetoothHidDevice.Callback#onAppStatusChanged.
+
+  Attributes:
+    address: MAC address of remote device in string format.
+    registered: Whether the HID device app is registered.
+  """
+
+    address: str | None = dataclasses.field(default=None,
+                                            metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    registered: bool = dataclasses.field(default=False,
+                                         metadata={_FIELD: snippet_constants.FIELD_STATE})
+
+    EVENT_NAME = snippet_constants.HID_DEVICE_APP_STATUS_CHANGED
+
+
+@dataclasses.dataclass
+class HidDeviceGetReportRequest(JsonDeserializableEvent):
+    """BluetoothHidDevice.Callback#onGetReport.
+
+  Attributes:
+    address: MAC address of remote device in string format.
+    type: Report type.
+    id: Report ID.
+    buffer_size: Buffer size.
+  """
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    type: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_TYPE})
+    id: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_ID})
+    buffer_size: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_BUFFER_SIZE})
+
+    EVENT_NAME = snippet_constants.HID_DEVICE_ON_GET_REPORT
 
 
 @dataclasses.dataclass
@@ -1037,6 +1270,18 @@ class PlayerRepeatModeChanged(JsonDeserializableEvent):
     EVENT_NAME = snippet_constants.PLAYER_REPEAT_MODE_CHANGED
 
     mode: int = dataclasses.field(metadata={_FIELD: snippet_constants.MODE})
+
+
+@dataclasses.dataclass
+class TakStateChanged(JsonDeserializableEvent):
+    """TakCallback.onTakSessionStatusChanged."""
+
+    EVENT_NAME = snippet_constants.TAK_STATE_CHANGED
+
+    device: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    uuid: str = dataclasses.field(default='', metadata={_FIELD: 'uuid'})
+    state: int = dataclasses.field(default=0, metadata={_FIELD: 'state'})
+    status: int = dataclasses.field(default=0, metadata={_FIELD: 'status'})
 
 
 @dataclasses.dataclass
@@ -1393,6 +1638,15 @@ class HidHostIdleTimeChanged(JsonDeserializableEvent):
 
 
 @dataclasses.dataclass
+class HidHostProtocolModeChanged(JsonDeserializableEvent):
+    """HID Host action protocol mode."""
+
+    address: str = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_DEVICE})
+    protocol_mode: int = dataclasses.field(metadata={_FIELD: snippet_constants.FIELD_PROTOCOL_MODE})
+    EVENT_NAME = snippet_constants.HID_HOST_PROTOCOL_MODE_CHANGED
+
+
+@dataclasses.dataclass
 class MediaItemAdded(JsonDeserializableEvent):
     """Media item added from MediaBrowserServiceSnippet."""
 
@@ -1703,6 +1957,7 @@ class MediaItem:
     artist: str | None = None
     album: str | None = None
     uri: str | None = None
+    artwork_uri: str | None = None
     browsable: bool | None = None
     playable: bool | None = None
     children: Sequence[MediaItem] = ()
@@ -1784,8 +2039,35 @@ def find_characteristic_by_uuid(characteristic_uuid: str,
     return characteristic
 
 
-class PhoneCall:
+class PhoneCall(CallbackHandler):
     """Context managable phone call wrapper."""
+
+    @dataclasses.dataclass
+    class CallEndpoint(JsonDeserializable):
+        """Call endpoint."""
+
+        type: android_constants.CallEndpointType = dataclasses.field(metadata={
+            _FIELD: snippet_constants.FIELD_TYPE,
+            _MAPPER: android_constants.CallEndpointType,
+        })
+        name: str = dataclasses.field(metadata={
+            _FIELD: snippet_constants.FIELD_NAME,
+        })
+        identifier: str = dataclasses.field(metadata={
+            _FIELD: snippet_constants.FIELD_ID,
+        })
+
+    @dataclasses.dataclass
+    class CallEndpointChanged(JsonDeserializableEvent):
+        """Call endpoint changed event."""
+
+        EVENT_NAME = snippet_constants.CALL_ENDPOINT_CHANGED
+
+        endpoint: PhoneCall.CallEndpoint = dataclasses.field(
+            metadata={
+                _FIELD: snippet_constants.FIELD_ENDPOINT,
+                _MAPPER: lambda x: PhoneCall.CallEndpoint.from_mapping(x),  # pylint: disable=unnecessary-lambda
+            })
 
     def __init__(
         self,
@@ -1802,27 +2084,30 @@ class PhoneCall:
         caller_number: Number of caller. e.g., "+16502530000"(Googleplex).
         direction: Direction of the phone call.
     """
-        self.snippet = snippet
-        self.cookie = snippet.addCall(
-            caller_name,
-            f'tel:{caller_number}',
-            direction == constants.Direction.INCOMING,
+        super().__init__(
+            snippet=snippet,
+            handler=snippet.addCall(
+                caller_name,
+                f'tel:{caller_number}',
+                direction == constants.Direction.INCOMING,
+            ),
+            on_close=snippet.disconnectCall,
         )
 
     def answer(self) -> None:
         """Answers the phone call."""
-        self.snippet.answerCall(self.cookie)
+        self.snippet.answerCall(self.handler.callback_id)
 
-    def close(self) -> None:
-        """Closes the phone call."""
-        self.snippet.disconnectCall(self.cookie)
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
-        with contextlib.suppress(mobly.snippet.errors.ApiError):
-            self.close()
+    async def request_call_endpoint_switch(
+        self,
+        endpoint_type: android_constants.CallEndpointType | None = None,
+        endpoint_identifier: str | None = None,
+    ) -> None:
+        """Requests call endpoint switch."""
+        if endpoint_type is None and endpoint_identifier is None:
+            raise ValueError('Either endpoint_type or endpoint_identifier must be set.')
+        await asyncio.to_thread(lambda: self.snippet.requestCallEndpointSwitch(
+            self.handler.callback_id, endpoint_type, endpoint_identifier))
 
 
 @dataclasses.dataclass
@@ -1994,170 +2279,361 @@ class AudioRecorder:
             self.close()
 
 
+@dataclasses.dataclass(frozen=True)
+class BluetoothSocketSettings:
+    """Wrapper for android.bluetooth.BluetoothSocketSettings.
+
+  Attributes:
+    socket_type: The type of the socket (e.g., SocketType.LE).
+    encryption_required: Whether encryption is required for the connection.
+    authentication_required: Whether authentication is required for the
+      connection.
+    l2cap_psm: The L2CAP PSM value.
+    rfcomm_uuid: The RFCOMM UUID.
+    rfcomm_service_name: The RFCOMM Service Name.
+  """
+
+    socket_type: android_constants.BluetoothSocketType = (android_constants.BluetoothSocketType.LE)
+    encryption_required: bool = False
+    authentication_required: bool = False
+    l2cap_psm: int | None = None
+    rfcomm_uuid: str | None = None
+    rfcomm_service_name: str | None = None
+
+
 @dataclasses.dataclass
-class L2capChannel:
-    """L2CAP channel wrapper."""
+class BluetoothServerSocket:
+    """Wrapper for android.bluetooth.BluetoothServerSocket.
+
+  Attributes:
+    snippet: The snippet client.
+    cookie: The cookie identifying the server socket.
+    socket_type: The type of the socket.
+  """
 
     snippet: snippet_stub.BluetoothSnippet
     cookie: str
+    socket_type: android_constants.BluetoothSocketType
+
+    @classmethod
+    def listen_with_settings(
+        cls,
+        snippet: snippet_stub.BluetoothSnippet,
+        settings: BluetoothSocketSettings,
+    ) -> BluetoothServerSocket:
+        """Opens a server socket using settings."""
+        serialized_settings = _make_json_object(settings)
+        cookie, allocated_port = snippet.socketListenWithSettings(serialized_settings)
+        if settings.socket_type == android_constants.BluetoothSocketType.RFCOMM:
+            return RfcommServerSocket(
+                snippet=snippet,
+                cookie=cookie,
+                socket_type=settings.socket_type,
+                uuid=settings.rfcomm_uuid,
+            )
+        else:
+            return L2capServerSocket(
+                snippet=snippet,
+                cookie=cookie,
+                socket_type=settings.socket_type,
+                psm=allocated_port,
+            )
+
+    async def accept(self) -> BluetoothSocket:
+        """Accepts a connection from the server socket."""
+        socket_cookie = await asyncio.to_thread(self.snippet.socketAccept, self.cookie)
+        return self._create_accepted_socket(socket_cookie)
+
+    def _create_accepted_socket(self, socket_cookie: str) -> BluetoothSocket:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        """Closes the server socket."""
+        with contextlib.suppress(mobly.snippet.errors.ApiError):
+            self.snippet.socketClose(self.cookie)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
+        self.close()
+
+
+@dataclasses.dataclass
+class L2capServerSocket(BluetoothServerSocket):
+    """L2CAP server socket."""
+
+    AUTO_ALLOCATE_PSM = -2
+
+    psm: int | None = None
+
+    @classmethod
+    def listen(
+        cls,
+        snippet: snippet_stub.BluetoothSnippet,
+        secure: bool,
+        psm: int | None = None,
+        transport: android_constants.Transport = android_constants.Transport.LE,
+    ) -> L2capServerSocket:
+        """Opens an L2CAP server."""
+        if psm is None:
+            psm = cls.AUTO_ALLOCATE_PSM
+
+        cookie, allocated_psm = snippet.l2capOpenServer(secure, psm, transport)
+        if transport == android_constants.Transport.CLASSIC:
+            s_type = android_constants.BluetoothSocketType.L2CAP
+        else:
+            s_type = android_constants.BluetoothSocketType.LE
+        return cls(
+            snippet=snippet,
+            cookie=cookie,
+            socket_type=s_type,
+            psm=allocated_psm,
+        )
+
+    def _create_accepted_socket(self, socket_cookie: str) -> L2capSocket:
+        return L2capSocket(
+            snippet=self.snippet,
+            cookie=socket_cookie,
+            socket_type=self.socket_type,
+            psm=self.psm,
+        )
+
+    async def accept(self) -> L2capSocket:
+        return cast(L2capSocket, await super().accept())
+
+
+@dataclasses.dataclass
+class RfcommServerSocket(BluetoothServerSocket):
+    """RFCOMM server socket."""
+
+    uuid: str | None = None
+
+    @classmethod
+    def listen(
+        cls,
+        snippet: snippet_stub.BluetoothSnippet,
+        secure: bool,
+        uuid: str,
+    ) -> RfcommServerSocket:
+        """Opens an RFCOMM server."""
+        cookie = snippet.rfcommOpenServer(secure, uuid)
+        return cls(
+            snippet=snippet,
+            cookie=cookie,
+            socket_type=android_constants.BluetoothSocketType.RFCOMM,
+            uuid=uuid,
+        )
+
+    def _create_accepted_socket(self, socket_cookie: str) -> RfcommSocket:
+        return RfcommSocket(
+            snippet=self.snippet,
+            cookie=socket_cookie,
+            socket_type=self.socket_type,
+            uuid=self.uuid,
+        )
+
+    async def accept(self) -> RfcommSocket:
+        return cast(RfcommSocket, await super().accept())
+
+
+@dataclasses.dataclass
+class BluetoothSocket:
+    """Wrapper for android.bluetooth.BluetoothSocket and BluetoothServerSocket."""
+
+    snippet: snippet_stub.BluetoothSnippet
+    cookie: str
+    socket_type: android_constants.BluetoothSocketType
+
+    @classmethod
+    async def connect_with_settings(
+        cls,
+        snippet: snippet_stub.BluetoothSnippet,
+        address: str,
+        settings: BluetoothSocketSettings,
+        address_type: android_constants.AddressTypeStatus = android_constants.AddressTypeStatus.
+        RANDOM,
+        retry_count: int = _DEFAULT_RETRY_COUNT,
+    ) -> BluetoothSocket:
+        """Connects to a socket using settings."""
+        serialized_settings = _make_json_object(settings)
+
+        @retry.retry_on_exception(
+            initial_delay_sec=_DEFAULT_RETRY_DELAY_SECONDS,
+            num_retries=retry_count,
+        )
+        async def inner() -> BluetoothSocket:
+            try:
+                cookie = await asyncio.to_thread(
+                    snippet.socketConnectWithSettings,
+                    address,
+                    address_type,
+                    serialized_settings,
+                )
+                if settings.socket_type == android_constants.BluetoothSocketType.RFCOMM:
+                    return RfcommSocket(
+                        snippet=snippet,
+                        cookie=cookie,
+                        socket_type=settings.socket_type,
+                        uuid=settings.rfcomm_uuid,
+                    )
+                else:
+                    return L2capSocket(
+                        snippet=snippet,
+                        cookie=cookie,
+                        socket_type=settings.socket_type,
+                        psm=settings.l2cap_psm,
+                    )
+            except mobly.snippet.errors.ApiError as e:
+                raise errors.ConnectionError(
+                    f'Unable to connect socket to {address} with settings {settings}') from e
+
+        return await inner()
+
+    async def close(self) -> None:
+        """Closes the socket."""
+        with contextlib.suppress(mobly.snippet.errors.ApiError):
+            await asyncio.to_thread(self.snippet.socketClose, self.cookie)
+
+    async def read(self, length: int | None = None) -> bytes:
+        """Reads data from the socket."""
+        return base64.b64decode(await asyncio.to_thread(self.snippet.socketRead, self.cookie,
+                                                        length))
+
+    async def write(self, data: bytes) -> None:
+        """Writes data to the socket."""
+        await asyncio.to_thread(
+            self.snippet.socketWrite,
+            self.cookie,
+            base64.b64encode(data).decode('utf-8'),
+        )
+
+    def available(self) -> int:
+        """Checks available bytes on the socket."""
+        return self.snippet.socketAvailable(self.cookie)
+
+    def is_connected(self) -> bool:
+        """Checks if the socket is connected."""
+        return self.snippet.socketIsConnected(self.cookie)
+
+    async def wait_for_connected(
+        self,
+        timeout: datetime.timedelta = datetime.timedelta(
+            seconds=_DEFAULT_CONNECTION_TIMEOUT_SECONDS),
+    ) -> None:
+        """Waits for async connection to complete."""
+        try:
+            await asyncio.to_thread(
+                self.snippet.socketWaitForConnectionComplete,
+                self.cookie,
+                int(timeout.total_seconds() * 1000),
+            )
+        except mobly.snippet.errors.ApiError as e:
+            raise errors.ConnectionError(f'Unable to connect socket {self.socket_type}') from e
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
+        await self.close()
+
+
+@dataclasses.dataclass
+class L2capSocket(BluetoothSocket):
+    """L2CAP client socket."""
+
+    psm: int | None = None
 
     @classmethod
     async def connect(
-        cls: Type[Self],
+        cls,
         snippet: snippet_stub.BluetoothSnippet,
         address: str,
         secure: bool,
         psm: int,
         address_type: android_constants.AddressTypeStatus = android_constants.AddressTypeStatus.
         RANDOM,
+        transport: android_constants.Transport = android_constants.Transport.LE,
         retry_count: int = _DEFAULT_RETRY_COUNT,
-    ) -> Self:
-        """Connects an l2cap channel.
-
-    Args:
-      snippet: Snippet client instance.
-      address: Address of target device.
-      secure: Whether encryption is required.
-      psm: Channel number of the l2cap channel.
-      address_type: Address type of target device (if LE transport is used).
-      retry_count: Allowed retry count of connect attempts.
-
-    Returns:
-      L2CAP client wrapper instance.
-
-    Raises:
-      ConnectionError: L2CAP is not connected after allowed retry counts.
-    """
+    ) -> L2capSocket:
+        """Connects to an L2CAP channel."""
 
         @retry.retry_on_exception(
             initial_delay_sec=_DEFAULT_RETRY_DELAY_SECONDS,
             num_retries=retry_count,
         )
-        async def inner():
-            with contextlib.suppress(mobly.snippet.errors.ApiError):
+        async def inner() -> L2capSocket:
+            try:
                 cookie = await asyncio.to_thread(
                     snippet.l2capConnect,
                     address,
                     secure,
                     psm,
                     address_type,
+                    transport,
+                    True,
                 )
-                return cls(snippet=snippet, cookie=cookie)
-            raise errors.ConnectionError('Unable to connect l2cap')
+                if transport == android_constants.Transport.CLASSIC:
+                    s_type = android_constants.BluetoothSocketType.L2CAP
+                else:
+                    s_type = android_constants.BluetoothSocketType.LE
+                return cls(snippet=snippet, cookie=cookie, socket_type=s_type, psm=psm)
+            except mobly.snippet.errors.ApiError as e:
+                raise errors.ConnectionError(
+                    f'Unable to connect L2CAP to {address} with PSM {psm}') from e
 
         return await inner()
 
-    async def close(self) -> None:
-        """Closes the L2CAP channel."""
-        await asyncio.to_thread(self.snippet.l2capDisconnect, self.cookie)
-
-    async def read(self, length: int | None = None) -> bytes:
-        """Reads data from the L2CAP channel.
-
-    If `length` is provided, the data will be read until the length is reached.
-    Otherwise, only one read call will be performed for at most 65535 bytes.
-
-    Args:
-      length: Length of data to read.
-
-    Returns:
-      Read data.
-    """
-        return base64.b64decode(await asyncio.to_thread(self.snippet.l2capRead, self.cookie,
-                                                        length))
-
-    async def write(self, data: bytes) -> None:
-        """Writes data to the L2CAP channel.
-
-    Args:
-      data: Data to write.
-    """
-        await asyncio.to_thread(
-            self.snippet.l2capWrite,
-            self.cookie,
-            base64.b64encode(data).decode('utf-8'),
-        )
-
-
-@dataclasses.dataclass
-class L2capServer:
-    """L2CAP server wrapper."""
-
-    AUTO_ALLOCATE_PSM: ClassVar[int] = -2
-
-    snippet: snippet_stub.BluetoothSnippet
-    psm: int
-
     @classmethod
-    def create(
-        cls: Type[Self],
+    def connect_async(
+        cls,
         snippet: snippet_stub.BluetoothSnippet,
+        address: str,
         secure: bool,
-        psm: int = AUTO_ALLOCATE_PSM,
-    ) -> Self:
-        """Opens an L2CAP server.
-
-    Args:
-      snippet: Snippet client instance.
-      secure: Whether encryption is required.
-      psm: L2CAP channel number.
-
-    Returns:
-      Created L2CAP server wrapper.
-    """
-        return cls(snippet=snippet, psm=snippet.l2capOpenServer(secure, psm))
-
-    def close(self) -> None:
-        """Closes the L2CAP server."""
-        self.snippet.l2capCloseServer(self.psm)
-
-    async def accept(self) -> L2capChannel:
-        """Accepts a connection from the L2CAP server."""
-        cookie = await asyncio.to_thread(self.snippet.l2capWaitConnection, self.psm)
-        return L2capChannel(snippet=self.snippet, cookie=cookie)
+        psm: int,
+        address_type: android_constants.AddressTypeStatus = android_constants.AddressTypeStatus.
+        RANDOM,
+        transport: android_constants.Transport = android_constants.Transport.LE,
+    ) -> L2capSocket:
+        """Connects to an L2CAP channel asynchronously."""
+        cookie = snippet.l2capConnect(address, secure, psm, address_type, transport, False)
+        if transport == android_constants.Transport.CLASSIC:
+            s_type = android_constants.BluetoothSocketType.L2CAP
+        else:
+            s_type = android_constants.BluetoothSocketType.LE
+        return cls(snippet=snippet, cookie=cookie, socket_type=s_type, psm=psm)
 
 
 @dataclasses.dataclass
-class RfcommChannel:
-    """Rfcomm channel wrapper."""
+class RfcommSocket(BluetoothSocket):
+    """RFCOMM client socket."""
 
-    snippet: snippet_stub.BluetoothSnippet
-    cookie: str
+    uuid: str | None = None
 
     @classmethod
     async def connect(
-        cls: Type[Self],
+        cls,
         snippet: snippet_stub.BluetoothSnippet,
         address: str,
         secure: bool,
         uuid: str,
         retry_count: int = _DEFAULT_RETRY_COUNT,
-    ) -> Self:
-        """Connects an RFCOMM channel.
-
-    Args:
-      snippet: snippet client instance.
-      address: address of target device.
-      secure: whether encryption is required.
-      uuid: UUID of the RFCOMM channel.
-      retry_count: allowed retry count of connect attempts.
-
-    Returns:
-      RFCOMM client wrapper instance.
-
-    Raises:
-      ConnectionError: RFCOMM is not connected after allowed retry counts.
-    """
+    ) -> RfcommSocket:
+        """Connects to an RFCOMM channel."""
 
         @retry.retry_on_exception(
             initial_delay_sec=_DEFAULT_RETRY_DELAY_SECONDS,
             num_retries=retry_count,
         )
-        async def inner() -> Self:
+        async def inner() -> RfcommSocket:
             try:
-                cookie = await asyncio.to_thread(
-                    lambda: snippet.rfcommConnectWithUuid(address, secure, uuid))
-                return cls(snippet=snippet, cookie=cookie)
+                cookie = await asyncio.to_thread(snippet.rfcommConnect, address, secure, uuid, True)
+                return cls(
+                    snippet=snippet,
+                    cookie=cookie,
+                    socket_type=android_constants.BluetoothSocketType.RFCOMM,
+                    uuid=uuid,
+                )
             except mobly.snippet.errors.ApiError as e:
                 raise errors.ConnectionError('Unable to connect RFCOMM') from e
 
@@ -2165,116 +2641,20 @@ class RfcommChannel:
 
     @classmethod
     def connect_async(
-        cls: Type[Self],
+        cls,
         snippet: snippet_stub.BluetoothSnippet,
         address: str,
         secure: bool,
         uuid: str,
-    ) -> Self:
-        """Connects an RFCOMM channel asynchronously.
-
-    Args:
-      snippet: snippet client instance.
-      address: address of target device.
-      secure: whether encryption is required.
-      uuid: UUID of the RFCOMM channel.
-
-    Returns:
-      A coroutine that will return the RFCOMM client wrapper instance.
-    """
+    ) -> RfcommSocket:
+        """Connects to an RFCOMM channel asynchronously."""
+        cookie = snippet.rfcommConnect(address, secure, uuid, False)
         return cls(
             snippet=snippet,
-            cookie=snippet.rfcommConnectWithUuid(address, secure, uuid, False),
+            cookie=cookie,
+            socket_type=android_constants.BluetoothSocketType.RFCOMM,
+            uuid=uuid,
         )
-
-    async def wait_for_connected(
-        self,
-        timeout: datetime.timedelta = datetime.timedelta(
-            seconds=_DEFAULT_CONNECTION_TIMEOUT_SECONDS),
-    ) -> None:
-        """Waits for async connection to complete.
-
-    Args:
-      timeout: Timeout for connection to complete, default is 10 seconds.
-
-    Raises:
-      ConnectionError: RFCOMM is not connected as expected.
-    """
-        try:
-            await asyncio.to_thread(
-                self.snippet.rfcommWaitForConnectionComplete,
-                self.cookie,
-                int(timeout.total_seconds() * 1000),
-            )
-        except mobly.snippet.errors.ApiError as e:
-            raise errors.ConnectionError('Unable to connect RFCOMM') from e
-
-    async def close(self) -> None:
-        """Closes the RFCOMM channel."""
-        await asyncio.to_thread(self.snippet.rfcommDisconnect, self.cookie)
-
-    async def read(self, length: int | None = None) -> bytes:
-        """Reads data from the RFCOMM channel.
-
-    If `length` is provided, the data will be read until the length is reached.
-    Otherwise, only one read call will be performed for at most 65535 bytes.
-
-    Args:
-      length: Length of data to read.
-
-    Returns:
-      Read data.
-    """
-        return base64.b64decode(await asyncio.to_thread(self.snippet.rfcommRead, self.cookie,
-                                                        length))
-
-    async def write(self, data: bytes) -> None:
-        """Writes data to the RFCOMM channel.
-
-    Args:
-      data: Data to write.
-    """
-        await asyncio.to_thread(self.snippet.rfcommWrite, self.cookie,
-                                base64.b64encode(data).decode())
-
-
-@dataclasses.dataclass
-class RfcommServer:
-    """RFCOMM server wrapper."""
-
-    _AUTO_ALLOCATE_PSM: ClassVar[int] = -2
-
-    snippet: snippet_stub.BluetoothSnippet
-    uuid: str
-
-    @classmethod
-    def create(
-        cls: Type[Self],
-        snippet: snippet_stub.BluetoothSnippet,
-        secure: bool,
-        uuid: str,
-    ) -> Self:
-        """Opens an RFCOMM server.
-
-    Args:
-      snippet: Snippet client instance.
-      secure: Whether encryption is required.
-      uuid: RFCOMM Service Record UUID.
-
-    Returns:
-      Created RFCOMM server wrapper.
-    """
-        snippet.rfcommOpenServer(secure, uuid)
-        return cls(snippet=snippet, uuid=uuid)
-
-    def close(self) -> None:
-        """Closes the RFCOMM server."""
-        self.snippet.rfcommCloseServer(self.uuid)
-
-    async def accept(self) -> RfcommChannel:
-        """Accepts a connection from the RFCOMM server."""
-        cookie = await asyncio.to_thread(self.snippet.rfcommWaitConnection, self.uuid)
-        return RfcommChannel(snippet=self.snippet, cookie=cookie)
 
 
 @dataclasses.dataclass
@@ -2500,6 +2880,76 @@ class GattClient(CallbackHandler):
             android_constants.GattStatus.SUCCESS,
         )
 
+    async def read_descriptor(self, characteristic_handle: int, descriptor_uuid: str) -> bytes:
+        """Reads value of a descriptor.
+
+    Args:
+      characteristic_handle: characteristic handle.
+      descriptor_uuid: descriptor UUID.
+
+    Returns:
+      Value of descriptor in bytes.
+    """
+        asserts.assert_true(
+            self.snippet.gattReadDescriptor(self.handler.callback_id, characteristic_handle,
+                                            descriptor_uuid),
+            'Unable to read descriptor.',
+        )
+        event = await self.wait_for_event(GattDescriptorRead)
+        asserts.assert_equal(
+            event.status,
+            android_constants.GattStatus.SUCCESS,
+        )
+        return event.value
+
+    async def write_descriptor(self, characteristic_handle: int, descriptor_uuid: str,
+                               value: bytes) -> None:
+        """Writes value to a descriptor.
+
+    Args:
+      characteristic_handle: characteristic handle.
+      descriptor_uuid: descriptor UUID.
+      value: value to write in bytes.
+    """
+        asserts.assert_equal(
+            self.snippet.gattWriteDescriptor(
+                self.handler.callback_id,
+                characteristic_handle,
+                descriptor_uuid,
+                list(value),
+            ),
+            android_constants.GattStatus.SUCCESS,
+        )
+        event = await self.wait_for_event(GattDescriptorWrite)
+        asserts.assert_equal(
+            event.status,
+            android_constants.GattStatus.SUCCESS,
+        )
+
+    async def begin_reliable_write(self) -> None:
+        """Begins a reliable write transaction."""
+        asserts.assert_true(
+            self.snippet.gattBeginReliableWrite(self.handler.callback_id),
+            'Unable to begin reliable write.',
+        )
+
+    async def execute_reliable_write(self) -> None:
+        """Executes the reliable write transaction."""
+        self.handler.getAll(snippet_constants.GATT_RELIABLE_WRITE_COMPLETED)
+        asserts.assert_true(
+            self.snippet.gattExecuteReliableWrite(self.handler.callback_id),
+            'Unable to execute reliable write.',
+        )
+        event = await self.wait_for_event(GattReliableWriteCompleted)
+        asserts.assert_equal(
+            event.status,
+            android_constants.GattStatus.SUCCESS,
+        )
+
+    async def abort_reliable_write(self) -> None:
+        """Aborts the reliable write transaction."""
+        self.snippet.gattAbortReliableWrite(self.handler.callback_id)
+
     async def request_mtu(self, mtu: int) -> int:
         """Requests MTU of a GATT client.
 
@@ -2643,6 +3093,20 @@ class GattServer(CallbackHandler):
         asserts.assert_equal(
             service_added_event.data[snippet_constants.FIELD_STATUS],
             android_constants.GattStatus.SUCCESS,
+        )
+
+    async def remove_service(self, service_uuid: str) -> None:
+        """Removes a GATT service from GATT server.
+
+    Args:
+      service_uuid: UUID of service to be removed.
+    """
+        asserts.assert_true(
+            self.snippet.gattServerRemoveService(
+                self.handler.callback_id,
+                service_uuid,
+            ),
+            'Unable to remove service.',
         )
 
     @property
@@ -2876,6 +3340,36 @@ class DistanceMeasurement(CallbackHandler):
         self.snippet.stopDistanceMeasurement(self.handler.callback_id)
 
 
+class TakSession(CallbackHandler):
+    """TAK session control block."""
+
+    @classmethod
+    def create(
+        cls: Type[Self],
+        snippet: snippet_stub.BluetoothSnippet,
+        address: str,
+        key: list[int],
+        uuid: str,
+    ) -> Self:
+        """Start a TAK session.
+
+    Args:
+      snippet: Snippet client instance.
+      address: The MAC address of the remote device.
+      key: The TAK key (list of 16 ints).
+      uuid: The TAK UUID string.
+
+    Returns:
+      The TAK session.
+    """
+        handler = snippet.startTakSession(address, key, uuid)
+        return cls(snippet=snippet, handler=handler)
+
+    @override
+    def close(self) -> None:
+        pass
+
+
 class SnippetWrapper:
     """Wrapper for BluetoothSnippet."""
 
@@ -2907,6 +3401,17 @@ class SnippetWrapper:
       The distance measurement session.
     """
         return DistanceMeasurement.create(self.snippet, parameters)
+
+    def start_tak_session(
+        self,
+        address: str,
+        key: bytes | list[int],
+        uuid: str,
+    ) -> TakSession:
+        """Starts a TAK session."""
+        if isinstance(key, bytes):
+            key = list(key)
+        return TakSession.create(self.snippet, address, key, uuid)
 
     def start_scanning(
         self,
@@ -2970,8 +3475,8 @@ class SnippetWrapper:
     def create_l2cap_server(
         self,
         secure: bool,
-        psm: int = L2capServer.AUTO_ALLOCATE_PSM,
-    ) -> L2capServer:
+        psm: int = L2capServerSocket.AUTO_ALLOCATE_PSM,
+    ) -> L2capServerSocket:
         """Creates an L2CAP server.
 
     Args:
@@ -2981,7 +3486,7 @@ class SnippetWrapper:
     Returns:
       The L2CAP server control block.
     """
-        return L2capServer.create(self.snippet, secure, psm)
+        return L2capServerSocket.listen(self.snippet, secure, psm)
 
     async def create_l2cap_channel(
         self,
@@ -2991,7 +3496,7 @@ class SnippetWrapper:
         address_type: android_constants.AddressTypeStatus = android_constants.AddressTypeStatus.
         RANDOM,
         retry_count: int = _DEFAULT_RETRY_COUNT,
-    ) -> L2capChannel:
+    ) -> L2capSocket:
         """Creates an L2CAP channel.
 
     Args:
@@ -3004,16 +3509,76 @@ class SnippetWrapper:
     Returns:
       The L2CAP channel control block.
     """
-        return await L2capChannel.connect(
+        return await L2capSocket.connect(
             self.snippet,
             address,
             secure,
             psm,
             address_type,
-            retry_count,
+            retry_count=retry_count,
         )
 
-    def create_rfcomm_server(self, uuid: str, secure: bool) -> RfcommServer:
+    def create_l2cap_channel_async(
+        self,
+        address: str,
+        secure: bool,
+        psm: int,
+        address_type: android_constants.AddressTypeStatus = android_constants.AddressTypeStatus.
+        RANDOM,
+        transport: android_constants.Transport = android_constants.Transport.LE,
+    ) -> L2capSocket:
+        """Creates an L2CAP channel asynchronously.
+
+    Args:
+      address: Address of target device.
+      secure: Whether encryption is required.
+      psm: L2CAP channel number.
+      address_type: Address type of target device.
+      transport: Transport to use.
+
+    Returns:
+      The L2CAP channel control block.
+    """
+        return L2capSocket.connect_async(self.snippet, address, secure, psm, address_type,
+                                         transport)
+
+    async def create_socket_with_settings(
+        self,
+        address: str,
+        settings: BluetoothSocketSettings,
+        address_type: android_constants.AddressTypeStatus = android_constants.AddressTypeStatus.
+        RANDOM,
+        retry_count: int = _DEFAULT_RETRY_COUNT,
+    ) -> BluetoothSocket:
+        """Creates a socket using settings.
+
+    Args:
+      address: Address of target device.
+      settings: Socket settings to use.
+      address_type: Address type of target device.
+      retry_count: Allowed retry count of connect attempts.
+
+    Returns:
+      The channel control block.
+    """
+        return await BluetoothSocket.connect_with_settings(self.snippet, address, settings,
+                                                           address_type, retry_count)
+
+    def create_server_socket_with_settings(
+        self,
+        settings: BluetoothSocketSettings,
+    ) -> BluetoothServerSocket:
+        """Creates a server socket using settings.
+
+    Args:
+      settings: Socket settings to use.
+
+    Returns:
+      The server socket control block.
+    """
+        return BluetoothServerSocket.listen_with_settings(self.snippet, settings)
+
+    def create_rfcomm_server(self, uuid: str, secure: bool) -> RfcommServerSocket:
         """Creates an RFCOMM server.
 
     Args:
@@ -3023,7 +3588,7 @@ class SnippetWrapper:
     Returns:
       The RFCOMM server control block.
     """
-        return RfcommServer.create(self.snippet, secure, uuid)
+        return RfcommServerSocket.listen(self.snippet, secure, uuid)
 
     async def create_rfcomm_channel(
         self,
@@ -3031,7 +3596,7 @@ class SnippetWrapper:
         secure: bool,
         uuid: str,
         retry_count: int = _DEFAULT_RETRY_COUNT,
-    ) -> RfcommChannel:
+    ) -> RfcommSocket:
         """Creates an RFCOMM channel.
 
     Args:
@@ -3043,14 +3608,14 @@ class SnippetWrapper:
     Returns:
       The RFCOMM channel control block.
     """
-        return await RfcommChannel.connect(self.snippet, address, secure, uuid, retry_count)
+        return await RfcommSocket.connect(self.snippet, address, secure, uuid, retry_count)
 
     def create_rfcomm_channel_async(
         self,
         address: str,
         secure: bool,
         uuid: str,
-    ) -> RfcommChannel:
+    ) -> RfcommSocket:
         """Creates an RFCOMM channel.
 
     Args:
@@ -3061,7 +3626,7 @@ class SnippetWrapper:
     Returns:
       The RFCOMM channel control block.
     """
-        return RfcommChannel.connect_async(self.snippet, address, secure, uuid)
+        return RfcommSocket.connect_async(self.snippet, address, secure, uuid)
 
     async def start_legacy_advertiser(
         self,
@@ -3169,7 +3734,7 @@ class SnippetWrapper:
             direction=direction,
         )
 
-    def start_audio_recording(
+    async def start_audio_recording(
         self,
         path: str,
         source: AudioRecorder.Source = AudioRecorder.Source.DEFAULT,
@@ -3187,13 +3752,13 @@ class SnippetWrapper:
     Returns:
       The audio recorder control block.
     """
-        return AudioRecorder(
+        return await asyncio.to_thread(lambda: AudioRecorder(
             self.snippet,
             path=path,
             source=source,
             preferred_device_address=preferred_device_address,
             preferred_device_type=preferred_device_type,
-        )
+        ))
 
     def create_bond_oob(
         self,
@@ -3232,11 +3797,13 @@ class SnippetWrapper:
     Returns:
       OOB data.
     """
-        return OobData(
-            **{
+        return OobData(**cast(
+            dict[str, Any],
+            {
                 key: bytes(value) if isinstance(value, list) else value
                 for key, value in self.snippet.generateLocalOobData(transport).items()
-            })  # type: ignore[arg-type]
+            },
+        ))  # type: ignore[arg-type]
 
     def get_all_hap_preset_info(self, device: str) -> dict[int, str]:
         """Gets all HAP preset info.
@@ -3278,7 +3845,7 @@ class SnippetWrapper:
         return CallbackHandler(
             snippet=self.snippet,
             handler=self.snippet.registerHidDeviceApp(sdp_settings),
-            on_close=self.snippet.unregisterHidDeviceApp,
+            on_close=lambda _: self.snippet.unregisterHidDeviceApp(),
         )
 
     def register_media_library_session(self, media_tree_root: MediaItem) -> CallbackHandler:
@@ -3310,3 +3877,16 @@ class SnippetWrapper:
         """Sets the A2DP codec config."""
 
         return self.snippet.setA2dpCodecConfig(address, _make_json_object(codec_config))
+
+    def get_available_call_endpoints(self) -> list[PhoneCall.CallEndpoint]:
+        """Gets available call endpoints."""
+        endpoints = self.snippet.getAvailableCallEndpoints()
+        return [PhoneCall.CallEndpoint.from_mapping(e) for e in endpoints]
+
+    def get_a2dp_supported_codec_types(self) -> list[BluetoothCodecType]:
+        """Gets the A2DP supported codec types."""
+
+        return [
+            BluetoothCodecType.from_mapping(codec_type)
+            for codec_type in self.snippet.getA2dpSupportedCodecTypes()
+        ]

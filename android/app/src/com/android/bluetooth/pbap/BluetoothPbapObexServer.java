@@ -28,6 +28,7 @@ import android.text.TextUtils;
 import android.util.Log;
 
 import com.android.bluetooth.BluetoothMethodProxy;
+import com.android.bluetooth.flags.Flags;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.obex.ApplicationParameter;
 import com.android.obex.HeaderSet;
@@ -207,6 +208,7 @@ public class BluetoothPbapObexServer extends ServerRequestHandler {
 
     private final PbapStateMachine mStateMachine;
     private final BluetoothMethodProxy mPbapMethodProxy;
+    private final PbapVersion mPbapVersion;
 
     private enum ContactsType {
         TYPE_PHONEBOOK,
@@ -231,6 +233,15 @@ public class BluetoothPbapObexServer extends ServerRequestHandler {
 
     public BluetoothPbapObexServer(
             Handler callback, Context context, PbapStateMachine stateMachine) {
+        this(callback, context, stateMachine, PbapVersion.getCurrentSystemPropertiesValue());
+    }
+
+    @VisibleForTesting
+    public BluetoothPbapObexServer(
+            Handler callback,
+            Context context,
+            PbapStateMachine stateMachine,
+            PbapVersion pbapVersion) {
         super();
         mCallback = callback;
         mContext = context;
@@ -238,6 +249,7 @@ public class BluetoothPbapObexServer extends ServerRequestHandler {
         mVcardSimManager = new BluetoothPbapSimVcardManager(mContext);
         mStateMachine = stateMachine;
         mPbapMethodProxy = BluetoothMethodProxy.getInstance();
+        mPbapVersion = (pbapVersion != null) ? pbapVersion : PbapVersion.PBAP_VERSION_1_2;
     }
 
     @Override
@@ -471,7 +483,7 @@ public class BluetoothPbapObexServer extends ServerRequestHandler {
             if (mVcardSimManager.isSimPhoneBook(
                     name, type, PB, SIM1, TYPE_PB, TYPE_LISTING, mCurrentPath)) {
                 appParamValue.needTag = ContentType.SIM_PHONEBOOK;
-                Log.d(TAG, "download SIM phonebook request");
+                Log.v(TAG, "download SIM phonebook request");
                 if (!isSimEnabled) {
                     // Not support SIM card currently
                     Log.w(TAG, "Not support access SIM card info!");
@@ -1489,24 +1501,46 @@ public class BluetoothPbapObexServer extends ServerRequestHandler {
     public final void onAuthenticationFailure(final byte[] userName) {}
 
     public static final String createSelectionPara(final int type) {
-        final String selection =
-                switch (type) {
-                    case ContentType.INCOMING_CALL_HISTORY ->
-                            "("
-                                    + Calls.TYPE
-                                    + "="
-                                    + CallLog.Calls.INCOMING_TYPE
-                                    + " OR "
-                                    + Calls.TYPE
-                                    + "="
-                                    + CallLog.Calls.REJECTED_TYPE
-                                    + ")";
-                    case ContentType.OUTGOING_CALL_HISTORY ->
-                            Calls.TYPE + "=" + CallLog.Calls.OUTGOING_TYPE;
-                    case ContentType.MISSED_CALL_HISTORY ->
-                            Calls.TYPE + "=" + CallLog.Calls.MISSED_TYPE;
-                    default -> null;
-                };
+        String selection = null;
+        if (Flags.pbapRejectedRecordAsMissed()) {
+            selection =
+                    switch (type) {
+                        case ContentType.INCOMING_CALL_HISTORY ->
+                                Calls.TYPE + "=" + CallLog.Calls.INCOMING_TYPE;
+                        case ContentType.OUTGOING_CALL_HISTORY ->
+                                Calls.TYPE + "=" + CallLog.Calls.OUTGOING_TYPE;
+                        case ContentType.MISSED_CALL_HISTORY ->
+                                "("
+                                        + Calls.TYPE
+                                        + "="
+                                        + CallLog.Calls.MISSED_TYPE
+                                        + " OR "
+                                        + Calls.TYPE
+                                        + "="
+                                        + CallLog.Calls.REJECTED_TYPE
+                                        + ")";
+                        default -> null;
+                    };
+        } else {
+            selection =
+                    switch (type) {
+                        case ContentType.INCOMING_CALL_HISTORY ->
+                                "("
+                                        + Calls.TYPE
+                                        + "="
+                                        + CallLog.Calls.INCOMING_TYPE
+                                        + " OR "
+                                        + Calls.TYPE
+                                        + "="
+                                        + CallLog.Calls.REJECTED_TYPE
+                                        + ")";
+                        case ContentType.OUTGOING_CALL_HISTORY ->
+                                Calls.TYPE + "=" + CallLog.Calls.OUTGOING_TYPE;
+                        case ContentType.MISSED_CALL_HISTORY ->
+                                Calls.TYPE + "=" + CallLog.Calls.MISSED_TYPE;
+                        default -> null;
+                    };
+        }
         Log.v(TAG, "Call log selection: " + selection);
         return selection;
     }
@@ -1640,6 +1674,9 @@ public class BluetoothPbapObexServer extends ServerRequestHandler {
     }
 
     private boolean checkPbapFeatureSupport(long featureBitMask) {
+        if (mPbapVersion == PbapVersion.PBAP_VERSION_1_1) {
+            return false;
+        }
         Log.d(TAG, "checkPbapFeatureSupport featureBitMask is " + featureBitMask);
         return ((ByteBuffer.wrap(mConnAppParamValue.supportedFeature).getInt() & featureBitMask)
                 != 0);

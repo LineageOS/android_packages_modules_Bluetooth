@@ -61,10 +61,9 @@ static_library("bta") {
     "gatt/bta_gattc_db_storage.cc",
     "gatt/bta_gattc_main.cc",
     "gatt/bta_gattc_queue.cc",
+    "gatt/bta_gattc_service_discovery.cc",
     "gatt/bta_gattc_utils.cc",
     "gatt/bta_gatts.cc",
-    "gatt/database.cc",
-    "gatt/database_builder.cc",
     "gmap/gmap_client.cc",
     "gmap/gmap_server.cc",
     "groups/groups.cc",
@@ -112,6 +111,7 @@ static_library("bta") {
     "le_audio/codec_manager.cc",
     "le_audio/common/iso_app_proxy.cc",
     "le_audio/common/le_audio_event_tracker.cc",
+    "le_audio/config_id_manager.cc",
     "le_audio/content_control_id_keeper.cc",
     "le_audio/device_groups.cc",
     "le_audio/devices.cc",
@@ -125,9 +125,12 @@ static_library("bta") {
     "le_audio/pacs/pacs.cc",
     "le_audio/server/le_audio_server_config_manager.cc",
     "le_audio/server/server.cc",
+    "le_audio/iso_update_policy.cc",
     "le_audio/state_machine.cc",
     "le_audio/storage_helper.cc",
     "mcp/mcp_client.cc",
+    "otp/otp_client.cc",
+    "otp/otp_l2cap_channel.cc",
     "pan/bta_pan_act.cc",
     "pan/bta_pan_api.cc",
     "pan/bta_pan_ci.cc",
@@ -194,6 +197,7 @@ static_library("bta") {
     "//bt/system/bta:install_audio_set_scenarios_test_json",
     "//bt/system/bta/aics:aics",
     "//bt/system/metrics",
+    "//bt/system/storage:bluetooth_storage",
   ]
 
   libs = [ "lc3" ]
@@ -236,32 +240,4 @@ install_config("install_audio_set_scenarios_test_json") {
 install_config("install_audio_set_configurations_json") {
   sources = [ "le_audio/audio_set_configurations.json" ]
   install_path = "/etc/bluetooth/le_audio/"
-}
-
-if (use.test) {
-  executable("net_test_bta") {
-    sources = [
-      "gatt/database_builder.cc",
-      "test/gatt/database_builder_sample_device_test.cc",
-      "test/gatt/database_builder_test.cc",
-      "test/gatt/database_test.cc",
-    ]
-
-    include_dirs = [
-      "include",
-      "//bt/system/",
-      "//bt/system/bta",
-      "//bt/system/stack/btm",
-    ]
-
-    deps = [
-      "//bt/system/bta",
-      "//bt/system/types",
-    ]
-
-    configs += [
-      "//bt/system:external_gmock_main",
-      "//bt/system:target_defaults",
-    ]
-  }
 }

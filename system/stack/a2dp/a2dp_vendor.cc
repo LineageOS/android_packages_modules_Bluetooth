@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "hardware/bt_av.h"
@@ -47,14 +48,12 @@ bool A2DP_IsVendorSourceCodecValid(const uint8_t* p_codec_info) {
   uint16_t codec_id = A2DP_VendorCodecGetCodecId(p_codec_info);
 
   // Check for aptX
-  if (vendor_id == A2DP_APTX_VENDOR_ID &&
-      codec_id == A2DP_APTX_CODEC_ID_BLUETOOTH) {
+  if (vendor_id == A2DP_APTX_VENDOR_ID && codec_id == A2DP_APTX_CODEC_ID_BLUETOOTH) {
     return A2DP_IsCodecValidAptx(p_codec_info);
   }
 
   // Check for aptX-HD
-  if (vendor_id == A2DP_APTX_HD_VENDOR_ID &&
-      codec_id == A2DP_APTX_HD_CODEC_ID_BLUETOOTH) {
+  if (vendor_id == A2DP_APTX_HD_VENDOR_ID && codec_id == A2DP_APTX_HD_CODEC_ID_BLUETOOTH) {
     return A2DP_IsCodecValidAptxHd(p_codec_info);
   }
 
@@ -76,6 +75,20 @@ bool A2DP_IsVendorSourceCodecValid(const uint8_t* p_codec_info) {
   // Add checks based on <vendor_id, codec_id>
 
   return false;
+}
+
+std::optional<A2dpBitrateRange> A2DP_VendorGetBitRateRange(
+        bluetooth::a2dp::CodecId codec_id, const btav_a2dp_codec_config_t& codec_config) {
+  switch (codec_id) {
+    case bluetooth::a2dp::CodecId::LDAC:
+      return A2DP_VendorGetBitRateRangeLdac(codec_config.codec_specific_1,
+                                            codec_config.SampleRateHz());
+    case bluetooth::a2dp::CodecId::LHDCV5:
+      return A2DP_VendorGetBitRateRangeLhdcV5(codec_config.codec_specific_1,
+                                              codec_config.SampleRateHz());
+    default:
+      return std::nullopt;
+  }
 }
 
 bool A2DP_IsVendorPeerSourceCodecValid(const uint8_t* p_codec_info) {
@@ -103,14 +116,12 @@ bool A2DP_IsVendorPeerSinkCodecValid(const uint8_t* p_codec_info) {
   uint16_t codec_id = A2DP_VendorCodecGetCodecId(p_codec_info);
 
   // Check for aptX
-  if (vendor_id == A2DP_APTX_VENDOR_ID &&
-      codec_id == A2DP_APTX_CODEC_ID_BLUETOOTH) {
+  if (vendor_id == A2DP_APTX_VENDOR_ID && codec_id == A2DP_APTX_CODEC_ID_BLUETOOTH) {
     return A2DP_IsCodecValidAptx(p_codec_info);
   }
 
   // Check for aptX-HD
-  if (vendor_id == A2DP_APTX_HD_VENDOR_ID &&
-      codec_id == A2DP_APTX_HD_CODEC_ID_BLUETOOTH) {
+  if (vendor_id == A2DP_APTX_HD_VENDOR_ID && codec_id == A2DP_APTX_HD_CODEC_ID_BLUETOOTH) {
     return A2DP_IsCodecValidAptxHd(p_codec_info);
   }
 
@@ -312,7 +323,7 @@ const tA2DP_ENCODER_INTERFACE* A2DP_VendorGetEncoderInterface(const uint8_t* p_c
 
   // Add checks based on <vendor_id, codec_id>
 
-  return NULL;
+  return nullptr;
 }
 
 const tA2DP_DECODER_INTERFACE* A2DP_VendorGetDecoderInterface(const uint8_t* p_codec_info) {
@@ -327,41 +338,7 @@ const tA2DP_DECODER_INTERFACE* A2DP_VendorGetDecoderInterface(const uint8_t* p_c
     return A2DP_VendorGetDecoderInterfaceOpus(p_codec_info);
   }
 
-  return NULL;
-}
-
-bool A2DP_VendorAdjustCodec(uint8_t* p_codec_info) {
-  uint32_t vendor_id = A2DP_VendorCodecGetVendorId(p_codec_info);
-  uint16_t codec_id = A2DP_VendorCodecGetCodecId(p_codec_info);
-
-  // Check for aptX
-  if (vendor_id == A2DP_APTX_VENDOR_ID && codec_id == A2DP_APTX_CODEC_ID_BLUETOOTH) {
-    return A2DP_VendorAdjustCodecAptx(p_codec_info);
-  }
-
-  // Check for aptX-HD
-  if (vendor_id == A2DP_APTX_HD_VENDOR_ID && codec_id == A2DP_APTX_HD_CODEC_ID_BLUETOOTH) {
-    return A2DP_VendorAdjustCodecAptxHd(p_codec_info);
-  }
-
-  // Check for LDAC
-  if (vendor_id == A2DP_LDAC_VENDOR_ID && codec_id == A2DP_LDAC_CODEC_ID) {
-    return A2DP_VendorAdjustCodecLdac(p_codec_info);
-  }
-
-  // Check for Opus
-  if (vendor_id == A2DP_OPUS_VENDOR_ID && codec_id == A2DP_OPUS_CODEC_ID) {
-    return A2DP_VendorAdjustCodecOpus(p_codec_info);
-  }
-
-  // Check for LHDCv5
-  if (vendor_id == A2DP_LHDC_VENDOR_ID && codec_id == A2DP_LHDCV5_CODEC_ID) {
-    return A2DP_VendorAdjustCodecLhdcV5(p_codec_info);
-  }
-
-  // Add checks based on <vendor_id, codec_id>
-
-  return false;
+  return nullptr;
 }
 
 btav_a2dp_codec_index_t A2DP_VendorSourceCodecIndex(const uint8_t* p_codec_info) {
@@ -413,7 +390,8 @@ btav_a2dp_codec_index_t A2DP_VendorSinkCodecIndex(const uint8_t* p_codec_info) {
   return BTAV_A2DP_CODEC_INDEX_MAX;
 }
 
-bool A2DP_VendorInitCodecConfig(btav_a2dp_codec_index_t codec_index, AvdtpSepConfig* p_cfg) {
+bool A2DP_VendorInitCodecConfig(btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates,
+                                btav_a2dp_codec_index_t codec_index, AvdtpSepConfig* p_cfg) {
   // Add checks based on codec_index
   switch (codec_index) {
     case BTAV_A2DP_CODEC_INDEX_SOURCE_SBC:
@@ -434,7 +412,7 @@ bool A2DP_VendorInitCodecConfig(btav_a2dp_codec_index_t codec_index, AvdtpSepCon
     case BTAV_A2DP_CODEC_INDEX_SINK_OPUS:
       return A2DP_VendorInitCodecConfigOpusSink(p_cfg);
     case BTAV_A2DP_CODEC_INDEX_SOURCE_LHDCV5:
-      return A2DP_VendorInitCodecConfigLhdcV5(p_cfg);
+      return A2DP_VendorInitCodecConfigLhdcV5(supported_pcm_sample_rates, p_cfg);
     // Add a switch statement for each vendor-specific codec
     case BTAV_A2DP_CODEC_INDEX_MAX:
       break;

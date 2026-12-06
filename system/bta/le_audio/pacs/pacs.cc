@@ -16,12 +16,19 @@
 
 #include "pacs.h"
 
-#include <base/functional/bind.h>
-#include <base/functional/callback.h>
 #include <base/memory/weak_ptr.h>
 #include <bluetooth/log.h>
+#include <com_android_bluetooth_flags.h>
 
+#include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include "bta/include/bta_gatt_api.h"
 #include "bta/le_audio/common/gatt_client_data_tracker.h"
@@ -41,23 +48,25 @@ using types::BidirectionalPair;
 static const uint16_t kGattInvalidHandle = 0x0000;
 
 // Static instance lifetime management
-static std::shared_ptr<Pacs> instance = nullptr;
-std::shared_ptr<Pacs> InstantiatePacs() {
-  if (!instance) {
-    class ConstructablePacs : public Pacs {};
-    instance = std::make_shared<ConstructablePacs>();
-  }
-  return instance;
+static std::weak_ptr<Pacs> instance;
+static std::mutex instance_mutex;
+
+static std::shared_ptr<Pacs> GetInstanceForCallback() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  return instance.lock();
 }
 
-void ReleasePacs(std::shared_ptr<Pacs> shared_instance) {
-  if (instance.get() != shared_instance.get()) {
-    log::error("Not a valid LeAudioGattServer instance!");
-    return;
+std::shared_ptr<Pacs> Pacs::Get() {
+  std::scoped_lock<std::mutex> lock(instance_mutex);
+  auto shared_instance = instance.lock();
+  if (shared_instance) {
+    return shared_instance;
   }
-  // Just let the returned shared_instance to go out of scope to release it,
-  // and release the static instance.
-  instance.reset();
+
+  class ConstructablePacs : public Pacs {};
+  shared_instance = std::make_shared<ConstructablePacs>();
+  instance = shared_instance;
+  return shared_instance;
 }
 
 // Implementation
@@ -68,7 +77,9 @@ struct Pacs::service_impl {
 
   struct PacsDevice {
     // Used to avoid notifying the same value multiple times
-    BidirectionalPair<AudioContexts> last_notified_audio_contexts;
+    BidirectionalPair<AudioContexts> last_notified_audio_contexts = {
+            .sink = AudioContexts(kInvalidContextType),
+            .source = AudioContexts(kInvalidContextType)};
     BidirectionalPair<AudioLocations> last_notified_audio_locations;
   };
   // Tracks the PAC service data for each individual remote device
@@ -90,6 +101,7 @@ struct Pacs::service_impl {
   struct GattCharacteristicMetadata {
     uint16_t uuid;
     uint16_t cccd_handle = kGattInvalidHandle;
+    std::string logical_key;
   };
   std::map<uint16_t, GattCharacteristicMetadata> char_metadata_by_value_handle_;
 
@@ -109,7 +121,7 @@ struct Pacs::service_impl {
   // variable's destructors are executed, rendering them invalid.
   base::WeakPtrFactory<Pacs::service_impl> weak_factory_{this};
 
-  service_impl() = default;
+  service_impl() : device_tracker_("Pacs") {}
   ~service_impl() {
     if (server_if_ != 0) {
       BTA_GATTS_AppDeregister(server_if_);
@@ -120,7 +132,7 @@ struct Pacs::service_impl {
   void RegisterGattService(const Pacs::ServiceDescriptor& service_descriptor,
                            Pacs::Callbacks* callbacks) {
     if (server_if_ != 0) {
-      log::error("Already registered at server_if={}", server_if_);
+      log::error("Already registered at app_id={}", server_if_);
       return;
     }
 
@@ -161,26 +173,24 @@ struct Pacs::service_impl {
             .write_characteristic_cb = OnGattWriteCharacteristicStatic,
             .write_descriptor_cb = OnGattWriteDescriptorStatic,
             .exec_write_cb = tGATT_REQ_CBACK::do_nothing,
-            .mtu_changed_cb = tGATT_REQ_CBACK::do_nothing,
             .conf_cb = tGATT_REQ_CBACK::do_nothing,
     };
 
-    static const stack::tGATT_CBACK pacs_ops = {
+    static const stack::AppCallbacks pacs_ops = {
             .p_conn_cb = OnGattConnStatic,
             .p_req_cb = &pacs_callbacks,
     };
 
-    server_if_ = BTA_GATTS_AppRegister(uuid::kPublishedAudioCapabilityServiceUuid, &pacs_ops,
-                                       true /* eatt_support */);
-    log::assert_that(server_if_ != stack::GATT_IF_INVALID, "Failed to register GATT Server");
-    log::info("GATT Server Registered with server_if: {}", server_if_);
+    server_if_ = BTA_GATTS_AppRegister("PacsServer", &pacs_ops, true /* eatt_support */);
+    log::assert_that(server_if_ != stack::APP_ID_INVALID, "Failed to register GATT Server");
+    log::info("GATT Server Registered with app_id: {}", server_if_);
 
     log::assert_that(pending_gatt_svc_descriptor_.has_value(), "Empty service descriptor!");
     auto gatt_db = BuildGattDatabase(pending_gatt_svc_descriptor_.value());
 
     log::info("Adding LE Audio Service {} service to GATT database.", gatt_db.begin()->uuid);
     auto status = BTA_GATTS_AddService(server_if_, &gatt_db);
-    log::info("GATT Service Add status: {}, server_if: {}", gatt_status_text(status), server_if_);
+    log::info("GATT Service Add status: {}, app_id: {}", gatt_status_text(status), server_if_);
 
     log::assert_that(status == GATT_SERVICE_STARTED, "Unable to add GATT service");
     log::assert_that(gatt_db.size() != 0, "Service is empty");
@@ -201,25 +211,32 @@ struct Pacs::service_impl {
         // Store the PAC set for this particular PAC characteristic, there is an equal
         // number of both since each PAC set maps to one PAC characteristic.
         if (element.uuid == uuid::kSinkPublishedAudioCapabilityCharacteristicUuid) {
+          int index = global_char_values_.pac_sets_by_char_handle.sink.size();
+          last_char_metadata->logical_key = std::string(kSinkPacCccdPrefix) + std::to_string(index);
           global_char_values_.pac_sets_by_char_handle.sink[element.attribute_handle] =
-                  pending_gatt_svc_descriptor_->pac_sets.sink.at(
-                          global_char_values_.pac_sets_by_char_handle.sink.size());
+                  pending_gatt_svc_descriptor_->pac_sets.sink.at(index);
         } else if (element.uuid == uuid::kSourcePublishedAudioCapabilityCharacteristicUuid) {
+          int index = global_char_values_.pac_sets_by_char_handle.source.size();
+          last_char_metadata->logical_key =
+                  std::string(kSourcePacCccdPrefix) + std::to_string(index);
           global_char_values_.pac_sets_by_char_handle.source[element.attribute_handle] =
-                  pending_gatt_svc_descriptor_->pac_sets.source.at(
-                          global_char_values_.pac_sets_by_char_handle.source.size());
+                  pending_gatt_svc_descriptor_->pac_sets.source.at(index);
         } else if (element.uuid == uuid::kAvailableAudioContextsCharacteristicUuid) {
+          last_char_metadata->logical_key = kAvailableAudioContextsCccd;
           // Note: The value will be provided dynamically for each remote device -
           //       we need to keep the ATT handle for that.
           available_audio_context_handle_ = element.attribute_handle;
         } else if (element.uuid == uuid::kSupportedAudioContextsCharacteristicUuid) {
+          last_char_metadata->logical_key = kSupportedAudioContextsCccd;
           global_char_values_.supported_audio_contexts =
                   pending_gatt_svc_descriptor_->supported_audio_contexts;
         } else if (element.uuid == uuid::kSinkAudioLocationCharacteristicUuid) {
+          last_char_metadata->logical_key = kSinkAudioLocationCccd;
           audio_channel_allocation_handle_.sink = element.attribute_handle;
           global_char_values_.audio_locations.sink =
                   pending_gatt_svc_descriptor_->audio_locations.sink;
         } else if (element.uuid == uuid::kSourceAudioLocationCharacteristicUuid) {
+          last_char_metadata->logical_key = kSourceAudioLocationCccd;
           audio_channel_allocation_handle_.source = element.attribute_handle;
           global_char_values_.audio_locations.source =
                   pending_gatt_svc_descriptor_->audio_locations.source;
@@ -235,6 +252,10 @@ struct Pacs::service_impl {
         // Match the descriptor with the previous characteristic declaration
         log::assert_that(last_char_metadata, "No known characteristic for the added descriptor");
         last_char_metadata->cccd_handle = element.attribute_handle;
+        if (com_android_bluetooth_flags_leaudio_peripheral_persistent_storage()) {
+          device_tracker_.EnablePersistence(element.attribute_handle,
+                                            last_char_metadata->logical_key);
+        }
 
       } else if (element.type == BTGATT_DB_PRIMARY_SERVICE) {
         log::info("Service handle:0x{:04x}, UUID: {}", element.attribute_handle,
@@ -248,17 +269,19 @@ struct Pacs::service_impl {
     // We are done with service creation - any data from the descriptor if needed, were already
     // repacked to service data containers for the more optimal access.
     pending_gatt_svc_descriptor_.reset();
-    callbacks_->OnPacsRegistered();
+    if (callbacks_) {
+      callbacks_->OnPacsRegistered();
+    }
   }
 
-  static void OnGattConnStatic(tGATT_IF /*server_if*/, const RawAddress& remote_bda,
-                               tCONN_ID conn_id, bool connected, tGATT_DISCONN_REASON /*reason*/,
+  static void OnGattConnStatic(AppId /*app_id*/, const RawAddress& remote_bda, tCONN_ID conn_id,
+                               bool connected, tGATT_DISCONN_REASON /*reason*/,
                                tBT_TRANSPORT transport) {
-    if (instance) {
+    if (auto shared_instance = GetInstanceForCallback()) {
       if (connected) {
-        instance->service_impl_->OnGattConnect(remote_bda, conn_id, transport);
+        shared_instance->service_impl_->OnGattConnect(remote_bda, conn_id, transport);
       } else {
-        instance->service_impl_->OnGattDisconnect(remote_bda, conn_id);
+        shared_instance->service_impl_->OnGattDisconnect(remote_bda, conn_id);
       }
     }
   }
@@ -266,9 +289,9 @@ struct Pacs::service_impl {
   static void OnGattReadCharacteristicStatic(tCONN_ID conn_id, uint32_t trans_id,
                                              const RawAddress& remote_bda, uint16_t handle,
                                              uint16_t offset, bool is_long) {
-    if (instance) {
-      instance->service_impl_->OnGattReadCharacteristic(conn_id, trans_id, remote_bda, handle,
-                                                        offset, is_long);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->OnGattReadCharacteristic(conn_id, trans_id, remote_bda,
+                                                               handle, offset, is_long);
     }
   }
 
@@ -276,18 +299,18 @@ struct Pacs::service_impl {
                                               const RawAddress& remote_bda, uint16_t handle,
                                               uint16_t offset, bool need_rsp, bool is_prep,
                                               uint8_t* value, uint16_t len) {
-    if (instance) {
-      instance->service_impl_->OnGattWriteCharacteristic(conn_id, trans_id, remote_bda, handle,
-                                                         offset, need_rsp, is_prep, value, len);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->OnGattWriteCharacteristic(
+              conn_id, trans_id, remote_bda, handle, offset, need_rsp, is_prep, value, len);
     }
   }
 
   static void OnGattReadDescriptorStatic(tCONN_ID conn_id, uint32_t trans_id,
                                          const RawAddress& /*remote_bda*/, uint16_t handle,
                                          uint16_t offset, bool is_long) {
-    if (instance) {
-      instance->service_impl_->device_tracker_.OnGattReadDescriptor(conn_id, trans_id, handle,
-                                                                    offset, is_long);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->device_tracker_.OnGattReadDescriptor(conn_id, trans_id,
+                                                                           handle, offset, is_long);
     }
   }
 
@@ -295,9 +318,9 @@ struct Pacs::service_impl {
                                           const RawAddress& /*remote_bda*/, uint16_t handle,
                                           uint16_t offset, bool need_rsp, bool is_prep,
                                           uint8_t* value, uint16_t len) {
-    if (instance) {
-      instance->service_impl_->OnGattWriteDescriptor(conn_id, trans_id, handle, offset, need_rsp,
-                                                     is_prep, value, len);
+    if (auto shared_instance = GetInstanceForCallback()) {
+      shared_instance->service_impl_->OnGattWriteDescriptor(conn_id, trans_id, handle, offset,
+                                                            need_rsp, is_prep, value, len);
     }
   }
 
@@ -438,18 +461,19 @@ struct Pacs::service_impl {
 
   static GattStatus FillPacCharacteristicReadReqRsp(tGATT_VALUE& dest, uint16_t att_handle,
                                                     uint16_t offset, const PacSet& pac_set) {
-    std::vector<pacs::PacRecord> pac_gatt_value;
+    std::vector<bluetooth::pacs::PacRecord> pac_gatt_value;
     // Repack the correct PACS set records to PDL data struct for the requested PAC characteristic
     for (auto const& record : pac_set.records) {
-      pac_gatt_value.push_back(pacs::PacRecord(
-              pacs::CodecId(record.codec_id.coding_format, record.codec_id.vendor_company_id,
-                            record.codec_id.vendor_codec_id),
-              record.codec_spec_caps, record.metadata));
+      pac_gatt_value.push_back(
+              bluetooth::pacs::PacRecord(bluetooth::pacs::CodecId(record.codec_id.coding_format,
+                                                                  record.codec_id.vendor_company_id,
+                                                                  record.codec_id.vendor_codec_id),
+                                         record.codec_spec_caps, record.metadata));
     }
 
     return FillGattReadReqRspValue(
             dest, att_handle, offset,
-            pacs::PacCharValueBuilder::Create(pac_gatt_value)->SerializeToBytes());
+            bluetooth::pacs::PacCharValueBuilder::Create(pac_gatt_value)->SerializeToBytes());
   }
 
   static void OnReadPacCharacteristic(tCONN_ID conn_id, uint32_t trans_id, uint16_t handle,
@@ -473,7 +497,7 @@ struct Pacs::service_impl {
     std::unique_ptr<tGATTS_RSP> p_msg = std::make_unique<tGATTS_RSP>();
     auto status = FillGattReadReqRspValue(
             p_msg->attr_value, handle, offset,
-            pacs::AudioLocationsCharValueBuilder::Create(locations.to_ullong())
+            bluetooth::pacs::AudioLocationsCharValueBuilder::Create(locations.to_ullong())
                     ->SerializeToBytes());
 
     log::info("handle: 0x{:04x}, status: {}", handle, status);
@@ -487,7 +511,7 @@ struct Pacs::service_impl {
 
     std::unique_ptr<tGATTS_RSP> p_msg = std::make_unique<tGATTS_RSP>();
     auto status = FillGattReadReqRspValue(p_msg->attr_value, handle, offset,
-                                          pacs::AudioContextsCharValueBuilder::Create(
+                                          bluetooth::pacs::AudioContextsCharValueBuilder::Create(
                                                   contexts.sink.value(), contexts.source.value())
                                                   ->SerializeToBytes());
     BTA_GATTS_SendRsp(conn_id, trans_id, status, std::move(p_msg));
@@ -548,8 +572,9 @@ struct Pacs::service_impl {
       OnReadAvailableAudioContextsCharacteristic(
               conn_id, trans_id, handle, offset, [conn_id, this]() {
                 auto pac_device = device_tracker_.FindConnectedDevice(conn_id);
-                return pac_device ? callbacks_->OnGetAvailableAudioContexts(pac_device->pseudo_addr)
-                                  : BidirectionalPair<AudioContexts>();
+                return pac_device && callbacks_
+                               ? callbacks_->OnGetAvailableAudioContexts(pac_device->pseudo_addr)
+                               : BidirectionalPair<AudioContexts>();
               });
     } else {
       log::assert_that(false,
@@ -563,7 +588,8 @@ struct Pacs::service_impl {
     auto char_uuid = char_metadata_by_value_handle_.at(handle).uuid;
 
     auto value_vec = std::make_shared<std::vector<uint8_t>>(value, value + len);
-    auto char_view = pacs::AudioLocationsCharValueView::Create(packet::PacketView<true>(value_vec));
+    auto char_view = bluetooth::pacs::AudioLocationsCharValueView::Create(
+            packet::PacketView<true>(value_vec));
     if (!char_view.IsValid()) {
       log::warn("Invalid value for Audio Location write.");
       if (need_rsp) {
@@ -590,7 +616,9 @@ struct Pacs::service_impl {
     AudioLocations new_locations(char_view.GetAudioLocations());
 
     pending_request_by_address_[pac_device->pseudo_addr] = CtpRequest{trans_id, conn_id, need_rsp};
-    callbacks_->OnAudioLocationsWritten(pac_device->pseudo_addr, direction, new_locations);
+    if (callbacks_) {
+      callbacks_->OnAudioLocationsWritten(pac_device->pseudo_addr, direction, new_locations);
+    }
   }
 
   void OnGattWriteCharacteristic(tCONN_ID conn_id, uint32_t trans_id,
@@ -621,19 +649,94 @@ struct Pacs::service_impl {
   }
 
   void OnGattConnect(const RawAddress& remote_bda, tCONN_ID conn_id, tBT_TRANSPORT transport) {
-    // TODO: Inject an initial state of the connected PAC device from the persistent storage
-    //       Just for now, start with empty one also for all the bonded devices.
     auto pac_device = device_tracker_.OnGattConnectedEventHandler(conn_id, remote_bda, transport,
                                                                   PacsDevice());
     if (pac_device) {
-      callbacks_->OnDeviceConnected(pac_device->pseudo_addr);
+      if (!com_android_bluetooth_flags_leaudio_peripheral_persistent_storage()) {
+        if (callbacks_) {
+          callbacks_->OnDeviceConnected(pac_device->pseudo_addr);
+        }
+        return;
+      }
+
+      int int_val;
+      if (device_tracker_.LoadAttribute(remote_bda, kLastNotifiedAvailableContexts, int_val)) {
+        pac_device->data.last_notified_audio_contexts = {
+                .sink = AudioContexts((int_val >> 16) & 0xFFFF),
+                .source = AudioContexts(int_val & 0xFFFF)};
+      }
+
+      if (device_tracker_.LoadAttribute(remote_bda, kLastNotifiedSinkAudioLocations, int_val)) {
+        pac_device->data.last_notified_audio_locations.sink = int_val;
+      }
+
+      if (device_tracker_.LoadAttribute(remote_bda, kLastNotifiedSourceAudioLocations, int_val)) {
+        pac_device->data.last_notified_audio_locations.source = int_val;
+      }
+
+      if (callbacks_) {
+        callbacks_->OnDeviceConnected(pac_device->pseudo_addr);
+      }
+
+      // Notify on Reconnect for Available Contexts
+      if (available_audio_context_handle_ != kGattInvalidHandle) {
+        auto char_meta_it = char_metadata_by_value_handle_.find(available_audio_context_handle_);
+        if (char_meta_it != char_metadata_by_value_handle_.end()) {
+          auto const& char_meta = char_meta_it->second;
+          auto ccc_value = pac_device->GetDescriptorValueAsU16(char_meta.cccd_handle);
+          if (ccc_value != GATT_CLT_CONFIG_NONE) {
+            auto current_contexts = callbacks_ ? callbacks_->OnGetAvailableAudioContexts(remote_bda)
+                                               : BidirectionalPair<AudioContexts>();
+            if (current_contexts != pac_device->data.last_notified_audio_contexts) {
+              log::info("Available contexts changed while disconnected, notifying");
+              UpdateAvailableAudioContexts(remote_bda, current_contexts);
+            }
+          }
+        }
+      }
+
+      // Notify on Reconnect for Audio Locations
+      for (auto direction : {types::kLeAudioDirectionSink, types::kLeAudioDirectionSource}) {
+        auto const locations_att_handle = audio_channel_allocation_handle_.get(direction);
+        if (GATT_HANDLE_IS_VALID(locations_att_handle)) {
+          auto loc_char_meta_it = char_metadata_by_value_handle_.find(locations_att_handle);
+          if (loc_char_meta_it != char_metadata_by_value_handle_.end()) {
+            auto const& loc_char_meta = loc_char_meta_it->second;
+            auto loc_ccc_value = pac_device->GetDescriptorValueAsU16(loc_char_meta.cccd_handle);
+            if (loc_ccc_value != GATT_CLT_CONFIG_NONE) {
+              auto current_locations = global_char_values_.audio_locations.get(direction);
+              if (current_locations !=
+                  pac_device->data.last_notified_audio_locations.get(direction)) {
+                log::info("Audio locations changed while disconnected, notifying");
+                auto locations_value = bluetooth::pacs::AudioLocationsCharValueBuilder::Create(
+                                               current_locations.to_ullong())
+                                               ->SerializeToBytes();
+                if (loc_ccc_value == GATT_CLT_CONFIG_INDICATION) {
+                  BTA_GATTS_HandleValueIndication(conn_id, locations_att_handle, locations_value);
+                } else {
+                  BTA_GATTS_HandleValueNotification(conn_id, locations_att_handle, locations_value);
+                }
+                pac_device->data.last_notified_audio_locations.get(direction) = current_locations;
+
+                int val = current_locations.to_ulong();
+                std::string key = (direction == types::kLeAudioDirectionSink)
+                                          ? kLastNotifiedSinkAudioLocations
+                                          : kLastNotifiedSourceAudioLocations;
+                device_tracker_.PersistAttribute(remote_bda, key, val);
+              }
+            }
+          }
+        }
+      }
     }
   }
 
   void OnGattDisconnect(const RawAddress& /*remote_bda*/, tCONN_ID conn_id) {
     auto pac_device = device_tracker_.OnGattDisconnectedEventHandler(conn_id, RawAddress::kEmpty);
     if (pac_device) {
-      callbacks_->OnDeviceDisconnected(pac_device->pseudo_addr);
+      if (callbacks_) {
+        callbacks_->OnDeviceDisconnected(pac_device->pseudo_addr);
+      }
       pending_request_by_address_.erase(pac_device->pseudo_addr);
     }
   }
@@ -644,19 +747,25 @@ struct Pacs::service_impl {
                                           value);
   }
 
-  void UpdateAvailableAudioContexts(const RawAddress& pseudo_addr,
+  bool UpdateAvailableAudioContexts(const RawAddress& pseudo_addr,
                                     const BidirectionalPair<AudioContexts>& available_contexts) {
     auto conn_id = device_tracker_.FindConnectionId(pseudo_addr);
     if (conn_id == GATT_INVALID_CONN_ID) {
       log::warn("Device {} not connected", pseudo_addr);
-      return;
+      return false;
     }
-
-    log::info("Address: {}, conn_id: {}", pseudo_addr, conn_id);
 
     if (available_audio_context_handle_ == kGattInvalidHandle) {
       log::error("No Available Audio Contexts characteristic registered");
-      return;
+      return false;
+    }
+
+    if (com_android_bluetooth_flags_leaudio_peripheral_api_impl_improvement()) {
+      if (available_contexts.sink == AudioContexts(kInvalidContextType) ||
+          available_contexts.source == AudioContexts(kInvalidContextType)) {
+        log::error("Invalid Available Audio Contexts value (0xFFFF) for device {}", pseudo_addr);
+        return false;
+      }
     }
 
     log::assert_that(char_metadata_by_value_handle_.count(available_audio_context_handle_),
@@ -669,22 +778,35 @@ struct Pacs::service_impl {
     auto ccc_value = pac_device->GetDescriptorValueAsU16(char_meta.cccd_handle);
     if (ccc_value == GATT_CLT_CONFIG_NONE) {
       log::verbose("Notification to {} skipped as device is not subscribed ", pseudo_addr);
-      return;
+      return false;
     }
 
     // Proceed only if remote device is not yet aware of this value
     if (pac_device->data.last_notified_audio_contexts == available_contexts) {
       log::debug("No context availability change for device: {}", pseudo_addr);
-      return;
+      return false;
     }
+
+    log::verbose("Address: {}, conn_id: {}, sink_ctx: {} notification", pseudo_addr, conn_id,
+                 available_contexts.sink.value());
 
     // Update the last notified contexts for this device
     pac_device->data.last_notified_audio_contexts = available_contexts;
-    auto contextsValue = pacs::AudioContextsCharValueBuilder::Create(
+
+    int val = (available_contexts.sink.value() << 16) | available_contexts.source.value();
+    if (com_android_bluetooth_flags_leaudio_peripheral_persistent_storage()) {
+      device_tracker_.PersistAttribute(pseudo_addr, kLastNotifiedAvailableContexts, val);
+    }
+
+    auto contextsValue = bluetooth::pacs::AudioContextsCharValueBuilder::Create(
                                  available_contexts.sink.value(), available_contexts.source.value())
                                  ->SerializeToBytes();
-    BTA_GATTS_HandleValueIndication(conn_id, available_audio_context_handle_, contextsValue,
-                                    ccc_value == GATT_CLT_CONFIG_INDICATION);
+    if (ccc_value == GATT_CLT_CONFIG_INDICATION) {
+      BTA_GATTS_HandleValueIndication(conn_id, available_audio_context_handle_, contextsValue);
+    } else {
+      BTA_GATTS_HandleValueNotification(conn_id, available_audio_context_handle_, contextsValue);
+    }
+    return true;
   }
 
   void UpdateAudioChannelLocations(
@@ -730,10 +852,25 @@ struct Pacs::service_impl {
         log::debug("direction: {} - sending indication", direction);
         auto locations = global_char_values_.audio_locations.get(direction);
         pac_device->data.last_notified_audio_locations.get(direction) = locations;
-        auto locations_value = pacs::AudioLocationsCharValueBuilder::Create(locations.to_ullong())
-                                       ->SerializeToBytes();
-        BTA_GATTS_HandleValueIndication(conn_id, audio_channel_allocation_handle_.get(direction),
-                                        locations_value, ccc_value == GATT_CLT_CONFIG_INDICATION);
+
+        int val = locations.to_ulong();
+        std::string key = (direction == types::kLeAudioDirectionSink)
+                                  ? kLastNotifiedSinkAudioLocations
+                                  : kLastNotifiedSourceAudioLocations;
+        if (com_android_bluetooth_flags_leaudio_peripheral_persistent_storage()) {
+          device_tracker_.PersistAttribute(pac_device->pseudo_addr, key, val);
+        }
+
+        auto locations_value =
+                bluetooth::pacs::AudioLocationsCharValueBuilder::Create(locations.to_ullong())
+                        ->SerializeToBytes();
+        if (ccc_value == GATT_CLT_CONFIG_INDICATION) {
+          BTA_GATTS_HandleValueIndication(conn_id, audio_channel_allocation_handle_.get(direction),
+                                          locations_value);
+        } else {
+          BTA_GATTS_HandleValueNotification(
+                  conn_id, audio_channel_allocation_handle_.get(direction), locations_value);
+        }
       }
     }
   }
@@ -752,16 +889,21 @@ struct Pacs::service_impl {
       }
 
       log::debug("Sending indication for PAC set id: {}", pac_set.id);
-      std::vector<pacs::PacRecord> pac_gatt_value;
+      std::vector<bluetooth::pacs::PacRecord> pac_gatt_value;
       for (auto const& record : pac_set.records) {
-        pac_gatt_value.push_back(pacs::PacRecord(
-                pacs::CodecId(record.codec_id.coding_format, record.codec_id.vendor_company_id,
-                              record.codec_id.vendor_codec_id),
+        pac_gatt_value.push_back(bluetooth::pacs::PacRecord(
+                bluetooth::pacs::CodecId(record.codec_id.coding_format,
+                                         record.codec_id.vendor_company_id,
+                                         record.codec_id.vendor_codec_id),
                 record.codec_spec_caps, record.metadata));
       }
-      auto pac_value = pacs::PacCharValueBuilder::Create(pac_gatt_value)->SerializeToBytes();
-      BTA_GATTS_HandleValueIndication(conn_id, char_handle, pac_value,
-                                      ccc_value == GATT_CLT_CONFIG_INDICATION);
+      auto pac_value =
+              bluetooth::pacs::PacCharValueBuilder::Create(pac_gatt_value)->SerializeToBytes();
+      if (ccc_value == GATT_CLT_CONFIG_INDICATION) {
+        BTA_GATTS_HandleValueIndication(conn_id, char_handle, pac_value);
+      } else {
+        BTA_GATTS_HandleValueNotification(conn_id, char_handle, pac_value);
+      }
     }
   }
 
@@ -819,9 +961,9 @@ void Pacs::RegisterGattService(const Pacs::ServiceDescriptor& service, Pacs::Cal
   service_impl_->RegisterGattService(service, callbacks);
 }
 
-void Pacs::UpdateAvailableAudioContexts(const RawAddress& pseudo_addr,
+bool Pacs::UpdateAvailableAudioContexts(const RawAddress& pseudo_addr,
                                         const BidirectionalPair<AudioContexts>& contexts) {
-  service_impl_->UpdateAvailableAudioContexts(pseudo_addr, contexts);
+  return service_impl_->UpdateAvailableAudioContexts(pseudo_addr, contexts);
 }
 
 void Pacs::UpdateAudioChannelLocations(const BidirectionalPair<AudioLocations>& audio_locations) {
@@ -847,7 +989,7 @@ void Pacs::Dump(std::stringstream& stream) const {
     return;
   }
 
-  stream << "    server_if: " << +service_impl_->server_if_ << "\n";
+  stream << "    app_id: " << +service_impl_->server_if_ << "\n";
   stream << "    callbacks: " << (service_impl_->callbacks_ == nullptr ? "NOT SET" : "SET") << "\n";
   stream << "    service_handle: 0x" << std::hex << service_impl_->service_handle_ << "\n";
   stream << "    available_audio_context_handle: 0x"
@@ -885,6 +1027,12 @@ void Pacs::Dump(std::stringstream& stream) const {
                    << data.last_notified_audio_locations.sink
                    << ", source=" << data.last_notified_audio_locations.source << "\n";
           });
+}
+
+void Pacs::DisconnectCallbacks() {
+  if (service_impl_) {
+    service_impl_->callbacks_ = nullptr;
+  }
 }
 
 }  // namespace bluetooth::le_audio

@@ -23,6 +23,7 @@
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/bt_octets.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -40,8 +41,10 @@ void bluetooth::shim::ACL_CancelClassicConnection(const RawAddress& /* raw_addre
 void bluetooth::shim::ACL_ConfigureLePrivacy(bool /* is_le_privacy_enabled */) {
   inc_func_call_count(__func__);
 }
-void bluetooth::shim::ACL_WriteData(uint16_t /* handle */, BT_HDR* /* p_buf */) {
+size_t bluetooth::shim::ACL_WriteData(uint16_t /* handle */, BT_HDR* /* p_buf */,
+                                      bool /* is_le */) {
   inc_func_call_count(__func__);
+  return 0;
 }
 void bluetooth::shim::ACL_Flush(uint16_t /* handle */) { inc_func_call_count(__func__); }
 void bluetooth::shim::ACL_Disconnect(uint16_t /* handle */, bool /* is_classic */,
@@ -65,9 +68,21 @@ std::optional<uint8_t> bluetooth::shim::ACL_GetAdvertisingSetConnectedTo(
   return std::nullopt;
 }
 
+bool bluetooth::shim::ACL_IsLeConnectionUp(const RawAddress& /* address */) {
+  inc_func_call_count(__func__);
+  return false;
+}
+
 void bluetooth::shim::ACL_LeSubrateRequest(uint16_t /* hci_handle */, uint16_t /* subrate_min */,
                                            uint16_t /* subrate_max */, uint16_t /* max_latency */,
                                            uint16_t /* cont_num */, uint16_t /* sup_tout */) {
+  inc_func_call_count(__func__);
+}
+
+void bluetooth::shim::ACL_LeSetDefaultSubrate(uint16_t /* subrate_min */,
+                                              uint16_t /* subrate_max */,
+                                              uint16_t /* max_latency */, uint16_t /* cont_num */,
+                                              uint16_t /* sup_tout */) {
   inc_func_call_count(__func__);
 }
 

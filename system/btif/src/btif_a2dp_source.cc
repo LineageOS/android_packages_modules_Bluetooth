@@ -67,9 +67,11 @@
 #include <cutils/trace.h>
 #endif
 
+using bluetooth::audio::a2dp::SetupCodecStatus;
 using bluetooth::audio::a2dp::Status;
 using bluetooth::common::RepeatingTimer;
 using namespace bluetooth;
+using namespace std::chrono_literals;
 
 /**
  * The typical runlevel of the tx queue size is ~1 buffer
@@ -191,6 +193,10 @@ public:
         sw_audio_is_encoding(false),
         encoder_interface(nullptr),
         encoder_interval_ms(0),
+        offload_enabled(false),
+        offload_v2_supported(false),
+        is_hal_offloading(false),
+        ack_stream_suspended_pending(false),
         state_(kStateOff) {}
 
   void Reset() {
@@ -198,14 +204,26 @@ public:
     tx_audio_queue = nullptr;
     tx_flush = false;
     if (btif_a2dp_source_is_streaming()) {
-      media_alarm.CancelAndWait();
+      CancelMediaAlarm();
       wakelock_release();
     }
     encoder_interface = nullptr;
     encoder_interval_ms = 0;
     stats.Reset();
     accumulated_stats.Reset();
+    // Do not reset offload_enabled - it is set once at Bluetooth startup
+    is_hal_offloading = false;
+    ack_stream_suspended_pending = false;
     state_ = kStateOff;
+  }
+
+  void CancelMediaAlarm() {
+    if (com_android_bluetooth_flags_a2dp_media_alarm_cancel_timeout()) {
+      log::assert_that(media_alarm.Cancel().wait_for(1s) == std::future_status::ready,
+                       "failed to cancel the media alarm");
+    } else {
+      media_alarm.CancelAndWait();
+    }
   }
 
   BtifA2dpSource::RunState State() const { return state_; }
@@ -232,6 +250,10 @@ public:
   uint64_t encoder_interval_ms; /* Local copy of the encoder interval */
   BtifMediaStats stats;
   BtifMediaStats accumulated_stats;
+  bool offload_enabled;
+  bool offload_v2_supported;
+  bool is_hal_offloading;
+  bool ack_stream_suspended_pending;
 
 private:
   BtifA2dpSource::RunState state_;
@@ -248,10 +270,9 @@ static bluetooth::common::MessageLoopThread btif_a2dp_source_thread(
 static BtifA2dpSource btif_a2dp_source_cb;
 static uint8_t btif_a2dp_source_dynamic_audio_buffer_size = MAX_OUTPUT_A2DP_FRAME_QUEUE_SZ;
 
-static void btif_a2dp_source_init_delayed(void);
 static bool btif_a2dp_source_startup(void);
-static void btif_a2dp_source_start_session_delayed(const RawAddress& peer_address,
-                                                   std::promise<void> start_session_promise);
+static void btif_a2dp_source_start_session_delayed(
+        const RawAddress& peer_address, std::promise<A2dpTransitionStatus> peer_ready_promise);
 static void btif_a2dp_source_audio_tx_start_event(void);
 static void btif_a2dp_source_audio_tx_stop_event(void);
 static void btif_a2dp_source_audio_tx_flush_event(void);
@@ -259,7 +280,7 @@ static void btif_a2dp_source_cleanup_codec_delayed();
 static void btif_a2dp_source_encoder_user_config_update_event(
         const RawAddress& peer_address,
         const std::vector<btav_a2dp_codec_config_t>& codec_user_preferences,
-        std::promise<void> peer_ready_promise);
+        std::promise<A2dpTransitionStatus> peer_ready_promise);
 static void btif_a2dp_source_audio_feeding_update_event(
         const btav_a2dp_codec_config_t& codec_audio_config);
 static bool btif_a2dp_source_audio_tx_flush_req(void);
@@ -317,23 +338,8 @@ static void btif_a2dp_source_accumulate_stats(BtifMediaStats* src, BtifMediaStat
   src->Reset();
 }
 
-bool btif_a2dp_source_init(void) {
-  log::info("");
-
-  // Start A2DP Source media task
-  btif_a2dp_source_thread.StartUp();
-
-  if (!btif_a2dp_source_thread.EnableRealTimeScheduling()) {
-#if defined(__ANDROID__)
-    log::fatal("unable to enable real time scheduling");
-#endif
-  }
-
-  do_in_main_thread(base::BindOnce(&btif_a2dp_source_init_delayed));
-  return true;
-}
-
 class A2dpStreamCallbacks : public bluetooth::audio::a2dp::StreamCallbacks {
+public:
   Status StartStream(bool low_latency) const override {
     // Check if a phone call is currently active.
     if (!bluetooth::headset::IsCallIdle()) {
@@ -358,15 +364,8 @@ class A2dpStreamCallbacks : public bluetooth::audio::a2dp::StreamCallbacks {
       log::error("unable to start stream: not ready");
       return Status::FAILURE;
     }
-
-    // TODO: Remove the entire invoke_switch_codec_cb code path (Native -> JNI -> Java)
-    //  when removing the flag a2dp_handle_sa_reconfig_in_native
-    if (com_android_bluetooth_flags_a2dp_handle_sa_reconfig_in_native()) {
-      btif_av_source_set_low_latency_codec(low_latency);
-    } else {
-      // Check if codec needs to be switched prior to stream start.
-      invoke_switch_codec_cb(low_latency);
-    }
+    // Check if codec needs to be switched prior to stream start.
+    btif_av_source_set_low_latency_codec(low_latency);
 
     // Post start event. The start request is pending, completion will be
     // notified to bluetooth::audio::a2dp::ack_stream_started.
@@ -375,6 +374,14 @@ class A2dpStreamCallbacks : public bluetooth::audio::a2dp::StreamCallbacks {
   }
 
   Status SuspendStream() const override {
+    // Check if the stream is starting.
+    if (com_android_bluetooth_flags_a2dp_allow_latency_sync_on_started() &&
+        btif_av_stream_is_starting(A2dpType::kSource)) {
+      btif_av_clear_remote_suspend_flag(A2dpType::kSource);
+      log::warn("stream is starting, suspend should be handled by stream started");
+      return Status::FAILURE;
+    }
+
     // Check if the stream is already suspended.
     if (!btif_av_stream_started_ready(A2dpType::kSource)) {
       btif_av_clear_remote_suspend_flag(A2dpType::kSource);
@@ -403,7 +410,6 @@ class A2dpStreamCallbacks : public bluetooth::audio::a2dp::StreamCallbacks {
   }
 
   Status SetLatencyMode(bool low_latency) const override {
-    invoke_switch_buffer_size_cb(low_latency);
     btif_av_set_low_latency(low_latency);
     return Status::SUCCESS;
   }
@@ -416,17 +422,31 @@ class A2dpStreamCallbacks : public bluetooth::audio::a2dp::StreamCallbacks {
 
 static const A2dpStreamCallbacks a2dp_stream_callbacks;
 
-static void btif_a2dp_source_init_delayed(void) {
+bool btif_a2dp_source_init(bool offload_enabled, bool offload_v2_supported,
+                           const std::vector<btav_a2dp_codec_config_t>& offloading_preference) {
   log::info("");
+
+  // Start A2DP Source media task
+  btif_a2dp_source_thread.StartUp();
+
+  if (!btif_a2dp_source_thread.EnableRealTimeScheduling()) {
+#if defined(__ANDROID__)
+    log::fatal("unable to enable real time scheduling");
+#endif
+  }
+
+  btif_a2dp_source_cb.offload_enabled = offload_enabled;
+  btif_a2dp_source_cb.offload_v2_supported = offload_v2_supported;
   // When codec extensibility is enabled in the audio HAL interface,
   // the provider needs to be initialized earlier in order to ensure
   // get_a2dp_configuration and parse_a2dp_configuration can be
   // invoked before the stream is started.
-  bluetooth::audio::a2dp::init(get_main_thread(), &a2dp_stream_callbacks,
-                               btif_av_is_a2dp_offload_enabled());
+  bluetooth::audio::a2dp::init(get_main_thread(), &a2dp_stream_callbacks, offload_enabled,
+                               offload_v2_supported, offloading_preference);
+  return true;
 }
 
-static bool btif_a2dp_source_startup(void) {
+static bool btif_a2dp_source_startup() {
   log::info("state={}", btif_a2dp_source_cb.StateStr());
 
   if (btif_a2dp_source_cb.State() != BtifA2dpSource::kStateOff) {
@@ -438,8 +458,11 @@ static bool btif_a2dp_source_startup(void) {
   btif_a2dp_source_cb.SetState(BtifA2dpSource::kStateStartingUp);
   btif_a2dp_source_cb.tx_audio_queue = fixed_queue_new(SIZE_MAX);
 
-  if (!bluetooth::audio::a2dp::init(get_main_thread(), &a2dp_stream_callbacks,
-                                    btif_av_is_a2dp_offload_enabled())) {
+  // offloading_preference was already set at stack initialization, pass
+  // an empty vector to the A2DP HAL interface.
+  if (!bluetooth::audio::a2dp::init(
+              get_main_thread(), &a2dp_stream_callbacks, btif_a2dp_source_cb.offload_enabled,
+              btif_a2dp_source_cb.offload_v2_supported, std::vector<btav_a2dp_codec_config_t>())) {
     log::warn("Failed to setup the bluetooth audio HAL");
   }
 
@@ -448,7 +471,7 @@ static bool btif_a2dp_source_startup(void) {
 }
 
 bool btif_a2dp_source_start_session(const RawAddress& peer_address,
-                                    std::promise<void> peer_ready_promise) {
+                                    std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("peer_address={} state={}", peer_address, btif_a2dp_source_cb.StateStr());
 
   btif_a2dp_source_audio_tx_flush_req();
@@ -507,26 +530,29 @@ static bool get_rate_control_enabled(A2dpCodecConfig* a2dp_codec_config) {
           codec_config.codec_specific_1 % 10 == A2DP_LDAC_QUALITY_ABR);
 }
 
-static void btif_a2dp_source_start_session_delayed(const RawAddress& peer_address,
-                                                   std::promise<void> peer_ready_promise) {
+static void btif_a2dp_source_start_session_delayed(
+        const RawAddress& peer_address, std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("peer_address={} state={}", peer_address, btif_a2dp_source_cb.StateStr());
 
   tA2DP_ENCODER_INIT_PEER_PARAMS peer_params;
   bta_av_co_get_peer_params(peer_address, &peer_params);
   if (!bta_av_co_set_active_source_peer(peer_address)) {
     log::error("Cannot stream audio: cannot set active peer to {}", peer_address);
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
     return;
   }
 
   const tA2DP_ENCODER_INTERFACE* encoder_interface = bta_av_co_get_encoder_interface(peer_address);
   if (encoder_interface == nullptr) {
     log::error("Cannot stream audio: no source encoder interface");
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
     return;
   }
 
   A2dpCodecConfig* a2dp_codec_config = bta_av_get_a2dp_current_codec();
   if (a2dp_codec_config == nullptr) {
     log::error("Cannot stream audio: current codec is not set");
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
     return;
   }
 
@@ -543,38 +569,42 @@ static void btif_a2dp_source_start_session_delayed(const RawAddress& peer_addres
   btif_a2dp_source_cb.encoder_interval_ms =
           btif_a2dp_source_cb.encoder_interface->get_encoder_interval_ms();
 
-  if (bluetooth::audio::a2dp::is_hal_enabled()) {
+  {
     bluetooth::audio::a2dp::ahal_codec_configuration config = {
             .peer_mtu = btif_a2dp_get_peer_mtu(a2dp_codec_config),
             .preferred_encoding_interval_us = bta_av_co_get_encoder_preferred_interval_us(),
             .codec_bitrate = a2dp_codec_config->getTrackBitRate(),
             .codec_config = a2dp_codec_config->getCodecConfig(),
+            .codec_id = a2dp_codec_config->codecId(),
     };
     a2dp_codec_config->copyOutOtaCodecConfig(config.codec_specific_information_elements);
 
     log::debug("{}", config.ToString());
 
-    bluetooth::audio::a2dp::setup_codec(config);
+    auto status = bluetooth::audio::a2dp::setup_codec(config);
+    if (status == SetupCodecStatus::FAILURE) {
+      log::error("Failed to set up codec in HAL");
+    }
+    btif_a2dp_source_cb.is_hal_offloading = (status == SetupCodecStatus::OFFLOAD_ENCODING_V1 ||
+                                             status == SetupCodecStatus::OFFLOAD_ENCODING_V2);
   }
 
   if (btif_a2dp_source_cb.State() != BtifA2dpSource::kStateRunning) {
     log::error("A2DP Source media task is not running");
-    peer_ready_promise.set_value();
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
     return;
   }
 
-  if (bluetooth::audio::a2dp::is_hal_enabled()) {
-    bluetooth::audio::a2dp::start_session();
-    bluetooth::audio::a2dp::set_remote_delay(btif_av_get_audio_delay(A2dpType::kSource));
-  }
+  bluetooth::audio::a2dp::start_session();
+  bluetooth::audio::a2dp::set_remote_delay(btif_av_get_audio_delay(A2dpType::kSource));
 
   bta_av_co_report_codec_config_changed(peer_address);
-  peer_ready_promise.set_value();
+  peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
 }
 
 bool btif_a2dp_source_restart_session(const RawAddress& old_peer_address,
                                       const RawAddress& new_peer_address,
-                                      std::promise<void> peer_ready_promise) {
+                                      std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("old_peer_address={} new_peer_address={} state={}", old_peer_address, new_peer_address,
             btif_a2dp_source_cb.StateStr());
 
@@ -613,9 +643,7 @@ bool btif_a2dp_source_end_session(const RawAddress& peer_address) {
     log::error("A2DP Source media task is not running");
   }
 
-  if (bluetooth::audio::a2dp::is_hal_enabled()) {
-    bluetooth::audio::a2dp::end_session();
-  }
+  bluetooth::audio::a2dp::end_session();
 
   return true;
 }
@@ -640,7 +668,7 @@ void btif_a2dp_source_shutdown(std::promise<void> shutdown_complete_promise) {
 
   // Stop the timer.
   if (btif_a2dp_source_is_streaming()) {
-    btif_a2dp_source_cb.media_alarm.CancelAndWait();
+    btif_a2dp_source_cb.CancelMediaAlarm();
     wakelock_release();
   }
 
@@ -668,12 +696,15 @@ void btif_a2dp_source_cleanup(void) {
 // This runs on worker thread
 bool btif_a2dp_source_is_streaming(void) { return btif_a2dp_source_cb.media_alarm.IsScheduled(); }
 
+bool btif_a2dp_source_is_hal_offloading(void) { return btif_a2dp_source_cb.is_hal_offloading; }
+
 static void btif_a2dp_source_cleanup_codec_delayed() {
   log::info("state={}", btif_a2dp_source_cb.StateStr());
   if (btif_a2dp_source_cb.encoder_interface != nullptr) {
     btif_a2dp_source_cb.encoder_interface->encoder_cleanup();
     btif_a2dp_source_cb.encoder_interface = nullptr;
   }
+  btif_a2dp_source_cb.is_hal_offloading = false;
 }
 
 void btif_a2dp_source_start_audio_req(void) {
@@ -691,7 +722,7 @@ void btif_a2dp_source_stop_audio_req(void) {
 void btif_a2dp_source_encoder_user_config_update_req(
         const RawAddress& peer_address,
         const std::vector<btav_a2dp_codec_config_t>& codec_user_preferences,
-        std::promise<void> peer_ready_promise) {
+        std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("peer_address={} state={} {} codec_preference(s)", peer_address,
             btif_a2dp_source_cb.StateStr(), codec_user_preferences.size());
 
@@ -707,7 +738,7 @@ void btif_a2dp_source_encoder_user_config_update_req(
 static void btif_a2dp_source_encoder_user_config_update_event(
         const RawAddress& peer_address,
         const std::vector<btav_a2dp_codec_config_t>& codec_user_preferences,
-        std::promise<void> peer_ready_promise) {
+        std::promise<A2dpTransitionStatus> peer_ready_promise) {
   bool restart_output = false;
   bool success = false;
   for (auto codec_user_config : codec_user_preferences) {
@@ -719,23 +750,38 @@ static void btif_a2dp_source_encoder_user_config_update_event(
     }
   }
   if (success && restart_output) {
+    if (com_android_bluetooth_flags_a2dp_fix_session_corruption_on_reconfig_bypass()) {
+      // Restart the session if the codec for the active peer is updated
+      if (!peer_address.IsEmpty() && peer_address == btif_av_source_active_peer()) {
+        btif_a2dp_source_end_session(peer_address);
+      }
+    }
     // Codec reconfiguration is in progress, and it is safe to unlock since
     // remaining tasks like starting audio session and reporting new codec
-    // will be handled by BTA_AV_RECONFIG_EVT later.
-    peer_ready_promise.set_value();
+    // will be handled by tBTA_AV_EVT::RECONFIG later.
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
     return;
   }
   if (!success) {
     log::error("cannot update codec user configuration(s)");
   }
-  if (!peer_address.IsEmpty() && peer_address == btif_av_source_active_peer()) {
-    // No more actions needed with remote, and if succeed, user had changed the
-    // config like the bits per sample only. Let's resume the session now.
-    btif_a2dp_source_start_session(peer_address, std::move(peer_ready_promise));
+
+  if (com_android_bluetooth_flags_a2dp_fix_session_corruption_on_reconfig_bypass()) {
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
   } else {
-    // Unlock for non-active peer
-    peer_ready_promise.set_value();
+    if (!peer_address.IsEmpty() && peer_address == btif_av_source_active_peer()) {
+      // No more actions needed with remote, and if succeed, user had changed the
+      // config like the bits per sample only. Let's resume the session now.
+      btif_a2dp_source_start_session(peer_address, std::move(peer_ready_promise));
+    } else {
+      // Unlock for non-active peer
+      peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
+    }
   }
+
+  // Report the reconfiguration event completed and no action required at the
+  // protocol level.
+  btif_av_handle_reconfig_event(peer_address, restart_output, success);
 }
 
 void btif_a2dp_source_feeding_update_req(const btav_a2dp_codec_config_t& codec_audio_config) {
@@ -773,10 +819,18 @@ void btif_a2dp_source_on_stopped(tBTA_AV_SUSPEND* p_av_suspend) {
     log::error("A2DP stop failed: status={}, initiator={}", p_av_suspend->status,
                p_av_suspend->initiator);
     if (p_av_suspend->initiator) {
+      btif_a2dp_source_cb.ack_stream_suspended_pending = false;
       bluetooth::audio::a2dp::ack_stream_suspended(Status::FAILURE);
     }
-  } else {
-    bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+  } else if (p_av_suspend == nullptr || p_av_suspend->initiator) {
+    if (btif_a2dp_source_cb.is_hal_offloading || !btif_a2dp_source_is_streaming()) {
+      // If we are offloaded or not currently streaming in software mode, we can ACK
+      // success immediately.
+      btif_a2dp_source_cb.ack_stream_suspended_pending = false;
+      bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+    } else {
+      btif_a2dp_source_cb.ack_stream_suspended_pending = true;
+    }
   }
 
   if (btif_a2dp_source_cb.State() == BtifA2dpSource::kStateOff) {
@@ -791,7 +845,9 @@ void btif_a2dp_source_on_stopped(tBTA_AV_SUSPEND* p_av_suspend) {
   // request to stop media task
   btif_a2dp_source_stop_audio_req();
 
-  // once software stream is fully stopped we will ack back
+  // If we are active in software mode, the ACK will be sent on the main
+  // thread once the worker thread has fully stopped the media encoding timer loop.
+  // This prevents the HAL from releasing resources while the stack is still reading.
 }
 
 void btif_a2dp_source_on_suspended(tBTA_AV_SUSPEND* p_av_suspend) {
@@ -808,10 +864,18 @@ void btif_a2dp_source_on_suspended(tBTA_AV_SUSPEND* p_av_suspend) {
     log::warn("A2DP suspend failed: status={}, initiator={}", p_av_suspend->status,
               p_av_suspend->initiator);
     if (p_av_suspend->initiator) {
+      btif_a2dp_source_cb.ack_stream_suspended_pending = false;
       bluetooth::audio::a2dp::ack_stream_suspended(Status::FAILURE);
     }
-  } else if (btif_av_is_a2dp_offload_running()) {
-    bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+  } else if (p_av_suspend->initiator) {
+    if (btif_a2dp_source_cb.is_hal_offloading || !btif_a2dp_source_is_streaming()) {
+      // If we are offloaded or not currently streaming in software mode, we can ACK
+      // success immediately.
+      btif_a2dp_source_cb.ack_stream_suspended_pending = false;
+      bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+    } else {
+      btif_a2dp_source_cb.ack_stream_suspended_pending = true;
+    }
   }
 
   // ensure tx frames are immediately suspended
@@ -820,7 +884,9 @@ void btif_a2dp_source_on_suspended(tBTA_AV_SUSPEND* p_av_suspend) {
   // stop timer tick
   btif_a2dp_source_stop_audio_req();
 
-  // once software stream is fully stopped we will ack back
+  // If we are active in software mode, the ACK will be sent on the main
+  // thread once the worker thread has fully stopped the media encoding timer loop.
+  // This prevents the HAL from releasing resources while the stack is still reading.
 }
 
 /* when true media task discards any tx frames */
@@ -842,7 +908,7 @@ static void btif_a2dp_source_audio_tx_start_event(void) {
     btif_a2dp_source_cb.stats.codec_index = codec_config->codecIndex();
   }
 
-  if (btif_av_is_a2dp_offload_running()) {
+  if (btif_a2dp_source_cb.is_hal_offloading) {
     return;
   }
 
@@ -872,24 +938,29 @@ static void btif_a2dp_source_audio_tx_stop_event(void) {
   btif_a2dp_source_accumulate_stats(&btif_a2dp_source_cb.stats,
                                     &btif_a2dp_source_cb.accumulated_stats);
 
-  if (btif_av_is_a2dp_offload_running()) {
+  if (btif_a2dp_source_cb.is_hal_offloading) {
     return;
   }
 
   if (!btif_a2dp_source_is_streaming()) {
+    if (btif_a2dp_source_cb.ack_stream_suspended_pending) {
+      btif_a2dp_source_cb.ack_stream_suspended_pending = false;
+      bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+    }
     return;
   }
 
-  if (com_android_bluetooth_flags_flush_a2dp_fmq_on_stop()) {
-    // Flush the audio data left in the FMQ.
-    bluetooth::audio::a2dp::flush_source();
-  }
+  // Flush the audio data left in the FMQ.
+  bluetooth::audio::a2dp::flush_source();
 
   // Stop the timer first.
-  btif_a2dp_source_cb.media_alarm.CancelAndWait();
+  btif_a2dp_source_cb.CancelMediaAlarm();
   wakelock_release();
 
-  bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+  if (btif_a2dp_source_cb.ack_stream_suspended_pending) {
+    btif_a2dp_source_cb.ack_stream_suspended_pending = false;
+    bluetooth::audio::a2dp::ack_stream_suspended(Status::SUCCESS);
+  }
 
   // audio engine stopped, reset tx suspended flag.
   btif_a2dp_source_cb.tx_flush = false;
@@ -1022,7 +1093,7 @@ static void btif_a2dp_source_audio_tx_flush_event(void) {
   /* Flush all enqueued audio buffers (encoded) */
   log::info("state={}", btif_a2dp_source_cb.StateStr());
 
-  if (btif_av_is_a2dp_offload_running()) {
+  if (btif_a2dp_source_cb.is_hal_offloading) {
     return;
   }
 
@@ -1224,7 +1295,7 @@ static void btif_a2dp_source_update_metrics(void) {
 
   bluetooth::metrics::A2dpSession metrics;
   metrics.codec_index = stats.codec_index;
-  metrics.is_a2dp_offload = btif_av_is_a2dp_offload_running();
+  metrics.is_a2dp_offload = btif_a2dp_source_cb.is_hal_offloading;
 
   // session_start_us is 0 when btif_a2dp_source_start_audio_req() is not called
   // mark the metric duration as invalid (-1) in this case

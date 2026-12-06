@@ -99,7 +99,6 @@ std::promise<connection_state_cb_t> g_bthh_connection_state_promise;
 
 bt_callbacks_t bt_callbacks = {
         .size = sizeof(bt_callbacks_t),
-        .adapter_state_changed_cb = nullptr,     // adapter_state_changed_callback
         .adapter_properties_cb = nullptr,        // adapter_properties_callback
         .remote_device_properties_cb = nullptr,  // remote_device_properties_callback
         .device_found_cb = nullptr,              // device_found_callback
@@ -116,8 +115,6 @@ bt_callbacks_t bt_callbacks = {
         .energy_info_cb = nullptr,               // energy_info_callback
         .link_quality_report_cb = nullptr,       // link_quality_report_callback
         .generate_local_oob_data_cb = nullptr,   // generate_local_oob_data_callback
-        .switch_buffer_size_cb = nullptr,        // switch_buffer_size_callback
-        .switch_codec_cb = nullptr,              // switch_codec_callback
         .le_rand_cb = nullptr,                   // le_rand_callback
 };
 

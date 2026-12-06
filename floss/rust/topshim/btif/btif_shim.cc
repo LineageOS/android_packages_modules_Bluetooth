@@ -36,9 +36,6 @@ namespace internal {
 // Singleton instance of BtIntf
 static BtIntf* g_bt_if;
 
-// Callbacks for bt_callbacks_t
-static void adapter_state_cb(bt_state_t state) { rusty::adapter_state_cb(state); }
-
 static void adapter_properties_cb(bt_status_t status, int num_properties,
                                   bt_property_t* properties) {
   rusty::adapter_properties_cb(status, toRustSlice(num_properties, properties));
@@ -91,7 +88,7 @@ static void acl_state_cb(bt_status_t status, AclLinkSpec& link_spec, bt_acl_stat
 static void thread_evt_cb(bt_cb_thread_evt evt) { rusty::thread_evt_cb(evt); }
 
 static void key_missing_cb(const RawAddress bd_addr, uint8_t reason) {
-  rusty::key_missing_cb(bd_addr, reason);
+  rusty::bond_loss_cb(bd_addr, reason);
 }
 
 // Null implementation of unused callbacks
@@ -105,14 +102,11 @@ static void link_quality_report_cb(uint64_t timestamp, int report_id, int rssi, 
                                    int retransmission_count, int packets_not_receive_count,
                                    int negative_acknowledgement_count) {}
 static void generate_local_oob_data_cb(tBT_TRANSPORT transport, bt_oob_data_t oob_data) {}
-static void switch_buffer_size_cb(bool is_low_latency_buffer_size) {}
-static void switch_codec_cb(bool is_low_latency_buffer_size) {}
 static void le_rand_cb(uint64_t random) {}
 static void encryption_change_cb(const bt_encryption_change_evt encryption_change) {}
 
 bt_callbacks_t bt_callbacks = {
         sizeof(bt_callbacks_t),
-        adapter_state_cb,
         adapter_properties_cb,
         remote_device_properties_cb,
         device_found_cb,
@@ -129,10 +123,8 @@ bt_callbacks_t bt_callbacks = {
         energy_info_cb,
         link_quality_report_cb,
         generate_local_oob_data_cb,
-        switch_buffer_size_cb,
-        switch_codec_cb,
         le_rand_cb,
-        key_missing_cb,
+        bond_loss_cb,
         encryption_change_cb,
 };
 
@@ -157,12 +149,11 @@ bt_os_callouts_t bt_os_callouts = {
 void BtIntf::set_adapter_index(int adapter_index) const { intf_->set_adapter_index(adapter_index); }
 
 void BtIntf::bluetooth_init(bool guest_mode, bool is_common_criteria_mode,
-                            int config_compare_result, bool is_atv,
-                            ::rust::String hci_instance_name) const {
+                            int config_compare_result, ::rust::String hci_instance_name) const {
   ::bluetooth_init(&internal::bt_callbacks, guest_mode, is_common_criteria_mode,
-                   config_compare_result, is_atv,
+                   config_compare_result,
                    std::string(hci_instance_name.data(), hci_instance_name.size()),
-                   &internal::bt_os_callouts, /* autonomous_repairing_initiation = */ false);
+                   &internal::bt_os_callouts);
 }
 
 void BtIntf::bluetooth_enable(::rust::String local_name) const {
@@ -232,39 +223,11 @@ bluetooth::avrcp::ServiceInterface* BtIntf::get_avrcp_service() const {
   return intf_->get_avrcp_service();
 }
 
-int BtIntf::generate_local_oob_data(tBT_TRANSPORT transport) const {
-  return intf_->generate_local_oob_data(transport);
-}
-
 int BtIntf::clear_event_filter() const { return intf_->clear_event_filter(); }
-
-int BtIntf::clear_event_mask() const { return intf_->clear_event_mask(); }
-
-int BtIntf::clear_filter_accept_list() const { return intf_->clear_filter_accept_list(); }
 
 int BtIntf::disconnect_all_acls() const { return intf_->disconnect_all_acls(); }
 
-int BtIntf::disconnect_acl(RawAddress bd_addr, int transport) const {
-  return intf_->disconnect_acl(bd_addr, transport);
-}
-
-int BtIntf::le_rand() const { return intf_->le_rand(); }
-
-int BtIntf::set_event_filter_inquiry_result_all_devices() const {
-  return intf_->set_event_filter_inquiry_result_all_devices();
-}
-
-int BtIntf::set_default_event_mask_except(uint64_t mask, uint64_t le_mask) const {
-  return intf_->set_default_event_mask_except(mask, le_mask);
-}
-
-int BtIntf::restore_filter_accept_list() const { return intf_->restore_filter_accept_list(); }
-
 int BtIntf::allow_wake_by_hid() const { return intf_->allow_wake_by_hid(); }
-
-int BtIntf::set_event_filter_connection_setup_all_devices() const {
-  return intf_->set_event_filter_connection_setup_all_devices();
-}
 
 int BtIntf::set_suspend_state(bool suspend) const { return intf_->set_suspend_state(suspend); }
 

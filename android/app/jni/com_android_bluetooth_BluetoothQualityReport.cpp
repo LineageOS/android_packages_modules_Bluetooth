@@ -45,7 +45,7 @@ static jfieldID sCallbacksField;
 
 class BluetoothQualityReportCallbacksImpl : public bluetooth::bqr::BluetoothQualityReportCallbacks {
 public:
-  ~BluetoothQualityReportCallbacksImpl() = default;
+  ~BluetoothQualityReportCallbacksImpl() override = default;
 
   void bqr_delivery_callback(const RawAddress bd_addr, uint8_t lmp_ver, uint16_t lmp_subver,
                              uint16_t manufacturer_id, std::vector<uint8_t> bqr_raw_data) override {
@@ -56,7 +56,7 @@ public:
     if (!sCallbackEnv.valid()) {
       return;
     }
-    if (method_bqrDeliver == NULL) {
+    if (method_bqrDeliver == nullptr) {
       return;
     }
     if (mCallbacksObj == nullptr) {

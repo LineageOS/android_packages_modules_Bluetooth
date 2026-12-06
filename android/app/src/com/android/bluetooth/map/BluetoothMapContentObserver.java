@@ -32,6 +32,7 @@ import android.database.sqlite.SQLiteException;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Message;
 import android.os.ParcelFileDescriptor;
@@ -53,8 +54,8 @@ import android.util.Log;
 import android.util.Xml;
 
 import com.android.bluetooth.BluetoothMethodProxy;
+import com.android.bluetooth.PermissionUtil;
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.map.BluetoothMapContract.MessageColumns;
 import com.android.bluetooth.map.BluetoothMapUtils.TYPE;
@@ -479,8 +480,22 @@ public class BluetoothMapContentObserver {
         return smsType;
     }
 
+    private final HandlerThread mObserverThread;
+    private final Handler mObserverHandler;
+
+    {
+        if (Flags.mapFixAnr()) {
+            mObserverThread = new HandlerThread("BluetoothMapObserverThread");
+            mObserverThread.start();
+            mObserverHandler = new Handler(mObserverThread.getLooper());
+        } else {
+            mObserverThread = null;
+            mObserverHandler = new Handler();
+        }
+    }
+
     private final ContentObserver mObserver =
-            new ContentObserver(new Handler()) {
+            new ContentObserver(mObserverHandler) {
                 @Override
                 public void onChange(boolean selfChange) {
                     onChange(selfChange, null);
@@ -1157,7 +1172,6 @@ public class BluetoothMapContentObserver {
 
     @VisibleForTesting
     void sendEvent(Event evt) {
-
         if (!mTransmitEvents) {
             Log.v(TAG, "mTransmitEvents == false - don't send event.");
             return;
@@ -2187,7 +2201,6 @@ public class BluetoothMapContentObserver {
                  *  - only send delete event if message is not sent with transparency
                  */
                 if (!msg.transparent) {
-
                     // "old_folder" used only for MessageShift event
                     Event evt =
                             new Event(
@@ -2222,264 +2235,233 @@ public class BluetoothMapContentObserver {
 
     @VisibleForTesting
     void handleContactListChanges(Uri uri) {
-        if (uri.getAuthority().equals(mAuthority)) {
+        if (!uri.getAuthority().equals(mAuthority)) {
+            return;
+        }
+        if (mMapEventReportVersion == BluetoothMapUtils.MAP_EVENT_REPORT_V10
+                || mMapEventReportVersion == BluetoothMapUtils.MAP_EVENT_REPORT_V11) {
+            Log.v(TAG, "handleContactListChanges does not support convocontact notifications");
+            return;
+        }
+        try {
+            Log.v(TAG, "handleContactListChanges uri: " + uri.toString());
+            Cursor c = null;
+            boolean listChanged = false;
             try {
-                Log.v(TAG, "handleContactListChanges uri: " + uri.toString());
-                Cursor c = null;
-                boolean listChanged = false;
-                try {
-                    ConvoContactInfo cInfo = new ConvoContactInfo();
+                ConvoContactInfo cInfo = new ConvoContactInfo();
 
-                    if (mMapEventReportVersion != BluetoothMapUtils.MAP_EVENT_REPORT_V10
-                            && mMapEventReportVersion != BluetoothMapUtils.MAP_EVENT_REPORT_V11) {
-                        c =
-                                mProviderClient.query(
-                                        mContactUri,
-                                        BluetoothMapContract
-                                                .BT_CONTACT_CHATSTATE_PRESENCE_PROJECTION,
-                                        null,
-                                        null,
-                                        null);
-                        cInfo.setConvoColumns(c);
-                    } else {
-                        Log.v(
-                                TAG,
-                                "handleContactListChanges MAP version does not"
-                                        + "support convocontact notifications");
-                        return;
-                    }
+                c =
+                        mProviderClient.query(
+                                mContactUri,
+                                BluetoothMapContract.BT_CONTACT_CHATSTATE_PRESENCE_PROJECTION,
+                                null,
+                                null,
+                                null);
+                cInfo.setConvoColumns(c);
 
-                    HashMap<String, BluetoothMapConvoContactElement> contactList =
-                            new HashMap<String, BluetoothMapConvoContactElement>(
-                                    getContactList().size());
+                HashMap<String, BluetoothMapConvoContactElement> contactList =
+                        new HashMap<String, BluetoothMapConvoContactElement>(
+                                getContactList().size());
 
-                    synchronized (getContactList()) {
-                        if (c != null && c.moveToFirst()) {
-                            do {
-                                String uci = c.getString(cInfo.mContactColUci);
-                                long convoId = c.getLong(cInfo.mContactColConvoId);
-                                if (convoId == 0) {
+                synchronized (getContactList()) {
+                    if (c != null && c.moveToFirst()) {
+                        do {
+                            String uci = c.getString(cInfo.mContactColUci);
+                            long convoId = c.getLong(cInfo.mContactColConvoId);
+                            if (convoId == 0) {
+                                continue;
+                            }
+
+                            BluetoothMapUtils.printCursor(c);
+
+                            BluetoothMapConvoContactElement contact = getContactList().remove(uci);
+
+                            /*
+                             * We must filter out any actions made by the
+                             * MCE, hence do not send e.g. a message deleted
+                             * and/or MessageShift for messages deleted by
+                             * the MCE.
+                             */
+                            if (contact == null) {
+                                listChanged = true;
+                                // New contact - added to conversation and tracked here
+                                if (mMapEventReportVersion == BluetoothMapUtils.MAP_EVENT_REPORT_V10
+                                        || mMapEventReportVersion
+                                                == BluetoothMapUtils.MAP_EVENT_REPORT_V11) {
                                     continue;
                                 }
+                                Event evt;
+                                String name = c.getString(cInfo.mContactColName);
+                                String displayName = c.getString(cInfo.mContactColNickname);
+                                String presenceStatus = c.getString(cInfo.mContactColPresenceText);
+                                int presenceState = c.getInt(cInfo.mContactColPresenceState);
+                                long lastActivity = c.getLong(cInfo.mContactColLastActive);
+                                int chatState = c.getInt(cInfo.mContactColChatState);
+                                int priority = c.getInt(cInfo.mContactColPriority);
+                                String btUid = c.getString(cInfo.mContactColBtUid);
 
-                                BluetoothMapUtils.printCursor(c);
+                                // Get Conversation information for
+                                // event
+                                //                                        Uri convoUri = Uri
+                                //
+                                // .parse(mAccount.mBase_uri
+                                //                                                        +
+                                // "/"
+                                //                                                        +
+                                // BluetoothMapContract
+                                // .TABLE_CONVERSATION);
+                                //                                        String whereClause
+                                // = "contacts._id = "
+                                //                                                + convoId;
+                                //                                        Cursor cConvo =
+                                // mProviderClient
+                                //
+                                // .query(convoUri,
+                                //
+                                // BluetoothMapContract
+                                // .BT_CONVERSATION_PROJECTION,
+                                //
+                                // whereClause, null, null);
+                                // TODO: will move out of the loop when merged with CB's
+                                // changes make sure to look up col index out side loop
+                                String convoName = null;
+                                //                                        if (cConvo != null
+                                //                                                &&
+                                // cConvo.moveToFirst()) {
+                                //                                            convoName =
+                                // cConvo
+                                //
+                                // .getString(cConvo
+                                //
+                                //  .getColumnIndex
+                                // (BluetoothMapContract.ConvoContactColumns.NAME));
+                                //                                        }
 
-                                BluetoothMapConvoContactElement contact =
-                                        getContactList().remove(uci);
+                                contact =
+                                        new BluetoothMapConvoContactElement(
+                                                uci,
+                                                name,
+                                                displayName,
+                                                presenceStatus,
+                                                presenceState,
+                                                lastActivity,
+                                                chatState,
+                                                priority,
+                                                btUid);
 
-                                /*
-                                 * We must filter out any actions made by the
-                                 * MCE, hence do not send e.g. a message deleted
-                                 * and/or MessageShift for messages deleted by
-                                 * the MCE.
-                                 */
-                                if (contact == null) {
-                                    listChanged = true;
-                                    /*
-                                     * New contact - added to conversation and
-                                     * tracked here
-                                     */
-                                    if (mMapEventReportVersion
-                                                    != BluetoothMapUtils.MAP_EVENT_REPORT_V10
-                                            && mMapEventReportVersion
-                                                    != BluetoothMapUtils.MAP_EVENT_REPORT_V11) {
-                                        Event evt;
-                                        String name = c.getString(cInfo.mContactColName);
-                                        String displayName = c.getString(cInfo.mContactColNickname);
-                                        String presenceStatus =
-                                                c.getString(cInfo.mContactColPresenceText);
-                                        int presenceState =
-                                                c.getInt(cInfo.mContactColPresenceState);
-                                        long lastActivity = c.getLong(cInfo.mContactColLastActive);
-                                        int chatState = c.getInt(cInfo.mContactColChatState);
-                                        int priority = c.getInt(cInfo.mContactColPriority);
-                                        String btUid = c.getString(cInfo.mContactColBtUid);
+                                contactList.put(uci, contact);
 
-                                        // Get Conversation information for
-                                        // event
-                                        //                                        Uri convoUri = Uri
-                                        //
-                                        // .parse(mAccount.mBase_uri
-                                        //                                                        +
-                                        // "/"
-                                        //                                                        +
-                                        // BluetoothMapContract
-                                        // .TABLE_CONVERSATION);
-                                        //                                        String whereClause
-                                        // = "contacts._id = "
-                                        //                                                + convoId;
-                                        //                                        Cursor cConvo =
-                                        // mProviderClient
-                                        //
-                                        // .query(convoUri,
-                                        //
-                                        // BluetoothMapContract
-                                        // .BT_CONVERSATION_PROJECTION,
-                                        //
-                                        // whereClause, null, null);
-                                        // TODO: will move out of the loop when merged with CB's
-                                        // changes make sure to look up col index out side loop
-                                        String convoName = null;
-                                        //                                        if (cConvo != null
-                                        //                                                &&
-                                        // cConvo.moveToFirst()) {
-                                        //                                            convoName =
-                                        // cConvo
-                                        //
-                                        // .getString(cConvo
-                                        //
-                                        //  .getColumnIndex
-                                        // (BluetoothMapContract.ConvoContactColumns.NAME));
-                                        //                                        }
+                                evt =
+                                        new Event(
+                                                EVENT_TYPE_CONVERSATION,
+                                                uci,
+                                                mAccount.getType(),
+                                                name,
+                                                String.valueOf(priority),
+                                                BluetoothMapUtils.getDateTimeString(lastActivity),
+                                                convoId,
+                                                convoName,
+                                                presenceState,
+                                                presenceStatus,
+                                                chatState);
 
-                                        contact =
-                                                new BluetoothMapConvoContactElement(
-                                                        uci,
-                                                        name,
-                                                        displayName,
-                                                        presenceStatus,
-                                                        presenceState,
-                                                        lastActivity,
-                                                        chatState,
-                                                        priority,
-                                                        btUid);
+                                sendEvent(evt);
 
-                                        contactList.put(uci, contact);
+                                continue;
+                            } // if (contact == null)
 
-                                        evt =
-                                                new Event(
-                                                        EVENT_TYPE_CONVERSATION,
-                                                        uci,
-                                                        mAccount.getType(),
-                                                        name,
-                                                        String.valueOf(priority),
-                                                        BluetoothMapUtils.getDateTimeString(
-                                                                lastActivity),
-                                                        convoId,
-                                                        convoName,
-                                                        presenceState,
-                                                        presenceStatus,
-                                                        chatState);
+                            // Not new - compare updated content
+                            //  Uri convoUri = Uri.parse(mAccount.mBase_uri + "/" +
+                            //                 BluetoothMapContract.TABLE_CONVERSATION);
+                            // // TODO: Should be changed to own provider interface name
+                            //  String whereClause = "contacts._id = " + convoId;
+                            //  Cursor cConvo = mProviderClient.query(convoUri,
+                            //                  BluetoothMapContract.BT_CONVERSATION_PROJECTION,
+                            //                  whereClause, null, null);
+                            // // TODO: will move out of the loop when merged with CB's
+                            // // changes make sure to look up col index out side loop
+                            String convoName = null;
+                            //  if (cConvo != null && cConvo.moveToFirst()) {
+                            //      convoName = cConvo.getString(
+                            //          cConvo.getColumnIndex(
+                            //              BluetoothMapContract.ConvoContactColumns.NAME));
+                            //  }
 
-                                        sendEvent(evt);
-                                    }
-
-                                } else {
-                                    // Not new - compare updated content
-                                    //                                    Uri convoUri = Uri
-                                    //
-                                    // .parse(mAccount.mBase_uri
-                                    //                                                    + "/"
-                                    //                                                    +
-                                    // BluetoothMapContract.TABLE_CONVERSATION);
-                                    // TODO: Should be changed to own provider interface name
-                                    //                                    String whereClause =
-                                    // "contacts._id = "
-                                    //                                            + convoId;
-                                    //                                    Cursor cConvo =
-                                    // mProviderClient
-                                    //                                            .query(convoUri,
-                                    //
-                                    // BluetoothMapContract
-                                    // .BT_CONVERSATION_PROJECTION,
-                                    //
-                                    // whereClause, null, null);
-                                    //                                    // TODO: will move out of
-                                    // the loop when merged with CB's
-                                    //                                    // changes make sure to
-                                    // look up col index out side loop
-                                    String convoName = null;
-                                    //                                    if (cConvo != null &&
-                                    // cConvo.moveToFirst()) {
-                                    //                                        convoName = cConvo
-                                    //
-                                    // .getString(cConvo
-                                    //
-                                    // .getColumnIndex(BluetoothMapContract
-                                    // .ConvoContactColumns.NAME));
-                                    //                                    }
-
-                                    // Check if presence is updated
-                                    int presenceState = c.getInt(cInfo.mContactColPresenceState);
-                                    String presenceStatus =
-                                            c.getString(cInfo.mContactColPresenceText);
-                                    String currentPresenceStatus = contact.getPresenceStatus();
-                                    if (contact.getPresenceAvailability() != presenceState
-                                            || !Objects.equals(
-                                                    currentPresenceStatus, presenceStatus)) {
-                                        long lastOnline = c.getLong(cInfo.mContactColLastOnline);
-                                        contact.setPresenceAvailability(presenceState);
-                                        contact.setLastActivity(lastOnline);
-                                        if (currentPresenceStatus != null
-                                                && !currentPresenceStatus.equals(presenceStatus)) {
-                                            contact.setPresenceStatus(presenceStatus);
-                                        }
-                                        Event evt =
-                                                new Event(
-                                                        EVENT_TYPE_PRESENCE,
-                                                        uci,
-                                                        mAccount.getType(),
-                                                        contact.getName(),
-                                                        String.valueOf(contact.getPriority()),
-                                                        BluetoothMapUtils.getDateTimeString(
-                                                                lastOnline),
-                                                        convoId,
-                                                        convoName,
-                                                        presenceState,
-                                                        presenceStatus,
-                                                        0);
-                                        sendEvent(evt);
-                                    }
-
-                                    // Check if chat state is updated
-                                    int chatState = c.getInt(cInfo.mContactColChatState);
-                                    if (contact.getChatState() != chatState) {
-                                        // Get DB timestamp
-                                        long lastActivity = c.getLong(cInfo.mContactColLastActive);
-                                        contact.setLastActivity(lastActivity);
-                                        contact.setChatState(chatState);
-                                        Event evt =
-                                                new Event(
-                                                        EVENT_TYPE_CHAT_STATE,
-                                                        uci,
-                                                        mAccount.getType(),
-                                                        contact.getName(),
-                                                        String.valueOf(contact.getPriority()),
-                                                        BluetoothMapUtils.getDateTimeString(
-                                                                lastActivity),
-                                                        convoId,
-                                                        convoName,
-                                                        0,
-                                                        null,
-                                                        chatState);
-                                        sendEvent(evt);
-                                    }
-                                    contactList.put(uci, contact);
+                            // Check if presence is updated
+                            int presenceState = c.getInt(cInfo.mContactColPresenceState);
+                            String presenceStatus = c.getString(cInfo.mContactColPresenceText);
+                            String currentPresenceStatus = contact.getPresenceStatus();
+                            if (contact.getPresenceAvailability() != presenceState
+                                    || !Objects.equals(currentPresenceStatus, presenceStatus)) {
+                                long lastOnline = c.getLong(cInfo.mContactColLastOnline);
+                                contact.setPresenceAvailability(presenceState);
+                                contact.setLastActivity(lastOnline);
+                                if (currentPresenceStatus != null
+                                        && !currentPresenceStatus.equals(presenceStatus)) {
+                                    contact.setPresenceStatus(presenceStatus);
                                 }
-                            } while (c.moveToNext());
-                        }
-                        if (getContactList().size() > 0) {
-                            // one or more contacts were deleted, hence the conversation listing
-                            // version counter should change.
-                            listChanged = true;
-                        }
-                        setContactList(contactList, listChanged);
-                    } // end synchronized
-                } catch (SQLiteException e) {
-                    Log.e(TAG, "Failed to handle contact list changed: " + e);
-                } finally {
-                    if (c != null) {
-                        c.close();
+                                Event evt =
+                                        new Event(
+                                                EVENT_TYPE_PRESENCE,
+                                                uci,
+                                                mAccount.getType(),
+                                                contact.getName(),
+                                                String.valueOf(contact.getPriority()),
+                                                BluetoothMapUtils.getDateTimeString(lastOnline),
+                                                convoId,
+                                                convoName,
+                                                presenceState,
+                                                presenceStatus,
+                                                0);
+                                sendEvent(evt);
+                            }
+
+                            // Check if chat state is updated
+                            int chatState = c.getInt(cInfo.mContactColChatState);
+                            if (contact.getChatState() != chatState) {
+                                // Get DB timestamp
+                                long lastActivity = c.getLong(cInfo.mContactColLastActive);
+                                contact.setLastActivity(lastActivity);
+                                contact.setChatState(chatState);
+                                Event evt =
+                                        new Event(
+                                                EVENT_TYPE_CHAT_STATE,
+                                                uci,
+                                                mAccount.getType(),
+                                                contact.getName(),
+                                                String.valueOf(contact.getPriority()),
+                                                BluetoothMapUtils.getDateTimeString(lastActivity),
+                                                convoId,
+                                                convoName,
+                                                0,
+                                                null,
+                                                chatState);
+                                sendEvent(evt);
+                            }
+                            contactList.put(uci, contact);
+                        } while (c.moveToNext());
                     }
+                    if (getContactList().size() > 0) {
+                        // one or more contacts were deleted, hence the conversation listing
+                        // version counter should change.
+                        listChanged = true;
+                    }
+                    setContactList(contactList, listChanged);
+                } // end synchronized
+            } catch (SQLiteException e) {
+                Log.e(TAG, "Failed to handle contact list changed: " + e);
+            } finally {
+                if (c != null) {
+                    c.close();
                 }
-            } catch (RemoteException e) {
-                mMasInstance.restartObexServerSession();
-                Log.w(
-                        TAG,
-                        "Problems contacting the ContentProvider in mas Instance "
-                                + mMasId
-                                + " restarting ObexServerSession");
             }
+        } catch (RemoteException e) {
+            mMasInstance.restartObexServerSession();
+            Log.w(
+                    TAG,
+                    "Problems contacting the ContentProvider in mas Instance "
+                            + mMasId
+                            + " restarting ObexServerSession");
         }
         // TODO: conversation contact updates if IM and SMS(MMS in one instance
     }
@@ -2538,7 +2520,7 @@ public class BluetoothMapContentObserver {
                     long folderId = -1;
                     BluetoothMapFolderElement inboxFolder =
                             mCurrentFolder.getFolderByName(BluetoothMapContract.FOLDER_NAME_INBOX);
-                    if (msg != null && msg.oldFolderId != -1) {
+                    if (msg.oldFolderId != -1) {
                         folderId = msg.oldFolderId;
                     } else {
                         if (inboxFolder != null) {
@@ -3111,129 +3093,132 @@ public class BluetoothMapContentObserver {
         } else { // type SMS_* (single or mass text) or single MMS
             for (BluetoothMapbMessage.VCard recipient : recipientList) {
                 // Only send the message to the top level recipient
-                if (recipient.getEnvLevel() == 0) {
-                    /* Only send to first address */
-                    String phone = recipient.getFirstPhoneNumber();
-                    String folder = folderElement.getName();
-                    String msgBody = null;
+                if (recipient.getEnvLevel() != 0) {
+                    continue;
+                }
+                /* Only send to first address */
+                String phone = recipient.getFirstPhoneNumber();
+                String folder = folderElement.getName();
+                String msgBody = null;
 
-                    /* If MMS contains text only and the size is less than ten SMS's
-                     * then convert the MMS to type SMS and then proceed
-                     */
-                    if (msg.getType().equals(TYPE.MMS)
-                            && (((BluetoothMapbMessageMime) msg).getTextOnly())) {
-                        msgBody = ((BluetoothMapbMessageMime) msg).getMessageAsText();
-                        SmsManager smsMng = SmsManager.getDefault();
-                        List<String> parts = smsMng.divideMessage(msgBody);
-                        int smsParts = parts.size();
-                        if (smsParts <= CONVERT_MMS_TO_SMS_PART_COUNT) {
-                            Log.d(
-                                    TAG,
-                                    "pushMessage - converting MMS to SMS, sms parts=" + smsParts);
-                            msg.setType(mSmsType);
-                        } else {
-                            Log.d(
-                                    TAG,
-                                    "pushMessage - MMS text only but to big to "
-                                            + "convert to SMS");
-                            msgBody = null;
-                        }
+                /* If MMS contains text only and the size is less than ten SMS's
+                 * then convert the MMS to type SMS and then proceed
+                 */
+                if (msg.getType().equals(TYPE.MMS)
+                        && (((BluetoothMapbMessageMime) msg).getTextOnly())) {
+                    msgBody = ((BluetoothMapbMessageMime) msg).getMessageAsText();
+                    SmsManager smsMng = mContext.getSystemService(SmsManager.class);
+                    List<String> parts = smsMng.divideMessage(msgBody);
+                    int smsParts = parts.size();
+                    if (smsParts <= CONVERT_MMS_TO_SMS_PART_COUNT) {
+                        Log.d(TAG, "pushMessage - converting MMS to SMS, sms parts=" + smsParts);
+                        msg.setType(mSmsType);
+                    } else {
+                        Log.d(TAG, "pushMessage - MMS text only but to big to " + "convert to SMS");
+                        msgBody = null;
+                    }
+                }
+
+                if (msg.getType().equals(TYPE.MMS)) {
+                    /* Send message if folder is outbox else just store in draft*/
+                    handle =
+                            sendMmsMessage(
+                                    folder,
+                                    new String[] {phone},
+                                    (BluetoothMapbMessageMime) msg,
+                                    transparent,
+                                    retry);
+                } else if (msg.getType().equals(TYPE.SMS_GSM)
+                        || msg.getType().equals(TYPE.SMS_CDMA)) {
+                    /* Add the message to the database */
+                    if (msgBody == null) {
+                        msgBody = ((BluetoothMapbMessageSms) msg).getSmsBody();
                     }
 
-                    if (msg.getType().equals(TYPE.MMS)) {
-                        /* Send message if folder is outbox else just store in draft*/
-                        handle =
-                                sendMmsMessage(
-                                        folder,
-                                        new String[] {phone},
-                                        (BluetoothMapbMessageMime) msg,
-                                        transparent,
-                                        retry);
-                    } else if (msg.getType().equals(TYPE.SMS_GSM)
-                            || msg.getType().equals(TYPE.SMS_CDMA)) {
-                        /* Add the message to the database */
-                        if (msgBody == null) {
-                            msgBody = ((BluetoothMapbMessageSms) msg).getSmsBody();
-                        }
+                    if (TextUtils.isEmpty(msgBody)) {
+                        Log.d(TAG, "PushMsg: Empty msgBody ");
+                        /* not allowed to push empty message */
+                        throw new IllegalArgumentException("push EMPTY message: Invalid Body");
+                    }
+                    /* We need to lock the SMS list while updating the database,
+                     * to avoid sending events on MCE initiated operation. */
+                    Uri contentUri = Uri.parse(Sms.CONTENT_URI + "/" + folder);
+                    Uri uri;
+                    synchronized (getMsgListSms()) {
+                        uri =
+                                addMessageToUri(
+                                        mResolver,
+                                        contentUri,
+                                        phone,
+                                        msgBody,
+                                        "",
+                                        System.currentTimeMillis());
 
-                        if (TextUtils.isEmpty(msgBody)) {
-                            Log.d(TAG, "PushMsg: Empty msgBody ");
-                            /* not allowed to push empty message */
-                            throw new IllegalArgumentException("push EMPTY message: Invalid Body");
+                        Log.v(TAG, "Sms.addMessageToUri() returned: " + uri);
+                        if (uri == null) {
+                            Log.d(TAG, "pushMessage - failure on add to uri " + contentUri);
+                            return -1;
                         }
-                        /* We need to lock the SMS list while updating the database,
-                         * to avoid sending events on MCE initiated operation. */
-                        Uri contentUri = Uri.parse(Sms.CONTENT_URI + "/" + folder);
-                        Uri uri;
-                        synchronized (getMsgListSms()) {
-                            uri =
-                                    addMessageToUri(
-                                            mResolver,
-                                            contentUri,
-                                            phone,
-                                            msgBody,
-                                            "",
-                                            System.currentTimeMillis());
-
-                            Log.v(TAG, "Sms.addMessageToUri() returned: " + uri);
-                            if (uri == null) {
-                                Log.d(TAG, "pushMessage - failure on add to uri " + contentUri);
+                        Cursor c =
+                                BluetoothMethodProxy.getInstance()
+                                        .contentResolverQuery(
+                                                mResolver,
+                                                uri,
+                                                SMS_PROJECTION_SHORT,
+                                                null,
+                                                null,
+                                                null);
+                        /* Extract the data for the inserted message, and store in local mirror,
+                         * to avoid sending a NewMessage Event. */
+                        try {
+                            if (c != null && c.moveToFirst()) {
+                                long id = c.getLong(c.getColumnIndex(Sms._ID));
+                                int type = c.getInt(c.getColumnIndex(Sms.TYPE));
+                                int threadId = c.getInt(c.getColumnIndex(Sms.THREAD_ID));
+                                int readFlag = c.getInt(c.getColumnIndex(Sms.READ));
+                                Log.v(
+                                        TAG,
+                                        "add message with id="
+                                                + id
+                                                + " type="
+                                                + type
+                                                + " threadId="
+                                                + threadId
+                                                + " readFlag="
+                                                + readFlag
+                                                + "to mMsgListSms");
+                                Msg newMsg = new Msg(id, type, threadId, readFlag);
+                                getMsgListSms().put(id, newMsg);
+                                c.close();
+                            } else {
+                                Log.w(TAG, "Message: " + uri + " no longer exist!");
+                                /* This can only happen, if the message is deleted
+                                 * just as it is added */
                                 return -1;
                             }
-                            Cursor c = mResolver.query(uri, SMS_PROJECTION_SHORT, null, null, null);
-
-                            /* Extract the data for the inserted message, and store in local mirror,
-                             * to avoid sending a NewMessage Event. */
-                            try {
-                                if (c != null && c.moveToFirst()) {
-                                    long id = c.getLong(c.getColumnIndex(Sms._ID));
-                                    int type = c.getInt(c.getColumnIndex(Sms.TYPE));
-                                    int threadId = c.getInt(c.getColumnIndex(Sms.THREAD_ID));
-                                    int readFlag = c.getInt(c.getColumnIndex(Sms.READ));
-                                    Log.v(
-                                            TAG,
-                                            "add message with id="
-                                                    + id
-                                                    + " type="
-                                                    + type
-                                                    + " threadId="
-                                                    + threadId
-                                                    + " readFlag="
-                                                    + readFlag
-                                                    + "to mMsgListSms");
-                                    Msg newMsg = new Msg(id, type, threadId, readFlag);
-                                    getMsgListSms().put(id, newMsg);
-                                    c.close();
-                                } else {
-                                    Log.w(TAG, "Message: " + uri + " no longer exist!");
-                                    /* This can only happen, if the message is deleted
-                                     * just as it is added */
-                                    return -1;
-                                }
-                            } finally {
-                                if (c != null) {
-                                    c.close();
-                                }
+                        } finally {
+                            if (c != null) {
+                                c.close();
                             }
-
-                            handle = Long.parseLong(uri.getLastPathSegment());
-
-                            /* Send message if folder is outbox */
-                            if (folder.equalsIgnoreCase(BluetoothMapContract.FOLDER_NAME_OUTBOX)) {
-                                PushMsgInfo msgInfo =
-                                        new PushMsgInfo(handle, transparent, retry, phone, uri);
-                                mPushMsgList.put(handle, msgInfo);
-                                sendMessage(msgInfo, msgBody);
-                                Log.v(TAG, "sendMessage returned...");
-                            } /* else just added to draft */
-
-                            /* sendMessage causes the message to be deleted and reinserted,
-                             * hence we need to lock the list while this is happening. */
                         }
-                    } else {
-                        Log.d(TAG, "pushMessage - failure on type ");
-                        return -1;
+
+                        handle = Long.parseLong(uri.getLastPathSegment());
+
+                        /* Send message if folder is outbox */
+                        if (folder.equalsIgnoreCase(BluetoothMapContract.FOLDER_NAME_OUTBOX)) {
+                            PushMsgInfo msgInfo =
+                                    new PushMsgInfo(handle, transparent, retry, phone, uri);
+                            mPushMsgList.put(handle, msgInfo);
+                            sendMessage(msgInfo, msgBody);
+                            Log.v(TAG, "sendMessage returned...");
+                        } /* else just added to draft */
+
+                        /* sendMessage causes the message to be deleted and reinserted,
+                         * hence we need to lock the list while this is happening. */
                     }
+                } else {
+                    Log.d(TAG, "pushMessage - failure on type ");
+                    return -1;
                 }
             }
         }
@@ -3283,7 +3268,7 @@ public class BluetoothMapContentObserver {
                 PendingIntent pendingSendIntent =
                         PendingIntent.getBroadcast(
                                 mContext, 0, sentIntent, PendingIntent.FLAG_IMMUTABLE);
-                SmsManager.getDefault()
+                mContext.getSystemService(SmsManager.class)
                         .sendMultimediaMessage(
                                 mContext,
                                 btMmsUri,
@@ -3387,7 +3372,7 @@ public class BluetoothMapContentObserver {
         Uri uri = Mms.CONTENT_URI;
 
         synchronized (getMsgListMms()) {
-            uri = mResolver.insert(uri, values);
+            uri = BluetoothMethodProxy.getInstance().contentResolverInsert(mResolver, uri, values);
 
             if (uri == null) {
                 // unable to insert MMS
@@ -3397,7 +3382,10 @@ public class BluetoothMapContentObserver {
             /* As we already have all the values we need, we could skip the query, but
             doing the query ensures we get any changes made by the content provider
             at insert. */
-            Cursor c = mResolver.query(uri, MMS_PROJECTION_SHORT, null, null, null);
+            Cursor c =
+                    BluetoothMethodProxy.getInstance()
+                            .contentResolverQuery(
+                                    mResolver, uri, MMS_PROJECTION_SHORT, null, null, null);
             try {
                 if (c != null && c.moveToFirst()) {
                     long id = c.getLong(c.getColumnIndex(Mms._ID));
@@ -3471,7 +3459,9 @@ public class BluetoothMapContentObserver {
                         }
                         values.put(Mms.Part.TEXT, part.getDataAsString());
                         uri = Uri.parse(Mms.CONTENT_URI + "/" + handle + "/part");
-                        uri = mResolver.insert(uri, values);
+                        uri =
+                                BluetoothMethodProxy.getInstance()
+                                        .contentResolverInsert(mResolver, uri, values);
                         Log.v(TAG, "Added TEXT part");
 
                     } else if (part.mContentType != null
@@ -3497,7 +3487,9 @@ public class BluetoothMapContentObserver {
                         values.put(Mms.Part.TEXT, new String(part.mData, StandardCharsets.UTF_8));
 
                         uri = Uri.parse(Mms.CONTENT_URI + "/" + handle + "/part");
-                        uri = mResolver.insert(uri, values);
+                        uri =
+                                BluetoothMethodProxy.getInstance()
+                                        .contentResolverInsert(mResolver, uri, values);
                         Log.v(TAG, "Added SMIL part");
 
                     } else /*VIDEO/AUDIO/IMAGE*/ {
@@ -3525,7 +3517,8 @@ public class BluetoothMapContentObserver {
         values.put(Mms.Addr.CHARSET, 106);
 
         uri = Uri.parse(Mms.CONTENT_URI + "/" + handle + "/addr");
-        uri = mResolver.insert(uri, values);
+        uri = BluetoothMethodProxy.getInstance().contentResolverInsert(mResolver, uri, values);
+
         if (uri != null) {
             Log.v(TAG, " NEW URI " + uri.toString());
         }
@@ -3537,7 +3530,7 @@ public class BluetoothMapContentObserver {
         for (String address : toAddress) {
             values.put(Mms.Addr.ADDRESS, address);
             uri = Uri.parse(Mms.CONTENT_URI + "/" + handle + "/addr");
-            uri = mResolver.insert(uri, values);
+            uri = BluetoothMethodProxy.getInstance().contentResolverInsert(mResolver, uri, values);
             if (uri != null) {
                 Log.v(TAG, " NEW URI " + uri.toString());
             }
@@ -3584,7 +3577,9 @@ public class BluetoothMapContentObserver {
             values.put(Mms.Part.NAME, "part_" + count + ".dat");
         }
         Uri partUri = Uri.parse(Mms.CONTENT_URI + "/" + handle + "/part");
-        Uri res = mResolver.insert(partUri, values);
+        Uri res =
+                BluetoothMethodProxy.getInstance()
+                        .contentResolverInsert(mResolver, partUri, values);
 
         // Add data to part
         OutputStream os = mResolver.openOutputStream(res);
@@ -3593,7 +3588,7 @@ public class BluetoothMapContentObserver {
     }
 
     public void sendMessage(PushMsgInfo msgInfo, String msgBody) {
-        SmsManager smsMng = SmsManager.getDefault();
+        SmsManager smsMng = mContext.getSystemService(SmsManager.class);
         List<String> parts = smsMng.divideMessage(msgBody);
         msgInfo.parts = parts.size();
         // We add a time stamp to differentiate delivery reports from each other for resent messages
@@ -3611,83 +3606,84 @@ public class BluetoothMapContentObserver {
          *       The correct solution would be to create a service that will start based on
          *       the intent, if BT is turned off. */
 
-        if (parts != null && parts.size() > 0) {
-            for (int i = 0; i < msgInfo.parts; i++) {
-                Intent intentDelivery, intentSent;
+        if (parts == null || parts.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < msgInfo.parts; i++) {
+            Intent intentDelivery, intentSent;
 
-                intentDelivery = new Intent(ACTION_MESSAGE_DELIVERY, null);
-                /* Add msgId and part number to ensure the intents are different, and we
-                 * thereby get an intent for each msg part.
-                 * setType is needed to create different intents for each message id/ time stamp,
-                 * as the extras are not used when comparing. */
-                intentDelivery.setType(
-                        "message/" + Long.toString(msgInfo.id) + msgInfo.timestamp + i);
-                intentDelivery.putExtra(EXTRA_MESSAGE_SENT_HANDLE, msgInfo.id);
-                intentDelivery.putExtra(EXTRA_MESSAGE_SENT_TIMESTAMP, msgInfo.timestamp);
-                PendingIntent pendingIntentDelivery =
-                        PendingIntent.getBroadcast(
-                                mContext,
-                                0,
-                                intentDelivery,
-                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            intentDelivery = new Intent(ACTION_MESSAGE_DELIVERY, null);
+            /* Add msgId and part number to ensure the intents are different, and we
+             * thereby get an intent for each msg part.
+             * setType is needed to create different intents for each message id/ time stamp,
+             * as the extras are not used when comparing. */
+            intentDelivery.setType("message/" + Long.toString(msgInfo.id) + msgInfo.timestamp + i);
+            intentDelivery.putExtra(EXTRA_MESSAGE_SENT_HANDLE, msgInfo.id);
+            intentDelivery.putExtra(EXTRA_MESSAGE_SENT_TIMESTAMP, msgInfo.timestamp);
+            PendingIntent pendingIntentDelivery =
+                    PendingIntent.getBroadcast(
+                            mContext,
+                            0,
+                            intentDelivery,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-                intentSent = new Intent(ACTION_MESSAGE_SENT, null);
-                /* Add msgId and part number to ensure the intents are different, and we
-                 * thereby get an intent for each msg part.
-                 * setType is needed to create different intents for each message id/ time stamp,
-                 * as the extras are not used when comparing. */
-                intentSent.setType("message/" + Long.toString(msgInfo.id) + msgInfo.timestamp + i);
-                intentSent.putExtra(EXTRA_MESSAGE_SENT_HANDLE, msgInfo.id);
-                intentSent.putExtra(EXTRA_MESSAGE_SENT_URI, msgInfo.uri.toString());
-                intentSent.putExtra(EXTRA_MESSAGE_SENT_RETRY, msgInfo.retry);
-                intentSent.putExtra(EXTRA_MESSAGE_SENT_TRANSPARENT, msgInfo.transparent);
+            intentSent = new Intent(ACTION_MESSAGE_SENT, null);
+            /* Add msgId and part number to ensure the intents are different, and we
+             * thereby get an intent for each msg part.
+             * setType is needed to create different intents for each message id/ time stamp,
+             * as the extras are not used when comparing. */
+            intentSent.setType("message/" + Long.toString(msgInfo.id) + msgInfo.timestamp + i);
+            intentSent.putExtra(EXTRA_MESSAGE_SENT_HANDLE, msgInfo.id);
+            intentSent.putExtra(EXTRA_MESSAGE_SENT_URI, msgInfo.uri.toString());
+            intentSent.putExtra(EXTRA_MESSAGE_SENT_RETRY, msgInfo.retry);
+            intentSent.putExtra(EXTRA_MESSAGE_SENT_TRANSPARENT, msgInfo.transparent);
 
-                PendingIntent pendingIntentSent =
-                        PendingIntent.getBroadcast(
-                                mContext,
-                                0,
-                                intentSent,
-                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            PendingIntent pendingIntentSent =
+                    PendingIntent.getBroadcast(
+                            mContext,
+                            0,
+                            intentSent,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
-                // We use the same pending intent for all parts, but do not set the one shot flag.
-                deliveryIntents.add(pendingIntentDelivery);
-                sentIntents.add(pendingIntentSent);
-            }
+            // We use the same pending intent for all parts, but do not set the one shot flag.
+            deliveryIntents.add(pendingIntentDelivery);
+            sentIntents.add(pendingIntentSent);
+        }
 
-            Log.d(TAG, "sendMessage to " + msgInfo.phone);
+        Log.d(TAG, "sendMessage to " + msgInfo.phone);
 
-            // TODO(b/480794923): Change this to SDK check once the SDK is finalized
-            boolean isMessageUpgradeAvailable =
-                    Flags.mapUseNewMessageApi()
-                            && com.android.internal.telephony.flags.Flags.messagePromotion();
-            Log.d(TAG, "isMessageUpgradeAvailable: " + isMessageUpgradeAvailable);
-            if (parts.size() == 1) {
-                if (isMessageUpgradeAvailable) {
-                    smsMng.sendStoredTextMessage(
-                            msgInfo.uri, sentIntents.getFirst(), deliveryIntents.getFirst());
-                } else {
-                    smsMng.sendTextMessageWithoutPersisting(
-                            msgInfo.phone,
-                            null,
-                            parts.get(0),
-                            sentIntents.get(0),
-                            deliveryIntents.get(0));
-                }
+        // TODO(b/480794923): Change this to SDK check once the SDK is finalized
+        boolean isMessageUpgradeAvailable =
+                com.android.internal.telephony.flags.Flags.messagePromotion();
+        Log.d(TAG, "isMessageUpgradeAvailable: " + isMessageUpgradeAvailable);
+        if (parts.size() == 1) {
+            if (isMessageUpgradeAvailable) {
+                smsMng.sendStoredTextMessage(
+                        msgInfo.uri, sentIntents.getFirst(), deliveryIntents.getFirst());
             } else {
-                if (isMessageUpgradeAvailable) {
-                    smsMng.sendStoredMultipartTextMessage(
-                            msgInfo.uri, sentIntents, deliveryIntents);
-                } else {
-                    smsMng.sendMultipartTextMessageWithoutPersisting(
-                            msgInfo.phone, null, parts, sentIntents, deliveryIntents);
-                }
+                smsMng.sendTextMessageWithoutPersisting(
+                        msgInfo.phone,
+                        null,
+                        parts.get(0),
+                        sentIntents.get(0),
+                        deliveryIntents.get(0));
+            }
+        } else {
+            if (isMessageUpgradeAvailable) {
+                smsMng.sendStoredMultipartTextMessage(msgInfo.uri, sentIntents, deliveryIntents);
+            } else {
+                smsMng.sendMultipartTextMessageWithoutPersisting(
+                        msgInfo.phone, null, parts, sentIntents, deliveryIntents);
             }
         }
     }
 
     private class SmsBroadcastReceiver extends BroadcastReceiver {
         void register() {
-            Handler handler = new Handler(Looper.getMainLooper());
+            Handler handler =
+                    Flags.mapFixAnr()
+                            ? BluetoothMapContentObserver.this.mObserverHandler
+                            : new Handler(Looper.getMainLooper());
 
             IntentFilter intentFilter = new IntentFilter();
             intentFilter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
@@ -3767,7 +3763,7 @@ public class BluetoothMapContentObserver {
             if (!msgInfo.failedSent) {
                 Log.d(TAG, "actionMessageSent: result OK");
                 if (msgInfo.transparent == 0) {
-                    if (!Utils.moveMessageToFolder(context, msgInfo.uri, true)) {
+                    if (!Util.moveMessageToFolder(context, msgInfo.uri, true)) {
                         Log.w(TAG, "Failed to move " + msgInfo.uri + " to SENT");
                     }
                 } else {
@@ -3799,7 +3795,7 @@ public class BluetoothMapContentObserver {
                     sendEvent(evt);
                 } else {
                     if (msgInfo.transparent == 0) {
-                        if (!Utils.moveMessageToFolder(context, msgInfo.uri, false)) {
+                        if (!Util.moveMessageToFolder(context, msgInfo.uri, false)) {
                             Log.w(TAG, "Failed to move " + msgInfo.uri + " to FAILED");
                         }
                     } else {
@@ -3825,10 +3821,15 @@ public class BluetoothMapContentObserver {
 
                 /* Delete from DB */
                 Uri msgUri = ContentUris.withAppendedId(Sms.CONTENT_URI, handle);
-                int nRows = mResolver.delete(msgUri, null, null);
+                int nRows =
+                        BluetoothMethodProxy.getInstance()
+                                .contentResolverDelete(mResolver, msgUri, null, null);
                 if (nRows > 0) {
                     Log.v(TAG, "Deleted message with Uri = " + msgUri);
                 }
+            }
+            if (Flags.mapFixMemoryLeakInContentObserver() && !msgInfo.resend) {
+                mPushMsgList.remove(handle);
             }
         }
     }
@@ -3841,7 +3842,10 @@ public class BluetoothMapContentObserver {
                 return;
             }
 
-            Handler handler = new Handler(Looper.getMainLooper());
+            Handler handler =
+                    Flags.mapFixAnr()
+                            ? BluetoothMapContentObserver.this.mObserverHandler
+                            : new Handler(Looper.getMainLooper());
             IntentFilter intentFilter = new IntentFilter();
             intentFilter.setPriority(IntentFilter.SYSTEM_HIGH_PRIORITY);
             intentFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
@@ -3957,7 +3961,7 @@ public class BluetoothMapContentObserver {
     public static void actionSmsSentDisconnected(Context context, Intent intent, int result) {
         /* Check permission for message deletion. */
         if ((Binder.getCallingPid() != Process.myPid())
-                || !Util.checkCallerHasWriteSmsPermission(context)) {
+                || !PermissionUtil.callerHasWriteSms(context)) {
             Log.w(TAG, "actionSmsSentDisconnected: Not allowed to delete SMS/MMS messages");
             return;
         }
@@ -3975,7 +3979,7 @@ public class BluetoothMapContentObserver {
         if (result == Activity.RESULT_OK) {
             Log.d(TAG, "actionSmsSentDisconnected: result OK");
             if (transparent == 0) {
-                if (!Utils.moveMessageToFolder(context, uri, true)) {
+                if (!Util.moveMessageToFolder(context, uri, true)) {
                     Log.d(TAG, "Failed to move " + uri + " to SENT");
                 }
             } else {
@@ -3988,7 +3992,7 @@ public class BluetoothMapContentObserver {
             } else */
             {
                 if (transparent == 0) {
-                    if (!Utils.moveMessageToFolder(context, uri, false)) {
+                    if (!Util.moveMessageToFolder(context, uri, false)) {
                         Log.d(TAG, "Failed to move " + uri + " to FAILED");
                     }
                 } else {
@@ -4025,7 +4029,10 @@ public class BluetoothMapContentObserver {
         if (manager == null || !manager.isUserUnlocked()) {
             return;
         }
-        Cursor c = mResolver.query(Sms.CONTENT_URI, SMS_PROJECTION, where, null, null);
+        Cursor c =
+                BluetoothMethodProxy.getInstance()
+                        .contentResolverQuery(
+                                mResolver, Sms.CONTENT_URI, SMS_PROJECTION, where, null, null);
         try {
             if (c != null && c.moveToFirst()) {
                 do {
@@ -4051,7 +4058,10 @@ public class BluetoothMapContentObserver {
     private void failPendingMessages() {
         /* Move pending messages from outbox to failed */
         String where = "type = " + Sms.MESSAGE_TYPE_OUTBOX;
-        Cursor c = mResolver.query(Sms.CONTENT_URI, SMS_PROJECTION, where, null, null);
+        Cursor c =
+                BluetoothMethodProxy.getInstance()
+                        .contentResolverQuery(
+                                mResolver, Sms.CONTENT_URI, SMS_PROJECTION, where, null, null);
         try {
             if (c != null && c.moveToFirst()) {
                 do {
@@ -4060,7 +4070,10 @@ public class BluetoothMapContentObserver {
                     if (msgInfo == null || !msgInfo.resend) {
                         continue;
                     }
-                    Utils.moveMessageToFolder(mContext, msgInfo.uri, false);
+                    Util.moveMessageToFolder(mContext, msgInfo.uri, false);
+                    if (Flags.mapFixMemoryLeakInContentObserver()) {
+                        mPushMsgList.remove(id);
+                    }
                 } while (c.moveToNext());
             }
         } catch (SQLiteException e) {
@@ -4075,8 +4088,12 @@ public class BluetoothMapContentObserver {
     private void removeDeletedMessages() {
         try {
             /* Remove messages from virtual "deleted" folder (thread_id -1) */
-            mResolver.delete(Sms.CONTENT_URI, "thread_id = " + DELETED_THREAD_ID, null);
-            mResolver.delete(Mms.CONTENT_URI, "thread_id = " + DELETED_THREAD_ID, null);
+            BluetoothMethodProxy.getInstance()
+                    .contentResolverDelete(
+                            mResolver, Sms.CONTENT_URI, "thread_id = " + DELETED_THREAD_ID, null);
+            BluetoothMethodProxy.getInstance()
+                    .contentResolverDelete(
+                            mResolver, Mms.CONTENT_URI, "thread_id = " + DELETED_THREAD_ID, null);
         } catch (SQLiteException e) {
             // TODO: Include this unexpected exception in Bluetooth metrics
             Log.w("SQLite exception while removing deleted messages.", e);
@@ -4113,10 +4130,21 @@ public class BluetoothMapContentObserver {
         if (mSmsBroadcastReceiver != null) {
             mSmsBroadcastReceiver.unregister();
         }
+        if (Flags.mapFixAnr() && mObserverThread != null) {
+            mObserverThread.quitSafely();
+        }
         unRegisterPhoneServiceStateListener();
         if (mContext.getSystemService(UserManager.class).isUserUnlocked()) {
             failPendingMessages();
             removeDeletedMessages();
+        }
+
+        if (Flags.mapFixMemoryLeakInContentObserver()) {
+            setMsgListSms(new HashMap<Long, Msg>(), false);
+            setMsgListMms(new HashMap<Long, Msg>(), false);
+            setMsgListMsg(new HashMap<Long, Msg>(), false);
+            setContactList(new HashMap<String, BluetoothMapConvoContactElement>(), false);
+            mPushMsgList.clear();
         }
     }
 

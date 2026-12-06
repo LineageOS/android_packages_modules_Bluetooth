@@ -2,47 +2,10 @@ package: "com.android.bluetooth.flags"
 container: "com.android.bt"
 
 flag {
-    name: "make_socket_read_behavior_consistent"
-    namespace: "bluetooth"
-    description: "Ensure both RFCOMM & LECOC sockets return value is consistent on EOF"
-    bug: "408461997"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
     name: "consider_l2c_header_bytes_for_mps_selection"
     namespace: "bluetooth"
     description: "while selecting the local MPS, consider the L2cap header bytes"
     bug: "427819296"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "lecoc_with_fixed_psm"
-    namespace: "bluetooth"
-    description: "Support LE CoC with fixed PSM"
-    bug: "443347109"
-}
-
-flag {
-    name: "flush_socket_accept_signal"
-    namespace: "bluetooth"
-    description: "Flush the socket accept signal to minimize the latency"
-    bug: "461807788"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-flag {
-    name: "add_address_mapping_for_lecoc"
-    namespace: "bluetooth"
-    description: "Derive the pseudo address from the identity address for LE CoC"
-    bug: "465859619"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -68,25 +31,7 @@ flag {
     }
 }
 
-flag {
-    name: "fixed_psm_for_offload_socket"
-    namespace: "bluetooth"
-    description: "Support LE CoC with fixed PSM for offload sockets"
-    bug: "478274484"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
-flag {
-    name: "close_conn_socket_on_failure"
-    namespace: "bluetooth"
-    description: "Close the connection socket on failure from OBEX server session"
-    bug: "481154811"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 flag {
     name: "donot_release_wakelock_if_tx_queue_is_not_empty"
@@ -113,6 +58,46 @@ flag {
     namespace: "bluetooth"
     description: "Reject the invalid EATT channels in connection response"
     bug: "491136966"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "donot_consider_header_for_lecoc_segmentation"
+    namespace: "bluetooth"
+    description: "Don't consider the header for LECOC segmentation"
+    bug: "498431702"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "ignore_zero_byte_writes_to_l2cap"
+    namespace: "bluetooth"
+    description: "Ignore zero byte writes to L2CAP"
+    bug: "502653378"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "fix_resource_leak_in_socket_close"
+    namespace: "bluetooth"
+    description: "Fix resource leak in socket close"
+    bug: "516636067"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "disconnect_l2cap_socket_on_write_failure"
+    namespace: "bluetooth"
+    description: "Disconnect L2CAP socket on write failure to surface errors to the application"
+    bug: "549995737"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

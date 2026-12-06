@@ -36,6 +36,7 @@
 #include "osi/include/alarm.h"
 #include "osi/include/fixed_queue.h"
 #include "osi/include/list.h"
+#include "stack/btm/btm_sec_int_types.h"
 #include "stack/include/bt_hdr.h"
 #include "stack/include/btm_sec_api_types.h"
 #include "stack/include/hci_error_code.h"
@@ -45,9 +46,6 @@
 #define L2CAP_MIN_MTU 48 /* Minimum acceptable MTU is 48 bytes */
 
 #define MAX_ACTIVE_AVDT_CONN 2
-
-constexpr uint16_t L2CAP_CREDIT_BASED_MIN_MTU = 64;
-constexpr uint16_t L2CAP_CREDIT_BASED_MIN_MPS = 64;
 
 /*
  * Timeout values (in milliseconds).
@@ -286,21 +284,16 @@ struct tL2C_CCB {
 
   alarm_t* l2c_ccb_timer; /* CCB Timer Entry */
 
-#if (L2CAP_CONFORMANCE_TESTING == TRUE)
-  alarm_t* pts_config_delay_timer; /* Used to delay sending CONFIGURATION_REQ to overcome PTS issue
-                                    */
-#endif
-
   tL2C_RCB* p_rcb; /* Registration CB for this Channel */
 
 #define IB_CFG_DONE 0x01
 #define OB_CFG_DONE 0x02
 #define RECONFIG_FLAG 0x04 /* True after initial configuration */
 
-  uint8_t config_done;               /* Configuration flag word */
+  uint8_t config_done;                        /* Configuration flag word */
   tL2CAP_CFG_RESULT remote_config_rsp_result; /* The config rsp result from remote */
-  uint8_t local_id;                  /* Transaction ID for local trans */
-  uint8_t remote_id;                 /* Transaction ID for local */
+  uint8_t local_id;                           /* Transaction ID for local trans */
+  uint8_t remote_id;                          /* Transaction ID for local */
 
 #define CCB_FLAG_NO_RETRY 0x01     /* no more retry */
 #define CCB_FLAG_SENT_PENDING 0x02 /* already sent pending response */
@@ -546,10 +539,10 @@ public:
   bool is_transport_br_edr() const { return transport == BT_TRANSPORT_BR_EDR; }
   bool is_transport_ble() const { return transport == BT_TRANSPORT_LE; }
 
-  uint16_t tx_data_len;            /* tx data length used in data length extension */
+  uint16_t tx_data_len;             /* tx data length used in data length extension */
   fixed_queue_t* le_sec_pending_q;  // LE coc channels waiting for security check
                                     //   completion
-  uint8_t sec_act;
+  tBTM_SEC_ACTION sec_act;
 
   uint8_t conn_update_mask;
 
@@ -594,7 +587,7 @@ public:
   uint8_t pending_ecoc_conn_cnt;
 
   uint16_t pending_lead_cid;
-  tL2CAP_CONN pending_l2cap_result;
+  tL2CAP_LE_RESULT_CODE pending_l2cap_le_result;
 
   unsigned number_of_active_dynamic_channels() const {
     unsigned cnt = 0;
@@ -610,7 +603,7 @@ public:
 /* Define the L2CAP control structure
  */
 struct tL2C_CB {
-  uint16_t controller_xmit_window; /* Total ACL window for all links */
+  int controller_xmit_window; /* Total ACL window for all links */
 
   uint16_t round_robin_quota;   /* Round-robin link quota */
   uint16_t round_robin_unacked; /* Round-robin unacked */
@@ -654,7 +647,7 @@ struct tL2C_CB {
   tL2CAP_FIXED_CHNL_REG fixed_reg[L2CAP_NUM_FIXED_CHNLS]; /* Reg info for fixed channels */
 
   uint16_t num_ble_links_active;                       /* Number of LE links active */
-  uint16_t controller_le_xmit_window;                  /* Total ACL window for all links */
+  int controller_le_xmit_window;                       /* Total ACL window for all links */
   tL2C_BLE_FIXED_CHNLS_MASK l2c_ble_fixed_chnls_mask;  // LE fixed channels mask
   uint16_t num_lm_ble_bufs;                            /* # of ACL buffers on controller */
   uint16_t ble_round_robin_quota;                      /* Round-robin link quota */
@@ -750,6 +743,7 @@ void l2cu_fixed_channel_data_cb(tL2C_LCB* p_lcb, uint16_t fixed_cid, BT_HDR* p_b
 tL2C_CCB* l2cu_find_ccb_by_cid(tL2C_LCB* p_lcb, uint16_t local_cid);
 tL2C_CCB* l2cu_find_ccb_by_remote_cid(tL2C_LCB* p_lcb, uint16_t remote_cid);
 bool l2c_is_cmd_rejected(uint8_t cmd_code, uint8_t id, tL2C_LCB* p_lcb);
+void l2c_release_media_channel_ccb(tL2C_CCB* p_ccb);
 
 void l2cu_send_peer_cmd_reject(tL2C_LCB* p_lcb, uint16_t reason, uint8_t rem_id, uint16_t p1,
                                uint16_t p2);
@@ -798,7 +792,6 @@ void l2cu_no_dynamic_ccbs(tL2C_LCB* p_lcb);
 void l2cu_process_fixed_chnl_resp(tL2C_LCB* p_lcb);
 bool l2cu_is_ccb_active(tL2C_CCB* p_ccb);
 void l2cu_set_lcb_handle(tL2C_LCB& p_lcb, uint16_t handle);
-tL2CAP_CONN le_result_to_l2c_conn(tL2CAP_LE_RESULT_CODE result);
 void l2cu_update_outstanding_packets_lcb(tL2C_LCB* p_lcb, uint16_t num_sent);
 bool l2c_should_skip_ertm(const RawAddress& bd_addr);
 
@@ -808,6 +801,7 @@ bool l2c_should_skip_ertm(const RawAddress& bd_addr);
 
 tL2C_RCB* l2cu_allocate_rcb(uint16_t psm);
 tL2C_RCB* l2cu_find_rcb_by_psm(uint16_t psm);
+bool is_sdp_connection_limit_reached(const RawAddress& bd_addr);
 void l2cu_release_rcb(tL2C_RCB* p_rcb);
 void l2cu_release_ble_rcb(tL2C_RCB* p_rcb);
 tL2C_RCB* l2cu_allocate_ble_rcb(uint16_t psm);
@@ -839,6 +833,7 @@ void l2c_link_hci_conn_comp(tHCI_STATUS status, uint16_t handle, const RawAddres
 void l2c_link_sec_comp(RawAddress p_bda, tBT_TRANSPORT transport, void* p_ref_data,
                        tBTM_STATUS status);
 void l2c_link_adjust_chnl_allocation(void);
+void l2cble_update_sec_act(const RawAddress& bd_addr, tBTM_SEC_ACTION sec_act);
 
 #if (L2CAP_CONFORMANCE_TESTING == TRUE)
 /* Used only for conformance testing */

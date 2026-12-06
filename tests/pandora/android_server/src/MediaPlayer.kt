@@ -18,7 +18,11 @@ package com.android.pandora
 
 import android.content.Context
 import android.content.Intent
-import android.media.*
+import android.media.AudioAttributes
+import android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_ALL
+import android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_GROUP
+import android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_NONE
+import android.support.v4.media.session.PlaybackStateCompat.REPEAT_MODE_ONE
 import android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_ALL
 import android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_GROUP
 import android.support.v4.media.session.PlaybackStateCompat.SHUFFLE_MODE_NONE
@@ -28,21 +32,21 @@ import java.io.Closeable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import pandora.LeAudioProto.AudioUsage
 import pandora.MediaPlayerGrpc.MediaPlayerImplBase
-import pandora.MediaPlayerProto.*
+import pandora.MediaPlayerProto.GetRepeatModeResponse
 import pandora.MediaPlayerProto.GetShuffleModeResponse
+import pandora.MediaPlayerProto.RepeatMode
+import pandora.MediaPlayerProto.SetRepeatModeRequest
 import pandora.MediaPlayerProto.SetShuffleModeRequest
 import pandora.MediaPlayerProto.ShuffleMode
+import pandora.MediaPlayerProto.StartTestPlaybackRequest
 
 @kotlinx.coroutines.ExperimentalCoroutinesApi
-class MediaPlayer(val context: Context) : MediaPlayerImplBase(), Closeable {
-    private val TAG = "PandoraMediaPlayer"
-
-    private val scope: CoroutineScope
+class MediaPlayer(private val context: Context) : MediaPlayerImplBase(), Closeable {
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
 
     init {
-        // Init the CoroutineScope
-        scope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
         if (!MediaPlayerBrowserService.isInitialized()) {
             context.startService(Intent(context, MediaPlayerBrowserService::class.java))
         }
@@ -147,7 +151,7 @@ class MediaPlayer(val context: Context) : MediaPlayerImplBase(), Closeable {
         responseObserver: StreamObserver<Empty>,
     ) {
         grpcUnary(scope, responseObserver) {
-            when (request.mode!!) {
+            when (request.mode) {
                 ShuffleMode.NONE ->
                     MediaPlayerBrowserService.instance.setShuffleMode(SHUFFLE_MODE_NONE)
                 ShuffleMode.ALL ->
@@ -160,9 +164,80 @@ class MediaPlayer(val context: Context) : MediaPlayerImplBase(), Closeable {
         }
     }
 
-    override fun startTestPlayback(request: Empty, responseObserver: StreamObserver<Empty>) {
+    override fun getRepeatMode(
+        request: Empty,
+        responseObserver: StreamObserver<GetRepeatModeResponse>,
+    ) {
+        grpcUnary(scope, responseObserver) {
+            val mode: Int = MediaPlayerBrowserService.instance.getRepeatMode()
+            val repeatMode =
+                when (mode) {
+                    REPEAT_MODE_NONE -> RepeatMode.REPEAT_NONE
+                    REPEAT_MODE_ONE -> RepeatMode.REPEAT_ONE
+                    REPEAT_MODE_ALL -> RepeatMode.REPEAT_ALL
+                    REPEAT_MODE_GROUP -> RepeatMode.REPEAT_GROUP
+                    else -> RepeatMode.REPEAT_NONE
+                }
+            GetRepeatModeResponse.newBuilder().setMode(repeatMode).build()
+        }
+    }
+
+    override fun setRepeatMode(
+        request: SetRepeatModeRequest,
+        responseObserver: StreamObserver<Empty>,
+    ) {
+        grpcUnary(scope, responseObserver) {
+            val mode =
+                when (request.mode) {
+                    RepeatMode.REPEAT_NONE -> REPEAT_MODE_NONE
+                    RepeatMode.REPEAT_ONE -> REPEAT_MODE_ONE
+                    RepeatMode.REPEAT_ALL -> REPEAT_MODE_ALL
+                    RepeatMode.REPEAT_GROUP -> REPEAT_MODE_GROUP
+                    else -> REPEAT_MODE_NONE
+                }
+            MediaPlayerBrowserService.instance.setRepeatMode(mode)
+            Empty.getDefaultInstance()
+        }
+    }
+
+    private fun mapAudioUsage(audioUsage: AudioUsage): Int =
+        when (audioUsage) {
+            AudioUsage.AUDIO_USAGE_MEDIA -> AudioAttributes.USAGE_MEDIA
+            AudioUsage.AUDIO_USAGE_VOICE_COMMUNICATION -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+            AudioUsage.AUDIO_USAGE_VOICE_COMMUNICATION_SIGNALLING ->
+                AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+            AudioUsage.AUDIO_USAGE_ALARM -> AudioAttributes.USAGE_ALARM
+            AudioUsage.AUDIO_USAGE_NOTIFICATION -> AudioAttributes.USAGE_NOTIFICATION
+            AudioUsage.AUDIO_USAGE_NOTIFICATION_RINGTONE ->
+                AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+            AudioUsage.AUDIO_USAGE_NOTIFICATION_COMMUNICATION_REQUEST ->
+                AudioAttributes.USAGE_NOTIFICATION
+            AudioUsage.AUDIO_USAGE_NOTIFICATION_COMMUNICATION_INSTANT ->
+                AudioAttributes.USAGE_NOTIFICATION
+            AudioUsage.AUDIO_USAGE_NOTIFICATION_COMMUNICATION_DELAYED ->
+                AudioAttributes.USAGE_NOTIFICATION
+            AudioUsage.AUDIO_USAGE_NOTIFICATION_EVENT -> AudioAttributes.USAGE_NOTIFICATION_EVENT
+            AudioUsage.AUDIO_USAGE_ASSISTANCE_ACCESSIBILITY ->
+                AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+            AudioUsage.AUDIO_USAGE_ASSISTANCE_NAVIGATION_GUIDANCE ->
+                AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+            AudioUsage.AUDIO_USAGE_ASSISTANCE_SONIFICATION ->
+                AudioAttributes.USAGE_ASSISTANCE_SONIFICATION
+            AudioUsage.AUDIO_USAGE_GAME -> AudioAttributes.USAGE_GAME
+            AudioUsage.AUDIO_USAGE_VIRTUAL_SOURCE -> AudioAttributes.USAGE_VIRTUAL_SOURCE
+            AudioUsage.AUDIO_USAGE_ASSISTANT -> AudioAttributes.USAGE_ASSISTANT
+            AudioUsage.AUDIO_USAGE_CALL_ASSISTANT -> AudioAttributes.USAGE_CALL_ASSISTANT
+            else -> AudioAttributes.USAGE_MEDIA
+        }
+
+    override fun startTestPlayback(
+        request: StartTestPlaybackRequest,
+        responseObserver: StreamObserver<Empty>,
+    ) {
         grpcUnary<Empty>(scope, responseObserver) {
-            MediaPlayerBrowserService.instance.startTestPlayback()
+            val audioUsage = mapAudioUsage(request.audioUsage)
+            val metadataTag = if (request.metadataTag.isNotEmpty()) request.metadataTag else null
+            MediaPlayerBrowserService.instance.startTestPlayback(audioUsage, metadataTag)
             Empty.getDefaultInstance()
         }
     }
@@ -177,5 +252,9 @@ class MediaPlayer(val context: Context) : MediaPlayerImplBase(), Closeable {
     override fun close() {
         // Deinit the CoroutineScope
         scope.cancel()
+    }
+
+    private companion object {
+        const val TAG = "PandoraMediaPlayer"
     }
 }

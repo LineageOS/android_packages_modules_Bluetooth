@@ -60,10 +60,12 @@ class MediaAudioServer(private val context: Context) {
      */
     private var audioFocusState = AtomicInteger(AudioManager.AUDIOFOCUS_NONE)
 
-    /* Used with Audio Focus Requests to track the our focus state over time */
-    val audioFocusListener = OnAudioFocusChangeListener { focusChange ->
+    /* Used with Audio Focus Requests to track our focus state over time */
+    private val audioFocusListener = OnAudioFocusChangeListener { focusChange ->
         onAudioFocusStateChanged(focusChange)
     }
+
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     /* Used to play silence so our package is associated with recent playback. This is required
      * by the Audio Framework when using an AAudio source in a different process like we are, so
@@ -182,9 +184,14 @@ class MediaAudioServer(private val context: Context) {
     // ---------------------------------------------------------------------------------------------
 
     private fun setActiveDevice(device: MediaAudioDevice?) {
-        Log.i(TAG, "setActiveDevice(device=$device)")
-
         val currentActiveDevice = activeDevice.get()
+
+        if (currentActiveDevice == device) {
+            Log.d(TAG, "setActiveDevice(device=$device): device is already active, skip")
+            return
+        }
+
+        Log.i(TAG, "setActiveDevice(device=$device): from=$currentActiveDevice")
 
         if (currentActiveDevice != null) {
             currentActiveDevice.setActiveSource(false)
@@ -419,7 +426,7 @@ class MediaAudioServer(private val context: Context) {
                             "onAudioFocusStateChanged(): " +
                                 "Regained focus, establishing play status",
                         )
-                        play()
+                        getActiveDevice()?.play()
                     }
                     shouldSendPlayOnFocusRecovery = false
                 }
@@ -438,7 +445,7 @@ class MediaAudioServer(private val context: Context) {
                             "onAudioFocusStateChanged(): " +
                                 "Transient loss, temporarily pause with intent to recover",
                         )
-                        pause()
+                        getActiveDevice()?.pause()
                         shouldSendPlayOnFocusRecovery = true
                     }
                 }
@@ -452,7 +459,7 @@ class MediaAudioServer(private val context: Context) {
                     // not, as we don't have focus
                     if (getPlaybackStatus()?.state == MediaSource.PlaybackState.PLAYING) {
                         Log.d(TAG, "onAudioFocusStateChanged(): Lost focus, send courtesy pause")
-                        pause()
+                        getActiveDevice()?.pause()
                     }
                     shouldSendPlayOnFocusRecovery = false
                 }
@@ -493,6 +500,7 @@ class MediaAudioServer(private val context: Context) {
                 .setAudioAttributes(streamAttributes)
                 .setOnAudioFocusChangeListener(audioFocusListener)
                 .build()
+        audioFocusRequest = focusRequest
 
         val status = audioManager.requestAudioFocus(focusRequest)
 
@@ -516,7 +524,8 @@ class MediaAudioServer(private val context: Context) {
     private fun abandonAudioFocus() {
         Log.d(TAG, "abandonAudioFocus()")
         releaseMediaKeyFocus()
-        audioManager.abandonAudioFocus(audioFocusListener)
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        audioFocusRequest = null
         setAudioFocusState(AudioManager.AUDIOFOCUS_NONE)
     }
 
@@ -671,7 +680,7 @@ class MediaAudioServer(private val context: Context) {
                 device.prepare()
             }
 
-            Log.v(TAG, "prepare(): have MediaPlayer = " + mediaPlayer)
+            Log.v(TAG, "prepare(): have MediaPlayer = $mediaPlayer")
         }
     }
 
@@ -865,11 +874,13 @@ class MediaAudioServer(private val context: Context) {
             ) {
                 Log.i(TAG, "browse(request=$request): Found node, device=$device")
                 postDeviceOperation {
-                    Log.i(TAG, "setActiveDeviceToBrowsedDevice(device=$device)")
-                    if (device in mediaAudioDevices.values.toList()) {
+                    if (device !in mediaAudioDevices.values.toList()) {
+                        Log.w(TAG, "setActiveDeviceToBrowsedDevice(device=$device): device gone")
+                    } else if (getActiveDevice() != device) {
+                        Log.i(TAG, "setActiveDeviceToBrowsedDevice(device=$device)")
                         setActiveDevice(device)
                     } else {
-                        Log.w(TAG, "setActiveDeviceToBrowsedDevice(device=$device): device gone")
+                        Log.i(TAG, "setActiveDeviceToBrowsedDevice(device=$device): already active")
                     }
                 }
                 return result
@@ -971,8 +982,10 @@ class MediaAudioServer(private val context: Context) {
                 Log.i(TAG, "[$device] onAudioStreamStateChanged(state=$state)")
 
                 val currentFocusState = getAudioFocusState()
+                val isActiveDevice = getActiveDevice()?.device == device
                 if (
-                    state == AudioSource.StreamState.STREAMING &&
+                    isActiveDevice &&
+                        state == AudioSource.StreamState.STREAMING &&
                         currentFocusState != AudioManager.AUDIOFOCUS_GAIN
                 ) {
                     if (canAutomaticallyRequestFocus()) {
@@ -995,6 +1008,14 @@ class MediaAudioServer(private val context: Context) {
                         val mediaAudioDevice = mediaAudioDevices.get(device)
                         mediaAudioDevice?.pause()
                     }
+                } else if (!isActiveDevice && state == AudioSource.StreamState.STREAMING) {
+                    Log.i(
+                        TAG,
+                        "[$device] onAudioStreamStateChanged(state=$state): " +
+                            "not the active device, pausing",
+                    )
+                    val mediaAudioDevice = mediaAudioDevices.get(device)
+                    mediaAudioDevice?.pause()
                 }
             }
         }

@@ -259,17 +259,13 @@ struct btif_storage_get_gatt_cl_supp_feat {
 extern struct btif_storage_get_gatt_cl_supp_feat btif_storage_get_gatt_cl_supp_feat;
 
 // Name: btif_storage_get_remote_addr_type
-// Params: RawAddress remote_bd_addr, tBLE_ADDR_TYPE addr_type
-// Return: bt_status_t
+// Params: const RawAddress& addr
+// Return: std::optional<tBLE_ADDR_TYPE>
 struct btif_storage_get_remote_addr_type {
-  static bt_status_t return_value;
-  std::function<bt_status_t(RawAddress remote_bd_addr, tBLE_ADDR_TYPE* addr_type)> body{
-          [](RawAddress /* remote_bd_addr */, tBLE_ADDR_TYPE* /* addr_type */) -> bt_status_t {
-            return return_value;
-          }};
-  bt_status_t operator()(RawAddress remote_bd_addr, tBLE_ADDR_TYPE* addr_type) {
-    return body(remote_bd_addr, addr_type);
-  }
+  static std::optional<tBLE_ADDR_TYPE> return_value;
+  std::function<std::optional<tBLE_ADDR_TYPE>(const RawAddress& addr)> body{
+          [](const RawAddress& /* addr */) { return return_value; }};
+  std::optional<tBLE_ADDR_TYPE> operator()(const RawAddress& addr) { return body(addr); }
 };
 extern struct btif_storage_get_remote_addr_type btif_storage_get_remote_addr_type;
 
@@ -321,6 +317,21 @@ struct btif_storage_get_cod {
 };
 extern struct btif_storage_get_cod btif_storage_get_cod;
 
+// Name: btif_storage_get_appearance
+// Params: const RawAddress& bd_addr, LeAppearance* appearance
+// Return: bool
+struct btif_storage_get_appearance {
+  static bool return_value;
+  std::function<bool(const RawAddress& bd_addr, LeAppearance* appearance)> body{
+          [](const RawAddress& /* bd_addr */, LeAppearance* /* appearance */) {
+            return return_value;
+          }};
+  bool operator()(const RawAddress& bd_addr, LeAppearance* appearance) {
+    return body(bd_addr, appearance);
+  }
+};
+extern struct btif_storage_get_appearance btif_storage_get_appearance;
+
 // Name: btif_storage_is_restricted_device
 // Params: RawAddress remote_bd_addr
 // Return: bool
@@ -332,6 +343,17 @@ struct btif_storage_is_restricted_device {
 };
 extern struct btif_storage_is_restricted_device btif_storage_is_restricted_device;
 
+// Name: btif_storage_is_gatt_multi_read_broken
+// Params: const RawAddress& address
+// Return: bool
+struct btif_storage_is_gatt_multi_read_broken {
+  static bool return_value;
+  std::function<bool(const RawAddress& address)> body{
+          [](const RawAddress& /* address */) { return return_value; }};
+  bool operator()(const RawAddress& address) { return body(address); }
+};
+extern struct btif_storage_is_gatt_multi_read_broken btif_storage_is_gatt_multi_read_broken;
+
 // Name: btif_storage_load_bonded_devices
 // Params: void
 // Return: bt_status_t
@@ -341,15 +363,6 @@ struct btif_storage_load_bonded_devices {
   bt_status_t operator()(void) { return body(); }
 };
 extern struct btif_storage_load_bonded_devices btif_storage_load_bonded_devices;
-
-// Name: btif_storage_load_le_devices
-// Params: void
-// Return: void
-struct btif_storage_load_le_devices {
-  std::function<void(void)> body{[](void) {}};
-  void operator()(void) { body(); }
-};
-extern struct btif_storage_load_le_devices btif_storage_load_le_devices;
 
 // Name: btif_storage_remove_ble_bonding_keys
 // Params: RawAddress remote_bd_addr
@@ -531,6 +544,40 @@ struct btif_storage_get_services {
   }
 };
 extern struct btif_storage_get_services btif_storage_get_services;
+
+// Name: btif_storage_set_ble_ppcp
+// Params: const RawAddress& addr, uint16_t min_conn_int, uint16_t max_conn_int, uint16_t
+// peripheral_latency, uint16_t supervision_tout Return: bt_status_t
+struct btif_storage_set_ble_ppcp {
+  static bt_status_t return_value;
+  std::function<bt_status_t(const RawAddress& addr, uint16_t min_conn_int, uint16_t max_conn_int,
+                            uint16_t peripheral_latency, uint16_t supervision_tout)>
+          body{[](const RawAddress& /* addr */, uint16_t /* min_conn_int */,
+                  uint16_t /* max_conn_int */, uint16_t /* peripheral_latency */,
+                  uint16_t /* supervision_tout */) { return return_value; }};
+  bt_status_t operator()(const RawAddress& addr, uint16_t min_conn_int, uint16_t max_conn_int,
+                         uint16_t peripheral_latency, uint16_t supervision_tout) {
+    return body(addr, min_conn_int, max_conn_int, peripheral_latency, supervision_tout);
+  }
+};
+extern struct btif_storage_set_ble_ppcp btif_storage_set_ble_ppcp;
+
+// Name: btif_storage_get_ble_ppcp
+// Params: const RawAddress& addr, uint16_t* min_conn_int, uint16_t* max_conn_int, uint16_t*
+// peripheral_latency, uint16_t* supervision_tout Return: bt_status_t
+struct btif_storage_get_ble_ppcp {
+  static bt_status_t return_value;
+  std::function<bt_status_t(const RawAddress& addr, uint16_t* min_conn_int, uint16_t* max_conn_int,
+                            uint16_t* peripheral_latency, uint16_t* supervision_tout)>
+          body{[](const RawAddress& /* addr */, uint16_t* /* min_conn_int */,
+                  uint16_t* /* max_conn_int */, uint16_t* /* peripheral_latency */,
+                  uint16_t* /* supervision_tout */) { return return_value; }};
+  bt_status_t operator()(const RawAddress& addr, uint16_t* min_conn_int, uint16_t* max_conn_int,
+                         uint16_t* peripheral_latency, uint16_t* supervision_tout) {
+    return body(addr, min_conn_int, max_conn_int, peripheral_latency, supervision_tout);
+  }
+};
+extern struct btif_storage_get_ble_ppcp btif_storage_get_ble_ppcp;
 
 }  // namespace btif_storage
 }  // namespace mock

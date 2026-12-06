@@ -17,44 +17,27 @@
 #pragma once
 
 #include <bluetooth/log.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/ble_address_with_type.h>
 #include <bluetooth/types/bt_octets.h>
+#include <bluetooth/types/hci_role.h>
 #include <bluetooth/types/remote_version.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
 
-#include "internal_include/bt_target.h"
 #include "macros.h"
+#include "osi/include/alarm.h"
+#include "stack/include/btm_ble_sec_api_types.h"
 #include "stack/include/btm_sec_api_types.h"
 #include "stack/include/hci_error_code.h"
-
-/*
- * Define structure for Security Service Record.
- * A record exists for each service registered with the Security Manager
- */
-#define BTM_SEC_OUT_FLAGS (BTM_SEC_OUT_AUTHENTICATE | BTM_SEC_OUT_ENCRYPT)
-#define BTM_SEC_IN_FLAGS (BTM_SEC_IN_AUTHENTICATE | BTM_SEC_IN_ENCRYPT)
-
-#define BTM_SEC_OUT_LEVEL4_FLAGS \
-  (BTM_SEC_OUT_AUTHENTICATE | BTM_SEC_OUT_ENCRYPT | BTM_SEC_OUT_MITM | BTM_SEC_MODE4_LEVEL4)
-
-#define BTM_SEC_IN_LEVEL4_FLAGS \
-  (BTM_SEC_IN_AUTHENTICATE | BTM_SEC_IN_ENCRYPT | BTM_SEC_IN_MITM | BTM_SEC_MODE4_LEVEL4)
-typedef struct {
-  uint32_t mx_proto_id;     /* Service runs over this multiplexer protocol */
-  uint32_t orig_mx_chan_id; /* Channel on the multiplexer protocol */
-  uint32_t term_mx_chan_id; /* Channel on the multiplexer protocol */
-  uint16_t psm;             /* L2CAP PSM value */
-  uint16_t security_flags;  /* Bitmap of required security features */
-  uint8_t service_id;       /* Passed in authorization callback */
-  uint8_t orig_service_name[BT_MAX_SERVICE_NAME_LEN + 1];
-  uint8_t term_service_name[BT_MAX_SERVICE_NAME_LEN + 1];
-} tBTM_SEC_SERV_REC;
+#include "stack/include/security_client_callbacks.h"
 
 /* LE Security information of device in Peripheral Role */
 typedef struct {
-  Octet16 irk;   /* peer diverified identity root */
+  Octet16 irk;   /* peer identity resolving key */
   Octet16 pltk;  /* peer long term key */
   Octet16 pcsrk; /* peer SRK peer device used to secured sign local data */
 
@@ -63,8 +46,8 @@ typedef struct {
 
   Octet8 rand;                  /* random vector for LTK generation */
   uint16_t ediv;                /* LTK diversifier of this peripheral device */
-  uint16_t div;                 /* local DIV to generate local LTK=d1(ER, DIV, 0) and
-                                   CSRK=d1(ER, DIV, 1) */
+  uint16_t div;                 /* local DIV to generate local LTK = d1(ER, DIV, 0) and
+                                   CSRK = d1(ER, DIV, 1) */
   uint8_t sec_level;            /* local pairing security level */
   uint8_t key_size;             /* key size of the LTK delivered to peer device */
   uint8_t srk_sec_level;        /* security property of peer SRK for this device */
@@ -76,6 +59,36 @@ typedef struct {
 
   tBTM_LE_KEY_TYPE key_type; /* bit mask of valid key types in record */
 } tBTM_SEC_BLE_KEYS;
+
+#define BTM_BLE_TAK_TIMEOUT_MIN_MS 2000
+#define BTM_BLE_TAK_TIMEOUT_MAX_MS 3000
+
+/* TAK (Transient Application Key) information */
+struct BtmSecTakInfo {
+  BtmSecTakInfo(const Tak& key, bool role_central)
+      : state(role_central ? TAK_STATE_ENCRYPTING : TAK_STATE_WAITING),
+        key(key),
+        retry_count(0),
+        timer(alarm_new("btm_tak_timer")),
+        role_central(role_central) {
+    timeout_ms =
+            std::clamp(android::sysprop::bluetooth::Core::getLeTakTimeout().value_or(
+                               BTM_BLE_TAK_TIMEOUT_MIN_MS),
+                       (uint32_t)BTM_BLE_TAK_TIMEOUT_MIN_MS, (uint32_t)BTM_BLE_TAK_TIMEOUT_MAX_MS);
+  }
+  ~BtmSecTakInfo() { alarm_free(timer); }
+
+  std::string ToString() const {
+    return std::format("state:{}, retry_count:{}, timeout_ms:{}, role_central:{}",
+                       tak_state_text(state), retry_count, timeout_ms, role_central);
+  }
+  TakState state;
+  Tak key;
+  uint8_t retry_count;
+  alarm_t* timer;
+  uint64_t timeout_ms;
+  bool role_central;
+};
 
 enum : uint16_t {
   BTM_SEC_AUTHENTICATED = 0x0002,
@@ -160,14 +173,10 @@ struct BtmSecurityRecord {
   tBTM_SEC_CALLBACK* p_callback;
   void* p_ref_data;
 
-  bool link_key_not_sent;          /* link key notification has not been sent waiting for
-                                      name */
-  BtIoCap rmt_io_caps;             /* IO capability of the peer device */
-  tBTM_AUTH_REQ rmt_auth_req;      /* the auth_req flag as in the IO caps rsp evt */
-  bool new_encryption_key_is_p256; /* Set to true when the newly generated LK
-                                   ** is generated from P-256.
-                                   ** Link encrypted with such LK can be used
-                                   ** for SM over BR/EDR. */
+  bool link_key_not_sent;     /* link key notification has not been sent waiting for
+                                 name */
+  BtIoCap rmt_io_caps;        /* IO capability of the peer device */
+  tBTM_AUTH_REQ rmt_auth_req; /* the auth_req flag as in the IO caps rsp evt */
 
   /* Whether BR/EDR pairing succeeded recently. Helps decide whether to perform CTKD or not */
   enum class BrEdrScEncReason : uint8_t {
@@ -187,16 +196,25 @@ struct BtmSecurityRecord {
   }
 
   // BREDR Link Key Info
-  LinkKey link_key;                   /* Device link key */
-  uint8_t link_key_type;              /* Type of key used in pairing */
-  uint8_t enc_key_size;               /* current link encryption key size for BR/EDR */
-  uint8_t le_enc_key_size;            /* current link encryption key size for LE */
-  tBTM_BOND_TYPE bond_type;           /* Whether the BR/EDR pairing was persistent or temporary */
+  LinkKey link_key;        /* Device link key */
+  uint8_t link_key_type;   /* Type of key used in pairing */
+  uint8_t enc_key_size;    /* current link encryption key size for BR/EDR */
+  uint8_t le_enc_key_size; /* current link encryption key size for LE */
+
+  bool persistent = false;            /* Whether the BR/EDR pairing was persistent or temporary */
   PairingAlgorithm pairing_algorithm; /* The pairing algorithm used for BR/EDR pairing */
 
   // LE Link Key Info
   tBTM_SEC_BLE_KEYS ble_keys;
-  PairingAlgorithm ble_pairing_algorithm; /* The pairing algorithm used for LE pairing */
+  PairingAlgorithm ble_pairing_algorithm;  /* The pairing algorithm used for LE pairing */
+  bool auth_retry_allowed = false;         /* Whether authentication retry is allowed after CTKD */
+  bool is_link_key_ctkd_derived = false;   /* Whether current Classic Link Key was derived via
+                                              CTKD */
+  std::unique_ptr<BtmSecTakInfo> tak_info; /* TAK info for LE link encryption */
+  // LE Hdt Info
+  uint8_t mic_length;           /* The length of the MIC being used when encryption is enabled */
+  uint8_t key_sched_enabled;    /* Whether Encryption Key Schedule based encryption is used */
+  uint8_t key_sched_debug_flag; /* Whether debug key pair is used with Key Schedule procedure */
 
 public:
   bool is_device_authenticated() const { return sec_flags & BTM_SEC_AUTHENTICATED; }
@@ -227,6 +245,8 @@ public:
   void set_le_device_encrypted() { sec_flags |= BTM_SEC_LE_ENCRYPTED; }
   void reset_le_device_encrypted() { sec_flags &= ~BTM_SEC_LE_ENCRYPTED; }
 
+  bool is_le_tak_encrypted() const { return tak_info && tak_info->state == TAK_STATE_ENCRYPTED; }
+
   bool is_le_link_key_known() const { return sec_flags & BTM_SEC_LE_LINK_KEY_KNOWN; }
   void set_le_link_key_known() { sec_flags |= BTM_SEC_LE_LINK_KEY_KNOWN; }
   void reset_le_link_key_known() { sec_flags &= ~BTM_SEC_LE_LINK_KEY_KNOWN; }
@@ -252,29 +272,51 @@ public:
     return classic_link == tSECURITY_STATE::GETTING_NAME;
   }
 
-  bool is_bond_type_unknown() const { return bond_type == BOND_TYPE_UNKNOWN; }
-  bool is_bond_type_persistent() const { return bond_type == BOND_TYPE_PERSISTENT; }
-  bool is_bond_type_temporary() const { return bond_type == BOND_TYPE_TEMPORARY; }
+  bool is_bond_type_persistent() const { return persistent; }
+  bool is_bond_type_temporary() const { return is_link_key_known() && !persistent; }
 
-  bool is_bonded(tBT_TRANSPORT transport = BT_TRANSPORT_AUTO) const;
+  bool is_bonded(tBT_TRANSPORT transport = BT_TRANSPORT_AUTO) const {
+    bool bonded = false;
+
+    // Check BR/EDR bond status if requested transport is BT_TRANSPORT_BR_EDR or BT_TRANSPORT_AUTO
+    if (transport != BT_TRANSPORT_LE) {
+      bluetooth::log::verbose("BREDR bond status - persistent: {}, sec_flags: {}", persistent,
+                              sec_flags);
+      bonded = is_bond_type_persistent() && is_link_key_known();
+    }
+
+    // Check LE bond status if requested transport is BT_TRANSPORT_LE or BT_TRANSPORT_AUTO
+    if (transport != BT_TRANSPORT_BR_EDR) {
+      bluetooth::log::verbose("BLE bond status - key_type: {}, sec_flags: {}", ble_keys.key_type,
+                              sec_flags);
+      bonded |= (ble_keys.key_type != BTM_LE_KEY_NONE && is_le_link_key_known());
+    }
+
+    return bonded;
+  }
 
   uint8_t get_encryption_key_size() const { return enc_key_size; }
 
   void increment_sign_counter(bool local);
+  void Consolidate(const BtmSecurityRecord& other);
 
   std::string ToString() const {
+    std::string tak_info_str =
+            (tak_info) ? std::string(",tak_info:[") + tak_info->ToString() + "]" : "";
     return std::format(
-            "bredr_linkkey_known:{:c},le_linkkey_known:{:c},bond_type:{},bredr_linkkey_type:{},ble_"
-            "enc_key_size:{},le_enc_key_size:{},bredr_authenticated:{:c},le_authenticated:{:c},16_"
+            "bredr_linkkey_known:{:c},le_linkkey_known:{:c},persistent:{},bredr_linkkey_type:{},"
+            "ble_"
+            "enc_key_size:{},le_enc_key_size:{},bredr_authenticated:{:c},le_authenticated:{:c},"
+            "16_"
             "digit_key_authenticated:{:c},bredr_encrypted:{:c},le_encrypted:{:c}, "
-            "pairing_algorithm:{}, ble_pairing_algorithm:{}",
+            "pairing_algorithm:{}, ble_pairing_algorithm:{}{}",
             is_link_key_known() ? 'T' : 'F', is_le_link_key_known() ? 'T' : 'F',
-            bond_type_text(bond_type), linkkey_type_text(link_key_type), enc_key_size,
+            persistent ? "true" : "false", linkkey_type_text(link_key_type), enc_key_size,
             le_enc_key_size, is_device_authenticated() ? 'T' : 'F',
             is_le_device_authenticated() ? 'T' : 'F',
             is_le_link_16_digit_key_authenticated() ? 'T' : 'F', is_device_encrypted() ? 'T' : 'F',
             is_le_device_encrypted() ? 'T' : 'F', pairing_algorithm_text(pairing_algorithm),
-            pairing_algorithm_text(ble_pairing_algorithm));
+            pairing_algorithm_text(ble_pairing_algorithm), tak_info_str);
   }
 };
 

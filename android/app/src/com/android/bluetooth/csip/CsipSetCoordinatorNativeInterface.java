@@ -23,7 +23,6 @@ import android.bluetooth.BluetoothDevice;
 import android.util.Log;
 
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.internal.annotations.VisibleForTesting;
 
@@ -59,7 +58,7 @@ public class CsipSetCoordinatorNativeInterface {
     }
 
     BluetoothDevice getDevice(byte[] address) {
-        return mAdapterService.getRemoteDevice(Utils.getAddressStringFromByte(address));
+        return mAdapterService.getRemoteDevice(Util.getAddressStringFromByte(address));
     }
 
     private static byte[] getByteAddress(BluetoothDevice device) {
@@ -82,15 +81,13 @@ public class CsipSetCoordinatorNativeInterface {
         event.device = getDevice(address);
         event.valueInt1 = state;
 
-        Log.d(TAG, "onConnectionStateChanged: " + event);
+        Log.v(TAG, "onConnectionStateChanged: " + event);
         mService.messageFromNative(event);
     }
 
     /** Device availability */
     @VisibleForTesting
-    public void onDeviceAvailable(
-            byte[] address, int groupId, int groupSize, int rank, long uuidMsb, long uuidLsb) {
-        UUID uuid = new UUID(uuidMsb, uuidLsb);
+    public void onDeviceAvailable(byte[] address, int groupId, int groupSize, int rank, UUID uuid) {
         CsipSetCoordinatorStackEvent event =
                 new CsipSetCoordinatorStackEvent(
                         CsipSetCoordinatorStackEvent.EVENT_TYPE_DEVICE_AVAILABLE);
@@ -100,7 +97,7 @@ public class CsipSetCoordinatorNativeInterface {
         event.valueInt3 = rank;
         event.valueUuid1 = uuid;
 
-        Log.d(TAG, "onDeviceAvailable: " + event);
+        Log.v(TAG, "onDeviceAvailable: " + event);
         mService.messageFromNative(event);
     }
 
@@ -116,7 +113,7 @@ public class CsipSetCoordinatorNativeInterface {
                         CsipSetCoordinatorStackEvent.EVENT_TYPE_SET_MEMBER_AVAILABLE);
         event.device = getDevice(address);
         event.valueInt1 = groupId;
-        Log.d(TAG, "onSetMemberAvailable: " + event);
+        Log.v(TAG, "onSetMemberAvailable: " + event);
         mService.messageFromNative(event);
     }
 
@@ -135,7 +132,7 @@ public class CsipSetCoordinatorNativeInterface {
         event.valueInt1 = groupId;
         event.valueInt2 = status;
         event.valueBool1 = locked;
-        Log.d(TAG, "onGroupLockChanged: " + event);
+        Log.v(TAG, "onGroupLockChanged: " + event);
         mService.messageFromNative(event);
     }
 

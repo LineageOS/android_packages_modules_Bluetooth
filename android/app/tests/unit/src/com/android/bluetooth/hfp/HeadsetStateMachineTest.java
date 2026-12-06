@@ -57,6 +57,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothSinkAudioPolicy;
@@ -88,11 +89,11 @@ import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.TestLooper;
-import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.btservice.RemoteDevices;
 import com.android.bluetooth.btservice.SilenceDeviceManager;
 import com.android.bluetooth.flags.Flags;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.FlagsWrapper;
 import com.android.tests.bluetooth.StaticMockitoRule;
 
@@ -109,7 +110,6 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.hamcrest.MockitoHamcrest;
 
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4;
 import platform.test.runner.parameterized.Parameters;
 
 import java.util.ArrayList;
@@ -117,8 +117,8 @@ import java.util.List;
 
 /** Test cases for {@link HeadsetStateMachine}. */
 @MediumTest
-@RunWith(ParameterizedAndroidJunit4.class)
-public class HeadsetStateMachineTest {
+@RunWith(BluetoothTestRunner.class)
+public class HeadsetStateMachineTest extends BaseRealStorageManagerTest {
     @Rule public final CheckFlagsRule mCheckFlagsRule = createCheckFlagsRule();
     @Rule public final SetFlagsRule mSetFlagsRule;
 
@@ -126,9 +126,7 @@ public class HeadsetStateMachineTest {
     public final StaticMockitoRule mMockitoRule = new StaticMockitoRule(SystemProperties.class);
 
     @Mock private BluetoothSinkAudioPolicy sinkAudioPolicy;
-    @Mock private AdapterService mAdapterService;
     @Mock private AudioManager mAudioManager;
-    @Mock private BluetoothStorageManager mStorage;
     @Mock private HeadsetNativeInterface mNativeInterface;
     @Mock private HeadsetPhoneState mPhoneState;
     @Mock private HeadsetService mHeadsetService;
@@ -1648,6 +1646,13 @@ public class HeadsetStateMachineTest {
     }
 
     @Test
+    public void testSilenceRinger() {
+        mStateMachine.silenceRinger();
+
+        verify(mNativeInterface).silenceRinger(mDevice);
+    }
+
+    @Test
     @EnableFlags(android.media.audio.Flags.FLAG_SCO_MANAGED_BY_AUDIO)
     public void testSetAudioParameters_isScoManagedByAudio() {
         doReturn(true).when(mSystemInterface).isScoManagedByAudioEnabled();
@@ -1666,8 +1671,36 @@ public class HeadsetStateMachineTest {
                         HeadsetHalConstants.AUDIO_STATE_CONNECTED,
                         mDevice));
 
-        //Should set nrec and wbs properties when AMSCO enabled
-        verify(mAudioManager, times(1)).setParameters(any());
+        // Should set nrec and wbs properties when AMSCO enabled
+        verify(mAudioManager).setParameters(any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_REPORT_LE_APPEARANCE_TO_APPS)
+    public void
+            testStateTransition_ConnectingToConnected_StackSlcConnected_withLeAppearanceAndCod() {
+        setUpConnectingState();
+        doReturn(1234).when(mAdapterService).getRemoteLeAppearance(mDevice);
+        doReturn(BluetoothClass.Device.Major.UNCATEGORIZED)
+                .when(mAdapterService)
+                .getRemoteClass(mDevice);
+
+        // Indicate SLC connection is successful to test state machine
+        sendAndDispatchStackEvent(
+                new HeadsetStackEvent(
+                        HeadsetStackEvent.EVENT_TYPE_CONNECTION_STATE_CHANGED,
+                        HeadsetHalConstants.CONNECTION_STATE_SLC_CONNECTED,
+                        mDevice));
+
+        verifyIntentSent(
+                hasAction(ACTION_CONNECTION_STATE_CHANGED),
+                hasExtra(BluetoothDevice.EXTRA_DEVICE, mDevice),
+                hasExtra(EXTRA_STATE, STATE_CONNECTED),
+                hasExtra(EXTRA_PREVIOUS_STATE, STATE_CONNECTING),
+                hasExtra(
+                        BluetoothDevice.EXTRA_CLASS,
+                        new BluetoothClass(BluetoothClass.Device.Major.UNCATEGORIZED)),
+                hasExtra(BluetoothDevice.EXTRA_LE_APPEARANCE, 1234));
     }
 
     /**
@@ -1856,5 +1889,42 @@ public class HeadsetStateMachineTest {
                 new HeadsetStackEvent(
                         HeadsetStackEvent.EVENT_TYPE_CONNECTION_STATE_CHANGED, halState, mDevice));
         verifyNoIntentSent();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_HFP_CLCC_RFCOMM_COMPLETED_FIX)
+    public void testClccResponse_afterRemoteInitiatedConnection() {
+        // Step 1: Simulate remote-initiated RFCOMM connection from carkit
+        generateConnectionMessageFromNative(
+                HeadsetHalConstants.CONNECTION_STATE_CONNECTED,
+                STATE_DISCONNECTED,
+                STATE_CONNECTING);
+        assertThat(mStateMachine.mHasRfcommConnectionCompleted).isTrue();
+
+        // Step 2: Simulate SLC connection completion
+        generateConnectionMessageFromNative(
+                HeadsetHalConstants.CONNECTION_STATE_SLC_CONNECTED,
+                STATE_CONNECTING,
+                STATE_CONNECTED);
+        assertThat(mStateMachine.mHasRfcommConnectionCompleted).isTrue();
+
+        // Step 3: Simulate carkit sending AT+CLCC
+        doReturn(true).when(mSystemInterface).listCurrentCalls(any());
+        mStateMachine.processAtClcc(mDevice);
+
+        // Step 4: Send CLCC response message (as BluetoothInCallService would reply to AT+CLCC)
+        HeadsetClccResponse clcc =
+                new HeadsetClccResponse(
+                        /* index= */ 1,
+                        /* direction= */ 0,
+                        /* status= */ 0,
+                        /* mode= */ 0,
+                        /* mpty= */ false,
+                        /* number= */ "1234567890",
+                        /* type= */ 129);
+        sendAndDispatchMessage(HeadsetStateMachine.SEND_CLCC_RESPONSE, clcc);
+
+        // Step 5: Verify that clccResponse is sent to native interface and NOT dropped!
+        verify(mNativeInterface).clccResponse(mDevice, 1, 0, 0, 0, false, "1234567890", 129);
     }
 }

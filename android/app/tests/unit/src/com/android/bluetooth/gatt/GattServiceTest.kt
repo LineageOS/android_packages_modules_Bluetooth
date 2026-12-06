@@ -20,9 +20,14 @@ import android.app.ActivityManager
 import android.app.compat.CompatChanges
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattConnectionSettings
+import android.bluetooth.BluetoothGattDatabase
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.IBluetoothGattCallback
+import android.bluetooth.IBluetoothGattDatabaseCallback
+import android.bluetooth.ILeConnectionCallback
 import android.companion.CompanionDeviceManager
 import android.content.AttributionSource
 import android.content.Context
@@ -32,7 +37,6 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import android.os.Process
-import android.platform.test.annotations.DisableFlags
 import android.platform.test.annotations.EnableFlags
 import android.platform.test.flag.junit.SetFlagsRule
 import android.provider.Settings
@@ -51,13 +55,12 @@ import com.android.bluetooth.mapclient.MapClientService
 import com.android.bluetooth.mockBluetoothManager
 import com.android.bluetooth.mockGetRemoteDevice
 import com.android.bluetooth.mockGetSystemService
+import com.android.bluetooth.mockProfiles
 import com.android.modules.utils.build.SdkLevel
-import com.android.tests.bluetooth.FakeTimeProvider
+import com.android.tests.bluetooth.BluetoothTestRunner
 import com.android.tests.bluetooth.FlagsWrapper
 import com.android.tests.bluetooth.MockitoRule
 import com.google.common.truth.Truth.assertThat
-import java.time.Duration
-import java.util.Optional
 import java.util.UUID
 import kotlin.time.ExperimentalTime
 import libcore.junit.util.compat.CoreCompatChangeRule
@@ -74,27 +77,26 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
-import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import platform.test.runner.parameterized.ParameterizedAndroidJunit4
 import platform.test.runner.parameterized.Parameters
 
 /** Test cases for [GattService]. */
 @OptIn(ExperimentalTime::class)
 @SmallTest
-@RunWith(ParameterizedAndroidJunit4::class)
+@RunWith(BluetoothTestRunner::class)
 class GattServiceTest(flags: FlagsWrapper) {
-    @get:Rule val mockitoRule = MockitoRule()
     @get:Rule val setFlagsRule = SetFlagsRule(flags.flags)
+    @get:Rule val mockitoRule = MockitoRule()
     @get:Rule val compatChangeRule = CoreCompatChangeRule()
 
     @Mock private lateinit var source: AttributionSource
     @Mock private lateinit var gattCallback: IBluetoothGattCallback
+    @Mock private lateinit var leConnectionCallback: ILeConnectionCallback
     @Mock private lateinit var gattCallback2: IBluetoothGattCallback
+    @Mock private lateinit var leConnectionCallback2: ILeConnectionCallback
     @Mock private lateinit var clientMap: ContextMap<IBluetoothGattCallback>
     @Mock private lateinit var reliableQueue: MutableSet<BluetoothDevice>
     @Mock private lateinit var nativeInterface: GattNativeInterface
@@ -107,13 +109,10 @@ class GattServiceTest(flags: FlagsWrapper) {
     private val context = InstrumentationRegistry.getInstrumentation().context
     private val companionDeviceManager =
         context.getSystemService<CompanionDeviceManager>(CompanionDeviceManager::class.java)
-
     private val device = getTestDevice(109)
-
     private val CLIENT_CONN =
         ContextMap.Connection(CLIENT_CONN_ID, device, BluetoothDevice.TRANSPORT_LE, CLIENT_IF)
     private val CLIENT_CONN_LIST = listOf<ContextMap.Connection>(CLIENT_CONN)
-    private val timeProvider = FakeTimeProvider()
 
     private lateinit var looper: TestLooper
     private lateinit var service: GattService
@@ -137,8 +136,10 @@ class GattServiceTest(flags: FlagsWrapper) {
         doReturn(CLIENT_CONN_LIST).whenever(clientMap).getConnectionsByDevice(CLIENT_IF, device)
         val clientApp = mock<ContextApp<IBluetoothGattCallback>>()
         doReturn(gattCallback).whenever(clientApp).callback
+        doReturn(leConnectionCallback).whenever(clientApp).leConnectionCallback
         doReturn(CLIENT_IF).whenever(clientApp).id
         doReturn(clientApp).whenever(clientMap).getByCallbackId(gattCallback)
+        doReturn(clientApp).whenever(clientMap).getByLeCallbackId(leConnectionCallback)
         doReturn(clientApp).whenever(clientMap).getById(CLIENT_IF)
         doReturn(clientApp, null as Array<Any>?)
             .whenever(clientMap)
@@ -146,8 +147,10 @@ class GattServiceTest(flags: FlagsWrapper) {
 
         val clientApp2 = mock<ContextApp<IBluetoothGattCallback>>()
         doReturn(gattCallback2).whenever(clientApp2).callback
+        doReturn(leConnectionCallback2).whenever(clientApp2).leConnectionCallback
         doReturn(CLIENT_IF2).whenever(clientApp2).id
         doReturn(clientApp2).whenever(clientMap).getByCallbackId(gattCallback2)
+        doReturn(clientApp2).whenever(clientMap).getByLeCallbackId(leConnectionCallback2)
         doReturn(clientApp2).whenever(clientMap).getById(CLIENT_IF2)
 
         doReturn(context.packageManager).whenever(adapterService).packageManager
@@ -177,7 +180,6 @@ class GattServiceTest(flags: FlagsWrapper) {
                 reliableQueue,
                 companionDeviceManager,
                 looper.looper,
-                timeProvider,
             )
     }
 
@@ -200,7 +202,6 @@ class GattServiceTest(flags: FlagsWrapper) {
                     reliableQueue,
                     companionDeviceManager,
                     looper.looper,
-                    timeProvider,
                 )
         }
     }
@@ -211,126 +212,19 @@ class GattServiceTest(flags: FlagsWrapper) {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_LE_SUBRATE_MANAGER)
-    fun subrateModeRequest_withLeSubrateManagerDisabled() {
-        val inOrder = inOrder(nativeInterface)
-
-        for (subrateMode in BluetoothGatt.SUBRATE_MODE_OFF..BluetoothGatt.SUBRATE_MODE_HIGH) {
-            service.subrateModeRequest(gattCallback, device, subrateMode)
-
-            // With no cached latency, latency for SUBRATE_MODE_OFF is 0.
-            // For other modes, latency is hardcoded to 0.
-            val expectedLatency = 0
-            inOrder
-                .verify(nativeInterface)
-                .gattSubrateRequest(
-                    eq(CLIENT_IF),
-                    eq(device),
-                    any<Int>(),
-                    any<Int>(),
-                    eq(expectedLatency),
-                    any<Int>(),
-                    any<Int>(),
-                )
-        }
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_LE_SUBRATE_MANAGER)
-    fun subrateModeRequest_withLeSubrateManagerEnabled() {
-        val inOrder = inOrder(nativeInterface)
-
-        for (subrateMode in BluetoothGatt.SUBRATE_MODE_OFF..BluetoothGatt.SUBRATE_MODE_HIGH) {
-            service.subrateModeRequest(gattCallback, device, subrateMode)
-
-            inOrder
-                .verify(nativeInterface)
-                .gattSubrateModeRequest(eq(CLIENT_IF), eq(device), eq(subrateMode))
-        }
-    }
-
-    @Test
-    fun subrateModeRequestDisablementLatencyParamRestore() {
-        val inOrder = inOrder(nativeInterface)
-        val implementInterval = 3
-        val peripheralLatency = 5
-        val supervisionTimeout = 6
-        val status = 0
-
-        val app = mock<ContextApp<IBluetoothGattCallback>>()
-        doReturn(app).whenever(clientMap).getByConnId(CLIENT_CONN_ID)
-        doReturn(gattCallback).whenever(app).callback
-        doReturn(device).whenever(clientMap).deviceByConnId(CLIENT_CONN_ID)
-
-        service.onClientConnUpdateFromNative(
-            CLIENT_CONN_ID,
-            implementInterval,
-            peripheralLatency,
-            supervisionTimeout,
-            status,
-        )
-
-        service.subrateModeRequest(gattCallback, device, BluetoothGatt.SUBRATE_MODE_HIGH)
-        if (Flags.leSubrateManager()) {
-            inOrder
-                .verify(nativeInterface)
-                .gattSubrateModeRequest(
-                    eq(CLIENT_IF),
-                    eq(device),
-                    eq(BluetoothGatt.SUBRATE_MODE_HIGH),
-                )
-        } else {
-            inOrder
-                .verify(nativeInterface)
-                .gattSubrateRequest(
-                    eq(CLIENT_IF),
-                    eq(device),
-                    any<Int>(),
-                    any<Int>(),
-                    eq(0),
-                    any<Int>(),
-                    any<Int>(),
-                )
-        }
-
-        service.subrateModeRequest(gattCallback, device, BluetoothGatt.SUBRATE_MODE_OFF)
-        if (Flags.leSubrateManager()) {
-            inOrder
-                .verify(nativeInterface)
-                .gattSubrateModeRequest(
-                    eq(CLIENT_IF),
-                    eq(device),
-                    eq(BluetoothGatt.SUBRATE_MODE_OFF),
-                )
-        } else {
-            inOrder
-                .verify(nativeInterface)
-                .gattSubrateRequest(
-                    eq(CLIENT_IF),
-                    eq(device),
-                    any<Int>(),
-                    any<Int>(),
-                    eq(peripheralLatency),
-                    any<Int>(),
-                    any<Int>(),
-                )
-        }
-    }
-
-    @Test
     fun testDumpDoesNotCrash() {
         service.dump(StringBuilder())
     }
 
     @Test
     fun registerClient() {
-        val uuid = UUID.randomUUID()
         val callback = mock<IBluetoothGattCallback>()
         val eattSupport = true
         val transport = BluetoothDevice.TRANSPORT_LE
 
-        service.registerClient(uuid, callback, eattSupport, transport, source)
-        verify(nativeInterface).gattClientRegisterApp(uuid, context.packageName, eattSupport)
+        service.registerClient(callback, leConnectionCallback, eattSupport, transport, source)
+        verify(nativeInterface)
+            .gattClientRegisterApp(any<UUID>(), eq(context.packageName), eq(eattSupport))
     }
 
     @Test
@@ -338,13 +232,13 @@ class GattServiceTest(flags: FlagsWrapper) {
         doReturn(GattService.GATT_CLIENT_LIMIT_PER_APP)
             .whenever(clientMap)
             .countByAppUid(any<Int>())
-        val uuid = UUID.randomUUID()
         val callback = mock<IBluetoothGattCallback>()
         val eattSupport = true
         val transport = BluetoothDevice.TRANSPORT_LE
 
-        service.registerClient(uuid, callback, eattSupport, transport, source)
-        verify(clientMap, never()).add(any<Int>(), any(), any(), any(), any<Int>(), any<String>())
+        service.registerClient(callback, leConnectionCallback, eattSupport, transport, source)
+        verify(clientMap, never())
+            .add(any<Int>(), any(), any(), any(), any(), any<Int>(), any<String>())
         verify(nativeInterface, never()).gattClientRegisterApp(any<UUID>(), any(), any<Boolean>())
     }
 
@@ -376,7 +270,7 @@ class GattServiceTest(flags: FlagsWrapper) {
             .remove(CLIENT_IF, ContextMap.RemoveReason.REASON_UNREGISTER_CLIENT)
 
         // The second call is not propagated to the native stack.
-        verify(nativeInterface, times(1)).gattClientUnregisterApp(CLIENT_IF)
+        verify(nativeInterface).gattClientUnregisterApp(CLIENT_IF)
     }
 
     @Test
@@ -421,7 +315,6 @@ class GattServiceTest(flags: FlagsWrapper) {
 
     @Test
     fun clientConnect() {
-        val addressType = BluetoothDevice.ADDRESS_TYPE_RANDOM
         val isDirect = false
         val transport = 2
         val opportunistic = true
@@ -430,11 +323,12 @@ class GattServiceTest(flags: FlagsWrapper) {
         service.clientConnect(
             gattCallback,
             device,
-            addressType,
-            isDirect,
-            transport,
-            opportunistic,
-            isAutomaticMtuEnabled,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+            ),
             source,
         )
 
@@ -442,19 +336,19 @@ class GattServiceTest(flags: FlagsWrapper) {
             .gattClientConnect(
                 CLIENT_IF,
                 device,
-                addressType,
+                device.getAddressType(),
                 isDirect,
                 transport,
                 opportunistic,
-                0,
                 false,
                 isAutomaticMtuEnabled,
+                BluetoothGattConnectionSettings.PATHLOSS_THRESHOLD_NOT_SET,
+                BluetoothGattConnectionSettings.RSSI_THRESHOLD_NOT_SET,
             )
     }
 
     @Test
     fun clientConnect_withCrossDeviceAccessServiceTag_setsPreferRelaxMode() {
-        val addressType = BluetoothDevice.ADDRESS_TYPE_RANDOM
         val isDirect = false
         val transport = 2
         val opportunistic = true
@@ -469,11 +363,12 @@ class GattServiceTest(flags: FlagsWrapper) {
         service.clientConnect(
             gattCallback,
             device,
-            addressType,
-            isDirect,
-            transport,
-            opportunistic,
-            isAutomaticMtuEnabled,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+            ),
             tagSource,
         )
 
@@ -481,23 +376,61 @@ class GattServiceTest(flags: FlagsWrapper) {
             .gattClientConnect(
                 CLIENT_IF,
                 device,
-                addressType,
+                device.getAddressType(),
                 isDirect,
                 transport,
                 opportunistic,
-                0,
                 true, /* preferRelaxMode */
                 isAutomaticMtuEnabled,
+                BluetoothGattConnectionSettings.PATHLOSS_THRESHOLD_NOT_SET,
+                BluetoothGattConnectionSettings.RSSI_THRESHOLD_NOT_SET,
             )
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_GATT_CONN_SETTINGS)
+    @EnableFlags(Flags.FLAG_RSSI_THRESHOLD_FOR_LE_CONN_IMPL)
+    fun clientConnect_withProximityThresholds_passesThresholdsToNative() {
+        val isDirect = false
+        val transport = BluetoothDevice.TRANSPORT_LE
+        val opportunistic = false
+        val isAutomaticMtuEnabled = false
+        val pathLossThreshold = 50
+        val rssiThreshold = -70
+
+        service.clientConnect(
+            gattCallback,
+            device,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+                pathLossThreshold,
+                rssiThreshold,
+            ),
+            source,
+        )
+
+        verify(nativeInterface)
+            .gattClientConnect(
+                CLIENT_IF,
+                device,
+                device.getAddressType(),
+                isDirect,
+                transport,
+                opportunistic,
+                false,
+                isAutomaticMtuEnabled,
+                pathLossThreshold,
+                rssiThreshold,
+            )
+    }
+
+    @Test
     @EnableCompatChanges(DONOT_STEAL_AUDIO_ON_GATT_CONN)
     fun clientConnectOverLeFailed() {
         assumeTrue(CompatChanges.isChangeEnabled(DONOT_STEAL_AUDIO_ON_GATT_CONN))
         assumeTrue(SdkLevel.isAtLeastC())
-        val addressType = BluetoothDevice.ADDRESS_TYPE_RANDOM
         val isDirect = true
         val transport = BluetoothDevice.TRANSPORT_LE
         val opportunistic = false
@@ -510,11 +443,12 @@ class GattServiceTest(flags: FlagsWrapper) {
         service.clientConnect(
             gattCallback,
             device,
-            addressType,
-            isDirect,
-            transport,
-            opportunistic,
-            isAutomaticMtuEnabled,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+            ),
             source,
         )
 
@@ -523,13 +457,14 @@ class GattServiceTest(flags: FlagsWrapper) {
             .gattClientConnect(
                 CLIENT_IF,
                 device,
-                addressType,
+                device.getAddressType(),
                 isDirect,
                 transport,
                 opportunistic,
-                0,
                 false,
                 isAutomaticMtuEnabled,
+                BluetoothGattConnectionSettings.PATHLOSS_THRESHOLD_NOT_SET,
+                BluetoothGattConnectionSettings.RSSI_THRESHOLD_NOT_SET,
             )
 
         service.onConnectedFromNative(
@@ -543,12 +478,10 @@ class GattServiceTest(flags: FlagsWrapper) {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_GATT_CONN_SETTINGS)
     @EnableCompatChanges(DONOT_STEAL_AUDIO_ON_GATT_CONN)
     fun clientConnectDisconnectOverLe() {
         assumeTrue(CompatChanges.isChangeEnabled(DONOT_STEAL_AUDIO_ON_GATT_CONN))
         assumeTrue(SdkLevel.isAtLeastC())
-        val addressType = BluetoothDevice.ADDRESS_TYPE_RANDOM
         val isDirect = true
         val transport = BluetoothDevice.TRANSPORT_LE
         val opportunistic = false
@@ -561,11 +494,12 @@ class GattServiceTest(flags: FlagsWrapper) {
         service.clientConnect(
             gattCallback,
             device,
-            addressType,
-            isDirect,
-            transport,
-            opportunistic,
-            isAutomaticMtuEnabled,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+            ),
             source,
         )
 
@@ -574,13 +508,14 @@ class GattServiceTest(flags: FlagsWrapper) {
             .gattClientConnect(
                 CLIENT_IF,
                 device,
-                addressType,
+                device.getAddressType(),
                 isDirect,
                 transport,
                 opportunistic,
-                0,
                 false,
                 isAutomaticMtuEnabled,
+                BluetoothGattConnectionSettings.PATHLOSS_THRESHOLD_NOT_SET,
+                BluetoothGattConnectionSettings.RSSI_THRESHOLD_NOT_SET,
             )
 
         service.onConnectedFromNative(CLIENT_IF, 15, transport, BluetoothGatt.GATT_SUCCESS, device)
@@ -590,12 +525,10 @@ class GattServiceTest(flags: FlagsWrapper) {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_GATT_CONN_SETTINGS)
     @EnableCompatChanges(DONOT_STEAL_AUDIO_ON_GATT_CONN)
     fun clientConnectOverLeDisconnectedByRemote() {
         assumeTrue(CompatChanges.isChangeEnabled(DONOT_STEAL_AUDIO_ON_GATT_CONN))
         assumeTrue(SdkLevel.isAtLeastC())
-        val addressType = BluetoothDevice.ADDRESS_TYPE_RANDOM
         val isDirect = true
         val transport = BluetoothDevice.TRANSPORT_LE
         val opportunistic = false
@@ -608,11 +541,12 @@ class GattServiceTest(flags: FlagsWrapper) {
         service.clientConnect(
             gattCallback,
             device,
-            addressType,
-            isDirect,
-            transport,
-            opportunistic,
-            isAutomaticMtuEnabled,
+            BluetoothGattConnectionSettings.InnerParcel(
+                isDirect,
+                transport,
+                opportunistic,
+                isAutomaticMtuEnabled,
+            ),
             source,
         )
 
@@ -621,13 +555,14 @@ class GattServiceTest(flags: FlagsWrapper) {
             .gattClientConnect(
                 CLIENT_IF,
                 device,
-                addressType,
+                device.getAddressType(),
                 isDirect,
                 transport,
                 opportunistic,
-                0,
                 false,
                 isAutomaticMtuEnabled,
+                BluetoothGattConnectionSettings.PATHLOSS_THRESHOLD_NOT_SET,
+                BluetoothGattConnectionSettings.RSSI_THRESHOLD_NOT_SET,
             )
 
         service.onConnectedFromNative(CLIENT_IF, 15, transport, BluetoothGatt.GATT_SUCCESS, device)
@@ -648,148 +583,6 @@ class GattServiceTest(flags: FlagsWrapper) {
         val deviceList = service.getDevicesMatchingConnectionStates(states)
 
         assertThat(deviceList).containsExactly(device)
-    }
-
-    @Test
-    fun clientDisconnectAll() {
-        val connMap = mapOf(CLIENT_IF to device)
-        doReturn(connMap).whenever(clientMap).getConnectedMap()
-
-        service.disconnectAll(source)
-        verify(nativeInterface).gattClientDisconnect(CLIENT_IF, device, CLIENT_CONN_ID)
-    }
-
-    @Test
-    fun clientConnectionParameterUpdate() {
-        var connectionPriority = BluetoothGatt.CONNECTION_PRIORITY_HIGH
-        service.connectionParameterUpdate(gattCallback, device, connectionPriority)
-
-        connectionPriority = BluetoothGatt.CONNECTION_PRIORITY_LOW_POWER
-        service.connectionParameterUpdate(gattCallback, device, connectionPriority)
-
-        connectionPriority = BluetoothGatt.CONNECTION_PRIORITY_BALANCED
-        service.connectionParameterUpdate(gattCallback, device, connectionPriority)
-
-        verify(nativeInterface, times(3))
-            .gattConnectionParameterUpdate(
-                eq(CLIENT_IF),
-                eq(device),
-                any<Int>(),
-                any<Int>(),
-                any<Int>(),
-                any<Int>(),
-                eq(0),
-                eq(0),
-            )
-    }
-
-    @Test
-    fun clientReadRemoteRssi_entryIsEmpty() {
-        service.readRemoteRssi(gattCallback, device)
-
-        verify(nativeInterface).gattClientReadRemoteRssi(CLIENT_IF, device)
-    }
-
-    @Test
-    fun clientReadRemoteRssi_entryIsNotEmpty_elapsedTimeIsLessThanThrottleMs() {
-        service.mRssiCache[device.address] =
-            GattService.RssiCacheEntry(timeProvider.elapsedRealtime(), TEST_RSSI)
-
-        // 25ms is less than the default throttle ms of 75ms
-        timeProvider.advanceTime(Duration.ofMillis(25))
-        service.readRemoteRssi(gattCallback, device)
-
-        verify(gattCallback).onReadRemoteRssi(device, TEST_RSSI, BluetoothGatt.GATT_SUCCESS)
-        verify(nativeInterface, never()).gattClientReadRemoteRssi(CLIENT_IF, device)
-    }
-
-    @Test
-    fun clientReadRemoteRssi_entryIsNotEmpty_elapsedTimeIsMoreThanThrottleMs() {
-        service.mRssiCache[device.address] =
-            GattService.RssiCacheEntry(timeProvider.elapsedRealtime(), TEST_RSSI)
-
-        // 100ms is more than the default throttle ms of 75ms
-        timeProvider.advanceTime(Duration.ofMillis(100))
-        service.readRemoteRssi(gattCallback, device)
-
-        verify(nativeInterface).gattClientReadRemoteRssi(CLIENT_IF, device)
-    }
-
-    @Test
-    fun clientOnReadRemoteRssiFromNative() {
-        if (Flags.supportMultipleReadRssi()) {
-            service.mClientsPendingRssi.add(CLIENT_IF)
-        }
-
-        service.onReadRemoteRssiFromNative(CLIENT_IF, device, TEST_RSSI, BluetoothGatt.GATT_SUCCESS)
-
-        assertThat(service.mRssiCache[device.address]!!.rssi).isEqualTo(TEST_RSSI)
-        verify(gattCallback).onReadRemoteRssi(device, TEST_RSSI, BluetoothGatt.GATT_SUCCESS)
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_MULTIPLE_READ_RSSI)
-    fun twoClientsReadRemoteRssi() {
-        service.readRemoteRssi(gattCallback, device)
-        service.readRemoteRssi(gattCallback2, device)
-
-        verify(nativeInterface).gattClientReadRemoteRssi(CLIENT_IF, device)
-        verify(nativeInterface, never()).gattClientReadRemoteRssi(CLIENT_IF2, device)
-        service.onReadRemoteRssiFromNative(CLIENT_IF, device, TEST_RSSI, BluetoothGatt.GATT_SUCCESS)
-
-        assertThat(service.mRssiCache[device.address]!!.rssi).isEqualTo(TEST_RSSI)
-        verify(gattCallback).onReadRemoteRssi(device, TEST_RSSI, BluetoothGatt.GATT_SUCCESS)
-        verify(gattCallback2).onReadRemoteRssi(device, TEST_RSSI, BluetoothGatt.GATT_SUCCESS)
-    }
-
-    @Test
-    fun clientLeConnectionUpdate() {
-        val minInterval = 3
-        val maxInterval = 4
-        val peripheralLatency = 5
-        val supervisionTimeout = 6
-        val minConnectionEventLen = 7
-        val maxConnectionEventLen = 8
-
-        service.leConnectionUpdate(
-            gattCallback,
-            device,
-            minInterval,
-            maxInterval,
-            peripheralLatency,
-            supervisionTimeout,
-            minConnectionEventLen,
-            maxConnectionEventLen,
-        )
-
-        verify(nativeInterface)
-            .gattConnectionParameterUpdate(
-                CLIENT_IF,
-                device,
-                minInterval,
-                maxInterval,
-                peripheralLatency,
-                supervisionTimeout,
-                minConnectionEventLen,
-                maxConnectionEventLen,
-            )
-    }
-
-    @Test
-    fun clientReadPhy() {
-        service.clientReadPhy(gattCallback, device)
-        verify(nativeInterface).gattClientReadPhy(CLIENT_IF, device)
-    }
-
-    @Test
-    fun clientSetPreferredPhy() {
-        val txPhy = 2
-        val rxPhy = 1
-        val phyOptions = 3
-
-        service.clientSetPreferredPhy(gattCallback, device, txPhy, rxPhy, phyOptions)
-        verify(nativeInterface)
-            .gattClientSetPreferredPhy(CLIENT_IF, device, txPhy, rxPhy, phyOptions)
     }
 
     @Test
@@ -837,6 +630,156 @@ class GattServiceTest(flags: FlagsWrapper) {
             service.writeCharacteristic(gattCallback, device, handle, writeType, authReq, value)
         assertThat(writeCharacteristicResult)
             .isEqualTo(BluetoothStatusCodes.ERROR_DEVICE_NOT_CONNECTED)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_GATT_CONCURRENT_NO_RESPONSE_WRITES)
+    fun clientWriteCharacteristic_LimitNoResponseWrites() {
+        val handle = 2
+        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        val authReq = 0
+        val value = byteArrayOf(5, 6)
+
+        // Simulate connection to add permit
+        service.onConnectedFromNative(
+            CLIENT_IF,
+            CLIENT_CONN_ID,
+            BluetoothDevice.TRANSPORT_LE,
+            BluetoothGatt.GATT_SUCCESS,
+            device,
+        )
+
+        // Write MAX_PENDING_NO_RESPONSE_WRITES times to reach the limit
+        for (i in 0 until GattService.MAX_PENDING_NO_RESPONSE_WRITES) {
+            val result =
+                service.writeCharacteristic(gattCallback, device, handle, writeType, authReq, value)
+            assertThat(result).isEqualTo(BluetoothStatusCodes.SUCCESS)
+        }
+
+        // The 11th write should fail
+        val blockedResult =
+            service.writeCharacteristic(gattCallback, device, handle, writeType, authReq, value)
+        assertThat(blockedResult).isEqualTo(BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_GATT_CONCURRENT_NO_RESPONSE_WRITES)
+    fun clientWriteCharacteristic_WriteWithResponseAvailableAfterNoResponse() {
+        val handle = 2
+        val authReq = 0
+        val value = byteArrayOf(5, 6)
+
+        // Simulate connection
+        service.onConnectedFromNative(
+            CLIENT_IF,
+            CLIENT_CONN_ID,
+            BluetoothDevice.TRANSPORT_LE,
+            BluetoothGatt.GATT_SUCCESS,
+            device,
+        )
+        doReturn(device).whenever(clientMap).deviceByConnId(CLIENT_CONN_ID)
+
+        // 1. Write without response
+        var result =
+            service.writeCharacteristic(
+                gattCallback,
+                device,
+                handle,
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+                authReq,
+                value,
+            )
+        assertThat(result).isEqualTo(BluetoothStatusCodes.SUCCESS)
+
+        // 2. Write with response should fail because the no-response write is still pending
+        result =
+            service.writeCharacteristic(
+                gattCallback,
+                device,
+                handle,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                authReq,
+                value,
+            )
+        assertThat(result).isEqualTo(BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY)
+
+        // 3. Simulate native callback for the no-response write
+        service.onWriteCharacteristicFromNative(
+            CLIENT_CONN_ID,
+            BluetoothGatt.GATT_SUCCESS,
+            handle,
+            value,
+        )
+
+        // 4. Write with response should now succeed
+        result =
+            service.writeCharacteristic(
+                gattCallback,
+                device,
+                handle,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT,
+                authReq,
+                value,
+            )
+        assertThat(result).isEqualTo(BluetoothStatusCodes.SUCCESS)
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_GATT_SIGNED_WRITE)
+    fun clientWriteCharacteristic_Signed() {
+        val handle = 2
+        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_SIGNED
+        val authReq = 0
+        val value = byteArrayOf(5, 6)
+
+        // Simulate connection to add permit
+        service.onConnectedFromNative(
+            CLIENT_IF,
+            CLIENT_CONN_ID,
+            BluetoothDevice.TRANSPORT_LE,
+            BluetoothGatt.GATT_SUCCESS,
+            device,
+        )
+
+        service.writeCharacteristic(gattCallback, device, handle, writeType, authReq, value)
+
+        // Verify that native layer receives WRITE_TYPE_NO_RESPONSE and AUTHENTICATION_NO_MITM (1)
+        verify(nativeInterface)
+            .gattClientWriteCharacteristic(
+                CLIENT_CONN_ID,
+                handle,
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+                1,
+                value,
+            )
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_GATT_SIGNED_WRITE)
+    fun clientWriteCharacteristic_Signed_WithAuthReq() {
+        val handle = 2
+        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_SIGNED
+        val authReq = 2
+        val value = byteArrayOf(5, 6)
+
+        service.onConnectedFromNative(
+            CLIENT_IF,
+            CLIENT_CONN_ID,
+            BluetoothDevice.TRANSPORT_LE,
+            BluetoothGatt.GATT_SUCCESS,
+            device,
+        )
+
+        service.writeCharacteristic(gattCallback, device, handle, writeType, authReq, value)
+
+        verify(nativeInterface)
+            .gattClientWriteCharacteristic(
+                CLIENT_CONN_ID,
+                handle,
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE,
+                authReq,
+                value,
+            )
     }
 
     @Test
@@ -934,47 +877,6 @@ class GattServiceTest(flags: FlagsWrapper) {
     }
 
     @Test
-    fun clientAncsAccessPermissionRejected() {
-        if (Flags.checkMapclientConnectionPolicyForAncs()) {
-            return
-        }
-
-        val db = arrayListOf<GattDbElement>()
-
-        val app = mock<ContextApp<IBluetoothGattCallback>>()
-        val callback = mock<IBluetoothGattCallback>()
-
-        doReturn(app).whenever(clientMap).getByConnId(CLIENT_CONN_ID)
-        doReturn(callback).whenever(app).callback
-
-        val ancsService =
-            GattDbElement.createPrimaryService(
-                UUID.fromString("7905F431-B5CE-4E99-A40F-4B1E122D00D0")
-            )
-        ancsService.id = 1
-
-        db.add(ancsService)
-
-        doReturn(BluetoothDevice.ACCESS_REJECTED)
-            .whenever(adapterService)
-            .getMessageAccessPermission(any<BluetoothDevice>())
-
-        service.onGetGattDbFromNative(CLIENT_CONN_ID, db)
-        // ANCS should be restricted
-        assertThat(service.getRestrictedHandles()[CLIENT_CONN_ID]).contains(ancsService.id)
-
-        service.onDisconnectedFromNative(
-            CLIENT_IF,
-            CLIENT_CONN_ID,
-            BluetoothDevice.TRANSPORT_LE,
-            BluetoothGatt.GATT_SUCCESS,
-            device,
-        )
-        assertThat(service.getRestrictedHandles()).doesNotContainKey(CLIENT_CONN_ID)
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_CHECK_MAPCLIENT_CONNECTION_POLICY_FOR_ANCS)
     fun clientAncsAccessPermissionRejectedV2() {
         val db = arrayListOf<GattDbElement>()
 
@@ -992,12 +894,13 @@ class GattServiceTest(flags: FlagsWrapper) {
 
         db.add(ancsService)
 
-        val mapClientService = mock<MapClientService>()
-
-        doReturn(Optional.of(mapClientService)).whenever(adapterService).getMapClientService()
-        doReturn(BluetoothProfile.CONNECTION_POLICY_ALLOWED)
-            .whenever(mapClientService)
-            .getConnectionPolicy(any<BluetoothDevice>())
+        adapterService.mockProfiles(
+            mock<MapClientService> {
+                on { isAvailable } doReturn true
+                on { getConnectionPolicy(any<BluetoothDevice>()) } doReturn
+                    BluetoothProfile.CONNECTION_POLICY_ALLOWED
+            }
+        )
 
         service.onGetGattDbFromNative(CLIENT_CONN_ID, db)
         // ANCS should be restricted
@@ -1013,14 +916,161 @@ class GattServiceTest(flags: FlagsWrapper) {
         assertThat(service.getRestrictedHandles()).doesNotContainKey(CLIENT_CONN_ID)
     }
 
+    @Test
+    @EnableFlags(Flags.FLAG_PRELOAD_GATT_DATABASE, Flags.FLAG_FIX_PRELOAD_BUGS)
+    fun preloadGattDatabaseHashTest() {
+        val device = getTestDevice("01:02:03:04:05:06")
+
+        // Replicate database from spec: V5.2, Vol 3, Part G, APPENDIX B
+        val db =
+            BluetoothGattDatabase.Builder()
+                // 1. Generic Access Service (0x1800), handles 0x0001-0x0005
+                .addPrimaryService(
+                    UUID.fromString("00001800-0000-1000-8000-00805f9b34fb"),
+                    0x0001,
+                    0x0005,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a00-0000-1000-8000-00805f9b34fb"),
+                    0x0002,
+                    0x0003,
+                    0x0A,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a01-0000-1000-8000-00805f9b34fb"),
+                    0x0004,
+                    0x0005,
+                    0x02,
+                )
+
+                // 2. Generic Attribute Service (0x1801), handles 0x0006-0x000D
+                .addPrimaryService(
+                    UUID.fromString("00001801-0000-1000-8000-00805f9b34fb"),
+                    0x0006,
+                    0x000D,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a05-0000-1000-8000-00805f9b34fb"),
+                    0x0007,
+                    0x0008,
+                    0x20,
+                )
+                .addDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 0x0009)
+                .addCharacteristic(
+                    UUID.fromString("00002b29-0000-1000-8000-00805f9b34fb"),
+                    0x000A,
+                    0x000B,
+                    0x0A,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002b2a-0000-1000-8000-00805f9b34fb"),
+                    0x000C,
+                    0x000D,
+                    0x02,
+                )
+
+                // 3. Link Loss Service (0x1803) - Note: Using 0x1808 (Glucose) as per spec appendix
+                // example
+                .addPrimaryService(
+                    UUID.fromString("00001808-0000-1000-8000-00805f9b34fb"),
+                    0x000E,
+                    0x0013,
+                )
+                .addIncludedService(
+                    UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"),
+                    0x000F,
+                    0x0014,
+                    0x0016,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a18-0000-1000-8000-00805f9b34fb"),
+                    0x0010,
+                    0x0011,
+                    0xA2,
+                )
+                .addDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"), 0x0012)
+                .addDescriptor(UUID.fromString("00002900-0000-1000-8000-00805f9b34fb"), 0x0013)
+
+                // 4. Battery Service (0x180F) - secondary service
+                .addSecondaryService(
+                    UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"),
+                    0x0014,
+                    0x0016,
+                )
+                .addCharacteristic(
+                    UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb"),
+                    0x0015,
+                    0x0016,
+                    0x02,
+                )
+                .build()
+
+        val callback = mock<IBluetoothGattDatabaseCallback>()
+
+        service.preloadGattDatabase(db, callback, source)
+
+        // Capture elements passed to native
+        val elementsCaptor = argumentCaptor<List<GattDbElement>>()
+        verify(nativeInterface).gattClientPreload(elementsCaptor.capture())
+        // Spec Hash (Big Endian): F1CA2D48ECF58BAC8A8830BBB9FBA990
+        val expectedHash =
+            byteArrayOf(
+                0xF1.toByte(),
+                0xCA.toByte(),
+                0x2D.toByte(),
+                0x48.toByte(),
+                0xEC.toByte(),
+                0xF5.toByte(),
+                0x8B.toByte(),
+                0xAC.toByte(),
+                0x8A.toByte(),
+                0x88.toByte(),
+                0x30.toByte(),
+                0xBB.toByte(),
+                0xB9.toByte(),
+                0xFB.toByte(),
+                0xA9.toByte(),
+                0x90.toByte(),
+            )
+
+        // The native layer returns the hash in Little Endian to Java via the callback
+        // We simulate the native response with the expected spec hash (LE).
+        val expectedHashLe = expectedHash.reversedArray()
+        service.onGattDatabasePreloadedFromNative(0, expectedHashLe)
+
+        verify(callback).onGattDatabasePreloaded(eq(expectedHash))
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PRELOAD_GATT_DATABASE, Flags.FLAG_FIX_PRELOAD_BUGS)
+    fun preloadGattDatabase_error() {
+        val db = BluetoothGattDatabase.Builder().addPrimaryService(UUID.randomUUID(), 1, 1).build()
+        val callback = mock<IBluetoothGattDatabaseCallback>()
+
+        service.preloadGattDatabase(db, callback, source)
+        service.onGattDatabasePreloadedFromNative(BluetoothGatt.GATT_FAILURE, null)
+
+        verify(callback).onError(eq(BluetoothGatt.GATT_FAILURE))
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_PRELOAD_GATT_DATABASE, Flags.FLAG_FIX_PRELOAD_BUGS)
+    fun preloadGattDatabase_invalidHash_error() {
+        val db = BluetoothGattDatabase.Builder().addPrimaryService(UUID.randomUUID(), 1, 1).build()
+        val callback = mock<IBluetoothGattDatabaseCallback>()
+
+        service.preloadGattDatabase(db, callback, source)
+        service.onGattDatabasePreloadedFromNative(0 /* GATT_SUCCESS */, byteArrayOf(0x01))
+
+        verify(callback).onError(eq(BluetoothGatt.GATT_FAILURE))
+    }
+
     companion object {
         private const val TEST_RSSI = 43
         private const val CLIENT_IF = 12
         private const val CLIENT_IF2 = 13
         private const val CLIENT_CONN_ID = 42
 
-        @JvmStatic
-        @Parameters(name = "{0}")
-        fun getParams() = FlagsWrapper.progressionOf(Flags.FLAG_GATT_THREAD)
+        @JvmStatic @Parameters(name = "{0}") fun getParams() = FlagsWrapper.progressionOf()
     }
 }

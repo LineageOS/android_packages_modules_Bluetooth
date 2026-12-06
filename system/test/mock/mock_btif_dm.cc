@@ -47,12 +47,12 @@ bool is_device_le_audio_capable(const RawAddress /* bd_addr */) {
   inc_func_call_count(__func__);
   return false;
 }
-bool is_le_audio_capable_during_service_discovery(const RawAddress& /* bd_addr */) {
+bool is_le_audio_capable(const RawAddress& /* bd_addr */) {
   inc_func_call_count(__func__);
   return false;
 }
 void BTIF_dm_disable() { inc_func_call_count(__func__); }
-void BTIF_dm_enable(const std::string) { inc_func_call_count(__func__); }
+void BTIF_dm_enable(std::string) { inc_func_call_count(__func__); }
 void BTIF_dm_report_inquiry_status_change(tBTM_INQUIRY_STATE /* state */) {
   inc_func_call_count(__func__);
 }
@@ -127,13 +127,17 @@ void btif_update_remote_properties(const RawAddress& /* bd_addr */, BD_NAME /* b
                                    DEV_CLASS /* dev_class */, tBT_DEVICE_TYPE /* dev_type */) {
   inc_func_call_count(__func__);
 }
+void btif_dm_update_appearance(const RawAddress& /* bd_addr */, LeAppearance /* appearance */) {
+  inc_func_call_count(__func__);
+}
 
 bool btif_dm_get_smp_config(tBTE_APPL_CFG* /* p_cfg */) {
   inc_func_call_count(__func__);
   return true;
 }
 
-bool btif_dm_proc_rmt_oob(const RawAddress& /* bd_addr */, Octet16* /* p_c */, Octet16* /* p_r */) {
+bool btif_dm_proc_rmt_oob(const RawAddress& /* bd_addr */, Octet16* /* p_c */, Octet16* /* p_r */,
+                          PairingAlgorithm /* pairing_algorithm */) {
   inc_func_call_count(__func__);
   return false;
 }

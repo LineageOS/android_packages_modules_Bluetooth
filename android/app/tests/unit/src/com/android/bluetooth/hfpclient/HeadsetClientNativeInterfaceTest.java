@@ -18,13 +18,11 @@ package com.android.bluetooth.hfpclient;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
-
 import com.android.bluetooth.btservice.AdapterService;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.Before;
@@ -35,7 +33,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 
 /** Test cases for {@link HeadsetClientNativeInterface}. */
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class HeadsetClientNativeInterfaceTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
@@ -56,8 +54,8 @@ public class HeadsetClientNativeInterfaceTest {
     @Test
     public void onConnectionStateChanged() {
         int state = HeadsetClientHalConstants.CONNECTION_STATE_CONNECTED;
-        int peerFeat = HeadsetClientHalConstants.PEER_FEAT_HF_IND;
-        int chldFeat = HeadsetClientHalConstants.PEER_FEAT_ECS;
+        int peerFeat = HeadsetClientHalConstants.PEER_FEAT_HF_INDICATORS;
+        int chldFeat = HeadsetClientHalConstants.PEER_FEAT_ENHANCED_CALL_STATUS;
         mNativeInterface.onConnectionStateChanged(state, peerFeat, chldFeat, TEST_DEVICE_ADDRESS);
 
         ArgumentCaptor<StackEvent> event = ArgumentCaptor.forClass(StackEvent.class);
@@ -215,7 +213,7 @@ public class HeadsetClientNativeInterfaceTest {
     public void onCurrentCalls() {
         int index = 2;
         int dir = HeadsetClientHalConstants.CALL_DIRECTION_OUTGOING;
-        int state = HfpClientCall.CALL_STATE_WAITING;
+        int state = HeadsetClientHalConstants.CALL_STATE_WAITING;
         int mparty = HeadsetClientHalConstants.CALL_MPTY_TYPE_MULTI;
         String number = "000-000-0000";
         mNativeInterface.onCurrentCalls(index, dir, state, mparty, number, TEST_DEVICE_ADDRESS);
@@ -245,7 +243,7 @@ public class HeadsetClientNativeInterfaceTest {
 
     @Test
     public void onCmdResult() {
-        int type = HeadsetClientStateMachine.AT_OK;
+        int type = StackEvent.CMD_RESULT_TYPE_OK;
         int cme = 10;
         mNativeInterface.onCmdResult(type, cme, TEST_DEVICE_ADDRESS);
 
@@ -309,6 +307,6 @@ public class HeadsetClientNativeInterfaceTest {
     @Test
     public void testSendAndroidAt() {
         // If the device is null, should return False
-        assertThat(mNativeInterface.sendAndroidAt(null, anyString())).isFalse();
+        assertThat(mNativeInterface.sendAndroidAt(null, "command")).isFalse();
     }
 }

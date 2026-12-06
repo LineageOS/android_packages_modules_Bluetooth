@@ -22,30 +22,37 @@ import android.annotation.RequiresPermission
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattConnectionSettings
+import android.bluetooth.BluetoothGattDatabase
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.BluetoothStatusCodes.ERROR_PROFILE_SERVICE_NOT_BOUND
 import android.bluetooth.GattOffloadSession
 import android.bluetooth.IBluetoothGatt
 import android.bluetooth.IBluetoothGattCallback
+import android.bluetooth.IBluetoothGattDatabaseCallback
 import android.bluetooth.IBluetoothGattServerCallback
+import android.bluetooth.ILeConnectionCallback
 import android.content.AttributionSource
 import android.os.Build
 import android.os.ParcelUuid
+import android.os.RemoteException
 import android.util.Log
+import com.android.bluetooth.PermissionUtil.callerHasPrivileged
+import com.android.bluetooth.PermissionUtil.callerIsSystemOrActiveOrManagedUser
+import com.android.bluetooth.PermissionUtil.callerTargetSdk
+import com.android.bluetooth.PermissionUtil.enforceCdmAssociationIfNotBluetoothPrivileged
+import com.android.bluetooth.PermissionUtil.enforceConnectForDataDelivery
 import com.android.bluetooth.Util
-import com.android.bluetooth.Util.callerIsSystemOrActiveOrManagedUser
-import com.android.bluetooth.Util.checkCallerHasPrivilegedPermission
-import com.android.bluetooth.Util.checkCallerTargetSdk
 import com.android.bluetooth.Util.checkProfileAvailable
-import com.android.bluetooth.Utils
+import com.android.bluetooth.flags.Flags
 import com.android.bluetooth.gatt.GattUtil.isHidCharUuid
 import com.android.bluetooth.profile.ProfileService
 import com.android.bluetooth.util.getLastAttributionTag
 
 private const val TAG = GattUtil.TAG_PREFIX + "GattServiceBinder"
 
-class GattServiceBinder(private var gattService: GattService?) :
+class GattServiceBinder(internal var gattService: GattService?) :
     IBluetoothGatt.Stub(), ProfileService.IProfileServiceBinder {
 
     private val gattUnavailableException = IllegalArgumentException("GattService is null")
@@ -53,51 +60,6 @@ class GattServiceBinder(private var gattService: GattService?) :
     override fun cleanup() {
         gattService = null
     }
-
-    private fun gatt(): GattService? {
-        val gatt = gattService ?: return null
-        if (!gatt.checkProfileAvailable(TAG)) return null
-        return gatt
-    }
-
-    @RequiresPermission(BLUETOOTH_CONNECT)
-    private fun gattEnforceConnect(
-        source: AttributionSource,
-        allowPccBypass: Boolean = false,
-    ): GattService? {
-        val gatt = gatt() ?: return null
-        if (
-            !Util.enforceConnectPermissionForDataDelivery(
-                gatt,
-                source,
-                TAG,
-                method = null,
-                allowPccBypass,
-            )
-        ) {
-            return null
-        }
-        return gatt
-    }
-
-    @RequiresPermission(allOf = [BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED])
-    private fun gattEnforceConnectAndPrivileged(source: AttributionSource): GattService? {
-        val gatt = gattEnforceConnect(source) ?: return null
-        gatt.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
-        return gatt
-    }
-
-    @RequiresPermission(BLUETOOTH_CONNECT)
-    private fun onGattThreadEnforceConnect(
-        source: AttributionSource,
-        block: GattService.() -> Unit,
-    ) = gattEnforceConnect(source)?.let { it.runOrDoOnGattThread(it, block) }
-
-    @RequiresPermission(BLUETOOTH_CONNECT)
-    private fun serverOnGattThreadEnforceConnect(
-        source: AttributionSource,
-        block: GattServerManager.() -> Unit,
-    ) = gattEnforceConnect(source)?.let { it.runOrDoOnGattThread(it.serverManager, block) }
 
     override fun getDevicesMatchingConnectionStates(
         states: IntArray,
@@ -110,14 +72,14 @@ class GattServiceBinder(private var gattService: GattService?) :
     }
 
     override fun registerClient(
-        uuid: ParcelUuid,
         callback: IBluetoothGattCallback,
+        leConnectionCallback: ILeConnectionCallback,
         eattSupport: Boolean,
         transport: Int,
         source: AttributionSource,
     ) {
         onGattThreadEnforceConnect(source) {
-            registerClient(uuid.uuid, callback, eattSupport, transport, source)
+            registerClient(callback, leConnectionCallback, eattSupport, transport, source)
         }
     }
 
@@ -130,25 +92,10 @@ class GattServiceBinder(private var gattService: GattService?) :
     override fun clientConnect(
         callback: IBluetoothGattCallback,
         device: BluetoothDevice,
-        addressType: Int,
-        isDirect: Boolean,
-        transport: Int,
-        opportunistic: Boolean,
-        autoMtuEnabled: Boolean,
+        innerParcel: BluetoothGattConnectionSettings.InnerParcel,
         source: AttributionSource,
     ) {
-        onGattThreadEnforceConnect(source) {
-            clientConnect(
-                callback,
-                device,
-                addressType,
-                isDirect,
-                transport,
-                opportunistic,
-                autoMtuEnabled,
-                source,
-            )
-        }
+        onGattThreadEnforceConnect(source) { clientConnect(callback, device, innerParcel, source) }
     }
 
     override fun clientDisconnect(
@@ -159,25 +106,54 @@ class GattServiceBinder(private var gattService: GattService?) :
         onGattThreadEnforceConnect(source) { clientDisconnect(callback, device, source) }
     }
 
-    override fun clientSetPreferredPhy(
-        callback: IBluetoothGattCallback,
+    @RequiresPermission(allOf = [BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED])
+    override fun preloadGattDatabase(
+        db: BluetoothGattDatabase,
+        callback: IBluetoothGattDatabaseCallback,
+        source: AttributionSource,
+    ) {
+        if (!Flags.preloadGattDatabase()) {
+            throw UnsupportedOperationException("GATT database preloading is not enabled")
+        }
+        val gatt = gattEnforceConnectAndPrivileged(source)
+        if (!Flags.fixPreloadBugs()) {
+            try {
+                callback.onError(BluetoothGatt.GATT_FAILURE)
+            } catch (e: RemoteException) {
+                Log.e(TAG, "Failed to call onError", e)
+            }
+            return
+        }
+        if (gatt == null) {
+            try {
+                callback.onError(BluetoothGatt.GATT_FAILURE)
+            } catch (e: RemoteException) {
+                Log.e(TAG, "Failed to call onError", e)
+            }
+            return
+        }
+        gatt.preloadGattDatabase(db, callback, source)
+    }
+
+    override fun setPreferredPhy(
+        callback: ILeConnectionCallback,
         device: BluetoothDevice,
         txPhy: Int,
         rxPhy: Int,
         phyOptions: Int,
         source: AttributionSource,
     ) {
-        onGattThreadEnforceConnect(source) {
-            clientSetPreferredPhy(callback, device, txPhy, rxPhy, phyOptions)
+        leConnectionOnGattThreadEnforceConnect(source) {
+            setPreferredPhy(callback, device, txPhy, rxPhy, phyOptions)
         }
     }
 
-    override fun clientReadPhy(
-        callback: IBluetoothGattCallback,
+    override fun readPhy(
+        callback: ILeConnectionCallback,
         device: BluetoothDevice,
         source: AttributionSource,
     ) {
-        onGattThreadEnforceConnect(source) { clientReadPhy(callback, device) }
+        leConnectionOnGattThreadEnforceConnect(source) { readPhy(callback, device) }
     }
 
     override fun refreshDevice(
@@ -214,8 +190,7 @@ class GattServiceBinder(private var gattService: GattService?) :
     ) {
         val gatt = gattEnforceConnect(source) ?: return
         try {
-            onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
-                gatt,
+            gatt.onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
                 callback,
                 device,
                 handle,
@@ -225,7 +200,7 @@ class GattServiceBinder(private var gattService: GattService?) :
             }
         } catch (ex: SecurityException) {
             // Only throws on apps with target SDK T+ as this old API did not throw prior to T
-            if (gatt.checkCallerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
+            if (gatt.callerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
                 throw ex
             }
             Log.w(TAG, "readCharacteristic(): Permission check failed!")
@@ -248,7 +223,7 @@ class GattServiceBinder(private var gattService: GattService?) :
             }
         } catch (ex: SecurityException) {
             // Only throws on apps with target SDK T+ as this old API did not throw prior to T
-            if (gatt.checkCallerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
+            if (gatt.callerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
                 throw ex
             }
             Log.w(TAG, "readUsingCharacteristicUuid() - permission check failed!")
@@ -276,8 +251,7 @@ class GattServiceBinder(private var gattService: GattService?) :
         source: AttributionSource,
     ): Int {
         val gatt = gattEnforceConnect(source) ?: return ERROR_PROFILE_SERVICE_NOT_BOUND
-        return onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
-            gatt,
+        return gatt.onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
             callback,
             device,
             handle,
@@ -296,8 +270,7 @@ class GattServiceBinder(private var gattService: GattService?) :
     ) {
         val gatt = gattEnforceConnect(source) ?: return
         try {
-            onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
-                gatt,
+            gatt.onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
                 callback,
                 device,
                 handle,
@@ -307,7 +280,7 @@ class GattServiceBinder(private var gattService: GattService?) :
             }
         } catch (ex: SecurityException) {
             // Only throws on apps with target SDK T+ as this old API did not throw prior to T
-            if (gatt.checkCallerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
+            if (gatt.callerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
                 throw ex
             }
             Log.w(TAG, "readDescriptor(): Permission check failed!")
@@ -323,14 +296,39 @@ class GattServiceBinder(private var gattService: GattService?) :
         source: AttributionSource,
     ): Int {
         val gatt = gattEnforceConnect(source) ?: return ERROR_PROFILE_SERVICE_NOT_BOUND
-        return onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
-            gatt,
+        return gatt.onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
             callback,
             device,
             handle,
             BluetoothStatusCodes.ERROR_UNKNOWN,
         ) {
             writeDescriptor(callback, device, handle, authReq, value)
+        }
+    }
+
+    override fun registerForNotification(
+        callback: IBluetoothGattCallback,
+        device: BluetoothDevice,
+        handle: Int,
+        enable: Boolean,
+        source: AttributionSource,
+    ) {
+        val gatt = gattEnforceConnect(source) ?: return
+        try {
+            gatt.onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
+                callback,
+                device,
+                handle,
+                Unit, // Nothing to return
+            ) {
+                registerForNotification(callback, device, handle, enable)
+            }
+        } catch (ex: SecurityException) {
+            // Only throws on apps with target SDK T+ as this old API did not throw prior to T
+            if (gatt.callerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
+                throw ex
+            }
+            Log.w(TAG, "registerForNotification(): Permission check failed!")
         }
     }
 
@@ -347,40 +345,15 @@ class GattServiceBinder(private var gattService: GattService?) :
         onGattThreadEnforceConnect(source) { endReliableWrite(callback, device, execute) }
     }
 
-    override fun registerForNotification(
-        callback: IBluetoothGattCallback,
-        device: BluetoothDevice,
-        handle: Int,
-        enable: Boolean,
-        source: AttributionSource,
-    ) {
-        val gatt = gattEnforceConnect(source) ?: return
-        try {
-            onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
-                gatt,
-                callback,
-                device,
-                handle,
-                Unit, // Nothing to return
-            ) {
-                registerForNotification(callback, device, handle, enable)
-            }
-        } catch (ex: SecurityException) {
-            // Only throws on apps with target SDK T+ as this old API did not throw prior to T
-            if (gatt.checkCallerTargetSdk(source, Build.VERSION_CODES.TIRAMISU)) {
-                throw ex
-            }
-            Log.w(TAG, "registerForNotification(): Permission check failed!")
-        }
-    }
-
     override fun readRemoteRssi(
-        callback: IBluetoothGattCallback,
+        callback: ILeConnectionCallback,
         device: BluetoothDevice,
         source: AttributionSource,
     ): Boolean {
         val gatt = gattEnforceConnect(source) ?: return false
-        return gatt.runOrFetchOnGattThread(gatt, false) { readRemoteRssi(callback, device) }
+        return gatt.runOrFetchOnGattThread(gatt.leConnectionManager, false) {
+            readRemoteRssi(callback, device)
+        }
     }
 
     override fun configureMTU(
@@ -393,18 +366,18 @@ class GattServiceBinder(private var gattService: GattService?) :
     }
 
     override fun connectionParameterUpdate(
-        callback: IBluetoothGattCallback,
+        callback: ILeConnectionCallback,
         device: BluetoothDevice,
-        connectionPriority: Int,
+        @BluetoothGatt.ConnectionPriority connectionPriority: Int,
         source: AttributionSource,
     ) {
-        onGattThreadEnforceConnect(source) {
+        leConnectionOnGattThreadEnforceConnect(source) {
             connectionParameterUpdate(callback, device, connectionPriority)
         }
     }
 
     override fun leConnectionUpdate(
-        callback: IBluetoothGattCallback,
+        callback: ILeConnectionCallback,
         device: BluetoothDevice,
         minConnectionInterval: Int,
         maxConnectionInterval: Int,
@@ -414,7 +387,7 @@ class GattServiceBinder(private var gattService: GattService?) :
         maxConnectionEventLen: Int,
         source: AttributionSource,
     ) {
-        onGattThreadEnforceConnect(source) {
+        leConnectionOnGattThreadEnforceConnect(source) {
             leConnectionUpdate(
                 callback,
                 device,
@@ -428,51 +401,15 @@ class GattServiceBinder(private var gattService: GattService?) :
         }
     }
 
-    override fun subrateModeRequest(
-        callback: IBluetoothGattCallback,
-        device: BluetoothDevice,
-        subrateMode: Int,
-        source: AttributionSource,
-    ): Int {
-        val gatt = gatt() ?: return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED
-        if (!gatt.callerIsSystemOrActiveOrManagedUser(TAG, "subrateModeRequest")) {
-            return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ALLOWED
-        }
-        if (
-            !Util.enforceConnectPermissionForDataDelivery(gatt, source, TAG, "subrateModeRequest")
-        ) {
-            return BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION
-        }
-        Utils.enforceCdmAssociationIfNotBluetoothPrivileged(
-            gatt,
-            gatt.companionDeviceManager,
-            source,
-            device,
-        )
-        if (
-            subrateMode < BluetoothGatt.SUBRATE_MODE_OFF ||
-                subrateMode > BluetoothGatt.SUBRATE_MODE_HIGH
-        ) {
-            throw IllegalArgumentException("Subrate Mode not within valid range")
-        }
-
-        return gatt.runOrFetchOnGattThread(gatt, BluetoothStatusCodes.ERROR_UNKNOWN) {
-            subrateModeRequest(callback, device, subrateMode)
-        }
-    }
-
-    override fun disconnectAll(source: AttributionSource) {
-        onGattThreadEnforceConnect(source) { disconnectAll(source) }
-    }
-
     override fun registerServer(
         callback: IBluetoothGattServerCallback,
+        leConnectionCallback: ILeConnectionCallback,
         eattSupport: Boolean,
         transport: Int,
         source: AttributionSource,
     ) {
         serverOnGattThreadEnforceConnect(source) {
-            registerServer(callback, eattSupport, transport, source)
+            registerServer(callback, leConnectionCallback, eattSupport, transport, source)
         }
     }
 
@@ -502,27 +439,6 @@ class GattServiceBinder(private var gattService: GattService?) :
         source: AttributionSource,
     ) {
         serverOnGattThreadEnforceConnect(source) { serverDisconnect(callback, device) }
-    }
-
-    override fun serverSetPreferredPhy(
-        callback: IBluetoothGattServerCallback,
-        device: BluetoothDevice,
-        txPhy: Int,
-        rxPhy: Int,
-        phyOptions: Int,
-        source: AttributionSource,
-    ) {
-        serverOnGattThreadEnforceConnect(source) {
-            serverSetPreferredPhy(callback, device, txPhy, rxPhy, phyOptions)
-        }
-    }
-
-    override fun serverReadPhy(
-        callback: IBluetoothGattServerCallback,
-        device: BluetoothDevice,
-        source: AttributionSource,
-    ) {
-        serverOnGattThreadEnforceConnect(source) { serverReadPhy(callback, device) }
     }
 
     override fun addService(
@@ -570,6 +486,40 @@ class GattServiceBinder(private var gattService: GattService?) :
         val gatt = gattEnforceConnect(source) ?: return ERROR_PROFILE_SERVICE_NOT_BOUND
         return gatt.runOrFetchOnGattThread(gatt.serverManager, BluetoothStatusCodes.ERROR_UNKNOWN) {
             sendNotification(callback, device, handle, confirm, value)
+        }
+    }
+
+    override fun subrateModeRequest(
+        callback: ILeConnectionCallback,
+        device: BluetoothDevice,
+        subrateMode: Int,
+        source: AttributionSource,
+    ): Int {
+        val gatt = gatt() ?: return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ENABLED
+        if (!gatt.callerIsSystemOrActiveOrManagedUser(TAG, "subrateModeRequest")) {
+            return BluetoothStatusCodes.ERROR_BLUETOOTH_NOT_ALLOWED
+        }
+        if (!gatt.enforceConnectForDataDelivery(source, TAG, "subrateModeRequest")) {
+            return BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION
+        }
+        enforceCdmAssociationIfNotBluetoothPrivileged(
+            gatt,
+            gatt.companionDeviceManager,
+            source,
+            device,
+        )
+        if (
+            subrateMode < BluetoothGatt.SUBRATE_MODE_OFF ||
+                subrateMode > BluetoothGatt.SUBRATE_MODE_HIGH
+        ) {
+            throw IllegalArgumentException("Subrate Mode not within valid range")
+        }
+
+        return gatt.runOrFetchOnGattThread(
+            gatt.leConnectionManager,
+            BluetoothStatusCodes.ERROR_UNKNOWN,
+        ) {
+            subrateModeRequest(callback, device, subrateMode)
         }
     }
 
@@ -650,85 +600,127 @@ class GattServiceBinder(private var gattService: GattService?) :
             unoffloadServerCharacteristics(callback, device, sessionId)
         }
     }
+}
 
-    /**
-     * Runs a GATT action in a single thread hop, returning the result of [block] or [defaultValue].
-     * If a specific [handle] requires [BLUETOOTH_PRIVILEGED], the enforcement is done on the Binder
-     * thread to ensure the delivery of the exception to the requesting app.
-     *
-     * Permission enforcement for `BLUETOOTH_PRIVILEGED` is complex-conditional. Callers like
-     * `readCharacteristic` and `registerForNotification` only require to throw an exception on SDK
-     * T+ for specific handles that are stored in [GattService.restrictedHandles] via the code flow
-     * found in [GattService.isRestrictedSrvcUuid].
-     */
-    @Suppress("IncorrectRequiresPermissionPropagation")
-    private fun <T> onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
-        gatt: GattService,
-        callback: IBluetoothGattCallback,
-        device: BluetoothDevice,
-        handle: Int,
-        defaultValue: T,
-        block: GattService.() -> T,
-    ): T {
-        if (Util.isInstrumentationTestMode) {
-            return gatt.block()
-        }
+private fun GattServiceBinder.gatt(): GattService? {
+    val gatt = gattService ?: return null
+    if (!gatt.checkProfileAvailable(TAG)) return null
+    return gatt
+}
 
-        val hasPrivilegedPermission = gatt.checkCallerHasPrivilegedPermission()
-        val header = "onGattThreadAndEnforcePrivilegedOnBinderIfNeeded($callback, $device):"
+@RequiresPermission(BLUETOOTH_CONNECT)
+private fun GattServiceBinder.gattEnforceConnect(
+    source: AttributionSource,
+    allowPccBypass: Boolean = false,
+): GattService? {
+    val gatt = gatt() ?: return null
+    if (!gatt.enforceConnectForDataDelivery(source, TAG, method = null, allowPccBypass)) {
+        return null
+    }
+    return gatt
+}
 
-        val (result, isRestricted) =
-            gatt.runOrFetchOnGattThread(gatt, defaultValue to false) {
-                val clientApp = gatt.clientMap.getByCallbackId(callback)
-                if (clientApp == null) {
-                    Log.w(TAG, "$header App not registered")
-                    return@runOrFetchOnGattThread defaultValue to false
-                }
+@RequiresPermission(allOf = [BLUETOOTH_CONNECT, BLUETOOTH_PRIVILEGED])
+private fun GattServiceBinder.gattEnforceConnectAndPrivileged(
+    source: AttributionSource
+): GattService? {
+    val gatt = gattEnforceConnect(source) ?: return null
+    gatt.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
+    return gatt
+}
 
-                val connId = gatt.getFirstConnectionIdForDevice(clientApp.id, device)
-                if (connId == null) {
-                    Log.e(TAG, "$header No connection")
-                    return@runOrFetchOnGattThread defaultValue to false
-                }
+@RequiresPermission(BLUETOOTH_CONNECT)
+private fun GattServiceBinder.onGattThreadEnforceConnect(
+    source: AttributionSource,
+    block: GattService.() -> Unit,
+) = gattEnforceConnect(source)?.let { it.runOrDoOnGattThread(it, block) }
 
-                val isRestricted = gatt.restrictedHandles[connId]?.contains(handle) == true
-                if (isRestricted && !hasPrivilegedPermission) {
-                    // Restricted handle requires BLUETOOTH_PRIVILEGED but caller lacks it
-                    // Return `defaultValue` and exception will be thrown during enforcement
-                    defaultValue to true
-                } else {
-                    gatt.block() to isRestricted
-                }
+@RequiresPermission(BLUETOOTH_CONNECT)
+private fun GattServiceBinder.serverOnGattThreadEnforceConnect(
+    source: AttributionSource,
+    block: GattServerManager.() -> Unit,
+) = gattEnforceConnect(source)?.let { it.runOrDoOnGattThread(it.serverManager, block) }
+
+@RequiresPermission(BLUETOOTH_CONNECT)
+private fun GattServiceBinder.leConnectionOnGattThreadEnforceConnect(
+    source: AttributionSource,
+    block: LeConnectionManager.() -> Unit,
+) = gattEnforceConnect(source)?.let { it.runOrDoOnGattThread(it.leConnectionManager, block) }
+
+// Internal clients that use Gatt via framework APIs are already on gatt thread
+// TODO(b/377424060) Remove when "use internal APIs instead of framework APIs" is fixed
+private fun <T> GattService.runOrDoOnGattThread(target: T, block: T.() -> Unit) =
+    if (isOnGattThread) {
+        target.block()
+    } else {
+        doOnGattThread { target.block() }
+    }
+
+// Internal clients that use Gatt via framework APIs are already on gatt thread
+// TODO(b/377424060) Remove when "use internal APIs instead of framework APIs" is fixed
+private fun <T, R> GattService.runOrFetchOnGattThread(
+    target: T,
+    defaultValue: R,
+    block: T.() -> R,
+): R =
+    if (isOnGattThread) {
+        target.block()
+    } else {
+        fetchOnGattThread<R>({ target.block() }, defaultValue)
+    }
+
+/**
+ * Runs a GATT action in a single thread hop, returning the result of [block] or [defaultValue]. If
+ * a specific [handle] requires [BLUETOOTH_PRIVILEGED], the enforcement is done on the Binder thread
+ * to ensure the delivery of the exception to the requesting app.
+ *
+ * Permission enforcement for `BLUETOOTH_PRIVILEGED` is complex-conditional. Callers like
+ * `readCharacteristic` and `registerForNotification` only require to throw an exception on SDK T+
+ * for specific handles that are stored in [GattService.restrictedHandles] via the code flow found
+ * in [GattService.isRestrictedSrvcUuid].
+ */
+@Suppress("IncorrectRequiresPermissionPropagation")
+private fun <T> GattService.onGattThreadAndEnforcePrivilegedOnBinderIfNeeded(
+    callback: IBluetoothGattCallback,
+    device: BluetoothDevice,
+    handle: Int,
+    defaultValue: T,
+    block: GattService.() -> T,
+): T {
+    if (Util.isInstrumentationTestMode) {
+        return this.block()
+    }
+
+    val hasPrivilegedPermission = callerHasPrivileged()
+    val header = "onGattThreadAndEnforcePrivilegedOnBinderIfNeeded($callback, $device):"
+
+    val (result, isRestricted) =
+        runOrFetchOnGattThread(this, defaultValue to false) {
+            val clientApp = clientMap.getByCallbackId(callback)
+            if (clientApp == null) {
+                Log.w(TAG, "$header App not registered")
+                return@runOrFetchOnGattThread defaultValue to false
             }
 
-        if (isRestricted) {
-            gatt.enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
+            val connId = getFirstConnectionIdForDevice(clientApp.id, device)
+            if (connId == null) {
+                Log.e(TAG, "$header No connection")
+                return@runOrFetchOnGattThread defaultValue to false
+            }
+
+            val isRestricted = restrictedHandles[connId]?.contains(handle) == true
+            if (isRestricted && !hasPrivilegedPermission) {
+                // Restricted handle requires BLUETOOTH_PRIVILEGED but caller lacks it
+                // Return `defaultValue` and exception will be thrown during enforcement
+                defaultValue to true
+            } else {
+                this.block() to isRestricted
+            }
         }
 
-        return result
+    if (isRestricted) {
+        enforceCallingOrSelfPermission(BLUETOOTH_PRIVILEGED, null)
     }
 
-    // Internal clients that use Gatt via framework APIs are already on gatt thread
-    // TODO(b/377424060) Remove when "use internal APIs instead of framework APIs" is fixed
-    private fun <T> GattService.runOrDoOnGattThread(target: T, block: T.() -> Unit) {
-        if (isOnGattThread) {
-            target.block()
-        } else {
-            doOnGattThread { target.block() }
-        }
-    }
-
-    // Internal clients that use Gatt via framework APIs are already on gatt thread
-    // TODO(b/377424060) Remove when "use internal APIs instead of framework APIs" is fixed
-    private fun <T, R> GattService.runOrFetchOnGattThread(
-        target: T,
-        defaultValue: R,
-        block: T.() -> R,
-    ): R {
-        return if (isOnGattThread) {
-            target.block()
-        } else {
-            fetchOnGattThread<R>({ target.block() }, defaultValue)
-        }
-    }
+    return result
 }

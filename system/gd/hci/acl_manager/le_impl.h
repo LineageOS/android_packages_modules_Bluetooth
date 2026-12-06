@@ -16,17 +16,21 @@
 
 #pragma once
 
-#include <android_bluetooth_sysprop.h>
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/storage/config_keys.h>
+#include <bluetooth/storage/storage_module.h>
+#include <bluetooth/sysprop.h>
 #include <bluetooth/types/uuid.h>
 #include <com_android_bluetooth_flags.h>
 
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "common/bind.h"
@@ -45,10 +49,7 @@
 #include "main/shim/helpers.h"
 #include "os/alarm.h"
 #include "os/handler.h"
-#include "os/system_properties.h"
 #include "stack/include/btm_ble_api_types.h"
-#include "storage/config_keys.h"
-#include "storage/storage_module.h"
 
 extern bool btm_random_pseudo_to_identity_addr(RawAddress* random_pseudo,
                                                tBLE_ADDR_TYPE* p_identity_addr_type);
@@ -74,7 +75,7 @@ constexpr uint16_t kScanIntervalSlow = 0x0800;          /* 1.28 s = 2048 *0.625 
 constexpr uint16_t kScanWindowSlow = 0x00C0;            /* 120 ms = 192 *0.625 */
 constexpr uint16_t kScanIntervalSystemSuspend = 0x0400; /* 640 ms = 1024 * 0.625 */
 constexpr uint16_t kScanWindowSystemSuspend = 0x0012;   /* 11.25ms = 18 * 0.625 */
-constexpr uint32_t kCreateConnectionTimeoutMs = 30 * 1000;
+constexpr uint8_t kDefaultPhys = 0x00;                  /* All GFSK PHYs */
 constexpr uint8_t PHY_LE_NO_PACKET = 0x00;
 constexpr uint8_t PHY_LE_1M = 0x01;
 constexpr uint8_t PHY_LE_2M = 0x02;
@@ -87,26 +88,11 @@ static const std::string kPropertyMaxConnInterval = "bluetooth.core.le.max_conne
 static const std::string kPropertyConnLatency = "bluetooth.core.le.connection_latency";
 static const std::string kPropertyConnSupervisionTimeout =
         "bluetooth.core.le.connection_supervision_timeout";
-static const std::string kPropertyDirectConnTimeout = "bluetooth.core.le.direct_connection_timeout";
-static const std::string kPropertyConnScanIntervalFast =
-        "bluetooth.core.le.connection_scan_interval_fast";
-static const std::string kPropertyConnScanWindowFast =
-        "bluetooth.core.le.connection_scan_window_fast";
-static const std::string kPropertyConnScanWindow2mFast =
-        "bluetooth.core.le.connection_scan_window_2m_fast";
-static const std::string kPropertyConnScanWindowCodedFast =
-        "bluetooth.core.le.connection_scan_window_coded_fast";
-static const std::string kPropertyConnScanIntervalSlow =
-        "bluetooth.core.le.connection_scan_interval_slow";
-static const std::string kPropertyConnScanWindowSlow =
-        "bluetooth.core.le.connection_scan_window_slow";
 static const std::string kPropertyConnScanIntervalSystemSuspend =
         "bluetooth.core.le.connection_scan_interval_system_suspend";
 static const std::string kPropertyConnScanWindowSystemSuspend =
         "bluetooth.core.le.connection_scan_window_system_suspend";
 static const std::string kPropertyEnableBlePrivacy = "bluetooth.core.gap.le.privacy.enabled";
-static const std::string kPropertyEnableBleOnlyInit1mPhy =
-        "bluetooth.core.gap.le.conn.only_init_1m_phy.enabled";
 
 constexpr Uuid UUID_ASCS("184E");
 constexpr Uuid UUID_BASS("184F");
@@ -144,6 +130,16 @@ struct le_acl_connection {
 };
 
 struct le_impl : public bluetooth::hci::LeAddressManagerCallback {
+  struct ProximityThresholds {
+    int8_t path_loss_threshold;
+    int8_t rssi_threshold;
+
+    bool IsFiltering() const {
+      return path_loss_threshold != kPathLossThresholdNoFiltering ||
+             rssi_threshold != kRssiThresholdNoFiltering;
+    }
+  };
+
   le_impl(HciInterface& hci_layer, Controller& controller, os::Handler* handler,
           RoundRobinScheduler& round_robin_scheduler, storage::StorageModule& storage_module,
           bool crash_on_unknown_handle,
@@ -165,7 +161,7 @@ struct le_impl : public bluetooth::hci::LeAddressManagerCallback {
             controller.GetLeResolvingListSize(), &controller_);
   }
 
-  ~le_impl() {
+  ~le_impl() override {
     if (address_manager_registered) {
       le_address_manager_->UnregisterSync(this);
     }
@@ -174,49 +170,50 @@ struct le_impl : public bluetooth::hci::LeAddressManagerCallback {
     connections.reset();
   }
 
-  void on_le_event(LeMetaEventView event_packet) {
+  void on_le_event(const LeMetaEventView& event_packet) {
     SubeventCode code = event_packet.GetSubeventCode();
     switch (code) {
       case SubeventCode::CONNECTION_COMPLETE:
-      case SubeventCode::ENHANCED_CONNECTION_COMPLETE:
-        if (com_android_bluetooth_flags_resolve_collision_conn_discon()) {
-          uint16_t handle = kIllegalConnectionHandle;
-          if (code == SubeventCode::CONNECTION_COMPLETE) {
-            auto connection_complete = LeConnectionCompleteView::Create(event_packet);
-            log::assert_that(connection_complete.IsValid(),
-                             "assert failed: connection_complete.IsValid()");
-            handle = connection_complete.GetConnectionHandle();
-          } else {  // code == SubeventCode::ENHANCED_CONNECTION_COMPLETE
-            auto enhanced_conn_complete = LeEnhancedConnectionCompleteView::Create(event_packet);
-            log::assert_that(enhanced_conn_complete.IsValid(),
-                             "assert failed: enhanced_conn_complete.IsValid()");
-            handle = enhanced_conn_complete.GetConnectionHandle();
-          }
+      case SubeventCode::ENHANCED_CONNECTION_COMPLETE: {
+        uint16_t handle = kIllegalConnectionHandle;
+        ErrorCode status = ErrorCode::SUCCESS;
+        if (code == SubeventCode::CONNECTION_COMPLETE) {
+          auto connection_complete = LeConnectionCompleteView::Create(event_packet);
+          log::assert_that(connection_complete.IsValid(),
+                           "assert failed: connection_complete.IsValid()");
+          handle = connection_complete.GetConnectionHandle();
+          status = connection_complete.GetStatus();
+        } else {  // code == SubeventCode::ENHANCED_CONNECTION_COMPLETE
+          auto enhanced_conn_complete = LeEnhancedConnectionCompleteView::Create(event_packet);
+          log::assert_that(enhanced_conn_complete.IsValid(),
+                           "assert failed: enhanced_conn_complete.IsValid()");
+          handle = enhanced_conn_complete.GetConnectionHandle();
+          status = enhanced_conn_complete.GetStatus();
+        }
 
-          if (round_robin_scheduler_.IsRegistered(handle)) {
-            /**
-             * There is already an ACL connection with the same handle, so this either could be a
-             * dupe, or a disconnection is in progress. So, it is wise to wait for the disconnection
-             * to complete before proceeding.
-             */
-            log::warn(
-                    "Connection already exists with the same handle ({}), waiting for "
-                    "disconnection "
-                    "to complete before proceeding, event: {}",
-                    handle, SubeventCodeText(code));
+        if (status == ErrorCode::SUCCESS && round_robin_scheduler_.IsRegistered(handle)) {
+          /**
+           * There is already an ACL connection with the same handle, so this either could be a
+           * dupe, or a disconnection is in progress. So, it is wise to wait for the disconnection
+           * to complete before proceeding.
+           */
+          log::warn(
+                  "Connection already exists with the same handle ({}), waiting for "
+                  "disconnection to complete before proceeding, event: {}",
+                  handle, SubeventCodeText(code));
 
-            // Push to be handled later
-            if (pending_connection_complete_events_.find(handle) !=
-                pending_connection_complete_events_.end()) {
-              log::warn("Event already pending for handle: {}.", handle);
-            }
-            pending_connection_complete_events_.emplace(handle, std::move(event_packet));
-            return;  // our work here is done, the event will be processed later
+          // Push to be handled later
+          if (pending_connection_complete_events_.find(handle) !=
+              pending_connection_complete_events_.end()) {
+            log::warn("Event already pending for handle: {}.", handle);
           }
+          pending_connection_complete_events_.emplace(handle, event_packet);
+          return;  // our work here is done, the event will be processed later
         }
 
         on_le_connection_complete(event_packet);
         break;
+      }
       case SubeventCode::CONNECTION_UPDATE_COMPLETE:
         on_le_connection_update_complete(event_packet);
         break;
@@ -225,6 +222,9 @@ struct le_impl : public bluetooth::hci::LeAddressManagerCallback {
         break;
       case SubeventCode::DATA_LENGTH_CHANGE:
         on_data_length_change(event_packet);
+        break;
+      case SubeventCode::DATA_LENGTH_CHANGE_V2:
+        on_data_length_change_v2(event_packet);
         break;
       case SubeventCode::REMOTE_CONNECTION_PARAMETER_REQUEST:
         on_remote_connection_parameter_request(event_packet);
@@ -287,7 +287,7 @@ private:
       remove(handle);
     }
     void execute(uint16_t handle,
-                 std::function<void(LeConnectionManagementCallbacks* callbacks)> execute,
+                 const std::function<void(LeConnectionManagementCallbacks* callbacks)>& execute,
                  bool remove_afterwards = false) {
       std::unique_lock<std::mutex> lock(le_acl_connections_guard_);
       auto callbacks = find_callbacks(handle);
@@ -301,8 +301,9 @@ private:
         remove(handle);
       }
     }
-    bool send_packet_upward(uint16_t handle,
-                            std::function<void(struct acl_manager::assembler* assembler)> cb) {
+    bool send_packet_upward(
+            uint16_t handle,
+            const std::function<void(struct acl_manager::assembler* assembler)>& cb) {
       std::unique_lock<std::mutex> lock(le_acl_connections_guard_);
       auto connection = le_acl_connections_.find(handle);
       if (connection != le_acl_connections_.end()) {
@@ -388,7 +389,7 @@ public:
   }
 
   bool send_packet_upward(uint16_t handle,
-                          std::function<void(struct acl_manager::assembler* assembler)> cb) {
+                          const std::function<void(struct acl_manager::assembler* assembler)>& cb) {
     return connections.send_packet_upward(handle, cb);
   }
 
@@ -425,7 +426,7 @@ public:
     direct_connect_remove(address_with_type);
   }
 
-  void on_le_connection_complete(LeMetaEventView packet) {
+  void on_le_connection_complete(const LeMetaEventView& packet) {
     ErrorCode status;
     Address address;
     AddressType peer_address_type;
@@ -508,7 +509,8 @@ public:
       if (!accept_list.empty()) {
         AddressWithType empty(Address::kEmpty, AddressType::RANDOM_DEVICE_ADDRESS);
         handler_->Post(common::BindOnce(&le_impl::create_le_connection, common::Unretained(this),
-                                        empty, false, false, false));
+                                        empty, false, false, false, kPathLossThresholdNoFiltering,
+                                        kRssiThresholdNoFiltering));
       }
 
       if (le_client_handler_ == nullptr) {
@@ -596,9 +598,8 @@ public:
                                                 common::Unretained(le_client_callbacks_),
                                                 remote_address, std::move(connection)));
     }
-    if (com_android_bluetooth_flags_rotate_address_when_connected() &&
-        le_address_manager_->RotatingAddress() && !controller_.IsRpaGenerationSupported() &&
-        role == hci::Role::CENTRAL) {
+    if (le_address_manager_->RotatingAddress() &&
+        !le_address_manager_->ShouldOffloadAddressRotation() && role == hci::Role::CENTRAL) {
       le_address_manager_->PrepareToRotateAddress();
     }
   }
@@ -639,7 +640,9 @@ public:
     if (background_connections_.count(remote_address) == 1) {
       log::info("re-add device to accept list");
       arm_on_resume_ = true;
-      add_device_to_accept_list(remote_address);
+      auto thresholds = background_connections_[remote_address];
+      add_device_to_accept_list(remote_address, thresholds.path_loss_threshold,
+                                thresholds.rssi_threshold);
     }
 
     bluetooth::metrics::LogMetricLeConnectionStatus(remote_address.GetAddress(),
@@ -656,23 +659,23 @@ public:
       if (background_connections_.contains(identity_addr)) {
         log::info("re-add device to accept list with identity address");
         arm_on_resume_ = true;
-        add_device_to_accept_list(identity_addr);
+        auto thresholds = background_connections_[identity_addr];
+        add_device_to_accept_list(identity_addr, thresholds.path_loss_threshold,
+                                  thresholds.rssi_threshold);
       }
     }
 
     // Check & process if there is any pending connection_complete event for this handle.
-    if (com_android_bluetooth_flags_resolve_collision_conn_discon()) {
-      auto it = pending_connection_complete_events_.find(handle);
-      if (it != pending_connection_complete_events_.end()) {
-        LeMetaEventView event_view = std::move(it->second);
-        pending_connection_complete_events_.erase(it);
-        handler_->Post(common::BindOnce(&le_impl::on_le_connection_complete,
-                                        common::Unretained(this), std::move(event_view)));
-      }
+    auto it = pending_connection_complete_events_.find(handle);
+    if (it != pending_connection_complete_events_.end()) {
+      LeMetaEventView event_view = std::move(it->second);
+      pending_connection_complete_events_.erase(it);
+      handler_->Post(common::BindOnce(&le_impl::on_le_connection_complete, common::Unretained(this),
+                                      std::move(event_view)));
     }
   }
 
-  void on_le_connection_update_complete(LeMetaEventView view) {
+  void on_le_connection_update_complete(const LeMetaEventView& view) {
     auto complete_view = LeConnectionUpdateCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::error("Received on_le_connection_update_complete with invalid packet");
@@ -690,12 +693,18 @@ public:
     });
   }
 
-  void on_le_phy_update_complete(LeMetaEventView view) {
+  void on_le_phy_update_complete(const LeMetaEventView& view) {
     auto complete_view = LePhyUpdateCompleteView::Create(view);
     if (!complete_view.IsValid()) {
       log::error("Received on_le_phy_update_complete with invalid packet");
       return;
     }
+
+    if (complete_view.GetStatus() == hci::ErrorCode::LINK_LAYER_COLLISION) {
+      log::info("PHY update procedure collided (0x23), waiting for peer's PHY update to complete");
+      return;
+    }
+
     auto handle = complete_view.GetConnectionHandle();
     if (!round_robin_scheduler_.IsRegistered(handle)) {
       log::error("This LE link has not existed");
@@ -720,7 +729,7 @@ public:
     });
   }
 
-  void on_data_length_change(LeMetaEventView view) {
+  void on_data_length_change(const LeMetaEventView& view) {
     auto data_length_view = LeDataLengthChangeView::Create(view);
     if (!data_length_view.IsValid()) {
       log::error("Invalid packet");
@@ -734,11 +743,26 @@ public:
     connections.execute(handle, [=](LeConnectionManagementCallbacks* callbacks) {
       callbacks->OnDataLengthChange(
               data_length_view.GetMaxTxOctets(), data_length_view.GetMaxTxTime(),
-              data_length_view.GetMaxRxOctets(), data_length_view.GetMaxRxTime());
+              data_length_view.GetMaxRxOctets(), data_length_view.GetMaxRxTime(), kDefaultPhys);
     });
   }
 
-  void on_remote_connection_parameter_request(LeMetaEventView view) {
+  void on_data_length_change_v2(const LeMetaEventView& view) {
+    auto data_length_v2_view = LeDataLengthChangeV2View::Create(view);
+    if (!data_length_v2_view.IsValid()) {
+      log::error("Invalid packet");
+      return;
+    }
+    auto handle = data_length_v2_view.GetConnectionHandle();
+    connections.execute(handle, [=](LeConnectionManagementCallbacks* callbacks) {
+      callbacks->OnDataLengthChange(
+              data_length_v2_view.GetMaxTxOctets(), data_length_v2_view.GetMaxTxTime(),
+              data_length_v2_view.GetMaxRxOctets(), data_length_v2_view.GetMaxRxTime(),
+              data_length_v2_view.GetPhys());
+    });
+  }
+
+  void on_remote_connection_parameter_request(const LeMetaEventView& view) {
     auto request_view = LeRemoteConnectionParameterRequestView::Create(view);
     if (!request_view.IsValid()) {
       log::error("Invalid packet");
@@ -749,15 +773,14 @@ public:
       log::error("This LE link has not existed");
       return;
     }
-    connections.execute(handle,
-                        [request_view](LeConnectionManagementCallbacks* callbacks) {
-                          callbacks->OnParameterUpdateRequest(
-                                  request_view.GetIntervalMin(), request_view.GetIntervalMax(),
-                                  request_view.GetLatency(), request_view.GetTimeout());
-                        });
+    connections.execute(handle, [request_view](LeConnectionManagementCallbacks* callbacks) {
+      callbacks->OnParameterUpdateRequest(request_view.GetIntervalMin(),
+                                          request_view.GetIntervalMax(), request_view.GetLatency(),
+                                          request_view.GetTimeout());
+    });
   }
 
-  void on_le_subrate_change(LeMetaEventView view) {
+  void on_le_subrate_change(const LeMetaEventView& view) {
     auto subrate_change_view = LeSubrateChangeView::Create(view);
     if (!subrate_change_view.IsValid()) {
       log::error("Invalid packet");
@@ -789,12 +812,21 @@ public:
             conn_handle, DataAsPeripheral{adv_set_address, adv_set_id, is_discoverable});
 
     if (connection != nullptr) {
+      hci::AddressWithType remote_address = connection->GetRemoteAddress();
+      if (com_android_bluetooth_flags_private_gatt_peer_address() && adv_set_address.IsNrpa() &&
+          !remote_address.IsNrpa()) {
+        hci::AddressWithType new_address = le_address_manager_->NewNonResolvableAddress();
+        log::warn("Assigning arbitrary address {} to {} since we are using NRPA", new_address,
+                  remote_address);
+        remote_address = new_address;
+        connection->SetAssignedAddress(new_address);
+      }
+
       // Remove one hop from the handling of LE Advertising Set Terminated event.
       // Serialize the OnLeConnectSuccess call as these are on the same thread and handler.
       // This is added to handle the LTK and LE Advertising Set Terminated events in the same
       // order in cases where LTK comes very close to LE Advertising Set Terminated event.
-      le_client_callbacks_->OnLeConnectSuccess(connection->GetRemoteAddress(),
-                                                std::move(connection));
+      le_client_callbacks_->OnLeConnectSuccess(remote_address, std::move(connection));
     }
   }
 
@@ -808,45 +840,54 @@ public:
       return;
     }
     direct_connections_.insert(address_with_type);
+  }
 
-    if (!com_android_bluetooth_flags_gd_conn_mgr_one_timeout()) {
-      auto emplace_result = create_connection_timeout_alarms_.emplace(
-              std::piecewise_construct,
-              std::forward_as_tuple(address_with_type.GetAddress(),
-                                    address_with_type.GetAddressType()),
-              std::forward_as_tuple(&handler_->thread()));
-      uint32_t connection_timeout =
-              os::GetSystemPropertyUint32(kPropertyDirectConnTimeout, kCreateConnectionTimeoutMs);
-      emplace_result.first->second.Schedule(
-              common::BindOnce(&le_impl::on_create_connection_timeout, common::Unretained(this),
-                               address_with_type),
-              std::chrono::milliseconds(connection_timeout));
+  void cancel_direct_connect(AddressWithType address_with_type) {
+    direct_connect_remove(address_with_type);
+
+    if (!background_connections_.contains(address_with_type)) {
+      // Upper layers call this method only if they believe there are some background connections
+      log::warn("{} no more background connection attempts", address_with_type);
+      remove_device_from_accept_list(address_with_type);
+      return;
+    }
+
+    if (!com_android_bluetooth_flags_rssi_threshold_for_le_conn_impl()) {
+      disarm_connectability();
+      return;
+    }
+
+    auto thresholds = background_connections_[address_with_type];
+    auto it = accept_list.find(address_with_type);
+    if (it == accept_list.end() ||
+        it->second.path_loss_threshold != thresholds.path_loss_threshold ||
+        it->second.rssi_threshold != thresholds.rssi_threshold) {
+      log::info(
+              "Direct connect cancelled, restoring background thresholds for {}: pl={}, "
+              "rssi={}",
+              address_with_type, thresholds.path_loss_threshold, thresholds.rssi_threshold);
+      // Note: add_device_to_accept_list will asynchronously trigger disarm/re-arm
+      //       via LeAddressManager to avoid double-cancel races.
+      add_device_to_accept_list(address_with_type, thresholds.path_loss_threshold,
+                                thresholds.rssi_threshold);
+    } else {
+      log::info(
+              "Direct connect cancelled, thresholds didn't change for {}. Disarming to update "
+              "scan parameters.",
+              address_with_type);
+      disarm_connectability();
     }
   }
 
   void direct_connect_remove(AddressWithType address_with_type) {
     log::debug("{}", address_with_type);
-    if (!com_android_bluetooth_flags_gd_conn_mgr_one_timeout()) {
-      auto it = create_connection_timeout_alarms_.find(address_with_type);
-      if (it != create_connection_timeout_alarms_.end()) {
-        it->second.Cancel();
-        create_connection_timeout_alarms_.erase(it);
-      }
-    }
     direct_connections_.erase(address_with_type);
     relaxed_direct_connections_.erase(address_with_type);
-
-    if (com_android_bluetooth_flags_gd_conn_mgr_one_timeout()) {
-      if (background_connections_.contains(address_with_type)) {
-        disarm_connectability();
-      } else {
-        // no more connection attempt
-        remove_device_from_accept_list(address_with_type);
-      }
-    }
   }
 
-  void add_device_to_accept_list(AddressWithType address_with_type) {
+  void add_device_to_accept_list(AddressWithType address_with_type,
+                                 int8_t path_loss_threshold = kPathLossThresholdNoFiltering,
+                                 int8_t rssi_threshold = kRssiThresholdNoFiltering) {
     metrics::LogMetricLeDeviceInAcceptList(address_with_type.GetAddress(), true /* is_add */);
 
     if (address_with_type.GetAddress().IsEmpty()) {
@@ -859,16 +900,49 @@ public:
       return;
     }
 
-    if (accept_list.find(address_with_type) != accept_list.end()) {
-      log::warn("Device already exists in acceptlist and cannot be added: {}", address_with_type);
-      return;
-    }
+    if (!com_android_bluetooth_flags_rssi_threshold_for_le_conn_impl()) {
+      if (accept_list.find(address_with_type) != accept_list.end()) {
+        log::warn("Device already exists in acceptlist and cannot be added: {}", address_with_type);
+        return;
+      }
 
-    log::debug("Adding device to accept list {}", address_with_type);
-    accept_list.insert(address_with_type);
-    register_with_address_manager();
-    le_address_manager_->AddDeviceToFilterAcceptList(
-            address_with_type.ToFilterAcceptListAddressType(), address_with_type.GetAddress());
+      log::debug("Adding device to accept list {}", address_with_type);
+      accept_list[address_with_type] = {path_loss_threshold, rssi_threshold};
+      register_with_address_manager();
+      le_address_manager_->AddDeviceToFilterAcceptList(
+              address_with_type.ToFilterAcceptListAddressType(), address_with_type.GetAddress(),
+              kPathLossThresholdNoFiltering, kRssiThresholdNoFiltering);
+    } else {
+      bool already_in_accept_list = accept_list.find(address_with_type) != accept_list.end();
+
+      if (!already_in_accept_list) {
+        log::debug("Adding device to accept list {}", address_with_type);
+        accept_list[address_with_type] = {path_loss_threshold, rssi_threshold};
+        register_with_address_manager();
+        le_address_manager_->AddDeviceToFilterAcceptList(
+                address_with_type.ToFilterAcceptListAddressType(), address_with_type.GetAddress(),
+                path_loss_threshold, rssi_threshold);
+      } else {
+        ProximityThresholds old_thresholds = accept_list[address_with_type];
+
+        if (old_thresholds.path_loss_threshold != path_loss_threshold ||
+            old_thresholds.rssi_threshold != rssi_threshold) {
+          log::info(
+                  "Thresholds changed for {}, updating accept list: old(pl={}, rssi={}), "
+                  "new(pl={}, "
+                  "rssi={})",
+                  address_with_type, old_thresholds.path_loss_threshold,
+                  old_thresholds.rssi_threshold, path_loss_threshold, rssi_threshold);
+          accept_list[address_with_type] = {path_loss_threshold, rssi_threshold};
+          le_address_manager_->RemoveDeviceFromFilterAcceptList(
+                  address_with_type.ToFilterAcceptListAddressType(),
+                  address_with_type.GetAddress());
+          le_address_manager_->AddDeviceToFilterAcceptList(
+                  address_with_type.ToFilterAcceptListAddressType(), address_with_type.GetAddress(),
+                  path_loss_threshold, rssi_threshold);
+        }
+      }
+    }
   }
 
   bool is_device_in_accept_list(AddressWithType address_with_type) {
@@ -934,7 +1008,7 @@ public:
     }
   }
 
-  void on_extended_create_connection(CommandStatusView status) {
+  void on_extended_create_connection(const CommandStatusView& status) {
     log::assert_that(status.IsValid(), "assert failed: status.IsValid()");
     log::assert_that(
             status.GetCommandOpCode() == OpCode::LE_EXTENDED_CREATE_CONNECTION,
@@ -942,7 +1016,7 @@ public:
     update_connectability_state_after_armed(status.GetStatus());
   }
 
-  void on_create_connection(CommandStatusView status) {
+  void on_create_connection(const CommandStatusView& status) {
     log::assert_that(status.IsValid(), "assert failed: status.IsValid()");
     log::assert_that(status.GetCommandOpCode() == OpCode::LE_CREATE_CONNECTION,
                      "assert failed: status.GetCommandOpCode() == OpCode::LE_CREATE_CONNECTION");
@@ -963,23 +1037,32 @@ public:
     }
     AddressWithType empty(Address::kEmpty, AddressType::RANDOM_DEVICE_ADDRESS);
     set_connectability_state(ConnectabilityState::ARMING);
-    connecting_le_ = accept_list;
+    connecting_le_.clear();
+    for (const auto& [address, _] : accept_list) {
+      connecting_le_.insert(address);
+    }
 
     uint16_t le_scan_interval =
-            os::GetSystemPropertyUint32(kPropertyConnScanIntervalSlow, kScanIntervalSlow);
+            android::sysprop::bluetooth::Core::getLeConnectionScanIntervalSlow().value_or(
+                    kScanIntervalSlow);
     uint16_t le_scan_window =
-            os::GetSystemPropertyUint32(kPropertyConnScanWindowSlow, kScanWindowSlow);
+            android::sysprop::bluetooth::Core::getLeConnectionScanWindowSlow().value_or(
+                    kScanWindowSlow);
     uint16_t le_scan_window_2m = le_scan_window;
     uint16_t le_scan_window_coded = le_scan_window;
     // If there is any direct connection in the connection list, use the fast parameter
     if (!direct_connections_.empty()) {
       le_scan_interval =
-              os::GetSystemPropertyUint32(kPropertyConnScanIntervalFast, kScanIntervalFast);
-      le_scan_window = os::GetSystemPropertyUint32(kPropertyConnScanWindowFast, kScanWindowFast);
+              android::sysprop::bluetooth::Core::getLeConnectionScanIntervalFast().value_or(
+                      kScanIntervalFast);
+      le_scan_window = android::sysprop::bluetooth::Core::getLeConnectionScanWindowFast().value_or(
+              kScanWindowFast);
       le_scan_window_2m =
-              os::GetSystemPropertyUint32(kPropertyConnScanWindow2mFast, kScanWindow2mFast);
+              android::sysprop::bluetooth::Core::getLeConnectionScanWindow2mFast().value_or(
+                      kScanWindow2mFast);
       le_scan_window_coded =
-              os::GetSystemPropertyUint32(kPropertyConnScanWindowCodedFast, kScanWindowCodedFast);
+              android::sysprop::bluetooth::Core::getLeConnectionScanWindowCodedFast().value_or(
+                      kScanWindowCodedFast);
     }
     // Use specific parameters when in system suspend.
     if (system_suspend_) {
@@ -1042,7 +1125,7 @@ public:
       address_with_type = AddressWithType();
     }
 
-    if (controller_.IsRpaGenerationSupported() &&
+    if (le_address_manager_->ShouldOffloadAddressRotation() &&
         own_address_type != OwnAddressType::PUBLIC_DEVICE_ADDRESS) {
       log::info("Support RPA offload, set own address type RESOLVABLE_OR_RANDOM_ADDRESS");
       own_address_type = OwnAddressType::RESOLVABLE_OR_RANDOM_ADDRESS;
@@ -1050,7 +1133,8 @@ public:
 
     if (controller_.IsSupported(OpCode::LE_EXTENDED_CREATE_CONNECTION)) {
       bool only_init_1m_phy =
-              os::GetSystemPropertyBool(kPropertyEnableBleOnlyInit1mPhy, kEnableBleOnlyInit1mPhy);
+              android::sysprop::bluetooth::Core::isGapLeConnOnlyInit1mPhyEnabled().value_or(
+                      kEnableBleOnlyInit1mPhy);
 
       uint8_t initiating_phys = PHY_LE_1M;
       std::vector<LeCreateConnPhyScanParameters> parameters = {};
@@ -1115,16 +1199,16 @@ public:
     }
 
     // If found ASCS/BASS UUID in database cache, it is a lea device and reconnection scenario
-    for (auto it = accept_list.begin(); it != accept_list.end(); ++it) {
+    for (const auto& [address, _] : accept_list) {
       std::optional<std::vector<Uuid>> uuids =
-              storage_module_.GetDeviceByLegacyKey(it->GetAddress()).GetServiceUuidsLe();
+              storage_module_.GetDeviceByLegacyKey(address.GetAddress()).GetServiceUuidsLe();
       if (!uuids.has_value() || std::find_if(uuids->begin(), uuids->end(), [](const Uuid& uuid) {
                                   return (uuid == UUID_ASCS) || (uuid == UUID_BASS);
                                 }) == uuids->end()) {
-        log::verbose("{} does not support LE audio", it->GetAddress());
+        log::verbose("{} does not support LE audio", address.GetAddress());
         return false;
       } else {
-        log::verbose("{} support LE audio", it->GetAddress());
+        log::verbose("{} support LE audio", address.GetAddress());
       }
     }
     return true;
@@ -1199,7 +1283,9 @@ public:
   }
 
   void create_le_connection(AddressWithType address_with_type, bool add_to_accept_list,
-                            bool is_direct, bool prefer_relax_mode) {
+                            bool is_direct, bool prefer_relax_mode,
+                            int8_t path_loss_threshold = kPathLossThresholdNoFiltering,
+                            int8_t rssi_threshold = kRssiThresholdNoFiltering) {
     if (le_client_callbacks_ == nullptr) {
       log::error("No callbacks to call");
       return;
@@ -1225,12 +1311,21 @@ public:
     bool already_in_accept_list = accept_list.find(address_with_type) != accept_list.end();
     // TODO: Configure default LE connection parameters?
     if (add_to_accept_list) {
-      if (!already_in_accept_list) {
-        add_device_to_accept_list(address_with_type);
-      }
-
       bool in_accept_list_due_to_direct_connect =
               direct_connections_.find(address_with_type) != direct_connections_.end();
+
+      if (!already_in_accept_list ||
+          com_android_bluetooth_flags_rssi_threshold_for_le_conn_impl()) {
+        int8_t target_path_loss = path_loss_threshold;
+        int8_t target_rssi = rssi_threshold;
+        if (com_android_bluetooth_flags_rssi_threshold_for_le_conn_impl() &&
+            in_accept_list_due_to_direct_connect) {
+          target_path_loss = kPathLossThresholdNoFiltering;
+          target_rssi = kRssiThresholdNoFiltering;
+        }
+        add_device_to_accept_list(address_with_type, target_path_loss, target_rssi);
+      }
+
       if (already_in_accept_list && (in_accept_list_due_to_direct_connect || !is_direct) &&
           is_using_system_suspend_scan_params_ == system_suspend_) {
         log::info("Device {} already in accept list. Stop here.", address_with_type);
@@ -1277,7 +1372,7 @@ public:
         break;
       default:
         // If we added to filter accept list then the arming of the le state machine
-        // must wait until the filter accept list command as completed
+        // must wait until the filter accept list command has completed
         if (add_to_accept_list) {
           arm_on_resume_ = true;
           log::debug("Deferred until filter accept list has completed");
@@ -1286,25 +1381,6 @@ public:
         }
         break;
     }
-  }
-
-  // TODO: delete with gd_conn_mgr_one_timeout
-  void on_create_connection_timeout(AddressWithType address_with_type) {
-    log::info("on_create_connection_timeout, address: {}", address_with_type);
-    direct_connect_remove(address_with_type);
-
-    if (background_connections_.find(address_with_type) != background_connections_.end()) {
-      disarm_connectability();
-    } else {
-      remove_device_from_accept_list(address_with_type);
-    }
-    // Temporary mapping the error code to PAGE_TIMEOUT
-    bluetooth::metrics::LogLeAclCompletionEvent(address_with_type.GetAddress(),
-                                                ErrorCode::PAGE_TIMEOUT,
-                                                true /* is locally initiated */);
-    le_client_handler_->Post(common::BindOnce(
-            &LeConnectionCallbacks::OnLeConnectFail, common::Unretained(le_client_callbacks_),
-            address_with_type, ErrorCode::CONNECTION_ACCEPT_TIMEOUT));
   }
 
   void cancel_connect(AddressWithType address_with_type) {
@@ -1374,8 +1450,11 @@ public:
     return true;
   }
 
-  void add_device_to_background_connection_list(AddressWithType address_with_type) {
-    background_connections_.insert(address_with_type);
+  void add_device_to_background_connection_list(
+          AddressWithType address_with_type,
+          int8_t path_loss_threshold = kPathLossThresholdNoFiltering,
+          int8_t rssi_threshold = kRssiThresholdNoFiltering) {
+    background_connections_[address_with_type] = {path_loss_threshold, rssi_threshold};
   }
 
   void remove_device_from_background_connection_list(AddressWithType address_with_type) {
@@ -1410,7 +1489,7 @@ public:
     check_for_unregister();
   }
 
-  void on_create_connection_cancel_complete(CommandCompleteView view) {
+  void on_create_connection_cancel_complete(const CommandCompleteView& view) {
     auto complete_view = LeCreateConnectionCancelCompleteView::Create(view);
     log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
     if (complete_view.GetStatus() != ErrorCode::SUCCESS) {
@@ -1469,17 +1548,29 @@ public:
   }
 
   void set_system_suspend_state(bool suspended, std::promise<void> promise) {
-    if (!com_android_bluetooth_flags_resolve_collision_conn_discon()) {
-      system_suspend_ = suspended;
-      promise.set_value();
-      return;
-    }
-
     if (system_suspend_ != suspended) {
       system_suspend_ = suspended;
       refresh_connection_parameters();
     }
     promise.set_value();
+  }
+
+  void set_default_subrate(uint16_t subrate_min, uint16_t subrate_max, uint16_t max_latency,
+                           uint16_t cont_num, uint16_t sup_tout) {
+    auto command = LeSetDefaultSubrateBuilder::Create(subrate_min, subrate_max, max_latency,
+                                                      cont_num, sup_tout);
+    hci_layer_.EnqueueCommand(
+            std::move(command),
+            handler_->BindOnceOn(this, &le_impl::on_set_default_subrate_complete));
+  }
+
+  void on_set_default_subrate_complete(const CommandCompleteView& view) {
+    auto complete_view = LeSetDefaultSubrateCompleteView::Create(view);
+    log::assert_that(complete_view.IsValid(), "assert failed: complete_view.IsValid()");
+    ErrorCode status = complete_view.GetStatus();
+    if (status != ErrorCode::SUCCESS) {
+      log::error("Set default subrate failed, status: {}", ErrorCodeText(status));
+    }
   }
 
   HciInterface& hci_layer_;
@@ -1497,10 +1588,11 @@ public:
   bool arm_on_disarm_{};
   std::unordered_set<AddressWithType> direct_connections_{};
   std::unordered_set<AddressWithType> relaxed_direct_connections_{};
-  // Set of devices that will not be removed from accept list after direct connect timeout
-  std::unordered_set<AddressWithType> background_connections_;
-  /* This is content of controller "Filter Accept List"*/
-  std::unordered_set<AddressWithType> accept_list;
+  // Map of devices that will not be removed from accept list after direct connect timeout
+  // to their proximity thresholds
+  std::unordered_map<AddressWithType, ProximityThresholds> background_connections_;
+  // Map of devices in accept list and their proximity thresholds
+  std::unordered_map<AddressWithType, ProximityThresholds> accept_list;
   AddressWithType connection_peer_address_with_type_;  // Direct peer address UNSUPPORTED
   bool address_manager_registered = false;
   bool ready_to_unregister = false;
@@ -1509,8 +1601,6 @@ public:
   bool system_suspend_ = false;
   bool is_using_system_suspend_scan_params_ = false;
   ConnectabilityState connectability_state_{ConnectabilityState::DISARMED};
-  // TODO: delete with gd_conn_mgr_one_timeout
-  std::map<AddressWithType, os::Alarm> create_connection_timeout_alarms_{};
 };
 
 }  // namespace acl_manager

@@ -26,10 +26,12 @@ import static android.platform.test.flag.junit.DeviceFlagsValueProvider.createCh
 
 import static com.android.bluetooth.TestUtils.getTestDevice;
 import static com.android.bluetooth.TestUtils.mockGetRemoteDevice;
+import static com.android.bluetooth.TestUtils.mockProfiles;
 
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -58,23 +60,26 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioDeviceVolumeManager;
 import android.media.AudioManager;
 import android.media.VolumeInfo;
+import android.os.Build;
 import android.os.ParcelUuid;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.platform.test.annotations.EnableFlags;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.platform.test.flag.junit.CheckFlagsRule;
 import android.platform.test.flag.junit.SetFlagsRule;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.TestUtils;
+import com.android.bluetooth.a2dp.A2dpService;
 import com.android.bluetooth.btservice.ActiveDeviceManager;
-import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.btservice.RemoteDevices;
 import com.android.bluetooth.btservice.SilenceDeviceManager;
-import com.android.bluetooth.storage.BluetoothStorageManager;
+import com.android.bluetooth.flags.Flags;
+import com.android.bluetooth.storage.BaseRealStorageManagerTest;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -93,16 +98,15 @@ import java.util.Set;
 
 /** Test cases for {@link HeadsetService}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
-public class HeadsetServiceTest {
+@RunWith(BluetoothTestRunner.class)
+public class HeadsetServiceTest extends BaseRealStorageManagerTest {
     @Rule public final CheckFlagsRule mCheckFlagsRule = createCheckFlagsRule();
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
 
-    @Mock private AdapterService mAdapterService;
+    @Mock private A2dpService mA2dpService;
     @Mock private ActiveDeviceManager mActiveDeviceManager;
     @Mock private SilenceDeviceManager mSilenceDeviceManager;
-    @Mock private BluetoothStorageManager mStorage;
     @Mock private HeadsetSystemInterface mSystemInterface;
     @Mock private HeadsetNativeInterface mNativeInterface;
     @Mock private AudioManager mAudioManager;
@@ -128,6 +132,7 @@ public class HeadsetServiceTest {
         doReturn(mContext.getPackageName()).when(mAdapterService).getPackageName();
         doReturn(mContext.getPackageManager()).when(mAdapterService).getPackageManager();
         doReturn(mContext.getResources()).when(mAdapterService).getResources();
+        mockProfiles(mAdapterService, mA2dpService);
 
         HeadsetObjectsFactory.setInstanceForTesting(mObjectsFactory);
         doReturn(MAX_HEADSET_CONNECTIONS).when(mAdapterService).getMaxConnectedAudioDevices();
@@ -370,6 +375,62 @@ public class HeadsetServiceTest {
                 IllegalStateException.class,
                 () -> mHeadsetService.messageFromNative(connectingEvent));
         verifyNoMoreInteractions(mObjectsFactory);
+    }
+
+    /** Test handleAudioDeviceAdded/Removed methods when sco is not managed by audio. */
+    @Test
+    @EnableFlags(Flags.FLAG_ADM_CENTRALIZE_ACTIVE_DEVICE_HANDLING)
+    public void testhandleAudioDeviceAddedRemoved_scoNotManagedByAudio() {
+        doReturn(false).when(mSystemInterface).isScoManagedByAudioEnabled();
+
+        // 1. Connect and set active a device
+        BluetoothDevice device = getTestDevice(0);
+        connectAndSetActiveDevice(device);
+
+        // 2. We do not rely on AudioManager callback here - device should already be set active
+        assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
+
+        // 3. handleAudioDeviceAdded is no-op and shall return true - change was already successful
+        //    in step 1
+        assertThat(mHeadsetService.handleAudioDeviceAdded(device)).isTrue();
+        assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
+
+        // 4. Remove active device
+        assertThat(mHeadsetService.setActiveDevice(null)).isTrue();
+
+        // 5. We do not rely on AudioManager callback here device should already be unset
+        assertThat(mHeadsetService.getActiveDevice()).isNull();
+    }
+
+    /** Test handleAudioDeviceAdded/Removed methods when sco is managed by audio. */
+    @Test
+    @EnableFlags(Flags.FLAG_ADM_CENTRALIZE_ACTIVE_DEVICE_HANDLING)
+    public void testhandleAudioDeviceAddedRemoved_scoManagedByAudio() {
+        doReturn(true).when(mSystemInterface).isScoManagedByAudioEnabled();
+
+        // 1. Connect device and set it active
+        BluetoothDevice device = getTestDevice(0);
+        connectTestDevice(device);
+        assertThat(mHeadsetService.setActiveDevice(device)).isTrue();
+
+        // 2. Active device should still be null - change wasn't confirmed yet
+        assertThat(mHeadsetService.getActiveDevice()).isNull();
+
+        // 3. handleAudioDeviceAdded confirms the change in AudioManager
+        assertThat(mHeadsetService.handleAudioDeviceAdded(device)).isTrue();
+
+        // 4. Device from step 1 should be  set active now
+        assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
+
+        // 5. Remove active device 6. Active device should still be set: change wasn't confirmed yet
+        assertThat(mHeadsetService.setActiveDevice(null)).isTrue();
+        assertThat(mHeadsetService.getActiveDevice()).isEqualTo(device);
+
+        // 7. handleAudioDeviceRemoved confirms the change
+        mHeadsetService.handleAudioDeviceRemoved(device);
+
+        // 8. Active device should be null now
+        assertThat(mHeadsetService.getActiveDevice()).isNull();
     }
 
     /**
@@ -1509,6 +1570,9 @@ public class HeadsetServiceTest {
                 mCurrentDevice, STATE_DISCONNECTED, STATE_CONNECTED);
         mHeadsetService.setActiveDevice(mCurrentDevice);
 
+        // Ensure we are NOT treated as a single volume device in this test
+        mHeadsetService.mIsSingleVolumeDevice = false;
+
         AudioDeviceAttributes attributes =
                 new AudioDeviceAttributes(
                         AudioDeviceAttributes.ROLE_OUTPUT,
@@ -1558,6 +1622,53 @@ public class HeadsetServiceTest {
                         mCurrentDevice.getAddress());
         VolumeInfo volumeInfo =
                 new VolumeInfo.Builder(AudioManager.STREAM_ASSISTANT)
+                        .setVolumeIndex(volumeIndex)
+                        .build();
+        ArgumentCaptor<AudioDeviceVolumeManager.OnAudioDeviceVolumeChangedListener> callback =
+                ArgumentCaptor.forClass(
+                        AudioDeviceVolumeManager.OnAudioDeviceVolumeChangedListener.class);
+        verify(mAudioDeviceVolumeManager)
+                .setDeviceAbsoluteMultiVolumeBehavior(any(), any(), any(), callback.capture());
+
+        callback.getValue().onAudioDeviceVolumeChanged(attributes, volumeInfo);
+        verify(mStateMachines.get(mCurrentDevice))
+                .sendMessage(eq(HeadsetStateMachine.SCO_VOLUME_CHANGED), eq(volumeIndex));
+    }
+
+    @Test
+    @RequiresFlagsEnabled({
+        android.media.audio.Flags.FLAG_UNIFY_ABSOLUTE_VOLUME_MANAGEMENT,
+        android.media.audio.Flags.FLAG_DEPRECATE_STREAM_BT_SCO,
+        Flags.FLAG_ABSOLUTE_VOLUME_SINGLE_VOLUME_DEVICE
+    })
+    public void testVolumeChange_singleVolumeDevice_sendsMessageToStateMachine() {
+        int volumeIndex = 7; // sample value used for testing volume change
+        doReturn(CONNECTION_POLICY_UNKNOWN)
+                .when(mAdapterService)
+                .getProfileConnectionPolicy(
+                        any(BluetoothDevice.class), eq(BluetoothProfile.HEADSET));
+        mCurrentDevice = getTestDevice(0);
+        assertThat(mHeadsetService.connect(mCurrentDevice)).isTrue();
+        doReturn(mCurrentDevice).when(mStateMachines.get(mCurrentDevice)).getDevice();
+        doReturn(STATE_CONNECTED).when(mStateMachines.get(mCurrentDevice)).getConnectionState();
+        doReturn(SystemClock.uptimeMillis())
+                .when(mStateMachines.get(mCurrentDevice))
+                .getConnectingTimestampMs();
+        assertThat(mHeadsetService.getConnectedDevices()).containsExactly(mCurrentDevice);
+        mHeadsetService.onConnectionStateChangedFromStateMachine(
+                mCurrentDevice, STATE_DISCONNECTED, STATE_CONNECTED);
+        mHeadsetService.setActiveDevice(mCurrentDevice);
+
+        // Enable single volume device mode
+        mHeadsetService.mIsSingleVolumeDevice = true;
+
+        AudioDeviceAttributes attributes =
+                new AudioDeviceAttributes(
+                        AudioDeviceAttributes.ROLE_OUTPUT,
+                        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        mCurrentDevice.getAddress());
+        VolumeInfo volumeInfo =
+                new VolumeInfo.Builder(AudioManager.STREAM_MUSIC)
                         .setVolumeIndex(volumeIndex)
                         .build();
         ArgumentCaptor<AudioDeviceVolumeManager.OnAudioDeviceVolumeChangedListener> callback =
@@ -1649,12 +1760,14 @@ public class HeadsetServiceTest {
 
     @Test
     public void onAudioStateChanged_scoNotManagedByAudio_cleansUpVr() {
+        // deactivateVoiceRecognition uses Intent.ACTION_STOP_VOICE_COMMAND, available since 36.1
+        assumeTrue(Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1);
+
         BluetoothDevice device = getTestDevice(0);
         connectAndSetActiveDevice(device);
         doReturn(false).when(mSystemInterface).isScoManagedByAudioEnabled();
         doReturn(true).when(mNativeInterface).isVoiceRecognitionSupported(device);
         doReturn(true).when(mSystemInterface).isCallIdle(); // for isAudioModeIdle check
-        doReturn(true).when(mSystemInterface).deactivateVoiceRecognition(device);
 
         // Start voice recognition
         assertThat(mHeadsetService.startVoiceRecognition(device)).isTrue();
@@ -1677,6 +1790,9 @@ public class HeadsetServiceTest {
 
     @Test
     public void onAudioStateChanged_scoManagedByAudio_doesNotCleanupVr() {
+        // deactivateVoiceRecognition uses Intent.ACTION_STOP_VOICE_COMMAND, available since 36.1
+        assumeTrue(Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1);
+
         BluetoothDevice device = getTestDevice(0);
         connectAndSetActiveDevice(device);
         doReturn(true).when(mSystemInterface).isScoManagedByAudioEnabled();
@@ -1704,13 +1820,14 @@ public class HeadsetServiceTest {
     }
 
     @Test
-    public void cleanUpAfterScoDisconnection_vrStarted_stopSucceeds() {
+    public void cleanUpAfterScoDisconnection_vrStarted() {
+        // deactivateVoiceRecognition uses Intent.ACTION_STOP_VOICE_COMMAND, available since 36.1
+        assumeTrue(Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1);
+
         BluetoothDevice device = getTestDevice(0);
         connectAndSetActiveDevice(device);
         doReturn(true).when(mNativeInterface).isVoiceRecognitionSupported(device);
         doReturn(true).when(mSystemInterface).isCallIdle(); // for isAudioModeIdle check
-        // Make stopVoiceRecognitionByHeadset succeed
-        doReturn(true).when(mSystemInterface).deactivateVoiceRecognition(device);
 
         // Start voice recognition to set mVoiceRecognitionStarted = true
         assertThat(mHeadsetService.startVoiceRecognition(device)).isTrue();
@@ -1726,29 +1843,10 @@ public class HeadsetServiceTest {
     }
 
     @Test
-    public void cleanUpAfterScoDisconnection_vrStarted_stopFails() {
-        BluetoothDevice device = getTestDevice(0);
-        connectAndSetActiveDevice(device);
-        doReturn(true).when(mNativeInterface).isVoiceRecognitionSupported(device);
-        doReturn(true).when(mSystemInterface).isCallIdle(); // for isAudioModeIdle check
-        // Make stopVoiceRecognitionByHeadset fail
-        doReturn(false).when(mSystemInterface).deactivateVoiceRecognition(device);
-
-        // Start voice recognition to set mVoiceRecognitionStarted = true
-        assertThat(mHeadsetService.startVoiceRecognition(device)).isTrue();
-
-        // Execute the method under test
-        mHeadsetService.cleanUpAfterScoDisconnection(device);
-
-        // Verify stop was attempted and native interface was called with ERROR
-        verify(mSystemInterface).deactivateVoiceRecognition(device);
-        verify(mNativeInterface).atResponseCode(device, HeadsetHalConstants.AT_RESPONSE_ERROR, 0);
-        verify(mNativeInterface, never())
-                .atResponseCode(device, HeadsetHalConstants.AT_RESPONSE_OK, 0);
-    }
-
-    @Test
     public void cleanUpAfterScoDisconnection_vrNotStarted() {
+        // deactivateVoiceRecognition uses Intent.ACTION_STOP_VOICE_COMMAND, available since 36.1
+        assumeTrue(Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1);
+
         BluetoothDevice device = getTestDevice(0);
         connectAndSetActiveDevice(device);
         // Ensure mVoiceRecognitionStarted is false (default)
@@ -1759,5 +1857,16 @@ public class HeadsetServiceTest {
         // Verify nothing happens
         verify(mSystemInterface, never()).deactivateVoiceRecognition(device);
         verify(mNativeInterface, never()).atResponseCode(any(), anyInt(), anyInt());
+    }
+
+    @Test
+    public void testSilenceRinger() {
+        BluetoothDevice device = getTestDevice(0);
+        connectAndSetActiveDevice(device);
+        doReturn(true).when(mStateMachines.get(device)).hasIncomingCall();
+
+        mHeadsetService.silenceRinger();
+
+        verify(mStateMachines.get(device)).silenceRinger();
     }
 }

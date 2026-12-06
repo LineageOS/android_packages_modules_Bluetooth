@@ -23,21 +23,21 @@ flag {
 }
 
 flag {
-  name: "message_upgrade"
-  namespace: "bluetooth"
-  description: "Use new platform APIs for sending text messages via the default messaging app"
-  bug: "480317524"
-  metadata {
-      purpose: PURPOSE_BUGFIX
-  }
+    name: "map_client_loosen_canonicalization"
+    namespace: "bluetooth"
+    description: "Loosen our canonicalization scheme for phone numbers to fix issues with alpha-numeric address and thread ID creation"
+    bug: "540923604"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }
 
 flag {
-  name: "map_use_new_message_api"
-  namespace: "bluetooth"
-  description: "Use new platform APIs for sending text messages via the default messaging app"
-  bug: "481155163"
-  metadata {
-      purpose: PURPOSE_BUGFIX
-  }
+    name: "map_fix_memory_leak_in_content_observer"
+    namespace: "bluetooth"
+    description: "Fix memory leak in BluetoothMapContentObserver by removing push messages properly"
+    bug: "501262607"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }

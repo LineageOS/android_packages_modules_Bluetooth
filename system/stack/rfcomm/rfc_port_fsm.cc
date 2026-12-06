@@ -168,11 +168,7 @@ void rfc_port_sm_state_closed(tPORT* p_port, RfcommPortEvent event, void* p_data
       return;
 
     case RFC_PORT_EVENT_TIMEOUT:
-      if (com_android_bluetooth_flags_release_port_instead_mux_when_timeout_after_closed()) {
-        PORT_DlcReleaseInd(p_port->p_mcb, p_port->dlci);
-      } else {
-        PORT_TimeOutCloseMux(p_port->p_mcb);
-      }
+      PORT_DlcReleaseInd(p_port->p_mcb, p_port->dlci);
       log::error("Port error state {} event {}", rfcomm_port_state_text(p_port->sm_cb.state),
                  rfcomm_port_event_text(event));
       return;
@@ -242,10 +238,10 @@ void rfc_port_sm_sabme_wait_ua(tPORT* p_port, RfcommPortEvent event, void* p_dat
                   ccb->p_lcb->Handle(), lcid, p_port->dlci, p_port->uuid,
                   p_port->p_mcb->flow == PORT_FC_CREDIT);
         }
-      }
 
-      PORT_DlcEstablishCnf(p_port->p_mcb, p_port->dlci, p_port->p_mcb->peer_l2cap_mtu,
-                           RFCOMM_SUCCESS);
+        PORT_DlcEstablishCnf(p_port->p_mcb, p_port->dlci, p_port->p_mcb->peer_l2cap_mtu,
+                             RFCOMM_SUCCESS);
+      }
       return;
 
     case RFC_PORT_EVENT_DM:

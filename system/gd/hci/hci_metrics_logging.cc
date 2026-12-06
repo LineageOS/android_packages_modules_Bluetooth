@@ -18,16 +18,16 @@
 #include <bluetooth/log.h>
 #include <bluetooth/metrics/bluetooth_event.h>
 #include <bluetooth/metrics/os_metrics.h>
+#include <bluetooth/storage/device.h>
 #include <bluetooth/types/string_helpers.h>
 #include <frameworks/proto_logging/stats/enums/bluetooth/hci/enums.pb.h>
 
 #include "common/audit_log.h"
-#include "storage/device.h"
 
 namespace bluetooth {
 namespace hci {
 
-void log_hci_event(std::unique_ptr<CommandView>& command_view, EventView event_view,
+void log_hci_event(std::unique_ptr<CommandView>& command_view, const EventView& event_view,
                    storage::StorageModule* storage_module) {
   log::assert_that(event_view.IsValid(), "assert failed: event_view.IsValid()");
   EventCode event_code = event_view.GetEventCode();

@@ -25,13 +25,11 @@
 #include "hci/le_scanning_manager_mock.h"
 #include "lpp/lpp_offload_interface_mock.h"
 #include "main/shim/entry.h"
-#include "main/shim/shim.h"
 #include "os/handler.h"
-#include "storage/storage_module.h"
 
 namespace test {
 namespace mock {
-bool bluetooth_shim_is_gd_stack_started_up = false;
+bool bluetooth_shim_is_gd_stack_started_up{false};
 }  // namespace mock
 }  // namespace test
 
@@ -47,12 +45,12 @@ os::Handler* mock_gd_shim_handler_{nullptr};
 MockLeAdvertisingManager* mock_le_advertising_manager_{nullptr};
 MockLeScanningManager* mock_le_scanning_manager_{nullptr};
 MockDistanceMeasurementManager* mock_distance_measurement_manager_{nullptr};
-storage::StorageModule* mock_storage_{nullptr};
 
 }  // namespace testing
 }  // namespace hci
 
 namespace lpp::testing {
+extern MockLppOffloadInterface* mock_lpp_offload_interface_;
 MockLppOffloadInterface* mock_lpp_offload_interface_{nullptr};
 }  // namespace lpp::testing
 
@@ -73,7 +71,6 @@ hci::DistanceMeasurementManager* GetDistanceMeasurementManager() {
 }
 os::Handler* GetGdShimHandler() { return hci::testing::mock_gd_shim_handler_; }
 hal::SnoopLogger* GetSnoopLogger() { return nullptr; }
-storage::StorageModule* GetStorage() { return hci::testing::mock_storage_; }
 hci::MsftExtensionManager* GetMsftExtensionManager() { return nullptr; }
 hci::RemoteNameRequestModule* GetRemoteNameRequest() { return nullptr; }
 lpp::LppOffloadInterface* GetLppOffloadManager() {

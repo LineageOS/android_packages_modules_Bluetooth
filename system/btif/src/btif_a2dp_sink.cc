@@ -22,6 +22,7 @@
 #include "btif/include/btif_a2dp_sink.h"
 
 #include <base/functional/bind.h>
+#include <base/thread_annotations.h>
 #include <bluetooth/log.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
@@ -42,7 +43,8 @@
 #include "btif/include/btif_av_co.h"
 #include "btif/include/btif_avrcp_audio_track.h"
 #include "btif/include/btif_util.h"  // CASE_RETURN_STR
-#include "common/message_loop_thread.h"
+#include "gd/os/handler.h"
+#include "gd/os/thread.h"
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
 #include "osi/include/fixed_queue.h"
@@ -51,7 +53,6 @@
 #include "stack/include/avdt_api.h"
 #include "stack/include/bt_hdr.h"
 
-using bluetooth::common::MessageLoopThread;
 using LockGuard = std::lock_guard<std::mutex>;
 using namespace bluetooth;
 
@@ -75,8 +76,9 @@ enum {
 /* BTIF A2DP Sink control block */
 class BtifA2dpSinkControlBlock {
 public:
-  explicit BtifA2dpSinkControlBlock(const std::string& thread_name)
-      : worker_thread(thread_name, os::Thread::Priority::REAL_TIME),
+  BtifA2dpSinkControlBlock()
+      : worker_thread(nullptr),
+        worker_handler(nullptr),
         rx_audio_queue(nullptr),
         rx_flush(false),
         decode_alarm(nullptr),
@@ -86,24 +88,10 @@ public:
         audio_track(nullptr),
         decoder_interface(nullptr) {}
 
-  void Reset() {
-    if (audio_track != nullptr) {
-      BtifAvrcpAudioTrackStop(audio_track);
-      BtifAvrcpAudioTrackDelete(audio_track);
-    }
-    audio_track = nullptr;
-    fixed_queue_free(rx_audio_queue, nullptr);
-    rx_audio_queue = nullptr;
-    alarm_free(decode_alarm);
-    decode_alarm = nullptr;
-    rx_flush = false;
-    rx_focus_state = BTIF_A2DP_SINK_FOCUS_NOT_GRANTED;
-    sample_rate = 0;
-    channel_count = 0;
-    decoder_interface = nullptr;
-  }
+  std::mutex worker_mutex;
+  os::Thread* worker_thread GUARDED_BY(worker_mutex);
+  os::Handler* worker_handler GUARDED_BY(worker_mutex);
 
-  MessageLoopThread worker_thread;
   fixed_queue_t* rx_audio_queue;
   bool rx_flush; /* discards any incoming data when true */
   alarm_t* decode_alarm;
@@ -118,24 +106,29 @@ public:
 // Mutex for below data structures.
 static std::mutex g_mutex;
 
-static BtifA2dpSinkControlBlock btif_a2dp_sink_cb("bt_a2dp_sink_worker_thread");
+static BtifA2dpSinkControlBlock btif_a2dp_sink_cb;
 
 static std::atomic<int> btif_a2dp_sink_state{BTIF_A2DP_SINK_STATE_OFF};
 
-static void btif_a2dp_sink_init_delayed();
+static bool do_in_worker_thread(base::OnceClosure closure) {
+  std::lock_guard<std::mutex> lock(btif_a2dp_sink_cb.worker_mutex);
+  if (btif_a2dp_sink_cb.worker_handler == nullptr) {
+    log::warn("worker_handler is null");
+    return false;
+  }
+  return !btif_a2dp_sink_cb.worker_handler->Post(std::move(closure)).has_value();
+}
+
+static void btif_a2dp_sink_init_delayed(bool offload_enabled);
 static void btif_a2dp_sink_startup_delayed();
-static void btif_a2dp_sink_start_session_delayed(const RawAddress& peer_address,
-                                                 std::promise<void> peer_ready_promise);
-static void btif_a2dp_sink_end_session_delayed();
-static void btif_a2dp_sink_shutdown_delayed();
+static void btif_a2dp_sink_start_session_delayed(
+        const RawAddress& peer_address, std::promise<A2dpTransitionStatus> peer_ready_promise);
 static void btif_a2dp_sink_cleanup_delayed();
 static void btif_a2dp_sink_audio_handle_stop_decoding();
 static void btif_decode_alarm_cb(void* context);
 static void btif_a2dp_sink_audio_handle_start_decoding();
 static void btif_a2dp_sink_avk_handle_timer();
 static void btif_a2dp_sink_audio_rx_flush_req();
-/* Handle incoming media packets A2DP SINK streaming */
-static void btif_a2dp_sink_handle_inc_media(BT_HDR* p_msg);
 static void btif_a2dp_sink_decoder_update_event(RawAddress peer_address,
                                                 std::array<uint8_t, AVDT_CODEC_SIZE> codec_info);
 static void btif_a2dp_sink_clear_track_event();
@@ -145,35 +138,58 @@ static void btif_a2dp_sink_clear_track_event_req();
 static void btif_a2dp_sink_on_start_event();
 static void btif_a2dp_sink_on_suspend_event();
 
-bool btif_a2dp_sink_init() {
+bool btif_a2dp_sink_init(bool offload_enabled) {
   log::info("");
-  LockGuard lock(g_mutex);
+
+  std::unique_lock<std::mutex> lock(g_mutex);
 
   if (btif_a2dp_sink_state != BTIF_A2DP_SINK_STATE_OFF) {
     log::error("A2DP Sink media task already running");
     return false;
   }
 
-  btif_a2dp_sink_cb.Reset();
+  void* previous_audio_track = btif_a2dp_sink_cb.audio_track;
+  alarm_t* previous_decode_alarm = btif_a2dp_sink_cb.decode_alarm;
+
+  btif_a2dp_sink_cb.audio_track = nullptr;
+  fixed_queue_free(btif_a2dp_sink_cb.rx_audio_queue, osi_free);
+  btif_a2dp_sink_cb.rx_audio_queue = nullptr;
+  btif_a2dp_sink_cb.decode_alarm = nullptr;
+  btif_a2dp_sink_cb.rx_flush = false;
+  btif_a2dp_sink_cb.rx_focus_state = BTIF_A2DP_SINK_FOCUS_NOT_GRANTED;
+  btif_a2dp_sink_cb.sample_rate = 0;
+  btif_a2dp_sink_cb.bits_per_sample = 0;
+  btif_a2dp_sink_cb.channel_count = 0;
+  btif_a2dp_sink_cb.decoder_interface = nullptr;
+
   btif_a2dp_sink_state = BTIF_A2DP_SINK_STATE_STARTING_UP;
 
-  /* Start A2DP Sink media task */
-  btif_a2dp_sink_cb.worker_thread.StartUp();
-  if (!btif_a2dp_sink_cb.worker_thread.IsRunning()) {
-    log::error("unable to start up media thread");
-    btif_a2dp_sink_state = BTIF_A2DP_SINK_STATE_OFF;
-    return false;
+  if (previous_audio_track || previous_decode_alarm) {
+    lock.unlock();
+    BtifAvrcpAudioTrackStop(previous_audio_track);
+    BtifAvrcpAudioTrackDelete(previous_audio_track);
+    alarm_free(previous_decode_alarm);
+    lock.lock();
+  }
+
+  {
+    // Create the A2DP sink worker thread.
+    std::lock_guard<std::mutex> lock(btif_a2dp_sink_cb.worker_mutex);
+    btif_a2dp_sink_cb.worker_thread =
+            new os::Thread("bt_a2dp_sink_worker_thread", os::Thread::Priority::REAL_TIME);
+    btif_a2dp_sink_cb.worker_handler = new os::Handler(btif_a2dp_sink_cb.worker_thread);
+
+#if defined(__ANDROID__)
+    log::assert_that(
+            btif_a2dp_sink_cb.worker_thread->GetPriority() == os::Thread::Priority::REAL_TIME,
+            "Failed to increase A2DP decoder thread priority");
+#endif
   }
 
   btif_a2dp_sink_cb.rx_audio_queue = fixed_queue_new(SIZE_MAX);
 
   /* Schedule the rest of the operations */
-  if (!btif_a2dp_sink_cb.worker_thread.EnableRealTimeScheduling()) {
-#if defined(__ANDROID__)
-    log::fatal("Failed to increase A2DP decoder thread priority");
-#endif
-  }
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_init_delayed));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_init_delayed, offload_enabled));
   return true;
 }
 
@@ -181,19 +197,15 @@ class A2dpSinkStreamCallbacks : public bluetooth::audio::a2dp::StreamCallbacks {
 
 static const A2dpSinkStreamCallbacks a2dp_sink_stream_callbacks;
 
-static void btif_a2dp_sink_init_delayed() {
+static void btif_a2dp_sink_init_delayed(bool offload_enabled) {
   log::info("");
   btif_a2dp_sink_state = BTIF_A2DP_SINK_STATE_RUNNING;
-
-  if (com_android_bluetooth_flags_a2dp_sink_offload()) {
-    bluetooth::audio::a2dp::init_decoder(&a2dp_sink_stream_callbacks,
-                                         btif_av_is_a2dp_offload_enabled());
-  }
+  bluetooth::audio::a2dp::init_decoder(&a2dp_sink_stream_callbacks, offload_enabled);
 }
 
 bool btif_a2dp_sink_startup() {
   log::info("");
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_startup_delayed));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_startup_delayed));
   return true;
 }
 
@@ -210,8 +222,10 @@ static void btif_a2dp_sink_on_decode_complete([[maybe_unused]] uint8_t* data,
 #endif
 }
 
+// Executes on a2dp sink worker thread.
 static bool btif_a2dp_sink_initialize_a2dp_control_block(const RawAddress& peer_address) {
   log::info("Initializing the control block for peer {}", peer_address);
+  btif_a2dp_sink_audio_handle_stop_decoding();
   std::unique_lock<std::mutex> lock(g_mutex);
 
   if (peer_address.IsEmpty()) {
@@ -267,16 +281,15 @@ static bool btif_a2dp_sink_initialize_a2dp_control_block(const RawAddress& peer_
   // Release a previous track if already present.
   // The track cannot always be reused because the PCM configuration
   // varies based on the AVDTP codec configuration.
-  if (btif_a2dp_sink_cb.audio_track != nullptr) {
-    BtifAvrcpAudioTrackStop(btif_a2dp_sink_cb.audio_track);
-    BtifAvrcpAudioTrackDelete(btif_a2dp_sink_cb.audio_track);
-    btif_a2dp_sink_cb.audio_track = nullptr;
-  }
+  void* previous_audio_track = btif_a2dp_sink_cb.audio_track;
+  btif_a2dp_sink_cb.audio_track = nullptr;
 
-  // Release `g_mutex` before calling BtifAvrcpAudioTrackCreate which performs
+  // Release `g_mutex` before calling BtifAvrcpAudioTrack APIs which performs
   // binder calls to the media framework. BtifAvrcpAudioTrackCreate does not
   // modify the stack state and is not required to hold g_mutex.
   lock.unlock();
+  BtifAvrcpAudioTrackStop(previous_audio_track);
+  BtifAvrcpAudioTrackDelete(previous_audio_track);
   void* audio_track = BtifAvrcpAudioTrackCreate(sample_rate, bits_per_sample, channel_count);
   lock.lock();
 
@@ -295,10 +308,10 @@ static bool btif_a2dp_sink_initialize_a2dp_control_block(const RawAddress& peer_
 }
 
 bool btif_a2dp_sink_start_session(const RawAddress& peer_address,
-                                  std::promise<void> peer_ready_promise) {
+                                  std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("peer_address={}", peer_address);
-  if (btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(
-              btif_a2dp_sink_start_session_delayed, peer_address, std::move(peer_ready_promise)))) {
+  if (do_in_worker_thread(base::BindOnce(btif_a2dp_sink_start_session_delayed, peer_address,
+                                         std::move(peer_ready_promise)))) {
     return true;
   } else {
     // cannot set promise but triggers crash
@@ -307,27 +320,23 @@ bool btif_a2dp_sink_start_session(const RawAddress& peer_address,
   }
 }
 
-static void btif_a2dp_sink_start_session_delayed(const RawAddress& peer_address,
-                                                 std::promise<void> peer_ready_promise) {
+static void btif_a2dp_sink_start_session_delayed(
+        const RawAddress& peer_address, std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("");
   btif_a2dp_sink_initialize_a2dp_control_block(peer_address);
-  peer_ready_promise.set_value();
+  peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
 }
 
 bool btif_a2dp_sink_restart_session(const RawAddress& old_peer_address,
                                     const RawAddress& new_peer_address,
-                                    std::promise<void> peer_ready_promise) {
+                                    std::promise<A2dpTransitionStatus> peer_ready_promise) {
   log::info("old_peer_address={} new_peer_address={}", old_peer_address, new_peer_address);
 
   log::assert_that(!new_peer_address.IsEmpty(), "assert failed: !new_peer_address.IsEmpty()");
 
-  if (!old_peer_address.IsEmpty()) {
-    btif_a2dp_sink_end_session(old_peer_address);
-  }
-
   if (!bta_av_co_set_active_sink_peer(new_peer_address)) {
     log::error("Cannot stream audio: cannot set active peer to {}", new_peer_address);
-    peer_ready_promise.set_value();
+    peer_ready_promise.set_value(A2dpTransitionStatus::kSuccess);
     return false;
   }
 
@@ -340,36 +349,10 @@ bool btif_a2dp_sink_restart_session(const RawAddress& old_peer_address,
   return true;
 }
 
-bool btif_a2dp_sink_end_session(const RawAddress& peer_address) {
-  log::info("peer_address={}", peer_address);
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_end_session_delayed));
-  return true;
-}
-
-static void btif_a2dp_sink_end_session_delayed() {
-  log::info("");
-  LockGuard lock(g_mutex);
-  // Nothing to do
-}
-
-void btif_a2dp_sink_shutdown() {
-  log::info("");
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_shutdown_delayed));
-}
-
-static void btif_a2dp_sink_shutdown_delayed() {
-  log::info("");
-  LockGuard lock(g_mutex);
-  // Nothing to do
-}
-
 void btif_a2dp_sink_cleanup() {
   log::info("");
 
   alarm_t* decode_alarm;
-
-  // Make sure the sink is shutdown
-  btif_a2dp_sink_shutdown();
 
   {
     LockGuard lock(g_mutex);
@@ -387,9 +370,26 @@ void btif_a2dp_sink_cleanup() {
   // Stop the timer
   alarm_free(decode_alarm);
 
-  // Exit the thread
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_cleanup_delayed));
-  btif_a2dp_sink_cb.worker_thread.ShutDown();
+  os::Handler* worker_handler;
+  os::Thread* worker_thread;
+
+  {
+    // Stop the A2DP worker thread
+    std::lock_guard<std::mutex> lock(btif_a2dp_sink_cb.worker_mutex);
+    worker_handler = btif_a2dp_sink_cb.worker_handler;
+    worker_thread = btif_a2dp_sink_cb.worker_thread;
+    btif_a2dp_sink_cb.worker_handler = nullptr;
+    btif_a2dp_sink_cb.worker_thread = nullptr;
+  }
+
+  if (worker_thread != nullptr) {
+    log::assert_that(!worker_handler->CallSynchronously(btif_a2dp_sink_cleanup_delayed).has_value(),
+                     "failed to execute btif_a2dp_sink_cleanup_delayed");
+    worker_handler->ClearAndWaitUntilStopped();
+    delete worker_handler;
+    worker_thread->Stop();
+    delete worker_thread;
+  }
 }
 
 static void btif_a2dp_sink_cleanup_delayed() {
@@ -409,14 +409,14 @@ void btif_a2dp_sink_update_decoder(const RawAddress& peer_address, const uint8_t
   std::array<uint8_t, AVDT_CODEC_SIZE> codec_info;
   std::copy(p_codec_info, p_codec_info + AVDT_CODEC_SIZE, codec_info.begin());
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(
+  do_in_worker_thread(
           base::BindOnce(btif_a2dp_sink_decoder_update_event, peer_address, codec_info));
 }
 
 void btif_a2dp_sink_on_idle() {
   log::info("");
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_on_suspend_event));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_on_suspend_event));
   if (btif_a2dp_sink_state == BTIF_A2DP_SINK_STATE_OFF) {
     return;
   }
@@ -428,7 +428,7 @@ void btif_a2dp_sink_on_idle() {
 void btif_a2dp_sink_on_stopped(tBTA_AV_SUSPEND* /* p_av_suspend */) {
   log::info("");
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_on_suspend_event));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_on_suspend_event));
   if (btif_a2dp_sink_state == BTIF_A2DP_SINK_STATE_OFF) {
     return;
   }
@@ -439,7 +439,7 @@ void btif_a2dp_sink_on_stopped(tBTA_AV_SUSPEND* /* p_av_suspend */) {
 void btif_a2dp_sink_on_suspended(tBTA_AV_SUSPEND* /* p_av_suspend */) {
   log::info("");
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_on_suspend_event));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_on_suspend_event));
   if (btif_a2dp_sink_state == BTIF_A2DP_SINK_STATE_OFF) {
     return;
   }
@@ -450,7 +450,7 @@ void btif_a2dp_sink_on_suspended(tBTA_AV_SUSPEND* /* p_av_suspend */) {
 bool btif_a2dp_sink_on_start() {
   log::info("");
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_on_start_event));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_on_start_event));
   return true;
 }
 
@@ -480,18 +480,26 @@ static void btif_a2dp_sink_audio_handle_stop_decoding() {
 }
 
 static void btif_decode_alarm_cb(void* /* context */) {
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_avk_handle_timer));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_avk_handle_timer));
 }
 
 static void btif_a2dp_sink_clear_track_event() {
   log::info("");
-  LockGuard lock(g_mutex);
 
 #ifdef __ANDROID__
-  BtifAvrcpAudioTrackStop(btif_a2dp_sink_cb.audio_track);
-  BtifAvrcpAudioTrackDelete(btif_a2dp_sink_cb.audio_track);
-#endif
+  void* audio_track = nullptr;
+
+  {
+    LockGuard lock(g_mutex);
+    audio_track = btif_a2dp_sink_cb.audio_track;
+    btif_a2dp_sink_cb.audio_track = nullptr;
+  }
+
+  BtifAvrcpAudioTrackStop(audio_track);
+  BtifAvrcpAudioTrackDelete(audio_track);
+#else
   btif_a2dp_sink_cb.audio_track = nullptr;
+#endif
 }
 
 // Must be called while locked.
@@ -514,22 +522,9 @@ static void btif_a2dp_sink_audio_handle_start_decoding() {
             nullptr);
 }
 
-// Must be called while locked.
-static void btif_a2dp_sink_handle_inc_media(BT_HDR* p_msg) {
-  if ((btif_av_get_peer_sep(A2dpType::kSink) == AVDT_TSEP_SNK) || (btif_a2dp_sink_cb.rx_flush)) {
-    log::debug("state changed happened in this tick");
-    return;
-  }
-
-  log::assert_that(btif_a2dp_sink_cb.decoder_interface != nullptr,
-                   "assert failed: btif_a2dp_sink_cb.decoder_interface != nullptr");
-  if (!btif_a2dp_sink_cb.decoder_interface->decode_packet(p_msg)) {
-    log::error("decoding failed");
-  }
-}
-
+// Executes on a2dp sink worker thread.
 static void btif_a2dp_sink_avk_handle_timer() {
-  LockGuard lock(g_mutex);
+  std::unique_lock<std::mutex> lock(g_mutex);
 
   BT_HDR* p_msg;
   if (fixed_queue_is_empty(btif_a2dp_sink_cb.rx_audio_queue)) {
@@ -551,14 +546,43 @@ static void btif_a2dp_sink_avk_handle_timer() {
   log::debug("process frames begin");
   while (true) {
     p_msg = (BT_HDR*)fixed_queue_try_dequeue(btif_a2dp_sink_cb.rx_audio_queue);
-    if (p_msg == NULL) {
+    if (p_msg == nullptr) {
       break;
     }
+
     log::debug("number of packets in queue {}",
                fixed_queue_length(btif_a2dp_sink_cb.rx_audio_queue));
 
-    /* Queue packet has less frames */
-    btif_a2dp_sink_handle_inc_media(p_msg);
+    if ((btif_av_get_peer_sep(A2dpType::kSink) == AVDT_TSEP_SNK) || btif_a2dp_sink_cb.rx_flush) {
+      log::debug("state changed happened in this tick");
+      osi_free(p_msg);
+      continue;
+    }
+
+    {
+      // Release the global lock while decoding incoming frames.
+      //
+      // The decode complete callback invoked by `decode_packet` makes binder calls to
+      // the audio server. Holding the global lock may trigger hangups if the audio server
+      // misbehaves (b/496681475).
+      //
+      // Using the pointer to the decoder interface is safe in this context because excepted
+      // for Reset() invoked during stack bring up, all modifications of the decoder_interface
+      // member execute on the a2dp sink worker thread.
+      lock.unlock();
+
+      log::assert_that(btif_a2dp_sink_cb.decoder_interface != nullptr,
+                       "assert failed: btif_a2dp_sink_cb.decoder_interface != nullptr");
+
+      auto result = btif_a2dp_sink_cb.decoder_interface->decode_packet(p_msg);
+
+      lock.lock();
+
+      if (!result) {
+        log::error("decoding failed");
+      }
+    }
+
     osi_free(p_msg);
   }
   log::debug("process frames end");
@@ -634,7 +658,7 @@ void btif_a2dp_sink_audio_rx_flush_req() {
     return;
   }
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_audio_rx_flush_event));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_audio_rx_flush_event));
 }
 
 void btif_a2dp_sink_debug_dump(int /* fd */) {
@@ -643,8 +667,7 @@ void btif_a2dp_sink_debug_dump(int /* fd */) {
 
 void btif_a2dp_sink_set_focus_state_req(btif_a2dp_sink_focus_state_t state) {
   log::info("state={}", state);
-  btif_a2dp_sink_cb.worker_thread.DoInThread(
-          base::BindOnce(btif_a2dp_sink_set_focus_state_event, state));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_set_focus_state_event, state));
 }
 
 static void btif_a2dp_sink_set_focus_state_event(btif_a2dp_sink_focus_state_t state) {
@@ -675,9 +698,10 @@ void* btif_a2dp_sink_get_audio_track(void) { return btif_a2dp_sink_cb.audio_trac
 static void btif_a2dp_sink_clear_track_event_req() {
   log::info("");
 
-  btif_a2dp_sink_cb.worker_thread.DoInThread(base::BindOnce(btif_a2dp_sink_clear_track_event));
+  do_in_worker_thread(base::BindOnce(btif_a2dp_sink_clear_track_event));
 }
 
+// Executes on a2dp sink worker thread.
 static void btif_a2dp_sink_on_start_event() {
   log::info("");
 
@@ -689,6 +713,7 @@ static void btif_a2dp_sink_on_start_event() {
   return;
 }
 
+// Executes on a2dp sink worker thread.
 static void btif_a2dp_sink_on_suspend_event() {
   log::info("");
 

@@ -5,6 +5,7 @@
 use crate::bindings::root as bindings;
 use crate::topstack::get_dispatchers;
 use crate::utils::LTCheckedPtrMut;
+use bt_logger_attr::{LogRecursive, LogUseDebug};
 use num_derive::{FromPrimitive, ToPrimitive};
 use num_traits::cast::{FromPrimitive, ToPrimitive};
 use std::convert::TryFrom;
@@ -14,39 +15,11 @@ use std::os::fd::RawFd;
 use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 use std::{cmp, mem};
-use topshim_macros::{cb_variant, gen_cxx_extern_trivial, gen_cxx_extern_trivial_tuple};
+use topshim_macros::{
+    cb_variant, gen_cxx_extern_trivial, gen_cxx_extern_trivial_tuple, log_topshim_out,
+};
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
-#[repr(u32)]
-pub enum BtState {
-    Off = 0,
-    On,
-}
-
-#[gen_cxx_extern_trivial_tuple]
-struct CxxBtState(bindings::bt_state_t);
-
-impl From<CxxBtState> for BtState {
-    fn from(item: CxxBtState) -> Self {
-        match item.0 {
-            bindings::bt_state_t_BT_STATE_OFF => BtState::Off,
-            bindings::bt_state_t_BT_STATE_ON => BtState::On,
-            _ => panic!("Unsupported bt_state_t {}", item.0),
-        }
-    }
-}
-
-impl From<BtState> for CxxBtState {
-    fn from(item: BtState) -> Self {
-        let i = match item {
-            BtState::Off => bindings::bt_state_t_BT_STATE_OFF,
-            BtState::On => bindings::bt_state_t_BT_STATE_ON,
-        };
-        CxxBtState(i)
-    }
-}
-
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, Copy)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, Copy, LogUseDebug)]
 #[repr(u32)]
 pub enum BtTransport {
     Auto = 0,
@@ -85,7 +58,7 @@ impl From<u8> for BtTransport {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtAddrType {
     Public,
@@ -118,7 +91,7 @@ impl From<u8> for BtAddrType {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum PairingVariant {
     PasskeyConfirmation = 0,
@@ -157,7 +130,7 @@ impl From<PairingVariant> for CxxPairingVariant {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtBondState {
     NotBonded = 0,
@@ -219,7 +192,7 @@ impl From<i32> for BtConnectionState {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtAclState {
     Connected = 0,
@@ -249,7 +222,7 @@ impl From<BtAclState> for CxxBtAclState {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtDeviceType {
     Unknown = 0,
@@ -259,7 +232,9 @@ pub enum BtDeviceType {
 }
 
 /// This is part of the DBus API, so avoid making change on it.
-#[derive(Clone, Debug, Eq, Hash, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Debug, Eq, Hash, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug,
+)]
 #[repr(u32)]
 pub enum BtPropertyType {
     BdName = 0x01,
@@ -313,7 +288,7 @@ impl From<BtPropertyType> for CxxBtPropertyType {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtDiscoveryState {
     Stopped = 0x0,
@@ -343,7 +318,7 @@ impl From<BtDiscoveryState> for CxxBtDiscoveryState {
     }
 }
 
-#[derive(Clone, Copy, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtStatus {
     Success = 0,
@@ -370,7 +345,7 @@ pub enum BtStatus {
     Unknown = 0xff,
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtConnectionDirection {
     Unknown = 0,
@@ -463,26 +438,7 @@ impl From<BtStatus> for i32 {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct BtServiceRecord {
-    pub uuid: bindings::bluetooth::Uuid,
-    pub channel: u16,
-    pub name: String,
-}
-
-impl From<bindings::bt_service_record_t> for BtServiceRecord {
-    fn from(item: bindings::bt_service_record_t) -> Self {
-        let name = item.name.iter().map(|&x| x as u8).collect::<Vec<u8>>();
-
-        BtServiceRecord {
-            uuid: item.uuid,
-            channel: item.channel,
-            name: ascii_to_string(name.as_slice(), name.len()),
-        }
-    }
-}
-
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtScanMode {
     None_,
@@ -526,7 +482,7 @@ impl From<BtScanMode> for CxxBtScanMode {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtDiscMode {
     // reference to system/stack/btm/neighbor_inquiry.h
@@ -547,7 +503,7 @@ impl From<BtDiscMode> for u32 {
     }
 }
 
-#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, FromPrimitive, ToPrimitive, PartialEq, PartialOrd, LogUseDebug)]
 #[repr(u32)]
 pub enum BtThreadEvent {
     Associate = 0,
@@ -570,6 +526,11 @@ impl From<CxxBtThreadEvent> for BtThreadEvent {
 pub type BtLocalLeFeatures = bindings::bt_local_le_features_t;
 pub type BtRemoteVersion = bindings::bt_remote_version_t;
 pub type BtVendorProductInfo = bindings::bt_vendor_product_info_t;
+bt_logger::impl_logger_formatter_use_debug!(
+    BtLocalLeFeatures,
+    BtRemoteVersion,
+    BtVendorProductInfo,
+);
 
 pub type BtHciErrorCode = u8;
 
@@ -584,6 +545,7 @@ impl From<CxxBtHciErrorCode> for BtHciErrorCode {
 
 #[gen_cxx_extern_trivial]
 pub type BtPinCode = bindings::bt_pin_code_t;
+bt_logger::impl_logger_formatter_use_debug!(BtPinCode);
 
 impl Display for BtVendorProductInfo {
     fn fmt(&self, f: &mut Formatter) -> Result {
@@ -606,7 +568,7 @@ impl TryFrom<Uuid> for Vec<u8> {
     type Error = &'static str;
 
     fn try_from(value: Uuid) -> std::result::Result<Self, Self::Error> {
-        Ok(value.uu.to_vec())
+        Ok(value.uu.0.to_vec())
     }
 }
 
@@ -630,30 +592,38 @@ impl TryFrom<Vec<u8>> for Uuid {
                 uu.copy_from_slice(&value[0..16]);
                 Ok(Uuid::from(uu))
             }
-            _ => {
-                Err("Vector size must be exactly 2 (16 bit UUID), 4 (32 bit UUID), or 16 (128 bit UUID).")
-            }
+            _ => Err(
+                "Vector size must be exactly 2 (16 bit UUID), 4 (32 bit UUID), or 16 (128 bit UUID).",
+            ),
         }
     }
 }
 
 impl From<[u8; 16]> for Uuid {
     fn from(value: [u8; 16]) -> Self {
-        Self { uu: value }
+        Self { uu: bindings::__BindgenOpaqueArray::<u8, 16>(value) }
     }
 }
 
 impl From<Uuid> for [u8; 16] {
     fn from(uuid: Uuid) -> Self {
-        uuid.uu
+        uuid.uu.0
     }
 }
 
 impl Hash for Uuid {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.uu.hash(state);
+        self.uu.0.hash(state);
     }
 }
+
+impl PartialEq for Uuid {
+    fn eq(&self, other: &Self) -> bool {
+        self.uu.0 == other.uu.0
+    }
+}
+
+impl Eq for Uuid {}
 
 impl Uuid {
     const BASE_UUID_NUM: u128 = 0x0000000000001000800000805f9b34fbu128;
@@ -688,11 +658,11 @@ impl Uuid {
     /// Parses an 128-bit UUID into a byte array of shortest representation.
     pub fn get_shortest_slice(&self) -> &[u8] {
         if self.in_16bit_uuid_range() {
-            &self.uu[2..4]
+            &self.uu.0[2..4]
         } else if self.in_32bit_uuid_range() {
-            &self.uu[0..4]
+            &self.uu.0[0..4]
         } else {
-            &self.uu[..]
+            &self.uu.0[..]
         }
     }
 
@@ -701,28 +671,35 @@ impl Uuid {
         if !self.in_32bit_uuid_range() {
             return false;
         }
-        self.uu[0] == 0 && self.uu[1] == 0
+        self.uu.0[0] == 0 && self.uu.0[1] == 0
     }
 
     /// Checks whether the UUID value is in the 32-bit Bluetooth UUID range.
     fn in_32bit_uuid_range(&self) -> bool {
-        let num = u128::from_be_bytes(self.uu);
+        let num = u128::from_be_bytes(self.uu.0);
         (num & Self::BASE_UUID_MASK) == Self::BASE_UUID_NUM
     }
 }
 
+#[rustfmt::skip]
 /// Formats this UUID to a human-readable representation.
 impl Display for Uuid {
     fn fmt(&self, f: &mut Formatter) -> Result {
         write!(
             f,
             "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            self.uu[0], self.uu[1], self.uu[2], self.uu[3],
-            self.uu[4], self.uu[5],
-            self.uu[6], self.uu[7],
-            self.uu[8], self.uu[9],
-            self.uu[10], self.uu[11], self.uu[12], self.uu[13], self.uu[14], self.uu[15]
+            self.uu.0[0], self.uu.0[1], self.uu.0[2], self.uu.0[3],
+            self.uu.0[4], self.uu.0[5],
+            self.uu.0[6], self.uu.0[7],
+            self.uu.0[8], self.uu.0[9],
+            self.uu.0[10], self.uu.0[11], self.uu.0[12], self.uu.0[13], self.uu.0[14], self.uu.0[15]
         )
+    }
+}
+
+impl bt_logger::LoggerFormatter for Uuid {
+    fn log(data: &Self) -> String {
+        format!("{}", DisplayUuid(data))
     }
 }
 
@@ -733,20 +710,20 @@ impl Display for DisplayUuid<'_> {
         write!(
             f,
             "{:02x}{:02x}{:02x}{:02x}-xxxx-xxxx-xxxx-xxxx{:02x}{:02x}{:02x}{:02x}",
-            self.0.uu[0],
-            self.0.uu[1],
-            self.0.uu[2],
-            self.0.uu[3],
-            self.0.uu[12],
-            self.0.uu[13],
-            self.0.uu[14],
-            self.0.uu[15]
+            self.0.uu.0[0],
+            self.0.uu.0[1],
+            self.0.uu.0[2],
+            self.0.uu.0[3],
+            self.0.uu.0[12],
+            self.0.uu.0[13],
+            self.0.uu.0[14],
+            self.0.uu.0[15]
         )
     }
 }
 
 /// All supported Bluetooth properties after conversion.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, LogRecursive)]
 pub enum BluetoothProperty {
     BdName(String),
     BdAddr(RawAddress),
@@ -915,7 +892,7 @@ impl From<BluetoothProperty> for (Box<[u8]>, CxxBluetoothProperty) {
         let mut data: Box<[u8]> = dvec.into_boxed_slice();
         let prop = CxxBluetoothProperty {
             type_: prop.get_type() as u32,
-            len: prop.get_len() as i32,
+            len: prop.get_len(),
             val: prop.get_data_ptr(&mut data).cast_into::<std::os::raw::c_void>(),
         };
 
@@ -950,7 +927,7 @@ pub type Uuid = bindings::bluetooth::Uuid;
 
 impl Hash for RawAddress {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.address.hash(state);
+        self.address.0.hash(state);
     }
 }
 
@@ -959,15 +936,23 @@ impl Display for RawAddress {
         write!(
             f,
             "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-            self.address[0],
-            self.address[1],
-            self.address[2],
-            self.address[3],
-            self.address[4],
-            self.address[5]
+            self.address.0[0],
+            self.address.0[1],
+            self.address.0[2],
+            self.address.0[3],
+            self.address.0[4],
+            self.address.0[5]
         )
     }
 }
+
+impl PartialEq for RawAddress {
+    fn eq(&self, other: &Self) -> bool {
+        self.address.0 == other.address.0
+    }
+}
+
+impl Eq for RawAddress {}
 
 impl RawAddress {
     /// Constructs a RawAddress from a slice of 6 bytes.
@@ -977,7 +962,7 @@ impl RawAddress {
         }
         let mut raw: [u8; 6] = [0; 6];
         raw.copy_from_slice(raw_addr);
-        Some(RawAddress { address: raw })
+        Some(RawAddress { address: bindings::__BindgenOpaqueArray::<u8, 6>(raw) })
     }
 
     pub fn from_string<S: Into<String>>(addr: S) -> Option<RawAddress> {
@@ -998,11 +983,11 @@ impl RawAddress {
             };
         }
 
-        Some(RawAddress { address: raw })
+        Some(RawAddress { address: bindings::__BindgenOpaqueArray::<u8, 6>(raw) })
     }
 
     pub fn to_byte_arr(&self) -> [u8; 6] {
-        self.address
+        self.address.0
     }
 
     pub fn empty() -> RawAddress {
@@ -1010,22 +995,38 @@ impl RawAddress {
     }
 }
 
+impl bt_logger::LoggerFormatter for RawAddress {
+    fn log(addr: &Self) -> String {
+        format!("{}", DisplayAddress(addr))
+    }
+}
+
 /// Address that is safe to display in logs.
 pub struct DisplayAddress<'a>(pub &'a RawAddress);
 impl Display for DisplayAddress<'_> {
     fn fmt(&self, f: &mut Formatter) -> Result {
-        if self.0.address.iter().all(|&x| x == 0x00) {
+        if self.0.address.0.iter().all(|&x| x == 0x00) {
             write!(f, "00:00:00:00:00:00")
-        } else if self.0.address.iter().all(|&x| x == 0xff) {
+        } else if self.0.address.0.iter().all(|&x| x == 0xff) {
             write!(f, "ff:ff:ff:ff:ff:ff")
         } else {
-            write!(f, "xx:xx:xx:xx:{:02x}:{:02x}", &self.0.address[4], &self.0.address[5])
+            write!(f, "xx:xx:xx:xx:{:02x}:{:02x}", &self.0.address.0[4], &self.0.address.0[5])
         }
     }
 }
 
 #[gen_cxx_extern_trivial]
 pub type AclLinkSpec = bindings::AclLinkSpec;
+impl bt_logger::LoggerFormatter for AclLinkSpec {
+    fn log(data: &Self) -> String {
+        format!(
+            "AclLinkSpec {{ addr_type: {}, addr: {}, transport: {} }}",
+            bt_logger::LoggerFormatter::log(&BtAddrType::from(data.addrt.type_)),
+            bt_logger::LoggerFormatter::log(&data.addrt.bda),
+            bt_logger::LoggerFormatter::log(&BtTransport::from(data.transport)),
+        )
+    }
+}
 
 #[gen_cxx_extern_trivial]
 type CxxPairingType = bindings::PairingType;
@@ -1036,7 +1037,6 @@ struct CxxPairingInitiator(bindings::PairingInitiator);
 /// An enum representing `bt_callbacks_t` from btif.
 #[derive(Clone, Debug)]
 pub enum BaseCallbacks {
-    AdapterState(BtState),
     AdapterProperties(BtStatus, Vec<BluetoothProperty>),
     RemoteDeviceProperties(BtStatus, RawAddress, u8, Vec<BluetoothProperty>),
     DeviceFound(Vec<BluetoothProperty>),
@@ -1055,7 +1055,6 @@ pub struct BaseCallbacksDispatcher {
 
 type BaseCb = Arc<Mutex<BaseCallbacksDispatcher>>;
 
-cb_variant!(BaseCb, adapter_state_cb -> BaseCallbacks::AdapterState, CxxBtState -> BtState);
 cb_variant!(BaseCb, adapter_properties_cb -> BaseCallbacks::AdapterProperties,
 u32 -> BtStatus, &[CxxBluetoothProperty] -> Vec::<BluetoothProperty>, {
     let _1: Vec<BluetoothProperty> = _1.iter().map(|prop| (*prop).into()).collect();
@@ -1099,7 +1098,7 @@ cb_variant!(BaseCb, acl_state_cb -> BaseCallbacks::AclState,
     CxxBtConnectionDirection -> BtConnectionDirection,
     u16 -> u16
 );
-cb_variant!(BaseCb, key_missing_cb -> BaseCallbacks::KeyMissing, RawAddress, u8);
+cb_variant!(BaseCb, bond_loss_cb -> BaseCallbacks::KeyMissing, RawAddress, u8);
 
 // Rust Btif FFI that matches the C++ Btif Interface defined in /topshim/btif/btif_shim.h
 #[cxx::bridge(namespace = "bluetooth::topshim::rust")]
@@ -1133,10 +1132,6 @@ pub(crate) mod ffi {
         #[namespace = ""]
         #[cxx_name = "tBT_TRANSPORT"]
         type BtTransport = super::CxxBtTransport;
-
-        #[namespace = ""]
-        #[cxx_name = "bt_state_t"]
-        type BtState = super::CxxBtState;
 
         #[namespace = ""]
         #[cxx_name = "bt_acl_state_t"]
@@ -1190,7 +1185,6 @@ pub(crate) mod ffi {
             guest_mode: bool,
             is_common_criteria_mode: bool,
             config_compare_result: i32,
-            is_atv: bool,
             hci_instance_name: String,
         );
         fn bluetooth_enable(self: &BtIntf, local_name: String);
@@ -1228,18 +1222,9 @@ pub(crate) mod ffi {
             passkey: u32,
         ) -> i32;
         fn dump(self: &BtIntf, fd: i32);
-        fn generate_local_oob_data(self: &BtIntf, transport: BtTransport) -> i32;
         fn clear_event_filter(self: &BtIntf) -> i32;
-        fn clear_event_mask(self: &BtIntf) -> i32;
-        fn clear_filter_accept_list(self: &BtIntf) -> i32;
         fn disconnect_all_acls(self: &BtIntf) -> i32;
-        fn disconnect_acl(self: &BtIntf, bd_addr: RawAddress, transport: i32) -> i32;
-        fn le_rand(self: &BtIntf) -> i32;
-        fn set_event_filter_inquiry_result_all_devices(self: &BtIntf) -> i32;
-        fn set_default_event_mask_except(self: &BtIntf, mask: u64, le_mask: u64) -> i32;
-        fn restore_filter_accept_list(self: &BtIntf) -> i32;
         fn allow_wake_by_hid(self: &BtIntf) -> i32;
-        fn set_event_filter_connection_setup_all_devices(self: &BtIntf) -> i32;
         fn set_suspend_state(self: &BtIntf, suspend: bool) -> i32;
         fn get_wbs_supported(self: &BtIntf) -> bool;
         fn get_swb_supported(self: &BtIntf) -> bool;
@@ -1248,7 +1233,6 @@ pub(crate) mod ffi {
 
     // Callbacks from C++ to Rust. Generated by cb_variant!
     extern "Rust" {
-        fn adapter_state_cb(state: BtState);
         fn adapter_properties_cb(status: u32, properties: &[BluetoothProperty]);
         fn remote_device_properties_cb(
             status: u32,
@@ -1290,15 +1274,8 @@ pub(crate) mod ffi {
             direction: BtConnectionDirection,
             handle: u16,
         );
-        fn key_missing_cb(remote_addr: RawAddress, cod: u8);
+        fn bond_loss_cb(remote_addr: RawAddress, cod: u8);
     }
-}
-
-#[no_mangle]
-extern "C" fn wake_lock_noop(_: *const ::std::os::raw::c_char) -> ::std::os::raw::c_int {
-    // The wakelock mechanism is not available on this platform,
-    // so just returning success to avoid error log.
-    0
 }
 
 /// Rust wrapper around `bt_interface_t`.
@@ -1317,10 +1294,6 @@ unsafe impl Send for BluetoothInterface {}
 pub(crate) type CxxBluetoothInterface = bindings::bt_interface_t;
 
 impl BluetoothInterface {
-    pub fn is_initialized(&self) -> bool {
-        self.is_init
-    }
-
     /// Initialize the Bluetooth interface by setting up the underlying interface.
     ///
     /// # Arguments
@@ -1332,8 +1305,7 @@ impl BluetoothInterface {
             panic!("Tried to set dispatcher for BaseCallbacks but it already existed");
         }
 
-        let (guest_mode, is_common_criteria_mode, config_compare_result, is_atv) =
-            (false, false, 0, false);
+        let (guest_mode, is_common_criteria_mode, config_compare_result) = (false, false, 0);
 
         let hci_instance_name = String::from("default");
 
@@ -1342,79 +1314,95 @@ impl BluetoothInterface {
             guest_mode,
             is_common_criteria_mode,
             config_compare_result,
-            is_atv,
             hci_instance_name,
         );
 
         self.is_init = true;
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn cleanup(&self) {
         self.internal.bluetooth_cleanup()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn enable(&self, local_name: String) {
         self.internal.bluetooth_enable(local_name)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn disable(&self) {
         self.internal.bluetooth_disable()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn get_adapter_property(&self, prop: BtPropertyType) -> i32 {
         self.internal.get_adapter_property(prop.into())
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn set_adapter_property(&self, prop: BluetoothProperty) -> i32 {
         let (_data, prop): (Box<[u8]>, CxxBluetoothProperty) = prop.into();
         self.internal.set_adapter_property(prop)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn set_scan_mode(&self, mode: BtScanMode) {
         self.internal.set_scan_mode(mode.into())
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn set_local_name(&self, local_name: String) {
         self.internal.set_local_name(local_name)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn set_remote_device_property(&self, addr: RawAddress, prop: BluetoothProperty) -> i32 {
         let (_data, prop): (Box<[u8]>, CxxBluetoothProperty) = prop.into();
         self.internal.set_remote_device_property(addr, prop)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn get_remote_services(&self, addr: RawAddress, transport: BtTransport) -> i32 {
         self.internal.get_remote_services(addr, transport.to_i32().unwrap())
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn start_discovery(&self) -> i32 {
         self.internal.start_discovery()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn cancel_discovery(&self) -> i32 {
         self.internal.cancel_discovery()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn pairing_is_busy(&self) -> bool {
         self.internal.pairing_is_busy()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn create_bond(&self, addr: RawAddress, transport: BtTransport) -> i32 {
         self.internal.create_bond(addr, transport as i32)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn remove_bond(&self, addr: RawAddress) -> i32 {
         self.internal.remove_bond(addr)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn cancel_bond(&self, addr: RawAddress) -> i32 {
         self.internal.cancel_bond(addr)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn get_connection_state(&self, addr: RawAddress) -> BtConnectionState {
         self.internal.get_connection_state(addr).into()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn pin_reply(
         &self,
         addr: RawAddress,
@@ -1425,6 +1413,7 @@ impl BluetoothInterface {
         self.internal.pin_reply(addr, accept, pin_len, pin_code)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn ssp_reply(
         &self,
         addr: RawAddress,
@@ -1435,62 +1424,37 @@ impl BluetoothInterface {
         self.internal.ssp_reply(addr, variant.into(), accept, passkey)
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn clear_event_filter(&self) -> i32 {
         self.internal.clear_event_filter()
     }
 
-    pub fn clear_event_mask(&self) -> i32 {
-        self.internal.clear_event_mask()
-    }
-
-    pub fn clear_filter_accept_list(&self) -> i32 {
-        self.internal.clear_filter_accept_list()
-    }
-
+    #[log_topshim_out("BluetoothInterface")]
     pub fn disconnect_all_acls(&self) -> i32 {
         self.internal.disconnect_all_acls()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn allow_wake_by_hid(&self) -> i32 {
         self.internal.allow_wake_by_hid()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn get_wbs_supported(&self) -> bool {
         self.internal.get_wbs_supported()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn get_swb_supported(&self) -> bool {
         self.internal.get_swb_supported()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn is_coding_format_supported(&self, coding_format: u8) -> bool {
         self.internal.is_coding_format_supported(coding_format)
     }
 
-    pub fn le_rand(&self) -> i32 {
-        self.internal.le_rand()
-    }
-
-    pub fn generate_local_oob_data(&self, transport: BtTransport) -> i32 {
-        self.internal.generate_local_oob_data(transport.into())
-    }
-
-    pub fn restore_filter_accept_list(&self) -> i32 {
-        self.internal.restore_filter_accept_list()
-    }
-
-    pub fn set_default_event_mask_except(&self, mask: u64, le_mask: u64) -> i32 {
-        self.internal.set_default_event_mask_except(mask, le_mask)
-    }
-
-    pub fn set_event_filter_inquiry_result_all_devices(&self) -> i32 {
-        self.internal.set_event_filter_inquiry_result_all_devices()
-    }
-
-    pub fn set_event_filter_connection_setup_all_devices(&self) -> i32 {
-        self.internal.set_event_filter_connection_setup_all_devices()
-    }
-
+    #[log_topshim_out("BluetoothInterface")]
     pub fn set_suspend_state(&self, suspend: bool) -> i32 {
         self.internal.set_suspend_state(suspend)
     }
@@ -1499,6 +1463,7 @@ impl BluetoothInterface {
         self.internal.as_ref().unwrap()
     }
 
+    #[log_topshim_out("BluetoothInterface")]
     pub fn dump(&self, fd: RawFd) {
         self.internal.dump(fd)
     }

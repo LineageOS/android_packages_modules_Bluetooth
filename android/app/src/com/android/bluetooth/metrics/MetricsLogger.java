@@ -36,7 +36,6 @@ import static com.android.bluetooth.BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVEN
 import static com.android.bluetooth.BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__EVENT_TYPE__PROFILE_CONNECTION_PBAP_CLIENT;
 import static com.android.bluetooth.BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__EVENT_TYPE__PROFILE_CONNECTION_VOLUME_CONTROL;
 import static com.android.bluetooth.BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_BONDED;
-import static com.android.bluetooth.BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE;
 import static com.android.bluetooth.BluetoothStatsLog.CHANNEL_SOUNDING_TYPES_SUPPORTED;
 import static com.android.bluetooth.BluetoothStatsLog.HEARING_DEVICE_ACTIVE_EVENT_REPORTED__DEVICE_TYPE__ASHA_DUAL;
 import static com.android.bluetooth.BluetoothStatsLog.HEARING_DEVICE_ACTIVE_EVENT_REPORTED__DEVICE_TYPE__ASHA_ONLY;
@@ -53,6 +52,7 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothProtoEnums;
+import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.BluetoothUuid;
 import android.content.ContentResolver;
 import android.os.ParcelUuid;
@@ -61,14 +61,17 @@ import android.provider.Settings;
 import android.util.Log;
 import android.util.proto.ProtoOutputStream;
 
+import com.android.bluetooth.BluetoothMetricsProto.BluetoothCarKitInformation;
 import com.android.bluetooth.BluetoothMetricsProto.BluetoothRemoteDeviceInformation;
 import com.android.bluetooth.BluetoothStatsLog;
 import com.android.bluetooth.BtRestrictedStatsLog;
+import com.android.bluetooth.R;
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.btservice.RemoteDevices;
+import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.le_audio.LeAudioConstants;
+import com.android.bluetooth.storage.CarKitInfo;
 import com.android.internal.annotations.VisibleForTesting;
 
 import com.google.common.hash.BloomFilter;
@@ -78,6 +81,7 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -159,69 +163,115 @@ public class MetricsLogger {
     }
 
     public boolean initBloomFilter(String path) {
-        try {
-            File file = new File(path);
-            if (!file.exists()) {
-                Log.w(TAG, "MetricsLogger is creating a new Bloomfilter file");
-                DeviceBloomfilterGenerator.generateDefaultBloomfilter(path);
-            }
-
-            FileInputStream in = new FileInputStream(new File(path));
-            mBloomFilter = BloomFilter.readFrom(in, Funnels.byteArrayFunnel());
-            mBloomFilterInitialized = true;
-        } catch (IOException e1) {
-            Log.w(TAG, "MetricsLogger can't read the BloomFilter file.");
-            byte[] bloomfilterData =
-                    DeviceBloomfilterGenerator.hexStringToByteArray(
-                            DeviceBloomfilterGenerator.BLOOM_FILTER_DEFAULT);
-            try {
-                mBloomFilter =
-                        BloomFilter.readFrom(
-                                new ByteArrayInputStream(bloomfilterData),
-                                Funnels.byteArrayFunnel());
+        if (Flags.metricsRawBloomfilter()) {
+            try (InputStream inputStream =
+                    DeviceBloomfilterGenerator.getBloomfilterInputStream(
+                            mAdapterService, R.raw.default_bloomfilter)) {
+                if (inputStream == null) {
+                    Log.w(TAG, "The default bloomfilter can't be read: input stream is null.");
+                    return false;
+                }
+                mBloomFilter = BloomFilter.readFrom(inputStream, Funnels.byteArrayFunnel());
                 mBloomFilterInitialized = true;
-                Log.i(TAG, "The default bloomfilter is used");
+                Log.i(TAG, "The default bloomfilter is used from raw resource");
                 return true;
-            } catch (IOException e2) {
-                Log.w(TAG, "The default bloomfilter can't be used.");
+            } catch (IOException e) {
+                Log.w(TAG, "The default bloomfilter can't be used.", e);
+                return false;
             }
-            return false;
+        } else {
+            try {
+                File file = new File(path);
+                if (!file.exists()) {
+                    Log.w(TAG, "MetricsLogger is creating a new Bloomfilter file");
+                    DeviceBloomfilterGenerator.generateDefaultBloomfilter(path);
+                }
+
+                FileInputStream in = new FileInputStream(new File(path));
+                mBloomFilter = BloomFilter.readFrom(in, Funnels.byteArrayFunnel());
+                mBloomFilterInitialized = true;
+                Log.i(TAG, "Loaded BloomFilter from " + path + ", size=" + file.length());
+            } catch (IOException e1) {
+                Log.w(TAG, "MetricsLogger can't read the BloomFilter file.");
+                byte[] bloomfilterData =
+                        DeviceBloomfilterGenerator.hexStringToByteArray(
+                                DeviceBloomfilterGenerator.BLOOM_FILTER_DEFAULT);
+                try {
+                    mBloomFilter =
+                            BloomFilter.readFrom(
+                                    new ByteArrayInputStream(bloomfilterData),
+                                    Funnels.byteArrayFunnel());
+                    mBloomFilterInitialized = true;
+                    Log.i(TAG, "The default bloomfilter is used");
+                    return true;
+                } catch (IOException e2) {
+                    Log.w(TAG, "The default bloomfilter can't be used.");
+                }
+                return false;
+            }
+            return true;
         }
-        return true;
     }
 
     /** Initialize medical device bloom filter */
     public boolean initMedicalDeviceBloomFilter(String path) {
-        try {
-            File medicalDeviceFile = new File(path);
-            if (!medicalDeviceFile.exists()) {
-                Log.w(TAG, "MetricsLogger is creating a new medical device Bloomfilter file");
-                MedicalDeviceBloomfilterGenerator.generateDefaultBloomfilter(path);
-            }
-
-            FileInputStream inputStream = new FileInputStream(new File(path));
-            mMedicalDeviceBloomFilter =
-                    BloomFilter.readFrom(inputStream, Funnels.byteArrayFunnel());
-            mMedicalDeviceBloomFilterInitialized = true;
-        } catch (IOException e1) {
-            Log.w(TAG, "MetricsLogger can't read the medical device BloomFilter file.");
-            byte[] bloomfilterData =
-                    MedicalDeviceBloomfilterGenerator.hexStringToByteArray(
-                            MedicalDeviceBloomfilterGenerator.BLOOM_FILTER_DEFAULT);
-            try {
+        if (Flags.metricsRawBloomfilter()) {
+            try (InputStream inputStream =
+                    DeviceBloomfilterGenerator.getBloomfilterInputStream(
+                            mAdapterService, R.raw.medical_default_bloomfilter)) {
+                if (inputStream == null) {
+                    Log.w(
+                            TAG,
+                            "The medical device bloomfilter can't be read: input stream is null.");
+                    return false;
+                }
                 mMedicalDeviceBloomFilter =
-                        BloomFilter.readFrom(
-                                new ByteArrayInputStream(bloomfilterData),
-                                Funnels.byteArrayFunnel());
+                        BloomFilter.readFrom(inputStream, Funnels.byteArrayFunnel());
                 mMedicalDeviceBloomFilterInitialized = true;
-                Log.i(TAG, "The medical device bloomfilter is used");
+                Log.i(TAG, "The medical device bloomfilter is used from raw resource");
                 return true;
-            } catch (IOException e2) {
-                Log.w(TAG, "The medical device bloomfilter can't be used.");
+            } catch (IOException e) {
+                Log.w(TAG, "The medical device bloomfilter can't be used.", e);
+                return false;
             }
-            return false;
+        } else {
+            try {
+                File medicalDeviceFile = new File(path);
+                if (!medicalDeviceFile.exists()) {
+                    Log.w(TAG, "MetricsLogger is creating a new medical device Bloomfilter file");
+                    MedicalDeviceBloomfilterGenerator.generateDefaultBloomfilter(path);
+                }
+
+                FileInputStream inputStream = new FileInputStream(new File(path));
+                mMedicalDeviceBloomFilter =
+                        BloomFilter.readFrom(inputStream, Funnels.byteArrayFunnel());
+                mMedicalDeviceBloomFilterInitialized = true;
+                Log.i(
+                        TAG,
+                        "Loaded MedicalDeviceBloomFilter from "
+                                + path
+                                + ", size="
+                                + medicalDeviceFile.length());
+            } catch (IOException e1) {
+                Log.w(TAG, "MetricsLogger can't read the medical device BloomFilter file.");
+                byte[] bloomfilterData =
+                        MedicalDeviceBloomfilterGenerator.hexStringToByteArray(
+                                MedicalDeviceBloomfilterGenerator.BLOOM_FILTER_DEFAULT);
+                try {
+                    mMedicalDeviceBloomFilter =
+                            BloomFilter.readFrom(
+                                    new ByteArrayInputStream(bloomfilterData),
+                                    Funnels.byteArrayFunnel());
+                    mMedicalDeviceBloomFilterInitialized = true;
+                    Log.i(TAG, "The medical device bloomfilter is used");
+                    return true;
+                } catch (IOException e2) {
+                    Log.w(TAG, "The medical device bloomfilter can't be used.");
+                }
+                return false;
+            }
+            return true;
         }
-        return true;
     }
 
     protected void setBloomfilter(BloomFilter bloomfilter) {
@@ -395,7 +445,7 @@ public class MetricsLogger {
                 if (fieldType == ProtoOutputStream.FIELD_TYPE_INT32) {
                     proto.write(fieldType | fieldCount | fieldNumber, (Integer) value);
                 }
-            } catch (Exception e) {
+            } catch (RuntimeException e) {
                 Log.e(TAG, "Error writing field " + fieldNumber + ": " + e.getMessage());
             }
         }
@@ -424,6 +474,32 @@ public class MetricsLogger {
      */
     public byte[] getRemoteDeviceInfoProto(BluetoothDevice device, boolean includeMedicalDevices) {
         return mInitialized ? buildRemoteDeviceInfoProto(device, includeMedicalDevices) : null;
+    }
+
+    private String getDisManufacturerName(BluetoothDevice device) {
+        byte[] bytes =
+                mAdapterService.getMetadata(device, BluetoothDevice.METADATA_MANUFACTURER_NAME);
+        return bytes != null ? new String(bytes, StandardCharsets.UTF_8) : null;
+    }
+
+    private String getDisModelNumber(BluetoothDevice device) {
+        byte[] bytes = mAdapterService.getMetadata(device, BluetoothDevice.METADATA_MODEL_NAME);
+        return bytes != null ? new String(bytes, StandardCharsets.UTF_8) : null;
+    }
+
+    private String validateAndHashDisString(String disString) {
+        if (disString == null || disString.isEmpty()) {
+            return null;
+        }
+
+        List<String> wordBreakdownList = getWordBreakdownList(disString);
+        String matchedString = getMatchedString(wordBreakdownList, true);
+
+        if (!matchedString.isEmpty()) {
+            return getSha256String(matchedString);
+        }
+
+        return null;
     }
 
     private byte[] buildRemoteDeviceInfoProto(
@@ -463,7 +539,105 @@ public class MetricsLogger {
                 BluetoothRemoteDeviceInformation.DEVICE_TYPE_METADATA_FIELD_NUMBER,
                 getDeviceTypeMetaData(device));
 
+        // write Allowlisted DIS Manufacturer Hash
+        String disManufacturer = getDisManufacturerName(device);
+        writeFieldIfNotNull(
+                proto,
+                ProtoOutputStream.FIELD_TYPE_STRING,
+                ProtoOutputStream.FIELD_COUNT_SINGLE,
+                BluetoothRemoteDeviceInformation.ALLOWLISTED_DIS_MANUFACTURER_HASH_FIELD_NUMBER,
+                validateAndHashDisString(disManufacturer));
+
+        // write Allowlisted DIS Model Hash
+        String disModel = getDisModelNumber(device);
+        writeFieldIfNotNull(
+                proto,
+                ProtoOutputStream.FIELD_TYPE_STRING,
+                ProtoOutputStream.FIELD_COUNT_SINGLE,
+                BluetoothRemoteDeviceInformation.ALLOWLISTED_DIS_MODEL_HASH_FIELD_NUMBER,
+                validateAndHashDisString(disModel));
+
+        // write CarKit Information
+        CarKitInfo carKitInfo = mAdapterService.getStorage().getCarKitInfo(device);
+        if (carKitInfo != null && hasAnyCarKitField(carKitInfo)) {
+            long carkitToken =
+                    proto.start(
+                            ProtoOutputStream.FIELD_TYPE_MESSAGE
+                                    | ProtoOutputStream.FIELD_COUNT_SINGLE
+                                    | BluetoothRemoteDeviceInformation
+                                            .CARKIT_INFORMATION_FIELD_NUMBER);
+
+            if (!carKitInfo.getManufacturerName().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.CAR_MANUFACTURER_NAME_FIELD_NUMBER,
+                        carKitInfo.getManufacturerName());
+            }
+            if (!carKitInfo.getModelName().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.CAR_MODEL_NAME_FIELD_NUMBER,
+                        carKitInfo.getModelName());
+            }
+            if (!carKitInfo.getModelYear().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.CAR_MODEL_YEAR_FIELD_NUMBER,
+                        carKitInfo.getModelYear());
+            }
+            if (!carKitInfo.getHeadUnitManufacturerName().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.HEAD_UNIT_MANUFACTURER_NAME_FIELD_NUMBER,
+                        carKitInfo.getHeadUnitManufacturerName());
+            }
+            if (!carKitInfo.getHeadUnitModelName().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.HEAD_UNIT_MODEL_NAME_FIELD_NUMBER,
+                        carKitInfo.getHeadUnitModelName());
+            }
+            if (!carKitInfo.getHeadUnitBuild().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.HEAD_UNIT_BUILD_FIELD_NUMBER,
+                        carKitInfo.getHeadUnitBuild());
+            }
+            if (!carKitInfo.getHeadUnitSoftwareVersion().isEmpty()) {
+                writeFieldIfNotNull(
+                        proto,
+                        ProtoOutputStream.FIELD_TYPE_STRING,
+                        ProtoOutputStream.FIELD_COUNT_SINGLE,
+                        BluetoothCarKitInformation.HEAD_UNIT_SOFTWARE_VERSION_FIELD_NUMBER,
+                        carKitInfo.getHeadUnitSoftwareVersion());
+            }
+
+            proto.end(carkitToken);
+        }
+
         return proto.getBytes();
+    }
+
+    private static boolean hasAnyCarKitField(CarKitInfo carKitInfo) {
+        return !carKitInfo.getManufacturerName().isEmpty()
+                || !carKitInfo.getModelName().isEmpty()
+                || !carKitInfo.getModelYear().isEmpty()
+                || !carKitInfo.getHeadUnitManufacturerName().isEmpty()
+                || !carKitInfo.getHeadUnitModelName().isEmpty()
+                || !carKitInfo.getHeadUnitBuild().isEmpty()
+                || !carKitInfo.getHeadUnitSoftwareVersion().isEmpty();
     }
 
     private int getDeviceTypeMetaData(BluetoothDevice device) {
@@ -511,7 +685,6 @@ public class MetricsLogger {
         // collect the word breakdown in an arraylist
         ArrayList<String> wordBreakdownList = new ArrayList<String>();
         for (int start = 0; start < words.length; start++) {
-
             StringBuilder deviceNameCombination = new StringBuilder();
             for (int end = start; end < words.length; end++) {
                 deviceNameCombination.append(words[end]);
@@ -710,7 +883,7 @@ public class MetricsLogger {
         StringBuilder hexString = new StringBuilder();
         byte[] hashBytes = getSha256(name);
         for (byte b : hashBytes) {
-            hexString.append(Utils.formatSimple("%02x", b));
+            hexString.append(Util.formatSimple("%02x", b));
         }
         return hexString.toString();
     }
@@ -812,10 +985,7 @@ public class MetricsLogger {
 
     /** Logs Bond State Machine event */
     public void logBondStateMachineEvent(
-            BluetoothDevice device,
-            int bondState,
-            int frameworkReason,
-            int smpHciReason) {
+            BluetoothDevice device, int bondState, int frameworkReason, int smpHciReason) {
         switch (bondState) {
             case BluetoothDevice.BOND_NONE -> {
                 int bondStateEnum = getBondStateEnum(frameworkReason, smpHciReason);
@@ -949,22 +1119,27 @@ public class MetricsLogger {
                 getRemoteDeviceInfoProto(device, false));
     }
 
-     static private int getBondStateEnum(int frameworkReason, int smpHciReason) {
+    private static int getBondStateEnum(int frameworkReason, int smpHciReason) {
         if (smpHciReason == -1) {
-            return BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_CREATE_BOND_FAILED;
+            return BluetoothStatsLog
+                    .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_CREATE_BOND_FAILED;
         }
 
-
         if (smpHciReason == 0x04) {
-            return BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_PAGE_TIMEOUT;
+            return BluetoothStatsLog
+                    .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_PAGE_TIMEOUT;
         } else if (smpHciReason == 0x08) {
-            return BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_CONNECTION_TIMEOUT;
+            return BluetoothStatsLog
+                    .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_CONNECTION_TIMEOUT;
         } else if (smpHciReason == 0x22) {
-            return BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_LMP_RESPONSE_TIMEOUT;
+            return BluetoothStatsLog
+                    .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_LMP_RESPONSE_TIMEOUT;
         } else if (smpHciReason == 0x3E) {
-            return BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_CONNECTION_FAILED_ESTABLISHMENT;
+            return BluetoothStatsLog
+                    .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_CONNECTION_FAILED_ESTABLISHMENT;
         } else if (smpHciReason == 0x3D) {
-            return BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_CONN_TERMINATED_DUE_TO_MIC_FAILURE;
+            return BluetoothStatsLog
+                    .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_HCI_CONN_TERMINATED_DUE_TO_MIC_FAILURE;
         }
 
         // SMP Error Codes are shifted by BTA_DM_AUTH_FAIL_BASE (78) in native code
@@ -973,27 +1148,84 @@ public class MetricsLogger {
         if (smpHciReason > BTA_DM_AUTH_FAIL_BASE) {
             int smpReason = smpHciReason - BTA_DM_AUTH_FAIL_BASE;
             return switch (smpReason) {
-                case 0x01 -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PASSKEY_ENTRY_FAIL;
-                case 0x02 -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_OOB_FAIL;
-                case 0x03 -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PAIR_AUTH_FAIL;
-                case 0x04 -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_CONFIRM_VALUE_ERR;
-                case 0x05 -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PAIR_NOT_SUPPORT;
-                case 0x08 -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PAIR_FAIL_UNKNOWN;
-                case 0x1B -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_CONN_TOUT;
-                default -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE;
+                case 0x01 ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PASSKEY_ENTRY_FAIL;
+                case 0x02 ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_OOB_FAIL;
+                case 0x03 ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PAIR_AUTH_FAIL;
+                case 0x04 ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_CONFIRM_VALUE_ERR;
+                case 0x05 ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PAIR_NOT_SUPPORT;
+                case 0x08 ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_PAIR_FAIL_UNKNOWN;
+                case 0x1B ->
+                        BluetoothStatsLog
+                                .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_SMP_CONN_TOUT;
+                default ->
+                        BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE;
             };
         }
 
         return switch (frameworkReason) {
-            case BluetoothDevice.UNBOND_REASON_REMOVED -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REMOVED;
-            case BluetoothDevice.UNBOND_REASON_REPEATED_ATTEMPTS -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REPEATED_ATTEMPTS;
-            case BluetoothDevice.UNBOND_REASON_AUTH_TIMEOUT -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_TIMEOUT;
-            case BluetoothDevice.UNBOND_REASON_AUTH_FAILED -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_FAILED;
-            case BluetoothDevice.UNBOND_REASON_AUTH_REJECTED -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_REJECTED;
-            case BluetoothDevice.UNBOND_REASON_AUTH_CANCELED -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_CANCELED;
-            case BluetoothDevice.UNBOND_REASON_REMOTE_DEVICE_DOWN -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REMOTE_DEVICE_DOWN;
-            case BluetoothDevice.UNBOND_REASON_DISCOVERY_IN_PROGRESS -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_DISCOVERY_IN_PROGRESS;
-            case BluetoothDevice.UNBOND_REASON_REMOTE_AUTH_CANCELED -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REMOTE_AUTH_CANCELED;
+            case BluetoothDevice.UNBOND_REASON_REMOVED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REMOVED;
+            case BluetoothDevice.UNBOND_REASON_REPEATED_ATTEMPTS ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REPEATED_ATTEMPTS;
+            case BluetoothDevice.UNBOND_REASON_AUTH_TIMEOUT ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_TIMEOUT;
+            case BluetoothDevice.UNBOND_REASON_AUTH_FAILED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_FAILED;
+            case BluetoothDevice.UNBOND_REASON_AUTH_REJECTED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_REJECTED;
+            case BluetoothDevice.UNBOND_REASON_AUTH_CANCELED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_AUTH_CANCELED;
+            case BluetoothDevice.UNBOND_REASON_REMOTE_DEVICE_DOWN ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REMOTE_DEVICE_DOWN;
+            case BluetoothDevice.UNBOND_REASON_DISCOVERY_IN_PROGRESS ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_DISCOVERY_IN_PROGRESS;
+            case BluetoothDevice.UNBOND_REASON_REMOTE_AUTH_CANCELED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE_REASON_REMOTE_AUTH_CANCELED;
+            default -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE;
+        };
+    }
+
+    public static int getTakSessionFailState(int statusCode) {
+        return switch (statusCode) {
+            case BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_NOT_CONNECTED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_NOT_CONNECTED;
+            case BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_BONDED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_BONDED;
+            case BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_PAIRING_IN_PROGRESS ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_PAIRING_IN_PROGRESS;
+            case BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_COMPLETE ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_ALREADY_COMPLETE;
+            case BluetoothStatusCodes.ERROR_TAK_UNAVAILABLE_ALREADY_STARTED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_UNAVAILABLE_ALREADY_STARTED;
+            case BluetoothStatusCodes.ERROR_TAK_ENCRYPTION_FAILED ->
+                    BluetoothStatsLog
+                            .BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__TAK_ENCRYPTION_FAILED;
             default -> BluetoothStatsLog.BLUETOOTH_CROSS_LAYER_EVENT_REPORTED__STATE__STATE_NONE;
         };
     }

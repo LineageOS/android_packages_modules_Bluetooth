@@ -19,6 +19,9 @@ package com.android.bluetooth.opp;
 import static androidx.test.espresso.intent.Intents.intended;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasAction;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasComponent;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.hasData;
+
+import static com.android.bluetooth.TestUtilKt.intentThat;
 
 import static com.google.common.truth.Truth.assertThat;
 
@@ -49,13 +52,13 @@ import android.provider.OpenableColumns;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.espresso.intent.Intents;
-import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.android.bluetooth.BluetoothMethodProxy;
 import com.android.bluetooth.flags.Flags;
 import com.android.bluetooth.metrics.MetricsLogger;
+import com.android.tests.bluetooth.BluetoothTestRunner;
 import com.android.tests.bluetooth.MockitoRule;
 
 import org.junit.After;
@@ -66,7 +69,6 @@ import org.junit.Ignore;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 
@@ -77,7 +79,7 @@ import java.util.List;
 
 /** Test cases for {@link BluetoothOppLauncherActivity}. */
 @MediumTest
-@RunWith(AndroidJUnit4.class)
+@RunWith(BluetoothTestRunner.class)
 public class BluetoothOppLauncherActivityTest {
     @Rule public final MockitoRule mMockitoRule = new MockitoRule();
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
@@ -394,14 +396,14 @@ public class BluetoothOppLauncherActivityTest {
         mIntent.setAction(Constants.ACTION_OPEN);
         mIntent.setData(Uri.EMPTY);
         ActivityScenario.launch(mIntent);
-        ArgumentCaptor<Intent> argument = ArgumentCaptor.forClass(Intent.class);
 
-        verify(mMethodProxy).contextSendBroadcast(any(), argument.capture());
-
-        assertThat(argument.getValue().getAction()).isEqualTo(Constants.ACTION_OPEN);
-        assertThat(argument.getValue().getComponent().getClassName())
-                .isEqualTo(BluetoothOppReceiver.class.getName());
-        assertThat(argument.getValue().getData()).isEqualTo(Uri.EMPTY);
+        verify(mMethodProxy)
+                .contextSendBroadcast(
+                        any(),
+                        intentThat(
+                                hasAction(Constants.ACTION_OPEN),
+                                hasComponent(BluetoothOppReceiver.class.getName()),
+                                hasData(Uri.EMPTY)));
     }
 
     @Test
@@ -490,6 +492,23 @@ public class BluetoothOppLauncherActivityTest {
                         activity.sendFileInfo("text/plain", "content:///abc.txt", false, false);
                     });
             assertThat(activityScenario.getState()).isEqualTo(Lifecycle.State.DESTROYED);
+        }
+    }
+
+    @Test
+    public void sendFileInfo_success_launchDevicePickerAndFinish() throws Exception {
+        doReturn(true).when(mMethodProxy).bluetoothAdapterIsEnabled(any());
+        // Unsupported action, the activity will stay without being finished right away
+        mIntent.setAction("unsupported-action");
+        try (ActivityScenario<BluetoothOppLauncherActivity> activityScenario =
+                ActivityScenario.launch(mIntent)) {
+            activityScenario.onActivity(
+                    activity -> {
+                        activity.sendFileInfo("text/plain", "content:///abc.txt", false, false);
+                        assertThat(activity.isFinishing()).isTrue();
+                    });
+            verify(mBluetoothOppManager)
+                    .saveSendingFileInfo("text/plain", "content:///abc.txt", false, false);
         }
     }
 

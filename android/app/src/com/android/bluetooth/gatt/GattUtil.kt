@@ -29,6 +29,16 @@ private const val TAG = "GattUtil"
 object GattUtil {
     const val TAG_PREFIX = "BtGatt."
 
+    @JvmField
+    val GATT_CLIENTS_PREFER_RELAX_MODE =
+        setOf(
+            "activeunlock_primary",
+            "channelsounding",
+            "channelsoundingtestapp",
+            "com.google.android.apps.adm",
+            "crossdeviceaccessservice",
+        )
+
     private val HID_SERVICE_UUID = UUID.fromString("00001812-0000-1000-8000-00805F9B34FB")
 
     private val HID_UUIDS =

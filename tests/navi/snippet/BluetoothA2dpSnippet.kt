@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The Android Open Source Project
+ * Copyright 2026 The Android Open Source Project
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ package com.google.android.bluetooth.snippet
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
+import android.bluetooth.BluetoothCodecType
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -137,6 +138,16 @@ class BluetoothA2dpSnippet : Snippet {
     fun setA2dpCodecConfig(address: String, config: BluetoothCodecConfig) {
         proxy.setCodecConfigPreference(bluetoothAdapter.getRemoteDevice(address), config)
     }
+
+    /* Set A2DP optional codecs enabled status of device [address] to [enabled]. */
+    @Rpc(description = "Set A2DP optional codecs enabled status of device [address] to [enabled]")
+    fun setA2dpOptionalCodecsEnabled(address: String, enabled: Int) {
+        proxy.setOptionalCodecsEnabled(bluetoothAdapter.getRemoteDevice(address), enabled)
+    }
+
+    /* Get supported A2DP codec types. */
+    @Rpc(description = "Get supported A2DP codec types")
+    fun getA2dpSupportedCodecTypes(): List<BluetoothCodecType> = proxy.supportedCodecTypes.toList()
 
     companion object {
         const val TAG = "BluetoothA2dpSnippet"

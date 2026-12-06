@@ -23,12 +23,13 @@ import static java.util.Objects.requireNonNull;
 
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothUtils;
 import android.os.ParcelUuid;
 import android.sysprop.BluetoothProperties;
+import android.sysprop.bluetooth.Core;
 import android.util.Log;
 
 import com.android.bluetooth.Util;
-import com.android.bluetooth.Utils;
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.profile.ProfileService;
 import com.android.internal.annotations.VisibleForTesting;
@@ -67,7 +68,7 @@ public class McpService extends ProfileService {
 
     @Override
     public void cleanup() {
-        Log.i(TAG, "cleanup()");
+        Log.v(TAG, "cleanup()");
 
         mGmcs.cleanup();
     }
@@ -75,27 +76,32 @@ public class McpService extends ProfileService {
     @Override
     public void dump(StringBuilder sb) {
         super.dump(sb);
-        mGmcs.dump(sb);
 
+        sb.append("\n  === Device Authorizations ===\n");
         for (Map.Entry<BluetoothDevice, Integer> entry : mDeviceAuthorizations.entrySet()) {
             String accessString;
-            if (entry.getValue() == BluetoothDevice.ACCESS_REJECTED) {
-                accessString = "ACCESS_REJECTED";
-            } else if (entry.getValue() == BluetoothDevice.ACCESS_ALLOWED) {
-                accessString = "ACCESS_ALLOWED";
+            int accessLevel = entry.getValue();
+
+            if (accessLevel == BluetoothDevice.ACCESS_REJECTED) {
+                accessString = "REJECTED";
+            } else if (accessLevel == BluetoothDevice.ACCESS_ALLOWED) {
+                accessString = "ALLOWED";
             } else {
-                accessString = "ACCESS_UNKNOWN";
+                accessString = "UNKNOWN";
             }
-            sb.append("\n    Device: ")
-                    .append(entry.getKey())
-                    .append(", access: ")
-                    .append(accessString);
+
+            sb.append(
+                    BluetoothUtils.formatSimple(
+                            "    [Device: %s] Access: %s\n", entry.getKey(), accessString));
         }
+
+        sb.append("\n  === GATT Service & CCC States ===\n");
+        mGmcs.dump(sb);
     }
 
     public void onDeviceUnauthorized(BluetoothDevice device) {
-        if (Utils.isPtsTestMode()) {
-            Log.d(TAG, "PTS test: setDeviceAuthorized");
+        if (Core.IsPtsModeEnabled()) {
+            Log.v(TAG, "PTS test: setDeviceAuthorized");
             setDeviceAuthorized(device, true);
             return;
         }
@@ -110,7 +116,9 @@ public class McpService extends ProfileService {
      */
     public void removeDeviceAuthorizationInfo(BluetoothDevice device) {
         Log.i(TAG, "removeDeviceAuthorizationInfo(): device: " + device);
-        mDeviceAuthorizations.remove(device);
+        if (mDeviceAuthorizations.remove(device) != null) {
+            mGmcs.onDeviceAuthorizationRemoved(device);
+        }
     }
 
     public void setDeviceAuthorized(BluetoothDevice device, boolean isAuthorized) {
@@ -131,21 +139,21 @@ public class McpService extends ProfileService {
         int authorization =
                 mDeviceAuthorizations.getOrDefault(
                         device,
-                        Utils.isPtsTestMode()
+                        Core.IsPtsModeEnabled()
                                 ? BluetoothDevice.ACCESS_ALLOWED
                                 : BluetoothDevice.ACCESS_UNKNOWN);
         if (authorization != BluetoothDevice.ACCESS_UNKNOWN) {
             return authorization;
         }
 
-        final var leAudio = getAdapterService().getLeAudioService();
+        final var leAudio = getAdapterService().getProfileManager().getLeAudio();
         if (leAudio.isEmpty()) {
             Log.e(TAG, "MCS access not permitted. LeAudioService not available");
             return BluetoothDevice.ACCESS_UNKNOWN;
         }
 
         if (leAudio.get().getConnectionPolicy(device) > CONNECTION_POLICY_FORBIDDEN) {
-            Log.d(TAG, "MCS authorization allowed based on supported LeAudio service");
+            Log.v(TAG, "MCS authorization allowed based on supported LeAudio service");
             setDeviceAuthorized(device, true);
             return BluetoothDevice.ACCESS_ALLOWED;
         }
@@ -165,5 +173,9 @@ public class McpService extends ProfileService {
 
     public void playRequest() {
         mGmcs.onMediaControlRequest(new Request(Request.Opcodes.PLAY, 0));
+    }
+
+    public void pauseRequest() {
+        mGmcs.onMediaControlRequest(new Request(Request.Opcodes.PAUSE, 0));
     }
 }

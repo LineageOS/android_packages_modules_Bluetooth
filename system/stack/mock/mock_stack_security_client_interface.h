@@ -26,8 +26,6 @@ public:
   // clang-format off
   MOCK_METHOD(void, BTM_Sec_Init, (), (const, override));
   MOCK_METHOD(void, BTM_Sec_Free, (), (const, override));
-  MOCK_METHOD(void, BTM_SetPinType, (uint8_t pin_type, PinCode pin_code, uint8_t pin_code_len),
-              (const, override));
   MOCK_METHOD(tBTM_LINK_KEY_TYPE, BTM_SecGetDeviceLinkKeyType, (const RawAddress& bd_addr),
               (const, override));
   MOCK_METHOD(void, BTM_ConfirmReqReply, (tBTM_STATUS res, const RawAddress& bd_addr),
@@ -59,6 +57,7 @@ public:
               (const, override));
   MOCK_METHOD(bool, BTM_IsEncrypted, (const RawAddress& bd_addr, tBT_TRANSPORT transport),
               (const, override));
+  MOCK_METHOD(bool, BTM_IsTakEncrypted, (const RawAddress& bd_addr), (const, override));
   MOCK_METHOD(bool, BTM_SecIsLeSecurityPending, (const RawAddress& bd_addr), (const, override));
   MOCK_METHOD(bool, BTM_IsBonded, (const RawAddress& bd_addr, tBT_TRANSPORT transport),
               (const, override));
@@ -123,7 +122,7 @@ public:
               (const RawAddress& bda, bool use_stk, const Octet16& stk), (const, override));
   MOCK_METHOD(tBTM_STATUS, BTM_BleStartEncrypt,
               (const RawAddress& bda, bool use_stk, Octet16* p_stk), (const, override));
-  MOCK_METHOD(tBTM_STATUS, BTM_BleStartSecCheck,
+  MOCK_METHOD(tBTM_STATUS, BTM_LeL2capAccessReq,
               (const RawAddress& bd_addr, uint16_t psm, bool outgoing,
                tBTM_SEC_CALLBACK* p_callback, void* p_ref_data),
               (const, override));
@@ -136,6 +135,8 @@ public:
                bool pass_to_application),
               (const, override));
   MOCK_METHOD(void, BTM_BleUpdateSecKeySize, (const RawAddress& bd_addr, uint8_t enc_key_size),
+              (const, override));
+  MOCK_METHOD(void, BTM_BleStartTak, (const RawAddress& bd_addr, const Tak& key),
               (const, override));
   MOCK_METHOD(void, BTM_BleResetId, (), (const, override));
   // clang-format on

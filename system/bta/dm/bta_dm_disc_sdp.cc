@@ -18,6 +18,8 @@
 
 #include <base/functional/bind.h>
 #include <bluetooth/log.h>
+#include <bluetooth/storage/btif_config.h>
+#include <bluetooth/storage/config_keys.h>
 #include <bluetooth/types/address.h>
 #include <com_android_bluetooth_flags.h>
 
@@ -27,16 +29,13 @@
 
 #include "bta/dm/bta_dm_disc_int.h"
 #include "bta/include/bta_sdp_api.h"
-#include "btif/include/btif_config.h"
 #include "btif/include/btif_storage.h"
 #include "device/include/interop.h"
-#include "device/include/interop_config.h"
 #include "internal_include/bt_target.h"
 #include "stack/include/bt_uuid16.h"
 #include "stack/include/btm_log_history.h"
 #include "stack/include/sdp_api.h"
 #include "stack/include/sdp_status.h"
-#include "storage/config_keys.h"
 
 #ifdef TARGET_FLOSS
 #include "stack/include/srvc_api.h"
@@ -100,7 +99,7 @@ static bool is_sdp_pbap_pce_disabled(RawAddress remote_address) {
 static void store_avrcp_profile_feature(tSDP_DISC_REC* sdp_rec) {
   tSDP_DISC_ATTR* p_attr =
           get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(sdp_rec, ATTR_ID_SUPPORTED_FEATURES);
-  if (p_attr == NULL) {
+  if (p_attr == nullptr) {
     return;
   }
 
@@ -112,9 +111,10 @@ static void store_avrcp_profile_feature(tSDP_DISC_REC* sdp_rec) {
   if (btif_config_set_bin(sdp_rec->remote_bd_addr.ToString().c_str(),
                           BTIF_STORAGE_KEY_AV_REM_CTRL_FEATURES, (const uint8_t*)&avrcp_features,
                           sizeof(avrcp_features))) {
-    log::info("Saving avrcp_features: 0x{:x}", avrcp_features);
+    log::info("Saving avrcp_features 0x{:x} for device {}", avrcp_features,
+              sdp_rec->remote_bd_addr);
   } else {
-    log::info("Failed to store avrcp_features 0x{:x} for {}", avrcp_features,
+    log::info("Failed to store avrcp_features 0x{:x} for device {}", avrcp_features,
               sdp_rec->remote_bd_addr);
   }
 }
@@ -138,13 +138,13 @@ static void bta_dm_store_audio_profiles_version(tSDP_DISCOVERY_DB* p_sdp_db) {
 
   for (const auto& audio_profile : audio_profiles) {
     tSDP_DISC_REC* sdp_rec = get_legacy_stack_sdp_api()->SDP_FindServiceInDb(
-            p_sdp_db, audio_profile.servclass_uuid, NULL);
-    if (sdp_rec == NULL) {
+            p_sdp_db, audio_profile.servclass_uuid, nullptr);
+    if (sdp_rec == nullptr) {
       continue;
     }
 
     if (get_legacy_stack_sdp_api()->SDP_FindAttributeInRec(sdp_rec, ATTR_ID_BT_PROFILE_DESC_LIST) ==
-        NULL) {
+        nullptr) {
       continue;
     }
 
@@ -157,8 +157,11 @@ static void bta_dm_store_audio_profiles_version(tSDP_DISCOVERY_DB* p_sdp_db) {
     if (profile_version != 0) {
       if (btif_config_set_bin(sdp_rec->remote_bd_addr.ToString().c_str(), audio_profile.profile_key,
                               (const uint8_t*)&profile_version, sizeof(profile_version))) {
+        log::info("Saving peer profile version 0x{:x} for device {}", profile_version,
+                  sdp_rec->remote_bd_addr);
       } else {
-        log::info("Failed to store peer profile version for {}", sdp_rec->remote_bd_addr);
+        log::info("Failed to store peer profile version 0x{:x} for device {}", profile_version,
+                  sdp_rec->remote_bd_addr);
       }
     }
     audio_profile.store_audio_profile_feature(sdp_rec);
@@ -322,7 +325,7 @@ void bta_dm_sdp_find_services(tBTA_DM_SDP_STATE* sdp_state) {
 
   log::info("search UUID = {}", uuid.ToString());
   if (!get_legacy_stack_sdp_api()->SDP_InitDiscoveryDb(p_sdp_db, BTA_DM_SDP_DB_SIZE, 1, &uuid, 0,
-                                                       NULL)) {
+                                                       nullptr)) {
     log::warn("Unable to initialize SDP service discovery db peer:{}", sdp_state->bd_addr);
   }
 

@@ -27,24 +27,17 @@ namespace audio {
 namespace hidl {
 namespace a2dp {
 
-bool update_codec_offloading_capabilities(
-        const std::vector<btav_a2dp_codec_config_t>& framework_preference);
-
-// Check if new bluetooth_audio is enabled
-bool is_hal_2_0_enabled();
-
-// Check if new bluetooth_audio is running with offloading encoders
-bool is_hal_2_0_offloading();
-
 // Initialize BluetoothAudio HAL: openProvider
 bool init(bluetooth::common::MessageLoopThread* message_loop,
-          bluetooth::audio::a2dp::StreamCallbacks const* stream_callbacks, bool offload_enabled);
+          bluetooth::audio::a2dp::StreamCallbacks const* stream_callbacks, bool offload_enabled,
+          const std::vector<btav_a2dp_codec_config_t>& offloading_preference);
 
 // Clean up BluetoothAudio HAL
 void cleanup();
 
 // Set up the codec into BluetoothAudio HAL
-bool setup_codec(const ::bluetooth::audio::a2dp::ahal_codec_configuration& config);
+::bluetooth::audio::a2dp::SetupCodecStatus setup_codec(
+        const ::bluetooth::audio::a2dp::ahal_codec_configuration& config);
 
 // Send command to the BluetoothAudio HAL: StartSession, EndSession,
 // StreamStarted, StreamSuspended
@@ -59,6 +52,8 @@ void flush_source();
 
 // Update A2DP delay report to BluetoothAudio HAL
 void set_remote_delay(uint16_t delay_report);
+
+btav_a2dp_codec_sample_rate_t get_supported_pcm_sample_rates();
 
 }  // namespace a2dp
 }  // namespace hidl

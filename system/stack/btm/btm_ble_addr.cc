@@ -40,6 +40,7 @@
 #include "crypto_toolbox/crypto_toolbox.h"
 #include "hci/controller.h"
 #include "main/shim/entry.h"
+#include "main_thread.h"
 #include "stack/include/acl_api.h"
 #include "stack/include/btm_ble_privacy.h"
 
@@ -68,16 +69,15 @@ bool btm_ble_init_pseudo_addr(BtmDevice* p_device, const RawAddress& new_pseudo_
   return false;
 }
 
-/* Return true if given Resolvable Privae Address |rpa| matches Identity
- * Resolving Key |irk| */
+/* Return true if given Resolvable Private Address |rpa| matches Identity Resolving Key |irk| */
 static bool rpa_matches_irk(const RawAddress& rpa, const Octet16& irk) {
-  /* use the 3 MSB of bd address as prand */
+  // Use the 3 MSB of the address as prand
   Octet16 rand{};
   rand[0] = rpa.address[2];
   rand[1] = rpa.address[1];
   rand[2] = rpa.address[0];
 
-  /* generate X = E irk(R0, R1, R2) and R is random address 3 LSO */
+  // generate X = E irk(R0, R1, R2) and R is random address 3 LSO
   Octet16 x = crypto_toolbox::aes_128(irk, rand);
 
   rand[0] = rpa.address[5];
@@ -92,11 +92,9 @@ static bool rpa_matches_irk(const RawAddress& rpa, const Octet16& irk) {
   return false;
 }
 
-/** This function checks if a RPA is resolvable by the device key.
- *  Returns true is resolvable; false otherwise.
- */
+/* This function checks if a RPA is resolvable by the device key. Returns true if resolvable */
 bool btm_ble_addr_resolvable(const RawAddress& rpa, BtmDevice* p_device) {
-  if (p_device->ble.AddressType() == BLE_ADDR_PUBLIC || !BTM_BLE_IS_RESOLVE_BDA(rpa)) {
+  if (!rpa.IsRpa()) {
     return false;
   }
 
@@ -151,16 +149,6 @@ static bool btm_ble_match_random_bda(void* data, void* context) {
  * matched to.
  */
 BtmDevice* btm_ble_resolve_random_addr(const RawAddress& random_bda) {
-  if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-    if (BtmSecurity::Get().sec_dev_rec_ == nullptr) {
-      return nullptr;
-    }
-
-    list_node_t* n = list_foreach(BtmSecurity::Get().sec_dev_rec_, btm_ble_match_random_bda,
-                                  (void*)&random_bda);
-    return (n == nullptr) ? (nullptr) : (static_cast<BtmDevice*>(list_node(n)));
-  }
-
   if (!BtmSecurity::Get().IsSecCBInitialized()) {
     return nullptr;
   }
@@ -168,8 +156,8 @@ BtmDevice* btm_ble_resolve_random_addr(const RawAddress& random_bda) {
   return BtmSecurity::Get().for_each_dev_rec(btm_ble_match_random_bda, (void*)&random_bda);
 }
 
-// TODO(b/444620685): Remove when use_array_instead_list_in_sec_dev_rec is shipped.
-static bool match_identity_addr(BtmDevice* p_device, const RawAddress& bd_addr, uint8_t addr_type) {
+static bool match_identity_addr(const BtmDevice* p_device, const RawAddress& bd_addr,
+                                uint8_t addr_type) {
   if (p_device->ble.identity_address_with_type.bda != bd_addr) {
     return false;
   }
@@ -188,40 +176,30 @@ static bool match_identity_addr(BtmDevice* p_device, const RawAddress& bd_addr, 
  *  address mapping between pseudo address and real connection address
  ******************************************************************************/
 /** Find the security record whose LE identity address is matching */
-// TODO(b/444620685): Remove when use_array_instead_list_in_sec_dev_rec is shipped.
-static BtmDevice* btm_find_dev_by_identity_addr_(const RawAddress& bd_addr, uint8_t addr_type) {
-  if (BtmSecurity::Get().sec_dev_rec_ == nullptr) {
-    return nullptr;
-  }
-
-  list_node_t* end = list_end(BtmSecurity::Get().sec_dev_rec_);
-  for (list_node_t* node = list_begin(BtmSecurity::Get().sec_dev_rec_); node != end;
-       node = list_next(node)) {
-    BtmDevice* p_device = static_cast<BtmDevice*>(list_node(node));
-    if (match_identity_addr(p_device, bd_addr, addr_type)) {
-      return p_device;
-    }
-  }
-
-  return nullptr;
-}
-
-static BtmDevice* btm_find_dev_by_identity_addr(const RawAddress& bd_addr, uint8_t addr_type) {
-  if (!com_android_bluetooth_flags_use_array_instead_list_in_sec_dev_rec()) {
-    return btm_find_dev_by_identity_addr_(bd_addr, addr_type);
-  }
-
+static BtmDevice* find_dev_by_identity_addr(const RawAddress& bd_addr, uint8_t addr_type) {
   if (!BtmSecurity::Get().IsSecCBInitialized()) {
     return nullptr;
   }
 
   for (BtmDevice& device : BtmSecurity::Get().device_records_) {
-    // TODO: b/446803190 - Add "const&" in the foreach loop.
     if (device.IsInitialized() && match_identity_addr(&device, bd_addr, addr_type)) {
       return &device;
     }
   }
   return nullptr;
+}
+
+[[maybe_unused]] static const BtmDevice* btm_find_dev_by_identity_addr(const RawAddress& bd_addr,
+                                                                       uint8_t addr_type) {
+  return find_dev_by_identity_addr(bd_addr, addr_type);
+}
+
+static BtmDevice* btm_get_dev_by_identity_addr(const RawAddress& bd_addr, uint8_t addr_type) {
+  if (!com_android_bluetooth_flags_fix_sec_dev_rec_access()) {
+    return find_dev_by_identity_addr(bd_addr, addr_type);
+  }
+
+  return get_main_thread()->DoInThreadSynchronously(&find_dev_by_identity_addr, bd_addr, addr_type);
 }
 
 /*******************************************************************************
@@ -234,7 +212,7 @@ static BtmDevice* btm_find_dev_by_identity_addr(const RawAddress& bd_addr, uint8
  ******************************************************************************/
 bool btm_identity_addr_to_random_pseudo(RawAddress* bd_addr, tBLE_ADDR_TYPE* p_addr_type,
                                         bool refresh) {
-  BtmDevice* p_device = btm_find_dev_by_identity_addr(*bd_addr, *p_addr_type);
+  BtmDevice* p_device = btm_get_dev_by_identity_addr(*bd_addr, *p_addr_type);
   if (p_device == nullptr) {
     return false;
   }
@@ -272,7 +250,7 @@ bool btm_random_pseudo_to_identity_addr(RawAddress* random_pseudo,
                                         tBLE_ADDR_TYPE* p_identity_addr_type) {
   const BtmDevice* p_device = btm_find_dev(*random_pseudo);
 
-  if (p_device != NULL) {
+  if (p_device != nullptr) {
     if (p_device->ble.in_controller_list & BTM_RESOLVING_LIST_BIT) {
       *p_identity_addr_type = p_device->ble.identity_address_with_type.type;
       *random_pseudo = p_device->ble.identity_address_with_type.bda;
@@ -328,7 +306,7 @@ void btm_ble_refresh_peer_resolvable_private_addr(const RawAddress& pseudo_bda,
 bool maybe_resolve_address(RawAddress* bda, tBLE_ADDR_TYPE* bda_type) {
   bool is_in_security_db = false;
   tBLE_ADDR_TYPE peer_addr_type = *bda_type;
-  bool addr_is_rpa = (peer_addr_type == BLE_ADDR_RANDOM && BTM_BLE_IS_RESOLVE_BDA(*bda));
+  bool addr_is_rpa = (peer_addr_type == BLE_ADDR_RANDOM && bda->IsRpa());
 
   /* We must translate whatever address we received into the "pseudo" address.
    * i.e. if we bonded with device that was using RPA for first connection,

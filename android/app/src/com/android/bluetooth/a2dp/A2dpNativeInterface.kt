@@ -40,13 +40,30 @@ class A2dpNativeInterface(
         maxConnectedAudioDevices: Int,
         codecConfigPriorities: Array<BluetoothCodecConfig>,
         codecConfigOffloading: Array<BluetoothCodecConfig>,
+        optionalCodecsDisabledDevices: List<BluetoothDevice>,
     ) {
-        initNative(maxConnectedAudioDevices, codecConfigPriorities, codecConfigOffloading)
+        // Transform list of devices to flattened array of bytes.
+        val flattenedOptionalCodecsDisabledDevices =
+            ByteArray(optionalCodecsDisabledDevices.size * 6)
+        optionalCodecsDisabledDevices.forEachIndexed { index, device ->
+            val addressBytes = getByteAddress(device)
+            addressBytes.copyInto(
+                destination = flattenedOptionalCodecsDisabledDevices,
+                destinationOffset = index * 6,
+                startIndex = 0,
+                endIndex = 6,
+            )
+        }
+
+        initNative(
+            maxConnectedAudioDevices,
+            codecConfigPriorities,
+            codecConfigOffloading,
+            flattenedOptionalCodecsDisabledDevices,
+        )
     }
 
-    override fun cleanup() {
-        cleanupNative()
-    }
+    override fun cleanup() = cleanupNative()
 
     /** Returns the list of locally supported codec types. */
     fun getSupportedCodecTypes(): List<BluetoothCodecType> {
@@ -62,9 +79,7 @@ class A2dpNativeInterface(
      * @param device the remote device
      * @return true on success, otherwise false.
      */
-    fun connectA2dp(device: BluetoothDevice): Boolean {
-        return connectA2dpNative(getByteAddress(device))
-    }
+    fun connectA2dp(device: BluetoothDevice) = connectA2dpNative(getByteAddress(device))
 
     /**
      * Disconnects A2DP from a remote device.
@@ -72,9 +87,7 @@ class A2dpNativeInterface(
      * @param device the remote device
      * @return true on success, otherwise false.
      */
-    fun disconnectA2dp(device: BluetoothDevice): Boolean {
-        return disconnectA2dpNative(getByteAddress(device))
-    }
+    fun disconnectA2dp(device: BluetoothDevice) = disconnectA2dpNative(getByteAddress(device))
 
     /**
      * Sets a connected A2DP remote device to silence mode.
@@ -82,9 +95,8 @@ class A2dpNativeInterface(
      * @param device the remote device
      * @return true on success, otherwise false.
      */
-    fun setSilenceDevice(device: BluetoothDevice, silence: Boolean): Boolean {
-        return setSilenceDeviceNative(getByteAddress(device), silence)
-    }
+    fun setSilenceDevice(device: BluetoothDevice, silence: Boolean) =
+        setSilenceDeviceNative(getByteAddress(device), silence)
 
     /**
      * Sets a connected A2DP remote device as active.
@@ -92,9 +104,7 @@ class A2dpNativeInterface(
      * @param device the remote device
      * @return true on success, otherwise false.
      */
-    fun setActiveDevice(device: BluetoothDevice?): Boolean {
-        return setActiveDeviceNative(getByteAddress(device))
-    }
+    fun setActiveDevice(device: BluetoothDevice?) = setActiveDeviceNative(getByteAddress(device))
 
     /**
      * Sets the codec configuration preferences.
@@ -106,9 +116,26 @@ class A2dpNativeInterface(
     fun setCodecConfigPreference(
         device: BluetoothDevice?,
         codecConfigArray: Array<BluetoothCodecConfig>,
-    ): Boolean {
-        return setCodecConfigPreferenceNative(getByteAddress(device), codecConfigArray)
-    }
+    ) = setCodecConfigPreferenceNative(getByteAddress(device), codecConfigArray)
+
+    /**
+     * Sets the optional codecs preference for device.
+     *
+     * @param device the remote Bluetooth device
+     * @param enabled if true enable optional codecs for device.
+     */
+    fun setOptionalCodecsEnabled(device: BluetoothDevice, enabled: Boolean) =
+        setOptionalCodecsEnabledNative(getByteAddress(device), enabled)
+
+    /**
+     * Set connection policy for a device.
+     *
+     * @param device the remote device
+     * @param connectionPolicy the connection policy to set
+     * @return true on success, otherwise false.
+     */
+    fun setConnectionPolicy(device: BluetoothDevice, connectionPolicy: Int) =
+        setConnectionPolicyNative(getByteAddress(device), connectionPolicy)
 
     private fun getByteAddress(device: BluetoothDevice?): ByteArray {
         if (device == null) {
@@ -121,6 +148,7 @@ class A2dpNativeInterface(
         maxConnectedAudioDevices: Int,
         codecConfigPriorities: Array<BluetoothCodecConfig>,
         codecConfigOffloading: Array<BluetoothCodecConfig>,
+        optionalCodecsDisabledDevices: ByteArray,
     )
 
     private external fun cleanupNative()
@@ -138,5 +166,12 @@ class A2dpNativeInterface(
     private external fun setCodecConfigPreferenceNative(
         address: ByteArray,
         codecConfigArray: Array<BluetoothCodecConfig>,
+    ): Boolean
+
+    private external fun setOptionalCodecsEnabledNative(address: ByteArray, enabled: Boolean)
+
+    private external fun setConnectionPolicyNative(
+        address: ByteArray,
+        connectionPolicy: Int,
     ): Boolean
 }
