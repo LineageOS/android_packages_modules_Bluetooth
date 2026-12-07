@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "68e7c64c_0274176c",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 13648
+      },
+      "writtenOn": "2026-12-07T09:58:18Z",
+      "side": 1,
+      "message": "Funnily tested with the same model of headphones reported in the ticket.",
+      "revId": "c5517a65a822b6ae525bcac632d1c5e7085bec26",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
