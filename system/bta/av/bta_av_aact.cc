@@ -58,6 +58,7 @@
 #include "osi/include/allocator.h"
 #include "osi/include/list.h"
 #include "osi/include/osi.h"  // UINT_TO_PTR PTR_TO_UINT
+#include "stack/include/a2dp_aac.h"
 #include "stack/include/a2dp_api.h"
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_constants.h"
@@ -3382,6 +3383,14 @@ static void bta_av_offload_codec_builder(tBTA_AV_SCB* p_scb, tBT_A2DP_OFFLOAD* p
   }
   p_a2dp_offload->ch_mode = A2DP_GetTrackChannelCount(p_scb->cfg.codec_info);
   p_a2dp_offload->encoded_audio_bitrate = CodecConfig->getTrackBitRate();
+  if (CodecConfig->codecIndex() == BTAV_A2DP_CODEC_INDEX_SOURCE_AAC) {
+    // Cap the bit rate so that an encoded AAC frame fits in the MTU,
+    // as the software encoder does.
+    int max_bitrate = A2DP_ComputeMaxBitRateAac(p_scb->cfg.codec_info, p_a2dp_offload->mtu);
+    if (max_bitrate > 0 && max_bitrate < (int)p_a2dp_offload->encoded_audio_bitrate) {
+      p_a2dp_offload->encoded_audio_bitrate = max_bitrate;
+    }
+  }
   if (!CodecConfig->getCodecSpecificConfig(p_a2dp_offload)) {
     log::error("not a valid codec info");
   }

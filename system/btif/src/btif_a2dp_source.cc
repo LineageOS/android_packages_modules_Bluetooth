@@ -53,6 +53,7 @@
 #include "osi/include/allocator.h"
 #include "osi/include/fixed_queue.h"
 #include "osi/include/wakelock.h"
+#include "stack/include/a2dp_aac.h"
 #include "stack/include/a2dp_api.h"
 #include "stack/include/a2dp_codec_api.h"
 #include "stack/include/a2dp_sbc_constants.h"
@@ -578,6 +579,15 @@ static void btif_a2dp_source_start_session_delayed(
             .codec_id = a2dp_codec_config->codecId(),
     };
     a2dp_codec_config->copyOutOtaCodecConfig(config.codec_specific_information_elements);
+    if (a2dp_codec_config->codecIndex() == BTAV_A2DP_CODEC_INDEX_SOURCE_AAC) {
+      // Cap the bit rate so that an encoded AAC frame fits in the MTU,
+      // as the software encoder does.
+      int max_bitrate = A2DP_ComputeMaxBitRateAac(
+              config.codec_specific_information_elements, config.peer_mtu);
+      if (max_bitrate > 0 && max_bitrate < config.codec_bitrate) {
+        config.codec_bitrate = max_bitrate;
+      }
+    }
 
     log::debug("{}", config.ToString());
 
