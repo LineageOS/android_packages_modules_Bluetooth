@@ -1,5 +1,23 @@
 {
-  "comments": [],
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "770ea587_09a44739",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 13648
+      },
+      "writtenOn": "2026-12-16T15:57:12Z",
+      "side": 1,
+      "message": "Issue fixed by: https://review.lineageos.org/c/LineageOS/android_packages_modules_Bluetooth/+/520415",
+      "revId": "127fc7440a2df4cd1ed467209873d7ce22a8d2d7",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ],
   "submitRequirementResults": [
     {
       "submitRequirement": {
