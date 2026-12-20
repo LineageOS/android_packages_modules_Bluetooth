@@ -68,6 +68,9 @@ struct BluetoothStreamOut {
   uint64_t frames_rendered_;
   // total frames written after opened, never reset
   uint64_t frames_presented_;
+  // total frames reported as written but dropped while the stream was disabled,
+  // reset together with frames_presented_
+  uint64_t frames_dropped_;
   bool is_low_latency_ = false;
   BluetoothAudioDevice* bt_dev_;
   mutable std::mutex mutex_;

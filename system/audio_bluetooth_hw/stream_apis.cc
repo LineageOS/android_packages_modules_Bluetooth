@@ -112,6 +112,10 @@ void out_calculate_feeding_delay_ms(const BluetoothStreamOut* out, uint32_t* lat
       // counter was reset but could not be used.
       *frames = out->frames_presented_;
     }
+    // The caller counts dropped frames as written, but they never reach the
+    // Bluetooth stack. Without them the latency seen by the caller would stay
+    // too high by the dropped duration until the stream is reopened.
+    *frames += out->frames_dropped_;
     // suppose frames would be queued in the headset buffer for delay_report
     // period, so those frames in buffers should not be included in the number
     // of presented frames at the timestamp.
@@ -375,6 +379,7 @@ static int out_set_parameters(struct audio_stream* stream, const char* kvpairs) 
       if (out->bluetooth_output_->GetState() != BluetoothStreamState::DISABLED) {
         out->frames_rendered_ = 0;
         out->frames_presented_ = 0;
+        out->frames_dropped_ = 0;
         out->bluetooth_output_->Stop();
       }
     }
@@ -387,6 +392,7 @@ static int out_set_parameters(struct audio_stream* stream, const char* kvpairs) 
       if (out->bluetooth_output_->GetState() != BluetoothStreamState::DISABLED) {
         out->frames_rendered_ = 0;
         out->frames_presented_ = 0;
+        out->frames_dropped_ = 0;
         out->bluetooth_output_->Stop();
       }
     }
@@ -517,6 +523,9 @@ static ssize_t out_write(struct audio_stream_out* stream, const void* buffer, si
       if (out->bluetooth_output_->GetState() == BluetoothStreamState::DISABLED) {
         // drop data for cases of A2dpSuspended=true / closing=true
         totalWritten = bytes;
+        lock.lock();
+        out->frames_dropped_ += bytes / audio_stream_out_frame_size(stream);
+        lock.unlock();
       }
       usleep(out->preferred_data_interval_us);
       return totalWritten;
@@ -821,6 +830,7 @@ int adev_open_output_stream(struct audio_hw_device* dev, audio_io_handle_t /*han
 
   out->frames_rendered_ = 0;
   out->frames_presented_ = 0;
+  out->frames_dropped_ = 0;
   out->last_write_time_us_ = 0;
 
   out->bt_dev_ = reinterpret_cast<BluetoothAudioDevice*>(dev);
@@ -854,6 +864,7 @@ void adev_close_output_stream(struct audio_hw_device* dev, struct audio_stream_o
   if (out->bluetooth_output_->GetState() != BluetoothStreamState::DISABLED) {
     out->frames_rendered_ = 0;
     out->frames_presented_ = 0;
+    out->frames_dropped_ = 0;
     out->bluetooth_output_->Stop();
   }
   out->bluetooth_output_->TearDown();
